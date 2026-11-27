@@ -22,7 +22,11 @@ import (
 // Upload part limits: consistent with the Telegram client convention (each part ≤512KB; a cap on the total part count prevents OOM).
 const (
 	MaxUploadPartBytes = 524288 // 512KB
-	MaxUploadParts     = 8000   // 512KB * 8000 ≈ a theoretical 4GB limit, enough for main-path media
+	// MaxUploadParts is the staging cap, aligned with the Premium upload tier advertised in
+	// appConfig. Per-account tier enforcement (4000 for non-Premium) happens in the RPC layer,
+	// which sees the uploader's Premium status; the files service only rejects anything above
+	// the largest advertised tier.
+	MaxUploadParts = domain.UploadMaxFilePartsPremium // 512KB * 8000 ≈ a theoretical 4GB limit
 )
 
 const (
