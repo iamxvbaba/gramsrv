@@ -39,8 +39,11 @@ type Config struct {
 	CustomFragment     CustomFragmentHandler
 	GiftClaim          http.Handler
 	GiftClaimTest      http.Handler
-	MiniApps           http.Handler
-	ModerationAppeals  ModerationAppealResolver
+	// TonConnectBridge is the dapp-facing TON Connect relay (enqueue requests,
+	// poll the wallet's answers). Nil leaves the bridge unmounted.
+	TonConnectBridge  http.Handler
+	MiniApps          http.Handler
+	ModerationAppeals ModerationAppealResolver
 	// AllowDevPayments registers the local dev/fiat Stars/Premium checkout
 	// (/payments/dev-stars). Denied by default; enable only in dev/test. The
 	// companion RPC gate (rpc.Config.AllowDevPayments) must be enabled too.
@@ -257,6 +260,10 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 		mux.Handle("POST /claimtest/api/wallet/release", cfg.GiftClaimTest)
 		mux.Handle("POST /claimtest/api/wallet/password", cfg.GiftClaimTest)
 		mux.Handle("POST /claimtest/api/wallet/withdraw", cfg.GiftClaimTest)
+	}
+	if cfg.TonConnectBridge != nil {
+		mux.Handle("POST /tonconnect/bridge/message", cfg.TonConnectBridge)
+		mux.Handle("GET /tonconnect/bridge/message", cfg.TonConnectBridge)
 	}
 	if cfg.MiniApps != nil {
 		mux.Handle("GET /botfather", cfg.MiniApps)

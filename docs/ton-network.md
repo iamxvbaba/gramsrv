@@ -109,6 +109,38 @@ On-chain transfers are not written to the local ledger and no chat service
 message is fabricated: the money movement is real and its history is the chain.
 Clients recover the balance from `wallet.getState` after reconnect.
 
+## TON Connect
+
+telesrv is the wallet backend for the client's built-in TON Connect wallet.
+When the in-app wallet is enabled, the nine `wallet.tonConnect*` methods drive a
+real session (`internal/app/tonconnect`):
+
+| Method | Behaviour |
+| --- | --- |
+| `createSession` | Opens a session from a dapp client id + manifest URL (the manifest is fetched over HTTPS). |
+| `getSessions` | Lists the account's sessions. |
+| `registerKey` | Binds the wallet client id and returns a registration challenge. |
+| `submitConnectResult` | Verifies the wallet's Ed25519 signature over the challenge against the `ton_addr` public key and records the wallet address. |
+| `getPending` | Returns the session and its pending requests. |
+| `claimRequest` | Marks a request claimed or declined. |
+| `submitResponse` | Stores the wallet's serialized answer for the dapp. |
+| `nextEventId` | Monotonic per-session event counter. |
+| `closeSession` | Closes the session. |
+
+Without the backend the two read-only methods answer honestly (no sessions, no
+events) and the rest refuse `WALLET_UNAVAILABLE`, so an unconfigured deployment
+is unchanged.
+
+Dapps talk to a session through the minimal HTTP relay mounted on the public
+web listener:
+
+- `POST /tonconnect/bridge/message` `{session_id, app_request_id, body(base64), topic?, ttl_seconds?}` → `{msg_id}`
+- `GET /tonconnect/bridge/message?session_id=&from=` → `{messages:[{msg_id, state, body, response, trace_id}], next}`
+
+The session id is the capability. This is a simplified relay (JSON polling, no
+client-scoped topic or string encryption); it is for deployments that do not run
+the public TON Connect bridge.
+
 ## Testing
 
 The chain layer is covered without a network: config/endpoint/gas validation,
@@ -118,6 +150,6 @@ touches the real network and it is opt-in.
 
 ## Not yet implemented
 
-This is the first increment. Still to land: gift/NFT items on the real chain,
-on-chain username auctions, transaction history projected from the chain, and
-gasless relay. Capability metadata must not advertise them until they exist.
+Still to land: gift/NFT items on the real chain, on-chain username auctions and
++888 number NFTs, and gasless relay. Capability metadata must not advertise
+them until they exist.

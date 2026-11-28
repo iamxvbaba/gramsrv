@@ -1271,6 +1271,10 @@ type Deps struct {
 	Gifts       GiftsService
 	// Wallet is the Layer 230 in-app TON wallet; when nil, wallet.* returns WALLET_UNAVAILABLE.
 	Wallet WalletService
+	// TonConnect is the TON Connect wallet backend. When nil the wallet.tonConnect*
+	// read-only methods keep their honest empty answers and the stateful ones
+	// refuse, exactly as an unconfigured deployment does.
+	TonConnect TonConnectService
 	// MainTabs stores account/channel setMainProfileTab; nil keeps the default tab.
 	MainTabs MainTabStore
 	Passkey  PasskeyService

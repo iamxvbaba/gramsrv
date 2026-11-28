@@ -1,0 +1,141 @@
+package tonconnect
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"telesrv/internal/domain"
+	"telesrv/internal/store/memory"
+	"telesrv/internal/ton"
+)
+
+func newTestService() *Service {
+	return NewService(WithStore(memory.NewTonConnectStore()))
+}
+
+func connectBody(t *testing.T, pub ed25519.PublicKey) []byte {
+	t.Helper()
+	_, addr, err := ton.WalletEngineAccount(pub, false)
+	if err != nil {
+		t.Fatalf("account: %v", err)
+	}
+	body, err := json.Marshal(map[string]any{
+		"event": "connect",
+		"id":    1,
+		"payload": map[string]any{
+			"items": []map[string]any{{
+				"name":      "ton_addr",
+				"address":   addr.String(),
+				"network":   "-239",
+				"publicKey": hex.EncodeToString(pub),
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return body
+}
+
+func TestTonConnectFullSessionLifecycle(t *testing.T) {
+	svc := newTestService()
+	ctx := context.Background()
+	session, err := svc.CreateSession(ctx, 1, "dapp-1", "https://dapp.test/manifest.json")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if session.ID == 0 || !session.Pending || session.DappClientID != "dapp-1" {
+		t.Fatalf("unexpected session %+v", session)
+	}
+
+	registered, err := svc.RegisterKey(ctx, 1, session.ID, "client-1")
+	if err != nil {
+		t.Fatalf("RegisterKey: %v", err)
+	}
+	if len(registered.Challenge) != domain.TonConnectChallengeBytes {
+		t.Fatalf("challenge length = %d", len(registered.Challenge))
+	}
+
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	answer := ed25519.Sign(priv, registered.Challenge)
+	connected, err := svc.SubmitConnectResult(ctx, 1, session.ID, answer, connectBody(t, pub), "", false)
+	if err != nil {
+		t.Fatalf("SubmitConnectResult: %v", err)
+	}
+	if connected.Pending || len(connected.PublicKey) != ed25519.PublicKeySize || connected.Address == "" {
+		t.Fatalf("connect result not applied: %+v", connected)
+	}
+
+	if _, _, err := svc.Pending(ctx, 1, session.ID, ""); err != nil {
+		t.Fatalf("Pending: %v", err)
+	}
+
+	request, err := svc.EnqueueRequest(ctx, session.ID, "req-1", []byte("payload"), time.Now().Add(time.Minute), "topic")
+	if err != nil {
+		t.Fatalf("EnqueueRequest: %v", err)
+	}
+	_, pending, err := svc.Pending(ctx, 1, session.ID, "")
+	if err != nil || len(pending) != 1 || pending[0].MsgID != request.MsgID {
+		t.Fatalf("pending = %+v err=%v", pending, err)
+	}
+
+	if _, err := svc.ClaimRequest(ctx, 1, session.ID, request.MsgID, "req-1", answer, false); err != nil {
+		t.Fatalf("ClaimRequest: %v", err)
+	}
+	if _, err := svc.SubmitResponse(ctx, 1, session.ID, request.MsgID, []byte("response"), ""); err != nil {
+		t.Fatalf("SubmitResponse: %v", err)
+	}
+	requests, err := svc.Requests(ctx, session.ID)
+	if err != nil || len(requests) != 1 || requests[0].State != domain.TonConnectRequestResponded || string(requests[0].Response) != "response" {
+		t.Fatalf("requests = %+v err=%v", requests, err)
+	}
+
+	closed, err := svc.CloseSession(ctx, 1, session.ID, nil)
+	if err != nil || !closed.Closed {
+		t.Fatalf("CloseSession = %+v err=%v", closed, err)
+	}
+	if _, err := svc.RegisterKey(ctx, 1, session.ID, "client-2"); !errors.Is(err, domain.ErrTonConnectClosed) {
+		t.Fatalf("register on closed session err = %v", err)
+	}
+}
+
+func TestTonConnectRejectsBadInput(t *testing.T) {
+	svc := newTestService()
+	ctx := context.Background()
+	if _, err := svc.CreateSession(ctx, 1, "", "https://dapp.test/m.json"); !errors.Is(err, domain.ErrTonConnectInputInvalid) {
+		t.Fatalf("empty client id err = %v", err)
+	}
+	if _, err := svc.CreateSession(ctx, 1, "dapp", "ftp://dapp.test/m.json"); !errors.Is(err, domain.ErrTonConnectManifestInvalid) {
+		t.Fatalf("bad manifest err = %v", err)
+	}
+	session, _ := svc.CreateSession(ctx, 1, "dapp", "https://dapp.test/m.json")
+	if _, err := svc.SubmitConnectResult(ctx, 1, session.ID, nil, nil, "", false); !errors.Is(err, domain.ErrTonConnectChallengeInvalid) {
+		t.Fatalf("no challenge err = %v", err)
+	}
+	if _, err := svc.RegisterKey(ctx, 1, 999, "client"); !errors.Is(err, domain.ErrTonConnectSessionNotFound) {
+		t.Fatalf("unknown session err = %v", err)
+	}
+}
+
+func TestTonConnectSubmitRejectsForgedSignature(t *testing.T) {
+	svc := newTestService()
+	ctx := context.Background()
+	session, _ := svc.CreateSession(ctx, 7, "dapp", "https://dapp.test/m.json")
+	registered, _ := svc.RegisterKey(ctx, 7, session.ID, "client")
+	pub, _, _ := ed25519.GenerateKey(nil)
+	// Signature by a different key over the challenge must be refused.
+	_, otherPriv, _ := ed25519.GenerateKey(nil)
+	forged := ed25519.Sign(otherPriv, registered.Challenge)
+	if _, err := svc.SubmitConnectResult(ctx, 7, session.ID, forged, connectBody(t, pub), "", false); !errors.Is(err, domain.ErrTonConnectChallengeInvalid) {
+		t.Fatalf("forged signature err = %v", err)
+	}
+	// A session owned by another user is invisible.
+	if _, _, err := svc.Pending(ctx, 8, session.ID, ""); !errors.Is(err, domain.ErrTonConnectSessionNotFound) {
+		t.Fatalf("foreign session err = %v", err)
+	}
+}

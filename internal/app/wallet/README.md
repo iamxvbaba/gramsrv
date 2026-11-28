@@ -25,9 +25,9 @@ Set `TELESRV_TON_ENABLE` to switch the balance source to the real chain and to
 execute `wallet.sendTransfer` as a signed on-chain transfer from the sender's
 server-custodied wallet (`chain.go`; see [docs/ton-network.md](../../docs/ton-network.md)).
 Custody is unchanged: only wallets telesrv generated itself can send, because an
-imported wallet has no server-held key. Gasless relay, backup/export, NFT
-inventory, onramp and TON Connect sessions remain unimplemented. Capability
-metadata must not advertise those paths. Read-only empty session/NFT/provider
+imported wallet has no server-held key. TON Connect sessions are implemented in
+`internal/app/tonconnect`. Gasless relay, backup/export, NFT inventory and
+onramp remain unimplemented. Capability metadata must not advertise those paths. Read-only empty session/NFT/provider
 lists are stubs; mutating unsupported methods refuse or retain compatibility
 tracing. No wallet RPC allocates PTS or emits wallet updates.
 

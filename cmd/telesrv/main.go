@@ -63,6 +63,7 @@ import (
 	"telesrv/internal/app/systemidentity"
 	telegramloginapp "telesrv/internal/app/telegramlogin"
 	themesapp "telesrv/internal/app/themes"
+	tonconnectapp "telesrv/internal/app/tonconnect"
 	transcriptionapp "telesrv/internal/app/transcription"
 	translationapp "telesrv/internal/app/translation"
 	"telesrv/internal/app/updates"
@@ -1951,7 +1952,11 @@ func run(logger *zap.Logger) error {
 	// state lives only in local data/wallet, and the balance comes from telesrv's own
 	// TON ledger. The provider (toncenter) is unconfigured by default, so neither
 	// toncenter.* nor balance queries contact any external TON node.
-	var walletService rpc.WalletService
+	var (
+		walletService     rpc.WalletService
+		tonConnectService rpc.TonConnectService
+		tonConnectBridge  http.Handler
+	)
 	if cfg.WalletStateDir != "" {
 		walletStore, err := walletapp.NewFileStore(cfg.WalletStateDir)
 		if err != nil {
@@ -2024,11 +2029,19 @@ func run(logger *zap.Logger) error {
 		}
 		walletOpts = append([]walletapp.ServiceOption{walletapp.WithBalanceSource(walletBalance)}, walletOpts...)
 		walletService = walletapp.NewService(walletStore, walletProvider, cfg.AdvertiseIP, walletOpts...)
+		tonConnectSvc := tonconnectapp.NewService(
+			tonconnectapp.WithStore(memory.NewTonConnectStore()),
+			tonconnectapp.WithManifestFetcher(tonconnectapp.NewHTTPManifestFetcher()),
+			tonconnectapp.WithLogger(logger.Named("tonconnect")),
+		)
+		tonConnectService = tonConnectSvc
+		tonConnectBridge = tonconnectapp.NewBridge(tonConnectSvc, logger.Named("tonconnect"))
 		logger.Info("in-app TON wallet enabled",
 			zap.String("state_dir", cfg.WalletStateDir),
 			zap.Bool("ton_provider", walletProvider != nil),
 			zap.Bool("ton_chain", cfg.TONEnabled),
-			zap.Bool("ton_offline", cfg.TONOffline))
+			zap.Bool("ton_offline", cfg.TONOffline),
+			zap.Bool("ton_connect", true))
 	} else {
 		logger.Info("in-app TON wallet disabled: wallet.* returns WALLET_UNAVAILABLE")
 	}
@@ -2134,6 +2147,7 @@ func run(logger *zap.Logger) error {
 		Premium:                      premiumService,
 		Gifts:                        giftsService,
 		Wallet:                       walletService,
+		TonConnect:                   tonConnectService,
 		MainTabs:                     postgres.NewPeerMainTabStore(pool),
 		Passkey:                      passkeyService,
 		Themes:                       themeService,
@@ -2459,6 +2473,7 @@ func run(logger *zap.Logger) error {
 		}),
 		ModerationAppeals: moderationService,
 		TelegramLogin:     telegramLoginHTTPHandler,
+		TonConnectBridge:  tonConnectBridge,
 	}, logger.Named("public-web")); err != nil {
 		return fmt.Errorf("start public Web: %w", err)
 	}
