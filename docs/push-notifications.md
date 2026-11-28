@@ -1,6 +1,6 @@
 # Push notifications (FCM / APNs)
 
-Status: **FCM, web push, Bark and ntfy implemented, validated in production**;
+Status: **FCM, web push, Bark and ntfy implemented, pending upstream validation**;
 APNs designed but deliberately deferred (Bark/ntfy cover iOS without an operator
 Apple certificate). Tracking issue:
 [#98](https://github.com/iamxvbaba/gramsrv/issues/98). This document is the
@@ -159,6 +159,7 @@ runs only when both are set. Mirrors the `TELESRV_*` table style in
 |---|---|---|
 | `TELESRV_PUSH_ENABLED` | `false` | Master switch. Off: `registerDevice` stays a no-op and no token is stored. |
 | `TELESRV_PUSH_ALWAYS` | `false` | Push every new message even when the recipient has a live session (an online client then gets both the in-app update and a push). |
+| `TELESRV_PUSH_HIDE_TEXT` | `false` | Drop the message body (keep the sender/chat title) from the plaintext Bark/ntfy relays. |
 | `TELESRV_PUSH_FCM_SERVICE_ACCOUNT_FILE` | `` | Path to the Firebase service-account JSON (file-backed secret, like the Telegram Login key files — never in `.env`). |
 | `TELESRV_PUSH_FCM_PROJECT_ID` | `` | Firebase project id (falls back to the JSON's `project_id`). |
 | `TELESRV_PUSH_FCM_TOKEN_URL` | `https://oauth2.googleapis.com/token` | Override for tests/proxies. |
@@ -240,17 +241,22 @@ entitlement already exists):
 
 - **Bark** (`internal/push/bark.go`, `TELESRV_PUSH_BARK_SERVER`): `POST
   {server}/push` with `{device_key,title,body,level,sound,group,url}`. The token
-  is the Bark device key, optionally
-  `{"endpoint","key","sound","group","url"}`.
+  is the Bark device key, optionally `{"key","sound","group","url"}`.
 - **ntfy** (`internal/push/ntfy.go`, `TELESRV_PUSH_NTFY_SERVER`): `POST
-  {server}/{topic}` with `{title,message,priority,click,tags}` and an optional
+  {server}/` with `{topic,title,message,priority,click,tags}` and an optional
   `Authorization: Bearer`. The token is the topic, optionally
-  `{"endpoint","topic","token","click"}`.
+  `{"topic","token","click"}`.
 
 Both reuse the same `Title`/`Description` as web push; a `MESSAGE_MUTED` refresh
 is delivered passive/low-priority so it never buzzes. Both token types are
 telesrv extensions: the patched client registers the Bark key / ntfy topic under
 the matching type. An empty server URL disables the provider.
+
+The server address comes **only** from the operator config (a client token cannot
+choose it) and the provider clients refuse redirects, so a registered token is not
+an SSRF primitive. Bark and ntfy are **plaintext relays** (see §10): the title and
+message body are not sealed, so set `TELESRV_PUSH_HIDE_TEXT=true` to send only the
+sender/chat title with a generic body.
 
 ## 8. Offline trigger and coalescing
 
@@ -293,7 +299,22 @@ independently.
 ## 10. Security and privacy
 
 - The service-account JSON is file-backed and never echoed or logged.
-- Push bodies carry no plaintext message text server-side; the client decrypts.
+- **FCM and web push** carry no plaintext server-side: the notification JSON is
+  sealed with the device `secret` (MTProto v2) or RFC 8291-encrypted, and only
+  the client decrypts it.
+- **Bark and ntfy are plaintext relays.** Their payload carries the notification
+  title and body in clear text, and the body is the message text
+  (`pushDescription`). The relay (and the APNs/ntfy infrastructure behind it)
+  therefore sees the conversation. This is an explicit, opt-in trade-off; set
+  `TELESRV_PUSH_HIDE_TEXT=true` to send only the sender/chat title with a generic
+  body. There is no cross-user leak (`OtherUIDs` is informational and delivery is
+  keyed by `user_id`).
+- The relay `endpoint` is **operator-configured only** (`TELESRV_PUSH_BARK_SERVER`
+  / `TELESRV_PUSH_NTFY_SERVER`); a client token cannot choose the target address,
+  and the provider clients refuse redirects, so a registered token is not an SSRF
+  primitive.
+- A provider `401`/`403`/`404`/`410` (or a Bark "unknown device token") deletes the
+  token instead of retrying it forever.
 - Tokens are per-account credentials: `last_error`/status is logged, never the
   token value; the admin panel only ever shows counts.
 - `docs/telegram-differences.md` push row is updated to describe the new

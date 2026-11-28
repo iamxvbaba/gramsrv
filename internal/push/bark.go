@@ -16,14 +16,15 @@ import (
 var errNoBark = errors.New("bark is not configured")
 
 // barkSubscription is the optional JSON form of a Bark token. A bare token is
-// treated as the device key.
+// treated as the device key. The server URL is operator-configured
+// (TELESRV_PUSH_BARK_SERVER) and deliberately NOT taken from the token, so a
+// client cannot direct the server at an arbitrary address (SSRF).
 type barkSubscription struct {
-	Endpoint string `json:"endpoint"`
-	Key      string `json:"key"`
-	Sound    string `json:"sound"`
-	Group    string `json:"group"`
-	URL      string `json:"url"`
-	Icon     string `json:"icon"`
+	Key   string `json:"key"`
+	Sound string `json:"sound"`
+	Group string `json:"group"`
+	URL   string `json:"url"`
+	Icon  string `json:"icon"`
 }
 
 func parseBarkToken(token string) barkSubscription {
@@ -60,7 +61,7 @@ func NewBarkSender(server, sound, group string, timeout time.Duration) (*BarkSen
 		server: server,
 		sound:  sound,
 		group:  group,
-		client: &http.Client{Timeout: timeout},
+		client: &http.Client{Timeout: timeout, CheckRedirect: noRedirect},
 	}, nil
 }
 
@@ -70,18 +71,11 @@ func (s *BarkSender) Send(ctx context.Context, token string, n Notification) err
 	if sub.Key == "" {
 		return errors.New("bark: empty device key")
 	}
-	endpoint := s.server
-	if sub.Endpoint != "" {
-		endpoint = strings.TrimRight(sub.Endpoint, "/")
-		if !strings.HasPrefix(endpoint, "http://") && !strings.HasPrefix(endpoint, "https://") {
-			endpoint = "https://" + endpoint
-		}
-	}
-	title := strings.TrimSpace(n.Title)
+	title := clampNotificationText(strings.TrimSpace(n.Title))
 	if title == "" {
 		title = "Telegram"
 	}
-	body := strings.TrimSpace(n.Description)
+	body := clampNotificationText(strings.TrimSpace(n.Description))
 	if body == "" {
 		body = "You have a new message"
 	}
@@ -89,7 +83,9 @@ func (s *BarkSender) Send(ctx context.Context, token string, n Notification) err
 		"device_key": sub.Key,
 		"title":      title,
 		"body":       body,
-		"isArchive":  1,
+		// Documented Bark type is the string "1" (bark-server stringifies its
+		// ExtParams, but relying on that is fragile).
+		"isArchive": "1",
 	}
 	payload["level"] = "active"
 	if n.Muted {
@@ -108,10 +104,10 @@ func (s *BarkSender) Send(ctx context.Context, token string, n Notification) err
 	if sub.Icon != "" {
 		payload["icon"] = sub.Icon
 	}
-	return s.post(ctx, endpoint+"/push", payload, nil)
+	return s.post(ctx, s.server+"/push", payload)
 }
 
-func (s *BarkSender) post(ctx context.Context, endpoint string, payload map[string]any, headers map[string]string) error {
+func (s *BarkSender) post(ctx context.Context, endpoint string, payload map[string]any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -121,16 +117,14 @@ func (s *BarkSender) post(ctx context.Context, endpoint string, payload map[stri
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+	switch resp.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
 		return ErrTokenUnregistered
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -142,12 +136,25 @@ func (s *BarkSender) post(ctx context.Context, endpoint string, payload map[stri
 		Message string `json:"message"`
 	}
 	if err := json.Unmarshal(respBody, &parsed); err == nil && parsed.Code != 0 && parsed.Code != 200 {
-		if parsed.Code == http.StatusNotFound {
+		if parsed.Code == http.StatusNotFound || isBarkMissingDevice(parsed.Message) {
 			return ErrTokenUnregistered
 		}
 		return fmt.Errorf("bark: code %d: %s", parsed.Code, parsed.Message)
 	}
 	return nil
+}
+
+// isBarkMissingDevice reports whether a Bark error message means the device key
+// is unknown (so the token should be dropped).
+func isBarkMissingDevice(message string) bool {
+	lower := strings.ToLower(message)
+	return strings.Contains(lower, "device token") || strings.Contains(lower, "not found")
+}
+
+// noRedirect makes a provider client refuse redirects, so a redirect response
+// cannot forward the POST (and its body) to another address.
+func noRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
 }
 
 func firstNonEmpty(values ...string) string {
@@ -157,4 +164,18 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// clampNotificationText bounds a notification title/body to a size suitable for
+// a push relay (and the provider's own limits).
+func clampNotificationText(s string) string {
+	const max = 256
+	if len(s) <= max {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return strings.TrimSpace(string(runes[:max-1])) + "\u2026"
 }

@@ -76,11 +76,12 @@ func (n Notification) webPushPayload(userID int64) ([]byte, error) {
 // Service seals and delivers a notification to a user's registered devices,
 // dispatching by token type (FCM, web push, Bark or ntfy).
 type Service struct {
-	fcm     Sender
-	webPush *WebPushSender
-	bark    *BarkSender
-	ntfy    *NtfySender
-	log     *zap.Logger
+	fcm      Sender
+	webPush  *WebPushSender
+	bark     *BarkSender
+	ntfy     *NtfySender
+	hideText bool
+	log      *zap.Logger
 }
 
 // NewService builds a push Service. Any sender may be nil; a token for a
@@ -102,6 +103,22 @@ func (s *Service) WithBark(bark *BarkSender) *Service {
 func (s *Service) WithNtfy(ntfy *NtfySender) *Service {
 	s.ntfy = ntfy
 	return s
+}
+
+// WithHideText drops the message body (keeps the sender/chat title) for the
+// plaintext relays (Bark, ntfy), which do not seal the payload. TELESRV_PUSH_HIDE_TEXT.
+func (s *Service) WithHideText(hide bool) *Service {
+	s.hideText = hide
+	return s
+}
+
+// relayNotification strips the message body when hide-text is on, so a plaintext
+// relay never sees the conversation text.
+func (s *Service) relayNotification(n Notification) Notification {
+	if s.hideText {
+		n.Description = ""
+	}
+	return n
 }
 
 // Send delivers a notification to one device token.
@@ -139,12 +156,12 @@ func (s *Service) Send(ctx context.Context, token domain.PushToken, n Notificati
 		if s.bark == nil {
 			return errNoBark
 		}
-		return s.bark.Send(ctx, token.Token, n)
+		return s.bark.Send(ctx, token.Token, s.relayNotification(n))
 	case domain.PushTokenTypeNtfy:
 		if s.ntfy == nil {
 			return errNoNtfy
 		}
-		return s.ntfy.Send(ctx, token.Token, n)
+		return s.ntfy.Send(ctx, token.Token, s.relayNotification(n))
 	default:
 		return errUnsupportedPushType
 	}

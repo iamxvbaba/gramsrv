@@ -1174,7 +1174,7 @@ func run(logger *zap.Logger) error {
 			webPushSender = sender
 		}
 		var barkSender *push.BarkSender
-		if cfg.PushBarkServer != "" {
+		if strings.TrimSpace(cfg.PushBarkServer) != "" {
 			sender, senderErr := push.NewBarkSender(cfg.PushBarkServer, cfg.PushBarkSound, cfg.PushBarkGroup, cfg.PushSendTimeout)
 			if senderErr != nil {
 				return fmt.Errorf("initialize bark sender: %w", senderErr)
@@ -1182,7 +1182,7 @@ func run(logger *zap.Logger) error {
 			barkSender = sender
 		}
 		var ntfySender *push.NtfySender
-		if cfg.PushNtfyServer != "" {
+		if strings.TrimSpace(cfg.PushNtfyServer) != "" {
 			sender, senderErr := push.NewNtfySender(cfg.PushNtfyServer, cfg.PushNtfyToken, cfg.PushSendTimeout)
 			if senderErr != nil {
 				return fmt.Errorf("initialize ntfy sender: %w", senderErr)
@@ -1194,7 +1194,8 @@ func run(logger *zap.Logger) error {
 				pushTokenStore,
 				push.NewService(fcmSender, webPushSender, logger.Named("push")).
 					WithBark(barkSender).
-					WithNtfy(ntfySender),
+					WithNtfy(ntfySender).
+					WithHideText(cfg.PushHideText),
 				cfg.PushDebounce,
 				clock.System,
 				logger.Named("push").Named("offline"),

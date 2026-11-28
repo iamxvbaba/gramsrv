@@ -557,6 +557,10 @@ type Config struct {
 	// session. Off by default: an online client would then receive both the
 	// in-app update and a push.
 	PushAlways bool
+	// PushHideText drops the message body (keeping the sender/chat title) from the
+	// plaintext relays (Bark, ntfy). FCM and web push seal the payload with the
+	// device secret, so they always carry the text.
+	PushHideText bool
 	// PushFCMServiceAccountFile is the Firebase service-account JSON path. When
 	// empty, device tokens are still stored when PushEnabled, but no push is sent.
 	PushFCMServiceAccountFile string
@@ -1301,6 +1305,7 @@ func Load() (Config, error) {
 		OutboundPushTimeout:        envDurationOr("TELESRV_OUTBOUND_PUSH_TIMEOUT", 200*time.Millisecond),
 		PushEnabled:                envBoolOr("TELESRV_PUSH_ENABLED", false),
 		PushAlways:                 envBoolOr("TELESRV_PUSH_ALWAYS", false),
+		PushHideText:               envBoolOr("TELESRV_PUSH_HIDE_TEXT", false),
 		PushFCMServiceAccountFile:  envOr("TELESRV_PUSH_FCM_SERVICE_ACCOUNT_FILE", ""),
 		PushFCMProjectID:           envOr("TELESRV_PUSH_FCM_PROJECT_ID", ""),
 		PushFCMTokenURL:            envOr("TELESRV_PUSH_FCM_TOKEN_URL", ""),

@@ -1,6 +1,6 @@
 # 推送通知（FCM / Web push / Bark / ntfy）
 
-状态：**FCM、Web push、Bark、ntfy 已实现并在生产环境验证**；APNs 已设计但暂缓
+状态：**FCM、Web push、Bark、ntfy 已实现，待上游验证**；APNs 已设计但暂缓
 （Bark/ntfy 可在无需运营者 Apple 证书的情况下覆盖 iOS）。跟踪 issue：
 [#98](https://github.com/iamxvbaba/gramsrv/issues/98)。本文档是 issue 作者要求的
 设计方案，并与实现保持同步。
@@ -67,15 +67,20 @@ p          = base64url(blob)
 
 - **Bark**（`internal/push/bark.go`，`TELESRV_PUSH_BARK_SERVER`）：`POST
   {server}/push`，字段 `{device_key,title,body,level,sound,group,url}`。token 为
-  Bark 设备 key，或 JSON `{"endpoint","key","sound","group","url"}`。
+  Bark 设备 key，或 JSON `{"key","sound","group","url"}`。
 - **ntfy**（`internal/push/ntfy.go`，`TELESRV_PUSH_NTFY_SERVER`）：`POST
-  {server}/{topic}`，字段 `{title,message,priority,click,tags}`，可选
+  {server}/`，字段 `{topic,title,message,priority,click,tags}`，可选
   `Authorization: Bearer`。token 为 topic，或 JSON
-  `{"endpoint","topic","token","click"}`。
+  `{"topic","token","click"}`。
 
 两者复用与 web push 相同的 `Title`/`Description`；`MESSAGE_MUTED` 刷新以
 被动/低优先级发送，不会震动。两种 token 类型都是 telesrv 扩展：打过补丁的客户端
-用对应类型注册 Bark key / ntfy topic。服务器地址为空即禁用该 provider。
+用对应类型注册 Bark key / ntfy topic。服务器地址为空即禁用该 provider。服务器地址
+只能来自运营者配置（token 无法指定），且客户端不跟随重定向。
+
+**Bark 与 ntfy 是明文中继：** 标题与消息正文以明文传输，中继（及其后的
+APNs/ntfy 基础设施）能看到对话内容。这是显式、手动开启的权衡；
+`TELESRV_PUSH_HIDE_TEXT=true` 仅保留发送者/会话标题、不含正文。
 
 ## 4. 配置（全部可选）
 
@@ -83,6 +88,7 @@ p          = base64url(blob)
 |---|---|---|
 | `TELESRV_PUSH_ENABLED` | `false` | 总开关。关闭时 `registerDevice` 仍为空操作、不存储 token。 |
 | `TELESRV_PUSH_ALWAYS` | `false` | 即使对方有在线会话也推送（在线客户端会同时收到应用内更新与推送）。 |
+| `TELESRV_PUSH_HIDE_TEXT` | `false` | 从明文中继（Bark/ntfy）中去除消息正文（保留发送者/会话标题）。 |
 | `TELESRV_PUSH_FCM_SERVICE_ACCOUNT_FILE` | `` | Firebase service account JSON 路径（文件形式密钥）。 |
 | `TELESRV_PUSH_FCM_PROJECT_ID` / `_TOKEN_URL` / `_SCOPE` | — | 覆盖项。 |
 | `TELESRV_PUSH_WEBPUSH_VAPID_PUBLIC_KEY` / `_PRIVATE_KEY` | `` | Web push VAPID 密钥对（base64url）。 |

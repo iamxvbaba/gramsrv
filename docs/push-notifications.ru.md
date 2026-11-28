@@ -1,7 +1,7 @@
 # Push-уведомления (FCM / Web push / Bark / ntfy)
 
-Статус: **FCM, Web push, Bark и ntfy реализованы и проверены в проде**; APNs
-спроектирован, но отложен (Bark/ntfy закрывают iOS без сертификата Apple у
+Статус: **FCM, Web push, Bark и ntfy реализованы, ожидают валидации upstream**;
+APNs спроектирован, но отложен (Bark/ntfy закрывают iOS без сертификата Apple у
 оператора). Issue:
 [#98](https://github.com/iamxvbaba/gramsrv/issues/98). Этот документ — проект,
 который просил автор issue; он синхронизирован с реализацией.
@@ -73,15 +73,20 @@ ES256 `Authorization` по **RFC 8292** VAPID. Проверено тест-ве�
 
 - **Bark** (`internal/push/bark.go`, `TELESRV_PUSH_BARK_SERVER`): `POST {server}/push`
   с `{device_key,title,body,level,sound,group,url}`. Токен — ключ устройства Bark или
-  JSON `{"endpoint","key","sound","group","url"}`.
-- **ntfy** (`internal/push/ntfy.go`, `TELESRV_PUSH_NTFY_SERVER`): `POST {server}/{topic}`
-  с `{title,message,priority,click,tags}` и необязательным `Authorization: Bearer`.
-  Токен — topic или JSON `{"endpoint","topic","token","click"}`.
+  JSON `{"key","sound","group","url"}`.
+- **ntfy** (`internal/push/ntfy.go`, `TELESRV_PUSH_NTFY_SERVER`): `POST {server}/`
+  с `{topic,title,message,priority,click,tags}` и необязательным `Authorization: Bearer`.
+  Токен — topic или JSON `{"topic","token","click"}`.
 
 Оба используют тот же `Title`/`Description`, что и web push; `MESSAGE_MUTED` уходит
 пассивно/с низким приоритетом, без звука. Оба типа токенов — расширения telesrv: патченный
 клиент регистрирует Bark-ключ / ntfy-topic под соответствующим типом. Пустой адрес
-сервера отключает провайдера.
+сервера отключает провайдера. Адрес сервера берётся только из конфигурации оператора
+(токен не может его задать), и клиенты не следуют редиректам.
+
+**Bark и ntfy — открытые релеи:** заголовок и текст сообщения идут в открытом виде, релей
+(и APNs/инфраструктура ntfy за ним) видит переписку. Это осознанный, включаемый вручную
+компромисс; `TELESRV_PUSH_HIDE_TEXT=true` оставляет только имя/название чата без текста.
 
 ## 4. Конфигурация (всё опционально)
 
@@ -89,6 +94,7 @@ ES256 `Authorization` по **RFC 8292** VAPID. Проверено тест-ве�
 |---|---|---|
 | `TELESRV_PUSH_ENABLED` | `false` | Мастер-выключатель; при `false` `registerDevice` — no-op и токены не хранятся. |
 | `TELESRV_PUSH_ALWAYS` | `false` | Публиковать каждое новое сообщение даже при живой сессии (онлайн-клиент получит и обновление в приложении, и push). |
+| `TELESRV_PUSH_HIDE_TEXT` | `false` | Убрать текст сообщения (оставить имя отправителя/название чата) из открытых релеев Bark/ntfy. |
 | `TELESRV_PUSH_FCM_SERVICE_ACCOUNT_FILE` | `` | Путь к JSON сервисного аккаунта Firebase (файловый секрет). |
 | `TELESRV_PUSH_FCM_PROJECT_ID` / `_TOKEN_URL` / `_SCOPE` | — | Переопределения. |
 | `TELESRV_PUSH_WEBPUSH_VAPID_PUBLIC_KEY` / `_PRIVATE_KEY` | `` | Пара VAPID (base64url). |

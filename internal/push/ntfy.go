@@ -16,9 +16,10 @@ import (
 var errNoNtfy = errors.New("ntfy is not configured")
 
 // ntfySubscription is the optional JSON form of an ntfy token. A bare token is
-// treated as the topic name.
+// treated as the topic name. The server URL is operator-configured
+// (TELESRV_PUSH_NTFY_SERVER) and deliberately NOT taken from the token, so a
+// client cannot direct the server at an arbitrary address (SSRF).
 type ntfySubscription struct {
-	Endpoint string   `json:"endpoint"`
 	Topic    string   `json:"topic"`
 	Token    string   `json:"token"`
 	Click    string   `json:"click"`
@@ -58,35 +59,29 @@ func NewNtfySender(server, authToken string, timeout time.Duration) (*NtfySender
 	return &NtfySender{
 		server:    server,
 		authToken: authToken,
-		client:    &http.Client{Timeout: timeout},
+		client:    &http.Client{Timeout: timeout, CheckRedirect: noRedirect},
 	}, nil
 }
 
 // Send publishes one notification to the ntfy topic. ntfy JSON publishing uses
-// POST {server}/{topic} with the message fields in the body.
+// POST {server}/ with the topic in the body.
 func (s *NtfySender) Send(ctx context.Context, token string, n Notification) error {
 	sub := parseNtfyToken(token)
 	if sub.Topic == "" {
 		return errors.New("ntfy: empty topic")
 	}
-	endpoint := s.server
-	if sub.Endpoint != "" {
-		endpoint = strings.TrimRight(sub.Endpoint, "/")
-		if !strings.HasPrefix(endpoint, "http://") && !strings.HasPrefix(endpoint, "https://") {
-			endpoint = "https://" + endpoint
-		}
-	}
-	title := strings.TrimSpace(n.Title)
+	title := clampNotificationText(strings.TrimSpace(n.Title))
 	if title == "" {
 		title = "Telegram"
 	}
-	message := strings.TrimSpace(n.Description)
+	message := clampNotificationText(strings.TrimSpace(n.Description))
 	if message == "" {
 		message = "You have a new message"
 	}
 	priority := sub.Priority
 	if priority == 0 {
-		priority = 4
+		// 3 is ntfy's neutral "default"; reserve 4/5 for explicit cases.
+		priority = 3
 	}
 	if n.Muted {
 		// MESSAGE_MUTED: silent badge refresh.
@@ -108,9 +103,7 @@ func (s *NtfySender) Send(ctx context.Context, token string, n Notification) err
 	if err != nil {
 		return err
 	}
-	// ntfy JSON publishing posts to the base URL with the topic in the body;
-	// posting JSON to /{topic} stores the raw JSON as the message text.
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.server+"/", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -123,10 +116,21 @@ func (s *NtfySender) Send(ctx context.Context, token string, n Notification) err
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		return nil
-	}
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
-	return fmt.Errorf("ntfy: status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	switch resp.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
+		return ErrTokenUnregistered
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("ntfy: status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	}
+	// A success must be ntfy's JSON acknowledgement; a 2xx that is an HTML error
+	// page from a misconfigured proxy is not a real publish.
+	var ack struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(respBody, &ack); err != nil || ack.ID == "" {
+		return fmt.Errorf("ntfy: unexpected 2xx response: %s", strings.TrimSpace(string(respBody)))
+	}
+	return nil
 }
