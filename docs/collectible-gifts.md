@@ -76,6 +76,12 @@ ledger recorded them.
   unsuspended Stars listing of the gift type. Listings priced above
   `domain.StarGiftResaleFloorMultiple` (10) times the active revision's base
   price are ignored there, so one overpriced listing cannot move the display.
+- `availability_resale` is advertised only together with `resell_min_stars`:
+  the client renders the count and the floor as one "resale from X stars" row,
+  so a count with a zero Stars floor (a TON-only market, or only listings above
+  the display cap) would render as "from 0 stars". TON-only resale stays
+  reachable through the per-instance `resell_amount` in
+  `payments.getResaleStarGifts`.
 - TON listings have no server-side minimum.
 
 ## `payments.getStarGiftWithdrawalUrl`
