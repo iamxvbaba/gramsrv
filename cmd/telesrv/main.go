@@ -1981,9 +1981,13 @@ func run(logger *zap.Logger) error {
 			walletapp.WithInternalTransfers(cfg.WalletInternalTransfers, postgres.NewWalletTransferStore(pool, messageStore, cfg.StarGiftTONStartingGrant)),
 		}
 		if cfg.TONEnabled {
-			var chain ton.Chain
+			var (
+				chain        ton.Chain
+				chainHistory ton.HistoryChain
+			)
 			if cfg.TONOffline {
 				chain = offline.New(cfg.TON.Network)
+				chainHistory = chain.(ton.HistoryChain)
 				logger.Info("ton network offline", zap.String("network", string(cfg.TON.Network)))
 			} else {
 				tonClient, err := ton.NewClient(cfg.TON)
@@ -2000,13 +2004,23 @@ func run(logger *zap.Logger) error {
 				}
 				cancelProbe()
 				chain = tonClient
+				chainHistory = tonClient
 			}
 			chainService, err := walletapp.NewChainService(chain, walletKeys, walletStore, cfg.TON.Gas, cfg.TON.Network)
 			if err != nil {
 				return fmt.Errorf("configure ton chain service: %w", err)
 			}
-			walletOpts = append(walletOpts, walletapp.WithChain(chainService))
 			walletBalance = walletapp.TONChainBalanceSource(chain, walletStore.WalletLinks)
+			chainAccountBalance := func(ctx context.Context, address string) (int64, error) {
+				account, err := chain.Account(ctx, address)
+				if err != nil {
+					return 0, err
+				}
+				return account.BalanceNanoton, nil
+			}
+			walletOpts = append(walletOpts,
+				walletapp.WithChain(chainService),
+				walletapp.WithTransactionSource(walletapp.TONChainTransactionSource(chainHistory, walletStore.WalletLinks, chainAccountBalance)))
 		}
 		walletOpts = append([]walletapp.ServiceOption{walletapp.WithBalanceSource(walletBalance)}, walletOpts...)
 		walletService = walletapp.NewService(walletStore, walletProvider, cfg.AdvertiseIP, walletOpts...)
