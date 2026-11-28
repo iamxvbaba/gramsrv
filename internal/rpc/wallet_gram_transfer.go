@@ -13,6 +13,7 @@ import (
 	"strconv"
 	walletapp "telesrv/internal/app/wallet"
 	"telesrv/internal/domain"
+	"telesrv/internal/ton"
 	"time"
 )
 
@@ -70,6 +71,11 @@ func (r *Router) onWalletSendTransfer(ctx context.Context, req *tg.WalletSendTra
 				peerAddress = candidate.Address
 			}
 		}
+	}
+	// When the real TON network is wired, the transfer is executed on-chain
+	// from the sender's custodial wallet instead of the local ledger.
+	if chain, ok := r.deps.Wallet.(WalletOnChainService); ok && chain.OnChainEnabled() {
+		return r.onWalletSendTransferOnChain(ctx, uid, key, recipient.ID, intent, peerAddress, data, chain)
 	}
 	transfer, err := transfers.TransferWalletGram(ctx, domain.WalletGramTransferRequest{
 		AuthorizationHash: sha256.Sum256(intent.TmpPassword),
@@ -135,6 +141,89 @@ func walletTransferErr(err error) error {
 		return balanceTooLowErr()
 	case errors.Is(err, domain.ErrStarGiftOwnerInvalid):
 		return inputRequestInvalidErr()
+	}
+	return internalErr()
+}
+
+// WalletOnChainService is implemented by app/wallet when a real TON network is
+// configured. It executes the custodial transfer on-chain from the sender's
+// server-held wallet; the local ledger is bypassed.
+type WalletOnChainService interface {
+	OnChainEnabled() bool
+	TransferOnChain(ctx context.Context, req walletapp.ChainTransferRequest) (walletapp.ChainTransferResult, error)
+}
+
+// onWalletSendTransferOnChain is the real-network counterpart of the ledger
+// path above. It authorizes the one-use tmp password, requires the recipient to
+// have a wallet binding, submits the signed transfer and returns the sender's
+// receipt. Chat service messages are not fabricated here: an on-chain transfer
+// is real money movement, not a local ledger entry, and its history is the
+// chain. Clients recover the balance from wallet.getState after reconnect.
+func (r *Router) onWalletSendTransferOnChain(ctx context.Context, uid int64, key [8]byte, recipientID int64, intent walletapp.TransferIntent, peerAddress string, data []byte, chain WalletOnChainService) (any, error) {
+	if r.deps.Account == nil {
+		return nil, internalErr()
+	}
+	now := r.clock.Now()
+	if err := r.deps.Account.CheckTmpPassword(ctx, uid, key, intent.TmpPassword, now); err != nil {
+		return nil, walletTransferErr(err)
+	}
+	if peerAddress == "" {
+		// Nowhere to send: the recipient has no wallet binding.
+		return nil, inputRequestInvalidErr()
+	}
+	if _, err := chain.TransferOnChain(ctx, walletapp.ChainTransferRequest{
+		FromUserID:    uid,
+		ToAddress:     peerAddress,
+		AmountNanoton: intent.AmountNanoton,
+		Comment:       intent.Comment,
+		RandomID:      intent.RandomID,
+	}); err != nil {
+		return nil, walletChainTransferErr(err)
+	}
+	hash := sha256.Sum256(data)
+	date := int(now.Unix())
+	txn := tg.WalletTransaction{
+		ID:       strconv.FormatInt(intent.RandomID, 10),
+		Amount:   -intent.AmountNanoton,
+		Date:     date,
+		Incoming: false,
+		Peer:     &tg.WalletTransactionPeerUser{UserID: recipientID, Address: peerAddress},
+	}
+	if intent.Comment != "" {
+		txn.SetComment(intent.Comment)
+	}
+	receipt := &tg.UpdateSentWalletTransaction{MsgHash: base64.StdEncoding.EncodeToString(hash[:])}
+	receipt.SetTransaction(txn)
+	updates := &tg.Updates{Updates: []tg.UpdateClass{receipt}, Date: date}
+	for _, userID := range []int64{uid, recipientID} {
+		current, balance, exists, stateErr := r.deps.Wallet.State(ctx, userID)
+		if stateErr != nil || !exists {
+			continue
+		}
+		state := &tg.UpdateWalletState{State: &tg.WalletState{Address: current.Address, PublicKey: current.PublicKey, Balance: balance}}
+		if userID == uid {
+			updates.Updates = append(updates.Updates, state)
+		}
+		if hub, ok := r.deps.Sessions.(SemanticTransientSessionBinder); ok {
+			_, _ = hub.PushToUserTransientCompatible(ctx, userID, tlprofile.SemanticTypeUpdateWalletState, proto.MessageFromServer, &tg.Updates{Updates: []tg.UpdateClass{state}, Date: date}, time.Second)
+		}
+	}
+	return updates, nil
+}
+
+func walletChainTransferErr(err error) error {
+	switch {
+	case errors.Is(err, walletapp.ErrChainInsufficient):
+		return balanceTooLowErr()
+	case errors.Is(err, walletapp.ErrChainKeyMissing), errors.Is(err, walletapp.ErrChainDisabled):
+		// The wallet was imported (no server-held key), so telesrv cannot sign.
+		return tgerr.New(400, "WALLET_TRANSFER_DISABLED")
+	case errors.Is(err, walletapp.ErrChainInvalidRequest):
+		return inputRequestInvalidErr()
+	case errors.Is(err, domain.ErrTmpPasswordInvalid):
+		return tgerr.New(400, "TMP_PASSWORD_INVALID")
+	case errors.Is(err, ton.ErrUnavailable):
+		return tgerr.New(503, "WALLET_PROVIDER_UNAVAILABLE")
 	}
 	return internalErr()
 }

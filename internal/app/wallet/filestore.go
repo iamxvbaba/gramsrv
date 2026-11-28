@@ -319,6 +319,25 @@ func (s *FileStore) WalletLinks(ctx context.Context, ids []int64) ([]domain.Wall
 	return result, nil
 }
 
+// WalletKey returns the sealed custody key for a server-generated wallet. An
+// imported wallet has no stored key, so found is false rather than an error.
+func (s *FileStore) WalletKey(ctx context.Context, userID int64) (*StoredWalletKey, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	record, err := s.read(userID)
+	if err != nil {
+		return nil, false, err
+	}
+	if record.Key == nil {
+		return nil, false, nil
+	}
+	key := *record.Key
+	return &key, true, nil
+}
+
 // ValidateKeyCipher fails startup if persisted custody keys cannot be opened by
 // the configured master key. It also binds each secret to its stored public key.
 func (s *FileStore) ValidateKeyCipher(keys *KeyCipher) error {

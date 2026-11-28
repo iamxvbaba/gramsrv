@@ -1,0 +1,123 @@
+# Real TON network
+
+This document describes telesrv's real TON blockchain integration: how a wallet
+balance becomes a live on-chain balance, how a Gram transfer is signed and
+submitted from a server-custodied wallet, and how to point the server at the
+public network or a self-hosted node.
+
+The integration is **off by default**. With `TELESRV_TON_ENABLE` unset, the
+wallet keeps reading its local nanoton ledger and internal transfers stay local,
+exactly as before. Enabling it switches the balance source and the transfer path
+to the chain; the wallet identity, custody and RPC surface are unchanged.
+
+## Pieces
+
+| Piece | Location | Responsibility |
+| --- | --- | --- |
+| Chain client | `internal/ton` | Connect to a network, read account/balance/seqno, submit a signed external message, gas policy. Knows nothing about wallet or gifts. |
+| Chain signing | `internal/app/wallet/chain.go` | Build and sign the wallet-engine transfer from a sealed custody key, and the on-chain balance source. |
+| Config | `internal/config` | Parse and validate `TELESRV_TON_*`. |
+| Wiring | `cmd/telesrv/main.go` | Build the client, probe it, and attach balance + chain service to the wallet. |
+| RPC route | `internal/rpc/wallet_gram_transfer.go` | When the chain is enabled, `wallet.sendTransfer` executes on-chain instead of the ledger. |
+
+## Custody model
+
+Transfers are **custodial**: `inputWalletNew` already generates a per-account
+Ed25519 wallet whose private key is sealed with the wallet master key
+(`TELESRV_WALLET_KEY_FILE`) and stored in `TELESRV_WALLET_STATE_DIR`. The server
+opens that key for the duration of one transfer, signs, and discards the
+plaintext. Imported wallets have no server-held key, so they cannot send through
+this path; the RPC answers `WALLET_TRANSFER_DISABLED`.
+
+The wallet contract is the revision-00 "wallet engine" the address derivation in
+`internal/app/wallet/proof.go` already pins. A transfer body is:
+
+```
+op:0x63896e75 | wallet_id:32 | expiry:32 | seqno:32 | send_mode:8 | ref(internal_message)
+```
+
+and the external message carries `signature:512 | ref(body)`. A wallet that has
+never sent is not deployed yet, so its first outgoing message also carries the
+account's `StateInit`.
+
+## Connecting
+
+### Public network (online by default)
+
+Enabled with the public pool selects the official lite-server config for the
+network and opens a live connection on first use:
+
+```dotenv
+TELESRV_TON_ENABLE=true
+TELESRV_TON_NETWORK=mainnet            # or testnet
+TELESRV_TON_USE_PUBLIC_POOL=true
+```
+
+### Self-hosted node
+
+List one or more lite servers as `host:port=base64publickey`. They are used
+alongside the public pool, or alone when it is disabled:
+
+```dotenv
+TELESRV_TON_ENABLE=true
+TELESRV_TON_USE_PUBLIC_POOL=false
+TELESRV_TON_LITESERVERS=127.0.0.1:4443=AbCd...=,[::1]:4443=AbCd...=
+```
+
+Disabling the public pool without listing a server is a startup error rather
+than a silent fall back to the public network.
+
+### Startup probe
+
+When enabled, startup performs one masterchain read and logs
+`ton network online` or a warning. A probe failure is not fatal: the server runs
+and chain calls fail closed until the node recovers. Set
+`TELESRV_TEST_TON_ONLINE=1` to run the same probe from the test suite:
+
+```powershell
+$env:TELESRV_TEST_TON_ONLINE="1"; go test ./internal/ton -run TestOnlineProbe -count=1
+```
+
+## Gas
+
+The fee itself is set by validators; the policy controls what telesrv can spend
+and how the message behaves:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `TELESRV_TON_GAS_FORWARD_NANOTON` | `0` | Extra TON attached so an undeployed recipient can process the message. |
+| `TELESRV_TON_GAS_SEND_MODE` | `3` | Pay fees separately and ignore action-phase errors. Bit `128` (carry all balance) is refused. |
+| `TELESRV_TON_GAS_BOUNCE` | `true` | Return an undeliverable transfer. |
+| `TELESRV_TON_GAS_EXPIRY` | `60s` | Validity of the signed external message (5s..10m). |
+| `TELESRV_TON_GAS_MAX_FEE_NANOTON` | `50000000` | Ceiling for the estimated network fee (max 1 TON). A per-transfer override can only lower it. |
+
+## Transfers
+
+`wallet.sendTransfer` keeps the existing wire format: a one-use
+`account.getTmpPassword` authorization plus the recipient, amount and comment.
+Authorization is verified with `CheckTmpPassword`. When the chain is enabled,
+the server then:
+
+1. requires the recipient to have a wallet binding,
+2. loads and opens the sender's sealed key,
+3. reads the account state and sequence number,
+4. refuses if the balance cannot cover amount + forward,
+5. builds the signed external message and submits it,
+6. returns a sent-transaction receipt and a fresh balance.
+
+On-chain transfers are not written to the local ledger and no chat service
+message is fabricated: the money movement is real and its history is the chain.
+Clients recover the balance from `wallet.getState` after reconnect.
+
+## Testing
+
+The chain layer is covered without a network: config/endpoint/gas validation,
+address parsing, and the exact signed-message layout (signature verification,
+opcode, wallet id, seqno, send mode, internal message). Only `TestOnlineProbe`
+touches the real network and it is opt-in.
+
+## Not yet implemented
+
+This is the first increment. Still to land: gift/NFT items on the real chain,
+on-chain username auctions, transaction history projected from the chain, and
+gasless relay. Capability metadata must not advertise them until they exist.

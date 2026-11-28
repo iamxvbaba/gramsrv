@@ -27,6 +27,10 @@ type Store interface {
 	// the stored link with reused=true so a retry cannot mint a second wallet.
 	CommitWalletCreated(context.Context, domain.WalletChallenge, domain.WalletLink, *StoredWalletKey, bool, time.Time) (domain.WalletLink, bool, error)
 	WalletLinks(context.Context, []int64) ([]domain.WalletLink, error)
+	// WalletKey returns the sealed custody key of a server-generated wallet. It
+	// is absent for imported wallets, which never have key material here, so
+	// only server-custodied wallets can sign an on-chain transfer.
+	WalletKey(context.Context, int64) (*StoredWalletKey, bool, error)
 }
 
 type Provider interface {
@@ -110,6 +114,36 @@ func WithKeyCipher(keys *KeyCipher) ServiceOption {
 	}
 }
 
+// WithChain attaches the real TON network. It is independent of the internal
+// ledger: an operator can run the chain read-only (balance) or with transfers.
+func WithChain(chain *ChainService) ServiceOption {
+	return func(s *Service) {
+		s.chain = chain
+	}
+}
+
+// Chain returns the wired real-chain service, or nil when TON is disabled.
+func (s *Service) Chain() *ChainService {
+	if s == nil {
+		return nil
+	}
+	return s.chain
+}
+
+// OnChainEnabled reports whether transfers can be signed on the real network.
+func (s *Service) OnChainEnabled() bool {
+	return s != nil && s.chain != nil
+}
+
+// TransferOnChain signs and submits one custodial transfer. It fails closed
+// when no chain is configured.
+func (s *Service) TransferOnChain(ctx context.Context, req ChainTransferRequest) (ChainTransferResult, error) {
+	if s == nil || s.chain == nil {
+		return ChainTransferResult{}, ErrChainDisabled
+	}
+	return s.chain.Transfer(ctx, req)
+}
+
 type Service struct {
 	store        Store
 	provider     Provider
@@ -117,6 +151,7 @@ type Service struct {
 	transactions TransactionSource
 	transfers    TransferStore
 	keys         *KeyCipher
+	chain        *ChainService
 	domain       string
 	now          func() time.Time
 }

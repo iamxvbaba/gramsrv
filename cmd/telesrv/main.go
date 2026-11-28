@@ -97,6 +97,7 @@ import (
 	"telesrv/internal/store/postgres"
 	"telesrv/internal/store/redisstore"
 	"telesrv/internal/telegramloginhttp"
+	"telesrv/internal/ton"
 	"telesrv/internal/tondns"
 	"telesrv/internal/turnsrv"
 	"telesrv/internal/updatecdn"
@@ -1970,14 +1971,41 @@ func run(logger *zap.Logger) error {
 		if err := walletStore.ValidateKeyCipher(walletKeys); err != nil {
 			return fmt.Errorf("validate wallet custody keys: %w", err)
 		}
-		walletService = walletapp.NewService(walletStore, walletProvider, cfg.AdvertiseIP,
-			walletapp.WithBalanceSource(walletapp.TONLedgerBalanceSource(starGiftLifecycleStore.TonBalance)),
+		// The balance source is the real chain when TON is enabled, and the
+		// local ledger otherwise. Either way the rest of the wallet is unchanged.
+		walletBalance := walletapp.TONLedgerBalanceSource(starGiftLifecycleStore.TonBalance)
+		walletOpts := []walletapp.ServiceOption{
 			walletapp.WithTransactionSource(walletapp.TONLedgerTransactionSource(starGiftLifecycleStore.TonTransactions)),
 			walletapp.WithKeyCipher(walletKeys),
-			walletapp.WithInternalTransfers(cfg.WalletInternalTransfers, postgres.NewWalletTransferStore(pool, messageStore, cfg.StarGiftTONStartingGrant)))
+			walletapp.WithInternalTransfers(cfg.WalletInternalTransfers, postgres.NewWalletTransferStore(pool, messageStore, cfg.StarGiftTONStartingGrant)),
+		}
+		if cfg.TONEnabled {
+			tonClient, err := ton.NewClient(cfg.TON)
+			if err != nil {
+				return fmt.Errorf("configure ton network: %w", err)
+			}
+			defer tonClient.Close()
+			probeCtx, cancelProbe := context.WithTimeout(context.Background(), 10*time.Second)
+			if err := tonClient.Probe(probeCtx); err != nil {
+				logger.Warn("ton network probe failed; wallet chain calls will fail until it recovers",
+					zap.String("network", string(cfg.TON.Network)), zap.Error(err))
+			} else {
+				logger.Info("ton network online", zap.String("network", string(cfg.TON.Network)))
+			}
+			cancelProbe()
+			chainService, err := walletapp.NewChainService(tonClient, walletKeys, walletStore, cfg.TON.Gas, cfg.TON.Network)
+			if err != nil {
+				return fmt.Errorf("configure ton chain service: %w", err)
+			}
+			walletOpts = append(walletOpts, walletapp.WithChain(chainService))
+			walletBalance = walletapp.TONChainBalanceSource(tonClient, walletStore.WalletLinks)
+		}
+		walletOpts = append([]walletapp.ServiceOption{walletapp.WithBalanceSource(walletBalance)}, walletOpts...)
+		walletService = walletapp.NewService(walletStore, walletProvider, cfg.AdvertiseIP, walletOpts...)
 		logger.Info("in-app TON wallet enabled",
 			zap.String("state_dir", cfg.WalletStateDir),
-			zap.Bool("ton_provider", walletProvider != nil))
+			zap.Bool("ton_provider", walletProvider != nil),
+			zap.Bool("ton_chain", cfg.TONEnabled))
 	} else {
 		logger.Info("in-app TON wallet disabled: wallet.* returns WALLET_UNAVAILABLE")
 	}
