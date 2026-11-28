@@ -99,13 +99,7 @@ func (r *Router) registerWallet(d *tlprofile.Dispatcher) {
 		return r.onWalletTransactions(ctx, req)
 	})
 	registerRPC[*tg.WalletGetNftsRequest](d, tlprofile.SemanticMethodWalletGetNfts, func(ctx context.Context, req *tg.WalletGetNftsRequest) (any, error) {
-		if _, _, err := r.walletCaller(ctx, "nfts", 60); err != nil {
-			return nil, err
-		}
-		if req.Limit < 0 || req.Limit > 100 {
-			return nil, inputRequestInvalidErr()
-		}
-		return &tg.WalletNftItems{Items: []tg.WalletNftItem{}, NextOffset: ""}, nil
+		return r.onWalletGetNfts(ctx, req)
 	})
 	registerRPC[*tg.PaymentsGetOnrampProvidersRequest](d, tlprofile.SemanticMethodPaymentsGetOnrampProviders, func(ctx context.Context, _ *tg.PaymentsGetOnrampProvidersRequest) (any, error) {
 		if _, _, err := r.walletCaller(ctx, "onramp", 60); err != nil {

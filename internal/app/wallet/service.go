@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/ton"
 )
 
 type Store interface {
@@ -122,6 +123,29 @@ func WithChain(chain *ChainService) ServiceOption {
 	}
 }
 
+// WithNFTChain attaches the NFT inventory source (wallet.getNfts).
+func WithNFTChain(chain ton.NFTChain) ServiceOption {
+	return func(s *Service) {
+		s.nfts = chain
+	}
+}
+
+// NFTs lists the account's on-chain NFT items. It fails closed without an NFT
+// chain, so an unconfigured deployment keeps reporting an empty inventory.
+func (s *Service) NFTs(ctx context.Context, userID int64, limit int, cursor string) ([]ton.NFTItem, string, error) {
+	if s == nil || s.nfts == nil {
+		return nil, "", ErrChainDisabled
+	}
+	links, err := s.store.WalletLinks(ctx, []int64{userID})
+	if err != nil {
+		return nil, "", err
+	}
+	if len(links) == 0 {
+		return []ton.NFTItem{}, "", nil
+	}
+	return s.nfts.NFTsByOwner(ctx, links[0].Address, limit, cursor)
+}
+
 // Chain returns the wired real-chain service, or nil when TON is disabled.
 func (s *Service) Chain() *ChainService {
 	if s == nil {
@@ -152,6 +176,7 @@ type Service struct {
 	transfers    TransferStore
 	keys         *KeyCipher
 	chain        *ChainService
+	nfts         ton.NFTChain
 	domain       string
 	now          func() time.Time
 }

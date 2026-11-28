@@ -141,6 +141,35 @@ The session id is the capability. This is a simplified relay (JSON polling, no
 client-scoped topic or string encryption); it is for deployments that do not run
 the public TON Connect bridge.
 
+## NFT gifts, usernames and +888 numbers
+
+On-chain assets share two chain contracts:
+
+- `ton.NFTChain` — `NFT`, `NFTsByOwner`, `MintNFT`, `TransferNFT`, with the
+  standard TEP-62 opcodes (`0x5fcc3d14`, `0x05138d91`, mint `0x1`).
+- `ton.AuctionChain` — `CreateAuction`, `BidAuction`, `SettleAuction`,
+  `Auction`, `Bids`.
+
+The offline chain implements both fully: an in-memory NFT registry (mint,
+transfer with an owner check, owner paging) and a name auction engine (create,
+bid above the minimum and current leader, settle after the deadline). The real
+client reads live NFT ownership through the collection/item contracts and
+refuses the deployment-specific writes (mint/transfer need a collection signer
+and the item contract).
+
+`internal/app/nameauction` drives a `ton.AuctionChain` for collectible usernames
+and +888 numbers, validates the name, and hands the settled name to an
+`Assigner` so the ownership registry is updated exactly once settlement
+confirms.
+
+`wallet.getNfts` is served from `NFTsByOwner` when an NFT chain is wired, so a
+deployment on the offline simulator sees its inventory end to end.
+
+Still to wire into the existing stores and RPC: binding the existing collectible
+gift / username / phone registries to these contracts (mint-on-upgrade,
+transfer-on-resale, settle-to-owner) and projecting on-chain ownership into the
+gift and username rows.
+
 ## Testing
 
 The chain layer is covered without a network: config/endpoint/gas validation,

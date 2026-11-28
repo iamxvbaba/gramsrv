@@ -2025,6 +2025,7 @@ func run(logger *zap.Logger) error {
 			}
 			walletOpts = append(walletOpts,
 				walletapp.WithChain(chainService),
+				walletapp.WithNFTChain(chain.(ton.NFTChain)),
 				walletapp.WithTransactionSource(walletapp.TONChainTransactionSource(chainHistory, walletStore.WalletLinks, chainAccountBalance)))
 		}
 		walletOpts = append([]walletapp.ServiceOption{walletapp.WithBalanceSource(walletBalance)}, walletOpts...)
