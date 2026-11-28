@@ -165,6 +165,12 @@ confirms.
 `wallet.getNfts` is served from `NFTsByOwner` when an NFT chain is wired, so a
 deployment on the offline simulator sees its inventory end to end.
 
+`ChainService.TransferNFT` sends a TEP-62 transfer (`0x5fcc3d14`) from the
+sender's custodial wallet to the new owner's address; the offline chain applies
+it to the registry, so "send this NFT gift to a user" is exercised end to end
+without a network. The same path serves collectible gifts, usernames and +888
+numbers.
+
 Still to wire into the existing stores and RPC: binding the existing collectible
 gift / username / phone registries to these contracts (mint-on-upgrade,
 transfer-on-resale, settle-to-owner) and projecting on-chain ownership into the
