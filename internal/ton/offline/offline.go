@@ -48,11 +48,23 @@ type Chain struct {
 	history  []ton.Transaction
 	fee      int64
 	now      func() time.Time
+
+	nfts          map[string]ton.NFTItem
+	auctions      map[int64]*ton.Auction
+	bids          map[int64][]ton.AuctionBid
+	nextAuctionID int64
 }
 
 // New returns an empty offline chain for the given network.
 func New(network ton.Network) *Chain {
-	return &Chain{network: network, accounts: map[string]*account{}, now: time.Now}
+	return &Chain{
+		network:  network,
+		accounts: map[string]*account{},
+		nfts:     map[string]ton.NFTItem{},
+		auctions: map[int64]*ton.Auction{},
+		bids:     map[int64][]ton.AuctionBid{},
+		now:      time.Now,
+	}
 }
 
 // SetFee sets the flat network fee charged on every outgoing transfer. It is
