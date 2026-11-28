@@ -129,6 +129,9 @@ func (s *StarGiftLifecycleStore) applyBotStarsWalletTx(ctx context.Context, tx p
 	var err error
 	if credit.Amount > 0 {
 		balance, err = botStarsUpsertBalance(ctx, tx, credit.BotUserID, credit.Amount)
+		if err != nil {
+			return 0, err
+		}
 	} else {
 		if err = tx.QueryRow(ctx, `SELECT balance FROM bot_stars_balances WHERE bot_user_id=$1 FOR UPDATE`,
 			credit.BotUserID).Scan(&balance); err != nil {
