@@ -50,6 +50,7 @@ type Chain struct {
 	now      func() time.Time
 
 	nfts          map[string]ton.NFTItem
+	nftByAddress  map[string]string
 	auctions      map[int64]*ton.Auction
 	bids          map[int64][]ton.AuctionBid
 	nextAuctionID int64
@@ -58,12 +59,13 @@ type Chain struct {
 // New returns an empty offline chain for the given network.
 func New(network ton.Network) *Chain {
 	return &Chain{
-		network:  network,
-		accounts: map[string]*account{},
-		nfts:     map[string]ton.NFTItem{},
-		auctions: map[int64]*ton.Auction{},
-		bids:     map[int64][]ton.AuctionBid{},
-		now:      time.Now,
+		network:      network,
+		accounts:     map[string]*account{},
+		nfts:         map[string]ton.NFTItem{},
+		nftByAddress: map[string]string{},
+		auctions:     map[int64]*ton.Auction{},
+		bids:         map[int64][]ton.AuctionBid{},
+		now:          time.Now,
 	}
 }
 
@@ -200,6 +202,16 @@ func (c *Chain) SendExternal(_ context.Context, msg *tlb.ExternalMessage) error 
 		c.accounts[destKey] = dest
 	}
 	dest.balance += transfer.AmountNanoton
+
+	// An internal message whose body is a TEP-62 transfer to a known item moves
+	// that item's ownership.
+	if key, ok := c.nftByAddress[destKey]; ok && transfer.Body != nil {
+		if payload, err := ton.ParseNFTTransferBody(transfer.Body); err == nil && payload.NewOwner != nil {
+			item := c.nfts[key]
+			item.Owner = payload.NewOwner.String()
+			c.nfts[key] = item
+		}
+	}
 
 	hash := ""
 	if msg.Body != nil {

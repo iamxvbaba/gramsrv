@@ -42,6 +42,7 @@ func (c *Chain) MintNFT(_ context.Context, req ton.NFTMintRequest) (ton.NFTItem,
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.nfts[nftKey(req.Collection, req.Index)] = item
+	c.nftByAddress[item.Address] = nftKey(req.Collection, req.Index)
 	return item, nil
 }
 

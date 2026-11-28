@@ -9,6 +9,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/xssnick/tonutils-go/address"
 	"github.com/xssnick/tonutils-go/tlb"
 	"github.com/xssnick/tonutils-go/tvm/cell"
 
@@ -52,6 +53,28 @@ type ChainTransferResult struct {
 	SenderAddress     string
 	Seqno             uint32
 	TotalDebitNanoton int64
+}
+
+// DefaultNFTTransferNanoton is the value attached to an NFT transfer message
+// when the caller does not set one. It covers the item contract's processing and
+// the forward to the new owner.
+const DefaultNFTTransferNanoton = 50_000_000
+
+// NFTTransferRequest moves one on-chain NFT from a server-custodied wallet to a
+// new owner. The item is addressed directly so the same path serves gifts,
+// usernames and +888 numbers.
+type NFTTransferRequest struct {
+	FromUserID int64
+	// ItemAddress is the NFT item's own contract address.
+	ItemAddress string
+	// ToAddress is the new owner's wallet address.
+	ToAddress string
+	// ResponseAddress receives the transfer response; defaults to the sender.
+	ResponseAddress string
+	// ForwardNanoton is the value attached to the internal message. Zero uses
+	// DefaultNFTTransferNanoton.
+	ForwardNanoton int64
+	Gas            ton.GasOverride
 }
 
 // ChainKeyStore is the narrow slice of wallet storage the chain service needs:
@@ -180,6 +203,100 @@ func (s *ChainService) Transfer(ctx context.Context, req ChainTransferRequest) (
 		Seqno:             seqno,
 		TotalDebitNanoton: totalDebit,
 	}, nil
+}
+
+// TransferNFT builds, signs and submits an NFT transfer from the sender's
+// custodial wallet to a new owner's address. It fails closed like Transfer.
+func (s *ChainService) TransferNFT(ctx context.Context, req NFTTransferRequest) (ChainTransferResult, error) {
+	if s == nil || s.chain == nil || s.keys == nil || s.store == nil {
+		return ChainTransferResult{}, ErrChainDisabled
+	}
+	if req.FromUserID <= 0 || req.ItemAddress == "" || req.ToAddress == "" {
+		return ChainTransferResult{}, ErrChainInvalidRequest
+	}
+	itemAddr, err := ton.ParseAddress(req.ItemAddress)
+	if err != nil {
+		return ChainTransferResult{}, ErrChainInvalidRequest
+	}
+	newOwner, err := ton.ParseAddress(req.ToAddress)
+	if err != nil {
+		return ChainTransferResult{}, ErrChainInvalidRequest
+	}
+	var responseDest *address.Address
+	if req.ResponseAddress != "" {
+		if responseDest, err = ton.ParseAddress(req.ResponseAddress); err != nil {
+			return ChainTransferResult{}, ErrChainInvalidRequest
+		}
+	}
+	gas, err := s.gas.Apply(req.Gas)
+	if err != nil {
+		return ChainTransferResult{}, ErrChainInvalidRequest
+	}
+
+	record, found, err := s.store.WalletKey(ctx, req.FromUserID)
+	if err != nil {
+		return ChainTransferResult{}, err
+	}
+	if !found || record == nil {
+		return ChainTransferResult{}, ErrChainKeyMissing
+	}
+	ciphertext, err := base64.RawStdEncoding.DecodeString(record.Ciphertext)
+	if err != nil {
+		return ChainTransferResult{}, ErrChainKeyMissing
+	}
+	nonce, err := base64.RawStdEncoding.DecodeString(record.Nonce)
+	if err != nil {
+		return ChainTransferResult{}, ErrChainKeyMissing
+	}
+	private, err := s.keys.Open(ciphertext, nonce)
+	if err != nil {
+		return ChainTransferResult{}, ErrWalletKeyFile
+	}
+	defer clear(private)
+	if len(private) != ed25519.PrivateKeySize {
+		return ChainTransferResult{}, ErrChainKeyMissing
+	}
+	public := ed25519.PrivateKey(private).Public().(ed25519.PublicKey)
+	stateInit, sender, err := EngineAccount(public, s.testnet)
+	if err != nil {
+		return ChainTransferResult{}, err
+	}
+	account, err := s.chain.Account(ctx, sender.String())
+	if err != nil {
+		return ChainTransferResult{}, err
+	}
+	forward := req.ForwardNanoton
+	if forward <= 0 {
+		forward = DefaultNFTTransferNanoton
+	}
+	if account.BalanceNanoton < forward {
+		return ChainTransferResult{}, ErrChainInsufficient
+	}
+	var seqno uint32
+	if account.Active {
+		if seqno, err = s.chain.Seqno(ctx, sender.String()); err != nil {
+			return ChainTransferResult{}, err
+		}
+	}
+	nftBody, err := ton.BuildNFTTransferBody(uint64(s.now().UnixNano()), newOwner, responseDest, 0)
+	if err != nil {
+		return ChainTransferResult{}, err
+	}
+	expiry := uint32(s.now().Add(gas.Expiry).Unix())
+	body, err := ton.BuildWalletEngineTransferBodyWithBody(itemAddr, forward, nftBody, seqno, expiry, gas.SendMode, true, s.testnet)
+	if err != nil {
+		return ChainTransferResult{}, err
+	}
+	signature := ed25519.Sign(ed25519.PrivateKey(private), body.Hash())
+	signed := cell.BeginCell().MustStoreSlice(signature, 512).MustStoreRef(body).EndCell()
+	ext := &tlb.ExternalMessage{DstAddr: sender, Body: signed}
+	if !account.Active {
+		ext.StateInit = stateInit
+	}
+	if err := s.chain.SendExternal(ctx, ext); err != nil {
+		return ChainTransferResult{}, err
+	}
+	return ChainTransferResult{Network: s.chain.Network(), SenderAddress: sender.String(), Seqno: seqno, TotalDebitNanoton: forward}, nil
 }
 
 // chainBalanceSource answers a wallet's balance from the real chain instead of

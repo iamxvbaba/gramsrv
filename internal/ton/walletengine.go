@@ -81,13 +81,24 @@ type WalletEngineTransfer struct {
 	AmountNanoton int64
 	Bounce        bool
 	Comment       string
+	// Body is the internal message body cell, when present. It carries a text
+	// comment, an NFT transfer, or nothing.
+	Body *cell.Cell
 	// Signature is present only when decoded from a signed external message.
 	Signature []byte
 }
 
-// BuildWalletEngineTransferBody assembles the unsigned wallet-engine body. It is
-// what a signer hashes and signs; the offline simulator parses the same layout.
+// BuildWalletEngineTransferBody assembles the unsigned wallet-engine body with
+// a text comment. It is what a signer hashes and signs; the offline simulator
+// parses the same layout.
 func BuildWalletEngineTransferBody(dest *address.Address, amountNanoton int64, comment string, seqno, expiry uint32, sendMode uint8, bounce, testnet bool) (*cell.Cell, error) {
+	return BuildWalletEngineTransferBodyWithBody(dest, amountNanoton, walletEngineCommentCell(comment), seqno, expiry, sendMode, bounce, testnet)
+}
+
+// BuildWalletEngineTransferBodyWithBody assembles the wallet-engine body with an
+// arbitrary internal-message body (a comment, an NFT transfer, a jetton
+// transfer, ...). The body is referenced from the internal message.
+func BuildWalletEngineTransferBodyWithBody(dest *address.Address, amountNanoton int64, body *cell.Cell, seqno, expiry uint32, sendMode uint8, bounce, testnet bool) (*cell.Cell, error) {
 	if dest == nil || amountNanoton < 0 {
 		return nil, fmt.Errorf("%w: bad transfer parameters", ErrWalletEngine)
 	}
@@ -95,7 +106,7 @@ func BuildWalletEngineTransferBody(dest *address.Address, amountNanoton int64, c
 		DstAddr: dest,
 		Amount:  tlb.FromNanoTONU(uint64(amountNanoton)),
 		Bounce:  bounce,
-		Body:    walletEngineCommentCell(comment),
+		Body:    body,
 	}
 	msgCell, err := tlb.ToCell(msg)
 	if err != nil {
@@ -197,6 +208,7 @@ func ParseWalletEngineBody(body *cell.Cell) (WalletEngineTransfer, error) {
 		SendMode: uint8(sendMode),
 		Dest:     internal.DstAddr,
 		Bounce:   internal.Bounce,
+		Body:     internal.Body,
 	}
 	nano := internal.Amount.Nano()
 	if nano == nil || !nano.IsInt64() || nano.Sign() < 0 {
