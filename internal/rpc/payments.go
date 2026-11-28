@@ -192,6 +192,9 @@ func (r *Router) registerPayments(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.PaymentsGetStarsRevenueWithdrawalURLRequest](d, tlprofile.SemanticMethodPaymentsGetStarsRevenueWithdrawalURL, func(ctx context.Context, req *tg.PaymentsGetStarsRevenueWithdrawalURLRequest) (any, error) {
 		return r.onPaymentsGetStarsRevenueWithdrawalURL(ctx, req)
 	})
+	// Layer 234 onchain collectible-gift marketplace and wallet-direct revenue
+	// withdrawal (validated, fail-closed without a TON transaction backend).
+	r.registerStarGiftOnchain(d)
 
 }
 

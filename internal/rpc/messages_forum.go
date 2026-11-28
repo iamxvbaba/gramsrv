@@ -303,14 +303,21 @@ func (r *Router) onMessagesGetForumTopics(ctx context.Context, req *tg.MessagesG
 			limit--
 		}
 		if limit > 0 {
-			list, err = r.deps.Channels.GetForumTopics(ctx, userID, domain.ChannelForumTopicFilter{
+			topicFilter := domain.ChannelForumTopicFilter{
 				ChannelID:   view.Channel.ID,
 				Query:       req.Q,
 				OffsetDate:  req.OffsetDate,
 				OffsetID:    req.OffsetID,
 				OffsetTopic: req.OffsetTopic,
 				Limit:       limit,
-			})
+			}
+			if iconEmojiID, ok := req.GetIconEmojiID(); ok {
+				topicFilter.IconEmojiID = &iconEmojiID
+			}
+			if closed, ok := req.GetClosed(); ok {
+				topicFilter.Closed = &closed
+			}
+			list, err = r.deps.Channels.GetForumTopics(ctx, userID, topicFilter)
 			if err != nil {
 				return nil, forumTopicError(err)
 			}

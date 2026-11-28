@@ -37,6 +37,11 @@ func (r *Router) registerAiCompose(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.AicomposeGetToneExampleRequest](d, tlprofile.SemanticMethodAicomposeGetToneExample, func(ctx context.Context, layerRequest *tg.AicomposeGetToneExampleRequest) (any, error) {
 		return r.onAicomposeGetToneExample(ctx, layerRequest)
 	})
+	// Layer 234 per-chat AI compose style, persisted with the cloud draft and
+	// mirrored by draftMessage.ai_style / draftMessageEmpty.ai_style.
+	registerRPC[*tg.AicomposeSetChatStyleRequest](d, tlprofile.SemanticMethodAicomposeSetChatStyle, func(ctx context.Context, layerRequest *tg.AicomposeSetChatStyleRequest) (any, error) {
+		return r.onAicomposeSetChatStyle(ctx, layerRequest)
+	})
 }
 
 func (r *Router) onAicomposeGetTones(ctx context.Context, hash int64) (tg.AicomposeTonesClass, error) {
@@ -234,6 +239,67 @@ func (r *Router) onMessagesComposeMessageWithAI(ctx context.Context, req *tg.Mes
 	return out, nil
 }
 
+// onAicomposeSetChatStyle persists the Layer 234 per-chat AI compose style. The
+// style rides on the cloud draft (the client reads it back as
+// draftMessage.ai_style / draftMessageEmpty.ai_style), so a peer with no draft
+// text still keeps a style-only draft. Passing no style clears it.
+func (r *Router) onAicomposeSetChatStyle(ctx context.Context, req *tg.AicomposeSetChatStyleRequest) (bool, error) {
+	userID, err := r.currentAIComposeUserID(ctx)
+	if err != nil {
+		return false, err
+	}
+	if req == nil || req.Peer == nil {
+		return false, peerIDInvalidErr()
+	}
+	peer, err := r.checkedDomainPeerFromInputPeer(ctx, userID, req.Peer)
+	if err != nil {
+		return false, err
+	}
+	style, err := domainAIComposeStyle(req)
+	if err != nil {
+		return false, err
+	}
+	if r.deps.Dialogs == nil {
+		return true, nil
+	}
+	draft, found, err := r.deps.Dialogs.GetDraft(ctx, userID, peer, 0)
+	if err != nil {
+		return false, internalErr()
+	}
+	if !found {
+		draft = domain.DialogDraft{}
+	}
+	draft.Peer = peer
+	draft.TopMessageID = 0
+	draft.AIStyle = style
+	date := int(r.clock.Now().Unix())
+	draft.Date = date
+	changed, err := r.deps.Dialogs.SaveDraft(ctx, userID, draft)
+	if err != nil {
+		return false, dialogDraftErr(err)
+	}
+	if !changed {
+		return true, nil
+	}
+	recorded := r.recordDraftMessageEvent(ctx, userID, peer, 0, &date)
+	peerTL := tgPeer(peer)
+	if peerTL == nil {
+		return true, nil
+	}
+	update := &tg.UpdateDraftMessage{Peer: peerTL, Draft: tgDialogDraft(draft)}
+	users, chats := r.peerObjectsForDraftUpdate(ctx, userID, peer)
+	updates := &tg.Updates{
+		Updates: appendAuxPtsBookkeeping([]tg.UpdateClass{update}, recorded),
+		Users:   users,
+		Chats:   chats,
+		Date:    date,
+		Seq:     0,
+	}
+	r.bookkeepAuxPtsForCurrentSession(ctx, recorded)
+	r.pushUserUpdatesIfNoReliableDispatch(ctx, userID, updates)
+	return true, nil
+}
+
 func (r *Router) currentAIComposeUserID(ctx context.Context) (int64, error) {
 	userID, ok, err := r.currentUserID(ctx)
 	if err != nil {
@@ -266,6 +332,59 @@ func domainAIComposeOptionalToneRef(tone tg.InputAiComposeToneClass) (domain.AIC
 		}
 	}
 	return domainAIComposeToneRef(tone)
+}
+
+// domainAIComposeStyle converts the Layer 234 input style into a domain style;
+// an absent or all-zero style clears the stored style (nil).
+func domainAIComposeStyle(req *tg.AicomposeSetChatStyleRequest) (*domain.AIComposeStyle, error) {
+	input, ok := req.GetStyle()
+	if !ok {
+		return nil, nil
+	}
+	out := domain.AIComposeStyle{Emojify: input.Emojify, Proofread: input.Proofread}
+	if toLang, hasLang := input.GetToLang(); hasLang {
+		out.ToLang = strings.TrimSpace(toLang)
+	}
+	if tone, hasTone := input.GetTone(); hasTone {
+		ref, err := domainAIComposeToneRef(tone)
+		if err != nil {
+			return nil, err
+		}
+		out.Tone = ref
+	}
+	if out.Zero() {
+		return nil, nil
+	}
+	return &out, nil
+}
+
+// tgDraftAIStyle builds the inputAiComposeStyle carried by a draft, or nil for an
+// absent/zero style.
+func tgDraftAIStyle(style *domain.AIComposeStyle) *tg.InputAiComposeStyle {
+	if style == nil || style.Zero() {
+		return nil
+	}
+	out := &tg.InputAiComposeStyle{Emojify: style.Emojify, Proofread: style.Proofread}
+	if style.ToLang != "" {
+		out.SetToLang(style.ToLang)
+	}
+	if tone := tgInputAIComposeTone(style.Tone); tone != nil {
+		out.SetTone(tone)
+	}
+	return out
+}
+
+func tgInputAIComposeTone(ref domain.AIComposeToneRef) tg.InputAiComposeToneClass {
+	switch ref.Kind {
+	case domain.AIComposeToneRefDefault:
+		return &tg.InputAiComposeToneDefault{Tone: ref.DefaultTone}
+	case domain.AIComposeToneRefID:
+		return &tg.InputAiComposeToneID{ID: ref.ID, AccessHash: ref.AccessHash}
+	case domain.AIComposeToneRefSlug:
+		return &tg.InputAiComposeToneSlug{Slug: ref.Slug}
+	default:
+		return nil
+	}
 }
 
 func domainAIComposeText(viewerUserID int64, in tg.TextWithEntities) domain.AIComposeText {

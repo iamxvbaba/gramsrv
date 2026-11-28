@@ -483,18 +483,28 @@ func (s *ChannelStore) ListForumTopics(ctx context.Context, viewerUserID int64, 
 		limit = domain.MaxChannelForumTopicsLimit
 	}
 	query := strings.TrimSpace(strings.ToLower(filter.Query))
-	countArgs := []any{filter.ChannelID, member.AvailableMinID, query}
-	countSQL := `
+	// baseArgs/baseWhere carry the shared predicates (member visibility, title
+	// search and the optional Layer 234 closed/icon filters) so the count and the
+	// page always agree.
+	baseArgs := []any{filter.ChannelID, member.AvailableMinID, query}
+	baseWhere := `channel_id = $1 AND NOT deleted AND topic_id > $2 AND ($3 = '' OR POSITION($3 IN LOWER(title)) > 0)`
+	if filter.Closed != nil {
+		baseArgs = append(baseArgs, *filter.Closed)
+		baseWhere += fmt.Sprintf(" AND closed = $%d", len(baseArgs))
+	}
+	if filter.IconEmojiID != nil {
+		baseArgs = append(baseArgs, *filter.IconEmojiID)
+		baseWhere += fmt.Sprintf(" AND icon_emoji_id = $%d", len(baseArgs))
+	}
+	var total int
+	if err := s.db.QueryRow(ctx, `
 SELECT COUNT(*)::int
 FROM channel_forum_topics
-WHERE channel_id = $1 AND NOT deleted AND topic_id > $2
-  AND ($3 = '' OR POSITION($3 IN LOWER(title)) > 0)`
-	var total int
-	if err := s.db.QueryRow(ctx, countSQL, countArgs...).Scan(&total); err != nil {
+WHERE `+baseWhere, baseArgs...).Scan(&total); err != nil {
 		return domain.ChannelForumTopicList{}, fmt.Errorf("count forum topics: %w", err)
 	}
-	args := []any{filter.ChannelID, member.AvailableMinID, query}
-	where := `channel_id = $1 AND NOT deleted AND topic_id > $2 AND ($3 = '' OR POSITION($3 IN LOWER(title)) > 0)`
+	args := append([]any(nil), baseArgs...)
+	where := baseWhere
 	offsetID := filter.OffsetTopic
 	if offsetID == 0 {
 		offsetID = filter.OffsetID

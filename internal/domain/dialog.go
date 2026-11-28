@@ -160,10 +160,20 @@ type DialogDraft struct {
 	Effect        int64
 	SuggestedPost *SuggestedPost
 	RichMessage   *MessageRichMessage
+	// AIStyle is the Layer 234 per-chat AI compose style carried by the draft
+	// (draftMessage.ai_style / draftMessageEmpty.ai_style). It is stored with
+	// the draft so a peer with no draft text can still keep a style.
+	AIStyle *AIComposeStyle
 }
 
-// Empty reports whether this draft should clear the cloud draft slot.
-func (d DialogDraft) Empty() bool {
+// HasAIStyle reports whether the draft carries a non-empty AI compose style.
+func (d DialogDraft) HasAIStyle() bool {
+	return d.AIStyle != nil && !d.AIStyle.Zero()
+}
+
+// ContentEmpty reports whether the draft has no user-authored content, ignoring
+// any AI compose style it carries.
+func (d DialogDraft) ContentEmpty() bool {
 	replyOnlyTopic := d.ReplyTo != nil && d.ReplyTo.MessageID == 0 && d.ReplyTo.TopMessageID > 0
 	return !d.NoWebpage &&
 		!d.InvertMedia &&
@@ -174,6 +184,13 @@ func (d DialogDraft) Empty() bool {
 		d.Effect == 0 &&
 		d.SuggestedPost == nil &&
 		d.RichMessage.IsZero()
+}
+
+// Empty reports whether this draft should clear the cloud draft slot. A
+// style-only draft keeps the slot alive so draftMessageEmpty can carry
+// ai_style.
+func (d DialogDraft) Empty() bool {
+	return d.ContentEmpty() && !d.HasAIStyle()
 }
 
 // DialogArchiveSummary aggregates archive (folder_id=1) state for the main getDialogs list

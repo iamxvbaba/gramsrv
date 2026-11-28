@@ -1360,6 +1360,12 @@ type ChannelForumTopicFilter struct {
 	OffsetID    int
 	OffsetTopic int
 	Limit       int
+	// Closed and IconEmojiID are the Layer 234 messages.getForumTopics filters.
+	// A nil pointer leaves that dimension unfiltered; a non-nil Closed selects
+	// open (false) or closed (true) topics, and a non-nil IconEmojiID selects
+	// the topics carrying that custom-emoji icon.
+	Closed      *bool
+	IconEmojiID *int64
 }
 
 // ChannelForumTopicList contains a bounded topic page and channel context.
