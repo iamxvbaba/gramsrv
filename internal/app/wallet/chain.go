@@ -9,18 +9,12 @@ import (
 	"math"
 	"time"
 
-	"github.com/xssnick/tonutils-go/address"
 	"github.com/xssnick/tonutils-go/tlb"
 	"github.com/xssnick/tonutils-go/tvm/cell"
 
 	"telesrv/internal/domain"
 	"telesrv/internal/ton"
 )
-
-// engineTransferOp is the wallet-engine transfer opcode. It is the first field
-// of the wallet body a signed external message carries; the wallet address, the
-// expiry, the sequence number and the send mode follow it.
-const engineTransferOp uint32 = 0x63896e75
 
 var (
 	// ErrChainDisabled reports that no real TON chain is wired in.
@@ -165,7 +159,7 @@ func (s *ChainService) Transfer(ctx context.Context, req ChainTransferRequest) (
 	}
 
 	expiry := uint32(s.now().Add(gas.Expiry).Unix())
-	body, err := engineTransferBody(dst, totalDebit, req.Comment, gas, seqno, expiry, s.testnet)
+	body, err := ton.BuildWalletEngineTransferBody(dst, totalDebit, sanitizeTransferComment(req.Comment), seqno, expiry, gas.SendMode, gas.Bounce, s.testnet)
 	if err != nil {
 		return ChainTransferResult{}, err
 	}
@@ -186,45 +180,6 @@ func (s *ChainService) Transfer(ctx context.Context, req ChainTransferRequest) (
 		Seqno:             seqno,
 		TotalDebitNanoton: totalDebit,
 	}, nil
-}
-
-// engineTransferBody assembles the unsigned wallet-engine body. It is exported
-// indirectly through the package tests, which pin the exact wire layout a
-// client would otherwise have to reproduce.
-func engineTransferBody(dst *address.Address, totalNanoton int64, comment string, gas ton.GasPolicy, seqno, expiry uint32, testnet bool) (*cell.Cell, error) {
-	msg := tlb.InternalMessage{
-		DstAddr: dst,
-		Amount:  tlb.FromNanoTONU(uint64(totalNanoton)),
-		Bounce:  gas.Bounce,
-		Body:    transferCommentCell(comment),
-	}
-	msgCell, err := tlb.ToCell(msg)
-	if err != nil {
-		return nil, err
-	}
-	return cell.BeginCell().
-		MustStoreUInt(uint64(engineTransferOp), 32).
-		MustStoreUInt(engineWalletID(testnet), 32).
-		MustStoreUInt(uint64(expiry), 32).
-		MustStoreUInt(uint64(seqno), 32).
-		MustStoreUInt(uint64(gas.SendMode), 8).
-		MustStoreRef(msgCell).
-		EndCell(), nil
-}
-
-// transferCommentCell encodes the optional text note as a TON comment: an op-0
-// prefix followed by a snake-encoded string. An empty note yields nil so the
-// message carries no body reference.
-func transferCommentCell(comment string) *cell.Cell {
-	comment = sanitizeTransferComment(comment)
-	if comment == "" {
-		return nil
-	}
-	b := cell.BeginCell().MustStoreUInt(0, 32)
-	if err := b.StoreStringSnake(comment); err != nil {
-		return nil
-	}
-	return b.EndCell()
 }
 
 // chainBalanceSource answers a wallet's balance from the real chain instead of

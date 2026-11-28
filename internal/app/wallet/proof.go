@@ -1,71 +1,35 @@
 package wallet
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"unicode/utf8"
 
 	"github.com/xssnick/tonutils-go/address"
 	"github.com/xssnick/tonutils-go/tlb"
-	"github.com/xssnick/tonutils-go/tvm/cell"
+
+	"telesrv/internal/ton"
 )
 
 var ErrOwnershipProof = errors.New("invalid wallet ownership proof")
 
-// Trampoline and revision-00 data layout match wallet-engine's public state
-// derivation. A rotated signing key MUST NOT be used as an address anchor.
-const trampolineBOC = "te6ccgEBAQEAGgAAMP8AIJgh10mDCLnyQN+Ahfgz0O0eIO1T2Q=="
-const trampolineHash = "9149ae51c1e4689710cebf7830297b16acfbadb363a920a537893e7ffeeca768"
-
-// engineWalletID is the revision-00 wallet id. Testnet uses a distinct id so a
-// testnet wallet never collides with its mainnet sibling.
-func engineWalletID(testnet bool) uint64 {
-	if testnet {
-		return 0x7fff7ffd
-	}
-	return 0x7fff7f11
-}
-
 // EngineAccount derives the Wallet revision-00 account (its StateInit and
-// address) from its ANCHOR key. It does not infer a rotated account's address
-// from its current signing key. The StateInit is what a not-yet-deployed wallet
-// must carry on its first outgoing external message.
+// address) from its ANCHOR key. The contract codec lives in internal/ton so the
+// wallet signer and the offline chain simulator share one layout.
 func EngineAccount(anchorKey []byte, testnet bool) (*tlb.StateInit, *address.Address, error) {
-	if len(anchorKey) != ed25519.PublicKeySize {
+	stateInit, addr, err := ton.WalletEngineAccount(anchorKey, testnet)
+	if err != nil {
 		return nil, nil, ErrOwnershipProof
 	}
-	boc, err := base64.StdEncoding.DecodeString(trampolineBOC)
-	if err != nil {
-		return nil, nil, err
-	}
-	code, err := cell.FromBOC(boc)
-	if err != nil {
-		return nil, nil, err
-	}
-	expected, _ := hex.DecodeString(trampolineHash)
-	if !bytes.Equal(code.Hash(), expected) {
-		return nil, nil, errors.New("wallet trampoline hash mismatch")
-	}
-	data := cell.BeginCell().MustStoreUInt(0, 8).MustStoreUInt(0, 32).MustStoreUInt(engineWalletID(testnet), 32).MustStoreSlice(anchorKey, 256).EndCell()
-	stateInit := &tlb.StateInit{Code: code, Data: data}
-	init, err := tlb.ToCell(stateInit)
-	if err != nil {
-		return nil, nil, err
-	}
-	addr := address.NewAddress(0, 0, init.Hash())
-	addr.SetTestnetOnly(testnet)
 	return stateInit, addr, nil
 }
 
 // InitialAddress derives the Wallet revision-00 account from its ANCHOR key.
 // It does not infer a rotated account's address from its current signing key.
 func InitialAddress(anchorKey []byte, testnet bool) (*address.Address, error) {
-	_, addr, err := EngineAccount(anchorKey, testnet)
+	_, addr, err := ton.WalletEngineAccount(anchorKey, testnet)
 	return addr, err
 }
 

@@ -120,8 +120,8 @@ func TestChainTransferSignsWalletEngineMessage(t *testing.T) {
 		t.Fatal("signature does not verify against the wallet key")
 	}
 	bp, _ := bodyCell.BeginParse()
-	assertUInt(t, bp, 32, uint64(engineTransferOp), "opcode")
-	assertUInt(t, bp, 32, engineWalletID(false), "wallet id")
+	assertUInt(t, bp, 32, uint64(ton.WalletEngineTransferOp), "opcode")
+	assertUInt(t, bp, 32, ton.WalletEngineWalletID(false), "wallet id")
 	if _, err := bp.LoadUInt(32); err != nil {
 		t.Fatalf("expiry: %v", err)
 	}

@@ -209,6 +209,10 @@ type Config struct {
 	// It is validated even while disabled so a typo surfaces at startup, but it
 	// is only connected to when TONEnabled is set.
 	TON ton.Config
+	// TONOffline selects the in-memory chain simulator instead of a live network.
+	// It is for development and tests: the wallet runs the full path with no
+	// internet connection. Requires TONEnabled.
+	TONOffline bool
 	// The admin UI's standalone-process config items are kept in the unified config, and cmd/telesrv-admin reads them under the same env names.
 	AdminUIAddr     string
 	AdminUIPassword string
@@ -1146,6 +1150,7 @@ func Load() (Config, error) {
 		WalletToncenterAPIKey:                 strings.TrimSpace(envAllowEmptyOr("TELESRV_WALLET_TONCENTER_API_KEY", "")),
 		TONEnabled:                            tonEnabled,
 		TON:                                   tonConfig,
+		TONOffline:                            tonEnabled && envBoolOr("TELESRV_TON_OFFLINE", false),
 		AdminUIPermissions:                    envListOr("TELESRV_ADMIN_UI_PERMISSIONS", []string{adminPermissionAll}),
 		AdminScopedTokens:                     adminScopedTokens,
 		GeoIPEndpoints:                        envListOr("TELESRV_GEOIP_ENDPOINTS", nil),

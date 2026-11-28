@@ -1427,10 +1427,31 @@ func TestLoadTONEnabledParsesEverything(t *testing.T) {
 	}
 }
 
+func TestLoadTONOfflineOnlyWhenEnabled(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_TON_OFFLINE", "1")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.TONOffline {
+		t.Fatal("TON_OFFLINE must not take effect while TON is disabled")
+	}
+	t.Setenv("TELESRV_TON_ENABLE", "1")
+	t.Setenv("TELESRV_WALLET_STATE_DIR", t.TempDir())
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.TONOffline {
+		t.Fatal("TON_OFFLINE not parsed")
+	}
+}
+
 func TestLoadTONRejectsBadValues(t *testing.T) {
 	tests := []struct {
-		name  string
-		env   map[string]string
+		name string
+		env  map[string]string
 	}{
 		{name: "enable without wallet dir", env: map[string]string{"TELESRV_TON_ENABLE": "1"}},
 		{name: "unknown network", env: map[string]string{"TELESRV_TON_NETWORK": "devnet"}},
