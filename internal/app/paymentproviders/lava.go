@@ -92,10 +92,14 @@ func (p *Lava) VerifyCallback(header http.Header, body []byte) (Callback, error)
 		InvoiceID string `json:"invoice_id"`
 		OrderID   string `json:"order_id"`
 		Status    string `json:"status"`
+		Amount    string `json:"amount"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return Callback{}, fmt.Errorf("lava: decode callback: %w", err)
 	}
 	status := strings.ToLower(strings.TrimSpace(parsed.Status))
-	return Callback{ProviderPaymentID: firstNonEmpty(parsed.InvoiceID, parsed.OrderID), Status: status, Paid: status == "success"}, nil
+	return Callback{
+		ProviderPaymentID: firstNonEmpty(parsed.InvoiceID, parsed.OrderID), Status: status, Paid: status == "success",
+		Amount: parsed.Amount, Currency: "RUB",
+	}, nil
 }

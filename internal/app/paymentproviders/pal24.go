@@ -71,7 +71,7 @@ func (p *Pal24) VerifyCallback(_ http.Header, body []byte) (Callback, error) {
 	}
 	status := strings.ToUpper(fields["Status"])
 	paid := status == "PAID" || status == "SUCCESS" || status == "OVERPAID"
-	return Callback{ProviderPaymentID: invID, Status: status, Paid: paid}, nil
+	return Callback{ProviderPaymentID: invID, Status: status, Paid: paid, Amount: outSum, Currency: "RUB"}, nil
 }
 
 // parseCallbackFields accepts either JSON or form-urlencoded callback bodies.

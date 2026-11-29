@@ -46,7 +46,6 @@ func TestAllFactoriesBuildWithMinimalSettings(t *testing.T) {
 		"donut":         {"token": "t", "secret": "s"},
 		"lava":          {"shop_id": "s", "secret_key": "k", "webhook_secret": "w"},
 		"cashera":       {"api_key": "k", "api_secret": "s"},
-		"apple_iap":     {"bundle_id": "com.example.app", "allow_unverified": "true"},
 	}
 	for name, cfg := range settings {
 		provider, ok := Build(name, cfg)

@@ -75,7 +75,10 @@ func (p *AuraPay) VerifyCallback(header http.Header, body []byte) (Callback, err
 		return Callback{}, fmt.Errorf("aurapay: invalid signature")
 	}
 	status := strings.ToUpper(anyString(parsed["status"]))
-	return Callback{ProviderPaymentID: anyString(parsed["id"]), Status: status, Paid: status == "PAID"}, nil
+	return Callback{
+		ProviderPaymentID: anyString(parsed["id"]), Status: status, Paid: status == "PAID",
+		Amount: anyString(parsed["amount"]), Currency: "RUB",
+	}, nil
 }
 
 // sortedValuesHMAC concatenates the values of the sorted keys (empty for null)

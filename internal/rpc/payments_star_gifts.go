@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"net/url"
 	"strconv"
 	"strings"
@@ -118,14 +119,14 @@ func (r *Router) providerPaymentsAvailable() bool {
 // currency, falling back to the dev catalog when no provider is configured.
 func (r *Router) starsTopupOptions() []tg.StarsTopupOption {
 	if r.providerPaymentsAvailable() {
+		// Provider configured: never fall back to the dev USD catalog, or the
+		// client would show prices the active gateway cannot charge.
 		tiers := r.deps.PaymentProviders.TopupOptions()
-		if len(tiers) > 0 {
-			out := make([]tg.StarsTopupOption, 0, len(tiers))
-			for _, t := range tiers {
-				out = append(out, tg.StarsTopupOption{Stars: t.Stars, Currency: t.Currency, Amount: t.Amount})
-			}
-			return out
+		out := make([]tg.StarsTopupOption, 0, len(tiers))
+		for _, t := range tiers {
+			out = append(out, tg.StarsTopupOption{Stars: t.Stars, Currency: t.Currency, Amount: t.Amount})
 		}
+		return out
 	}
 	return devStarsTopupOptions()
 }
@@ -143,32 +144,41 @@ func (r *Router) starsGiftOptions() []tg.StarsGiftOption {
 // starsGiveawayOptions keeps the dev giveaway shape but re-prices each tier in
 // the active provider's currency.
 func (r *Router) starsGiveawayOptions() []tg.StarsGiveawayOption {
-	options := devStarsGiveawayOptions()
-	tiers := r.starsTopupOptions()
-	for i := range options {
-		for _, t := range tiers {
-			if t.Stars == options[i].Stars {
-				options[i].Currency = t.Currency
-				options[i].Amount = t.Amount
+	if !r.providerPaymentsAvailable() {
+		return devStarsGiveawayOptions()
+	}
+	// Rebuild from the active catalog so a tier that could not be converted is
+	// dropped rather than advertised at a stale dev price.
+	tiers := r.deps.PaymentProviders.TopupOptions()
+	template := devStarsGiveawayOptions()
+	options := make([]tg.StarsGiveawayOption, 0, len(tiers))
+	for _, tier := range tiers {
+		for _, candidate := range template {
+			if candidate.Stars == tier.Stars {
+				candidate.Currency = tier.Currency
+				candidate.Amount = tier.Amount
+				options = append(options, candidate)
+				break
 			}
 		}
 	}
 	return options
 }
 
-// providerWireID maps a provider id to the opaque positive ProviderID the
-// client shows on the payment form.
+// providerWireID maps a provider id to a stable, distinct positive ProviderID
+// the client shows on the payment form. A hash keeps every gateway unique
+// instead of collapsing them all onto the official system account.
 func providerWireID(provider string) int64 {
-	switch provider {
-	case "cryptobot":
-		return 0x43525054
-	case "heleket":
-		return 0x484c4b54
-	case "platega":
-		return 0x504c5447
-	default:
+	if provider == "" {
 		return domain.OfficialSystemUserID
 	}
+	hash := fnv.New64a()
+	_, _ = hash.Write([]byte("telesrv:payment-provider:" + provider))
+	id := int64(hash.Sum64() & 0x7fffffffffffffff)
+	if id == 0 {
+		id = 1
+	}
+	return id
 }
 
 // providerCredentialToken extracts the checkout token from a provider

@@ -25,7 +25,8 @@ func NewPaymentIntentStore(db sqlcgen.DBTX) *PaymentIntentStore {
 }
 
 const paymentIntentColumns = `token, form_id, buyer_user_id, product, provider, provider_payment_id, pay_url,
-	display_currency, display_amount, charge_currency, charge_amount, status, created_at, expires_at, paid_at, settled_at`
+	display_currency, display_amount, charge_currency, charge_amount, status, created_at, expires_at, paid_at, settled_at,
+	settle_attempts, needs_attention`
 
 func scanPaymentIntent(row pgx.Row) (domain.PaymentIntent, error) {
 	var intent domain.PaymentIntent
@@ -33,7 +34,7 @@ func scanPaymentIntent(row pgx.Row) (domain.PaymentIntent, error) {
 		&intent.Token, &intent.FormID, &intent.BuyerUserID, &intent.Product, &intent.Provider,
 		&intent.ProviderPaymentID, &intent.PayURL, &intent.DisplayCurrency, &intent.DisplayAmount,
 		&intent.ChargeCurrency, &intent.ChargeAmount, &intent.Status, &intent.CreatedAt,
-		&intent.ExpiresAt, &intent.PaidAt, &intent.SettledAt,
+		&intent.ExpiresAt, &intent.PaidAt, &intent.SettledAt, &intent.SettleAttempts, &intent.NeedsAttention,
 	)
 	return intent, err
 }
@@ -41,12 +42,12 @@ func scanPaymentIntent(row pgx.Row) (domain.PaymentIntent, error) {
 func (s *PaymentIntentStore) CreatePaymentIntent(ctx context.Context, intent domain.PaymentIntent) (domain.PaymentIntent, error) {
 	row := s.db.QueryRow(ctx, `
 		INSERT INTO payment_intents (`+paymentIntentColumns+`)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
 		RETURNING `+paymentIntentColumns,
 		intent.Token, intent.FormID, intent.BuyerUserID, intent.Product, intent.Provider,
 		intent.ProviderPaymentID, intent.PayURL, intent.DisplayCurrency, intent.DisplayAmount,
 		intent.ChargeCurrency, intent.ChargeAmount, intent.Status, intent.CreatedAt,
-		intent.ExpiresAt, intent.PaidAt, intent.SettledAt)
+		intent.ExpiresAt, intent.PaidAt, intent.SettledAt, intent.SettleAttempts, intent.NeedsAttention)
 	out, err := scanPaymentIntent(row)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -58,12 +59,15 @@ func (s *PaymentIntentStore) CreatePaymentIntent(ctx context.Context, intent dom
 }
 
 func (s *PaymentIntentStore) AttachPaymentIntentProvider(ctx context.Context, token, provider, providerPaymentID, payURL string) error {
-	_, err := s.db.Exec(ctx, `
+	tag, err := s.db.Exec(ctx, `
 		UPDATE payment_intents
 		SET provider = $2, provider_payment_id = $3, pay_url = $4
-		WHERE token = $1`, token, provider, providerPaymentID, payURL)
+		WHERE token = $1 AND status = 'pending'`, token, provider, providerPaymentID, payURL)
 	if err != nil {
 		return fmt.Errorf("attach payment intent provider: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("attach payment intent provider: intent %q is missing or no longer pending", token)
 	}
 	return nil
 }
@@ -142,12 +146,63 @@ func (s *PaymentIntentStore) MarkPaymentIntentSettled(ctx context.Context, token
 	return nil
 }
 
+func (s *PaymentIntentStore) RecordPaymentIntentSettleFailure(ctx context.Context, token string, maxAttempts int) error {
+	if maxAttempts <= 0 {
+		maxAttempts = 1
+	}
+	_, err := s.db.Exec(ctx, `
+		UPDATE payment_intents
+		SET settle_attempts = settle_attempts + 1,
+		    needs_attention = (settle_attempts + 1) >= $2
+		WHERE token = $1 AND status = 'paid' AND settled_at = 0`, token, maxAttempts)
+	if err != nil {
+		return fmt.Errorf("record payment intent settle failure: %w", err)
+	}
+	return nil
+}
+
+func (s *PaymentIntentStore) ExpirePendingPaymentIntents(ctx context.Context, now, limit int) (int, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	tag, err := s.db.Exec(ctx, `
+		WITH expired AS (
+			SELECT token FROM payment_intents
+			WHERE status = 'pending' AND expires_at > 0 AND expires_at <= $1
+			ORDER BY expires_at LIMIT $2
+		)
+		UPDATE payment_intents SET status = 'expired'
+		WHERE token IN (SELECT token FROM expired)`, now, limit)
+	if err != nil {
+		return 0, fmt.Errorf("expire payment intents: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+func (s *PaymentIntentStore) DeleteTerminalPaymentIntents(ctx context.Context, before, limit int) (int, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	tag, err := s.db.Exec(ctx, `
+		WITH stale AS (
+			SELECT token FROM payment_intents
+			WHERE created_at < $1
+			  AND (status IN ('expired', 'failed') OR (status = 'paid' AND settled_at > 0))
+			ORDER BY created_at LIMIT $2
+		)
+		DELETE FROM payment_intents WHERE token IN (SELECT token FROM stale)`, before, limit)
+	if err != nil {
+		return 0, fmt.Errorf("delete terminal payment intents: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
 func (s *PaymentIntentStore) PaidUnsettledPaymentIntents(ctx context.Context, limit int) ([]domain.PaymentIntent, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	rows, err := s.db.Query(ctx, `SELECT `+paymentIntentColumns+` FROM payment_intents
-		WHERE status = 'paid' AND settled_at = 0
+		WHERE status = 'paid' AND settled_at = 0 AND needs_attention = FALSE
 		ORDER BY paid_at ASC LIMIT $1`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list paid unsettled payment intents: %w", err)

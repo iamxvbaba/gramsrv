@@ -1526,14 +1526,24 @@ func run(logger *zap.Logger) error {
 		logger.Info("payment providers listed without complete credentials",
 			zap.Strings("providers", paymentProvidersSkipped))
 	}
+	// A RUB-invoicing gateway must convert the USD catalog, so the rate is
+	// required rather than silently defaulting to a made-up number.
+	if cfg.PaymentUSDToRUB <= 0 {
+		for _, provider := range paymentProviders {
+			if !strings.EqualFold(provider.Currency(), "USD") {
+				return fmt.Errorf("TELESRV_PAYMENT_USD_RUB_RATE is required to price the %s gateway (invoices in %s)", provider.ID(), provider.Currency())
+			}
+		}
+	}
 	paymentProviderService := paymentproviders.NewService(paymentproviders.Config{
-		IntentStore:   postgres.NewPaymentIntentStore(pool),
-		Registry:      paymentproviders.NewRegistry(cfg.PaymentProviderOrder, paymentProviders...),
-		PublicBaseURL: cfg.PublicBaseURL,
-		TopupTiers:    cfg.StarsTopupTiers,
-		USDToRUB:      cfg.PaymentUSDToRUB,
-		IntentTTL:     cfg.PaymentIntentTTL,
-		Logger:        logger.Named("payment-providers"),
+		IntentStore:       postgres.NewPaymentIntentStore(pool),
+		Registry:          paymentproviders.NewRegistry(cfg.PaymentProviderOrder, paymentProviders...),
+		PublicBaseURL:     cfg.PublicBaseURL,
+		TopupTiers:        cfg.StarsTopupTiers,
+		USDToRUB:          cfg.PaymentUSDToRUB,
+		IntentTTL:         cfg.PaymentIntentTTL,
+		SettleMaxAttempts: cfg.PaymentReconcileAttempts,
+		Logger:            logger.Named("payment-providers"),
 	})
 	paymentProviderService.SetSettler(paymentIntentSettler{stars: starsService, premium: premiumService, now: time.Now})
 	go paymentProviderService.RunReconciler(ctx, cfg.PaymentReconcileInterval)

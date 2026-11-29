@@ -149,6 +149,7 @@ func (c *CryptoBot) VerifyCallback(header http.Header, body []byte) (Callback, e
 			InvoiceID json.Number `json:"invoice_id"`
 			Status    string      `json:"status"`
 			PaidAt    int64       `json:"paid_at"`
+			Amount    string      `json:"amount"`
 		} `json:"payload"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -164,6 +165,8 @@ func (c *CryptoBot) VerifyCallback(header http.Header, body []byte) (Callback, e
 		Status:            status,
 		Paid:              paid,
 		PaidAt:            int(payload.Payload.PaidAt),
+		Amount:            payload.Payload.Amount,
+		Currency:          "USD",
 	}, nil
 }
 

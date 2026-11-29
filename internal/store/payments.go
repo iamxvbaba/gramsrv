@@ -34,8 +34,20 @@ type PaymentIntentStore interface {
 	// reconciler does not settle it again.
 	MarkPaymentIntentSettled(ctx context.Context, token string, settledAt int) error
 	// PaidUnsettledPaymentIntents returns paid intents the reconciler must
-	// settle because the client never came back to finalize.
+	// settle because the client never came back to finalize. Intents flagged
+	// needs_attention are excluded so an unsettleable row cannot block newer
+	// ones.
 	PaidUnsettledPaymentIntents(ctx context.Context, limit int) ([]domain.PaymentIntent, error)
+	// RecordPaymentIntentSettleFailure counts one settlement failure and, once
+	// attempts reaches maxAttempts, sets needs_attention so the intent leaves
+	// the sweep queue.
+	RecordPaymentIntentSettleFailure(ctx context.Context, token string, maxAttempts int) error
+	// ExpirePendingPaymentIntents flips pending intents past their expiry to
+	// expired, returning how many changed.
+	ExpirePendingPaymentIntents(ctx context.Context, now, limit int) (int, error)
+	// DeleteTerminalPaymentIntents removes settled/expired/failed intents older
+	// than before, returning how many were deleted (retention).
+	DeleteTerminalPaymentIntents(ctx context.Context, before, limit int) (int, error)
 	// ListPaymentIntents returns the most recent intents for the admin panel.
 	ListPaymentIntents(ctx context.Context, limit int) ([]domain.PaymentIntent, error)
 }

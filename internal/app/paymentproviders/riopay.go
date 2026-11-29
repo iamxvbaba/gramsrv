@@ -63,10 +63,11 @@ func (p *RioPay) VerifyCallback(header http.Header, body []byte) (Callback, erro
 		ID         string `json:"id"`
 		ExternalID string `json:"externalId"`
 		Status     string `json:"status"`
+		Amount     string `json:"amount"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return Callback{}, fmt.Errorf("riopay: decode callback: %w", err)
 	}
 	status := strings.ToUpper(strings.TrimSpace(parsed.Status))
-	return Callback{ProviderPaymentID: parsed.ID, Status: status, Paid: status == "COMPLETED"}, nil
+	return Callback{ProviderPaymentID: parsed.ID, Status: status, Paid: status == "COMPLETED", Amount: parsed.Amount, Currency: "RUB"}, nil
 }

@@ -85,7 +85,8 @@ func (s *PaymentIntentStore) MarkPaymentIntentPaid(_ context.Context, provider, 
 		return domain.PaymentIntent{}, false, nil
 	}
 	intent := s.byToken[token]
-	if intent.Status == domain.PaymentIntentPaid {
+	// Match Postgres: only a pending intent transitions to paid.
+	if intent.Status != domain.PaymentIntentPending {
 		return intent, false, nil
 	}
 	intent.Status = domain.PaymentIntentPaid
@@ -123,6 +124,69 @@ func (s *PaymentIntentStore) MarkPaymentIntentSettled(_ context.Context, token s
 	return nil
 }
 
+func (s *PaymentIntentStore) RecordPaymentIntentSettleFailure(_ context.Context, token string, maxAttempts int) error {
+	if maxAttempts <= 0 {
+		maxAttempts = 1
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	intent, ok := s.byToken[token]
+	if !ok {
+		return errors.New("payment intent not found")
+	}
+	if intent.Status != domain.PaymentIntentPaid || intent.SettledAt != 0 {
+		return nil
+	}
+	intent.SettleAttempts++
+	if intent.SettleAttempts >= maxAttempts {
+		intent.NeedsAttention = true
+	}
+	s.byToken[token] = intent
+	return nil
+}
+
+func (s *PaymentIntentStore) ExpirePendingPaymentIntents(_ context.Context, now, limit int) (int, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := 0
+	for token, intent := range s.byToken {
+		if changed >= limit {
+			break
+		}
+		if intent.Status == domain.PaymentIntentPending && intent.ExpiresAt > 0 && intent.ExpiresAt <= now {
+			intent.Status = domain.PaymentIntentExpired
+			s.byToken[token] = intent
+			changed++
+		}
+	}
+	return changed, nil
+}
+
+func (s *PaymentIntentStore) DeleteTerminalPaymentIntents(_ context.Context, before, limit int) (int, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	deleted := 0
+	for token, intent := range s.byToken {
+		if deleted >= limit {
+			break
+		}
+		terminal := intent.Status == domain.PaymentIntentExpired || intent.Status == domain.PaymentIntentFailed ||
+			(intent.Status == domain.PaymentIntentPaid && intent.SettledAt > 0)
+		if terminal && intent.CreatedAt < before {
+			delete(s.byToken, token)
+			delete(s.byProvider, paymentProviderKey(intent.Provider, intent.ProviderPaymentID))
+			deleted++
+		}
+	}
+	return deleted, nil
+}
+
 func (s *PaymentIntentStore) PaidUnsettledPaymentIntents(_ context.Context, limit int) ([]domain.PaymentIntent, error) {
 	if limit <= 0 {
 		limit = 100
@@ -131,7 +195,7 @@ func (s *PaymentIntentStore) PaidUnsettledPaymentIntents(_ context.Context, limi
 	defer s.mu.Unlock()
 	out := make([]domain.PaymentIntent, 0)
 	for _, intent := range s.byToken {
-		if intent.Status == domain.PaymentIntentPaid && intent.SettledAt == 0 {
+		if intent.Status == domain.PaymentIntentPaid && intent.SettledAt == 0 && !intent.NeedsAttention {
 			out = append(out, intent)
 		}
 	}

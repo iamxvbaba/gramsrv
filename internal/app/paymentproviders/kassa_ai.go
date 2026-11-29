@@ -70,5 +70,5 @@ func (p *KassaAI) VerifyCallback(_ http.Header, body []byte) (Callback, error) {
 	if !strings.EqualFold(expected, sign) {
 		return Callback{}, fmt.Errorf("kassa_ai: invalid signature")
 	}
-	return Callback{ProviderPaymentID: orderID, Status: "success", Paid: true}, nil
+	return Callback{ProviderPaymentID: orderID, Status: "success", Paid: true, Amount: amount, Currency: "RUB"}, nil
 }

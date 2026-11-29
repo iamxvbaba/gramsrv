@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // SeverPay is a RUB acquirer. Requests and callbacks are signed with HMAC-SHA256
@@ -97,7 +98,10 @@ func (p *SeverPay) VerifyCallback(_ http.Header, body []byte) (Callback, error) 
 		return Callback{}, fmt.Errorf("severpay: missing data")
 	}
 	status := anyString(data["status"])
-	return Callback{ProviderPaymentID: anyString(data["id"]), Status: status, Paid: status == "success"}, nil
+	return Callback{
+		ProviderPaymentID: anyString(data["id"]), Status: status, Paid: status == "success",
+		Amount: anyString(data["amount"]), Currency: strings.ToUpper(anyString(data["currency"])),
+	}, nil
 }
 
 func randomHex(n int) string {

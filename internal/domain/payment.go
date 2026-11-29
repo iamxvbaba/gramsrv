@@ -53,6 +53,11 @@ type PaymentIntent struct {
 	ExpiresAt         int
 	PaidAt            int
 	SettledAt         int
+	// SettleAttempts counts reconciler failures; once it reaches the configured
+	// limit the intent leaves the sweep queue with NeedsAttention set so it does
+	// not block newer intents and an operator is expected to intervene.
+	SettleAttempts int
+	NeedsAttention bool
 }
 
 // Paid reports whether the intent has been confirmed by the provider.

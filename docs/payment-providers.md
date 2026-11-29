@@ -28,7 +28,14 @@ for payment status. A replayed callback is a no-op, and a replayed
 For gateways whose callback is unsigned or merely a trigger (YooKassa, Overpay,
 MulenPay), the service re-reads the authoritative status from the gateway
 (`StatusChecker`) before marking the intent paid, so a forged callback cannot
-credit anyone.
+credit anyone. That re-read only happens after the callback resolves to a known
+intent, so an attacker cannot make the server call the merchant API for random
+ids; the endpoint is additionally rate-limited.
+
+The gateway-reported amount, when it carries one, must cover the invoiced
+`charge_amount`/`charge_currency` before the intent is marked paid, which closes
+the crypto underpayment vector; gateways whose callback omits the amount (or
+reports it in a non-invoice currency) rely on the gateway's own invoice amount.
 
 ## Supported providers
 
@@ -62,19 +69,21 @@ credit anyone.
 | Donut | fiat | RUB | body `signature`: HMAC-SHA256 over `key=value` chunks |
 | Lava | fiat | RUB | `Authorization`/`Signature`: HMAC-SHA256 (raw body or canonical JSON) |
 | Cashera | fiat + crypto | RUB | `X-Api-Key` + `X-Secret` constant-time compare |
-| Apple IAP | fiat (Apple) | USD | `signedPayload` JWS: ES256/RS256 over the x5c chain up to an Apple root |
 
 Only providers whose credentials are set are constructed. The first configured
-provider in `TELESRV_PAYMENT_PROVIDER_ORDER` serves the displayed Stars catalog;
-because each gateway claims one currency, USD and RUB gateways coexist.
+provider in `TELESRV_PAYMENT_PROVIDER_ORDER` serves the displayed Stars catalog
+(and is what the admin panel shows as active); `CreateCheckout` additionally
+prefers the gateway that already invoices in the requested currency, so a
+USD-priced Premium form is not converted when a USD gateway exists. When two
+gateways share the catalog currency, order decides which serves it.
 
-**Apple IAP** verifies App Store Server Notifications v2 rather than hosting a
-checkout. The iOS client obtains the checkout token, completes the StoreKit
-purchase with `appAccountToken` set to that token, and the notification's
-`signedTransactionInfo` is verified (JWS signature over the `x5c` leaf, chain up
-to the configured Apple root certificates) and matched back to the intent. Set
-`BUNDLE_ID` and `ROOT_CERT_PATHS` (comma-separated Apple root PEM files);
-`ALLOW_UNVERIFIED=true` skips chain verification and is for local testing only.
+**Apple IAP is not wired.** A correct flow needs the intent token delivered to
+the client (the checkout URL is the only channel today), a UUID `appAccountToken`
+(StoreKit rejects the 32-char checkout token), and verification of `productId`
+and price against the intent — none of which exist yet. Until that client flow
+does, an `apple_iap` notification cannot be matched or amount-checked, so it is
+deliberately absent from the registry rather than accepting unverifiable
+purchases.
 
 ## Configuration
 
@@ -90,6 +99,8 @@ gateways to enable (a listed gateway missing its credentials is skipped).
 | `TELESRV_PAYMENT_USD_RUB_RATE` | `90` | USD->RUB conversion |
 | `TELESRV_PAYMENT_INTENT_TTL` | `15m` | Checkout intent lifetime |
 | `TELESRV_PAYMENT_RECONCILE_INTERVAL` | `1m` | Reconciler sweep; `0` disables |
+| `TELESRV_PAYMENT_RECONCILE_ATTEMPTS` | `5` | Failures before an intent is flagged for attention |
+| `TELESRV_PAYMENT_USD_RUB_RATE` | (required for a non-USD gateway) | Must be set when the active gateway invoices in RUB |
 
 Per-gateway fields (see `.env.example` for the full list):
 
@@ -120,7 +131,6 @@ Per-gateway fields (see `.env.example` for the full list):
 - **donut**: `TOKEN`, `SECRET`, `BASE_URL`, `CURRENCY`, `METHOD_ID`
 - **lava**: `SHOP_ID`, `SECRET_KEY`, `WEBHOOK_SECRET`, `BASE_URL`, `CURRENCY`
 - **cashera**: `API_KEY`, `API_SECRET`, `BASE_URL`
-- **apple_iap**: `BUNDLE_ID`, `ROOT_CERT_PATHS` (Apple root PEM files), `ALLOW_UNVERIFIED`
 
 ## Operational notes
 
@@ -132,7 +142,12 @@ Per-gateway fields (see `.env.example` for the full list):
   `20261129040000_payment_providers`).
 - A paid intent settles during `payments.sendPaymentForm`. If the client
   disappears after paying, the reconciler rebuilds the persisted form and
-  settles with no origin session; settlement is idempotent.
+  settles with no origin session; settlement is idempotent. A settlement that
+  keeps failing is retried up to `TELESRV_PAYMENT_RECONCILE_ATTEMPTS` times and
+  then flagged `needs_attention` (shown in the admin panel) so it leaves the
+  sweep and cannot block newer paid intents. Pending intents past their expiry
+  are moved to `expired`, and settled/terminal rows older than 30 days are
+  pruned.
 - Overpay expects mTLS; terminate the client certificate at the operator's
   reverse proxy and point `TELESRV_PAYMENT_OVERPAY_BASE_URL` at it.
 

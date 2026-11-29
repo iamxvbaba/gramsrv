@@ -15,6 +15,7 @@ import (
 	"hash"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -124,6 +125,26 @@ func decimalMinor(amount string) int64 {
 }
 
 func hexDecode(s string) ([]byte, error) { return hex.DecodeString(s) }
+
+// asInt64 coerces a JSON number/string (as decoded into any) to int64.
+func asInt64(value any) int64 {
+	switch typed := value.(type) {
+	case float64:
+		return int64(typed)
+	case int64:
+		return typed
+	case int:
+		return int64(typed)
+	case json.Number:
+		n, _ := typed.Int64()
+		return n
+	case string:
+		if f, err := strconv.ParseFloat(strings.TrimSpace(typed), 64); err == nil {
+			return int64(f)
+		}
+	}
+	return 0
+}
 
 func statusSnippet(status int, body []byte) string {
 	return fmt.Sprintf("status %d: %s", status, snippet(body))

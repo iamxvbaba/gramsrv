@@ -92,5 +92,8 @@ func (p *Donut) VerifyCallback(_ http.Header, body []byte) (Callback, error) {
 		return Callback{}, fmt.Errorf("donut: invalid signature")
 	}
 	statusType := strings.ToLower(anyString(status["type"]))
-	return Callback{ProviderPaymentID: anyString(parsed["transaction_id"]), Status: statusType, Paid: statusType == "success"}, nil
+	return Callback{
+		ProviderPaymentID: anyString(parsed["transaction_id"]), Status: statusType, Paid: statusType == "success",
+		Amount: anyString(amount["value"]), Currency: strings.ToUpper(anyString(amount["currency"])),
+	}, nil
 }

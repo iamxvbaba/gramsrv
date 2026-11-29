@@ -181,5 +181,7 @@ func (h *Heleket) VerifyCallback(header http.Header, body []byte) (Callback, err
 		ProviderPaymentID: firstNonEmpty(fields["uuid"], fields["order_id"]),
 		Status:            status,
 		Paid:              paid,
+		Amount:            firstNonEmpty(fields["payment_amount"], fields["amount"]),
+		Currency:          strings.ToUpper(fields["currency"]),
 	}, nil
 }

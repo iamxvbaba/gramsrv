@@ -56,10 +56,15 @@ type Charge struct {
 	ExpiresAt         int
 }
 
-// Callback is a verified provider callback in normalized form.
+// Callback is a verified provider callback in normalized form. Amount and
+// Currency are the settled amount as the gateway reports it, in the gateway's
+// invoice currency; when both are set the service rejects an underpayment
+// before marking the intent paid.
 type Callback struct {
 	ProviderPaymentID string
 	Status            string
 	Paid              bool
 	PaidAt            int
+	Amount            string
+	Currency          string
 }

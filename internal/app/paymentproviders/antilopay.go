@@ -96,13 +96,18 @@ func (p *Antilopay) VerifyCallback(header http.Header, body []byte) (Callback, e
 		return Callback{}, fmt.Errorf("antilopay: invalid signature")
 	}
 	var parsed struct {
-		Type    string `json:"type"`
-		OrderID string `json:"order_id"`
-		Status  string `json:"status"`
+		Type           string `json:"type"`
+		OrderID        string `json:"order_id"`
+		Status         string `json:"status"`
+		OriginalAmount string `json:"original_amount"`
+		Currency       string `json:"currency"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return Callback{}, fmt.Errorf("antilopay: decode callback: %w", err)
 	}
 	status := strings.ToUpper(strings.TrimSpace(parsed.Status))
-	return Callback{ProviderPaymentID: parsed.OrderID, Status: status, Paid: status == "SUCCESS"}, nil
+	return Callback{
+		ProviderPaymentID: parsed.OrderID, Status: status, Paid: status == "SUCCESS",
+		Amount: parsed.OriginalAmount, Currency: strings.ToUpper(parsed.Currency),
+	}, nil
 }

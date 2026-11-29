@@ -147,7 +147,10 @@ export function PaymentsPage() {
                     {intent.provider}
                     {intent.provider_payment_id && <div className="muted mono">{intent.provider_payment_id}</div>}
                   </td>
-                  <td><Badge tone={statusTone(intent.status)}>{intent.status}</Badge></td>
+                  <td>
+                    <Badge tone={statusTone(intent.status)}>{intent.status}</Badge>
+                    {intent.needs_attention && <Badge tone="danger">{t("payments.needsAttention")}</Badge>}
+                  </td>
                   <td className="mono">{formatMinor(intent.display_amount, intent.display_currency)}</td>
                   <td className="mono">{intent.charge_amount} {intent.charge_currency}</td>
                   <td>{formatUnix(intent.created_at) || "—"}</td>

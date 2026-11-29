@@ -73,11 +73,16 @@ func (p *RollyPay) VerifyCallback(header http.Header, body []byte) (Callback, er
 		OrderID   string `json:"order_id"`
 		Status    string `json:"status"`
 		EventType string `json:"event_type"`
+		Amount    string `json:"amount"`
+		Currency  string `json:"currency"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return Callback{}, fmt.Errorf("rollypay: decode callback: %w", err)
 	}
 	status := strings.ToLower(strings.TrimSpace(parsed.Status))
 	paid := parsed.EventType == "payment.paid" || status == "paid"
-	return Callback{ProviderPaymentID: firstNonEmpty(parsed.PaymentID, parsed.OrderID), Status: status, Paid: paid}, nil
+	return Callback{
+		ProviderPaymentID: firstNonEmpty(parsed.PaymentID, parsed.OrderID), Status: status, Paid: paid,
+		Amount: parsed.Amount, Currency: strings.ToUpper(parsed.Currency),
+	}, nil
 }

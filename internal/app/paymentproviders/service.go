@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"golang.org/x/time/rate"
 
 	"telesrv/internal/domain"
 	"telesrv/internal/store"
@@ -23,6 +24,8 @@ var (
 	ErrNoProvider = errors.New("paymentproviders: no provider configured")
 	// ErrUnknownProvider is returned for a callback addressed to an unknown id.
 	ErrUnknownProvider = errors.New("paymentproviders: unknown provider")
+	// ErrRateLimited is returned when the webhook endpoint is over its budget.
+	ErrRateLimited = errors.New("paymentproviders: webhook rate limited")
 )
 
 // Settler finalizes a paid intent with no client session, so a checkout whose
@@ -46,22 +49,34 @@ type Config struct {
 	// different currency than the client displayed.
 	USDToRUB  float64
 	IntentTTL time.Duration
-	Now       func() time.Time
-	Logger    *zap.Logger
+	// SettleMaxAttempts is how many reconciler failures an intent may collect
+	// before it is flagged for attention and dropped from the sweep.
+	SettleMaxAttempts int
+	// Retention is how long a settled/expired/failed intent is kept.
+	Retention time.Duration
+	// WebhookRate/WebhookBurst bound the public webhook throughput; zero uses
+	// the defaults.
+	WebhookRate  float64
+	WebhookBurst int
+	Now          func() time.Time
+	Logger       *zap.Logger
 }
 
 // Service is the provider business layer: it opens checkouts, reads intents
 // back for settlement, and confirms signed callbacks.
 type Service struct {
-	store         store.PaymentIntentStore
-	registry      *Registry
-	settler       Settler
-	publicBaseURL string
-	topupTiers    []domain.StarsTopupTier
-	usdToRUB      float64
-	intentTTL     time.Duration
-	now           func() time.Time
-	logger        *zap.Logger
+	store             store.PaymentIntentStore
+	registry          *Registry
+	settler           Settler
+	publicBaseURL     string
+	topupTiers        []domain.StarsTopupTier
+	usdToRUB          float64
+	intentTTL         time.Duration
+	settleMaxAttempts int
+	retention         time.Duration
+	limiter           *rate.Limiter
+	now               func() time.Time
+	logger            *zap.Logger
 }
 
 // NewService builds a Service. A nil logger becomes a no-op.
@@ -78,16 +93,35 @@ func NewService(cfg Config) *Service {
 	if ttl <= 0 {
 		ttl = 15 * time.Minute
 	}
+	attempts := cfg.SettleMaxAttempts
+	if attempts <= 0 {
+		attempts = 5
+	}
+	retention := cfg.Retention
+	if retention <= 0 {
+		retention = 30 * 24 * time.Hour
+	}
+	ratePerSecond := cfg.WebhookRate
+	if ratePerSecond <= 0 {
+		ratePerSecond = 100
+	}
+	burst := cfg.WebhookBurst
+	if burst <= 0 {
+		burst = 200
+	}
 	return &Service{
-		store:         cfg.IntentStore,
-		registry:      cfg.Registry,
-		settler:       cfg.Settler,
-		publicBaseURL: strings.TrimRight(cfg.PublicBaseURL, "/"),
-		topupTiers:    cfg.TopupTiers,
-		usdToRUB:      cfg.USDToRUB,
-		intentTTL:     ttl,
-		now:           now,
-		logger:        logger,
+		store:             cfg.IntentStore,
+		registry:          cfg.Registry,
+		settler:           cfg.Settler,
+		publicBaseURL:     strings.TrimRight(cfg.PublicBaseURL, "/"),
+		topupTiers:        cfg.TopupTiers,
+		usdToRUB:          cfg.USDToRUB,
+		intentTTL:         ttl,
+		settleMaxAttempts: attempts,
+		retention:         retention,
+		limiter:           rate.NewLimiter(rate.Limit(ratePerSecond), burst),
+		now:               now,
+		logger:            logger,
 	}
 }
 
@@ -100,6 +134,20 @@ func (s *Service) ProviderIDs() []string {
 		return nil
 	}
 	return s.registry.IDs()
+}
+
+// providerForCurrency returns the gateway that invoices in currency, falling
+// back to the preferred gateway.
+func (s *Service) providerForCurrency(currency string) (Provider, bool) {
+	currency = strings.ToUpper(strings.TrimSpace(currency))
+	if currency != "" {
+		for _, p := range s.registry.All() {
+			if strings.EqualFold(p.Currency(), currency) {
+				return p, true
+			}
+		}
+	}
+	return s.registry.First()
 }
 
 // TopupOptions returns the Stars catalog in the active provider's currency.
@@ -128,7 +176,13 @@ func (s *Service) CreateCheckout(ctx context.Context, req domain.PaymentCheckout
 	if !s.Available() {
 		return domain.PaymentCheckoutResult{}, ErrNoProvider
 	}
-	p, _ := s.registry.First()
+	// Prefer the gateway that already invoices in the requested currency, so a
+	// USD-priced Premium form does not get converted when a USD gateway exists;
+	// otherwise fall back to the preferred gateway and convert.
+	p, ok := s.providerForCurrency(req.Currency)
+	if !ok {
+		return domain.PaymentCheckoutResult{}, ErrNoProvider
+	}
 	chargeMinor, ok := convertMinorUnits(req.Currency, req.Amount, p.Currency(), s.usdToRUB)
 	if !ok || chargeMinor <= 0 {
 		return domain.PaymentCheckoutResult{}, fmt.Errorf("paymentproviders: unsupported conversion %s->%s", req.Currency, p.Currency())
@@ -178,6 +232,9 @@ func (s *Service) PaymentIntentByToken(ctx context.Context, token string) (domai
 // paid. Unknown invoices and non-paid callbacks are accepted as no-ops so a
 // gateway is never retried against a 4xx.
 func (s *Service) ConfirmWebhook(ctx context.Context, providerID string, header http.Header, body []byte) error {
+	if s.limiter != nil && !s.limiter.Allow() {
+		return ErrRateLimited
+	}
 	p, ok := s.registry.ByID(providerID)
 	if !ok {
 		return ErrUnknownProvider
@@ -187,6 +244,16 @@ func (s *Service) ConfirmWebhook(ctx context.Context, providerID string, header 
 		return err
 	}
 	if !cb.Paid || cb.ProviderPaymentID == "" {
+		return nil
+	}
+	// Resolve the intent before any outbound call: an unknown invoice is a
+	// no-op, so an unsigned callback cannot make the server call the gateway
+	// for an id it does not own.
+	intent, found, err := s.store.PaymentIntentByProvider(ctx, providerID, cb.ProviderPaymentID)
+	if err != nil {
+		return err
+	}
+	if !found {
 		return nil
 	}
 	// Providers whose callback is unsigned (or only a trigger) must have the
@@ -200,7 +267,17 @@ func (s *Service) ConfirmWebhook(ctx context.Context, providerID string, header 
 		if !verified.Paid {
 			return nil
 		}
+		if verified.Amount == "" {
+			verified.Amount = cb.Amount
+		}
+		if verified.Currency == "" {
+			verified.Currency = cb.Currency
+		}
 		cb = verified
+	}
+	if !callbackCoversIntent(intent, cb) {
+		return fmt.Errorf("paymentproviders: callback amount %s %s does not cover intent %s %s",
+			cb.Amount, cb.Currency, intent.ChargeAmount, intent.ChargeCurrency)
 	}
 	paidAt := cb.PaidAt
 	if paidAt == 0 {
@@ -208,6 +285,28 @@ func (s *Service) ConfirmWebhook(ctx context.Context, providerID string, header 
 	}
 	_, _, err = s.store.MarkPaymentIntentPaid(ctx, providerID, cb.ProviderPaymentID, paidAt)
 	return err
+}
+
+// callbackCoversIntent reports whether the gateway-reported amount settles the
+// intent. When the gateway does not report an amount, or the currency differs
+// from the invoiced one (so the two are not comparable), the check is skipped
+// because the gateway itself enforced the invoice amount.
+func callbackCoversIntent(intent domain.PaymentIntent, cb Callback) bool {
+	if strings.TrimSpace(cb.Amount) == "" || strings.TrimSpace(cb.Currency) == "" {
+		return true
+	}
+	if !strings.EqualFold(cb.Currency, intent.ChargeCurrency) {
+		return true
+	}
+	paidMinor, ok := parseMinor(cb.Amount)
+	if !ok {
+		return true
+	}
+	chargedMinor, ok := parseMinor(intent.ChargeAmount)
+	if !ok {
+		return true
+	}
+	return paidMinor >= chargedMinor
 }
 
 // SetSettler attaches the reconciler's settlement backend after construction.
@@ -245,6 +344,15 @@ func (s *Service) ReconcileOnce(ctx context.Context) (int, error) {
 	if s == nil || s.store == nil || s.settler == nil {
 		return 0, nil
 	}
+	now := int(s.now().Unix())
+	// Housekeeping first: expire abandoned checkouts and prune old terminal rows
+	// so the queue does not grow without bound.
+	if _, err := s.store.ExpirePendingPaymentIntents(ctx, now, 500); err != nil {
+		s.logger.Warn("expire payment intents failed", zap.Error(err))
+	}
+	if _, err := s.store.DeleteTerminalPaymentIntents(ctx, now-int(s.retention.Seconds()), 500); err != nil {
+		s.logger.Warn("prune payment intents failed", zap.Error(err))
+	}
 	intents, err := s.store.PaidUnsettledPaymentIntents(ctx, 100)
 	if err != nil {
 		return 0, err
@@ -252,11 +360,18 @@ func (s *Service) ReconcileOnce(ctx context.Context) (int, error) {
 	settled := 0
 	for _, intent := range intents {
 		if err := s.settler.SettlePaidIntent(ctx, intent); err != nil {
+			// Count the failure; once it reaches the limit the intent leaves the
+			// queue with needs_attention so it cannot block newer paid intents.
+			if recordErr := s.store.RecordPaymentIntentSettleFailure(ctx, intent.Token, s.settleMaxAttempts); recordErr != nil {
+				s.logger.Warn("record settle failure failed", zap.String("token", intent.Token), zap.Error(recordErr))
+			}
+			attention := intent.SettleAttempts+1 >= s.settleMaxAttempts
 			s.logger.Warn("reconcile payment intent failed",
-				zap.String("token", intent.Token), zap.String("provider", intent.Provider), zap.Error(err))
+				zap.String("token", intent.Token), zap.String("provider", intent.Provider),
+				zap.Int("attempts", intent.SettleAttempts+1), zap.Bool("needs_attention", attention), zap.Error(err))
 			continue
 		}
-		if err := s.store.MarkPaymentIntentSettled(ctx, intent.Token, int(s.now().Unix())); err != nil {
+		if err := s.store.MarkPaymentIntentSettled(ctx, intent.Token, now); err != nil {
 			s.logger.Warn("mark payment intent settled failed", zap.String("token", intent.Token), zap.Error(err))
 			continue
 		}

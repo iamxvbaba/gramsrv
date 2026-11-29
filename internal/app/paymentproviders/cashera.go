@@ -66,13 +66,19 @@ func (p *Cashera) VerifyCallback(header http.Header, body []byte) (Callback, err
 	var parsed struct {
 		Event       string `json:"event"`
 		Transaction struct {
-			UUID   string `json:"uuid"`
-			Status string `json:"status"`
+			UUID     string `json:"uuid"`
+			Status   string `json:"status"`
+			Amount   int64  `json:"amount"`
+			Currency string `json:"currency"`
 		} `json:"transaction"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return Callback{}, fmt.Errorf("cashera: decode callback: %w", err)
 	}
 	status := strings.ToLower(strings.TrimSpace(parsed.Transaction.Status))
-	return Callback{ProviderPaymentID: parsed.Transaction.UUID, Status: status, Paid: status == "paid"}, nil
+	currency := strings.ToUpper(parsed.Transaction.Currency)
+	return Callback{
+		ProviderPaymentID: parsed.Transaction.UUID, Status: status, Paid: status == "paid",
+		Amount: formatMinor(currency, parsed.Transaction.Amount), Currency: currency,
+	}, nil
 }

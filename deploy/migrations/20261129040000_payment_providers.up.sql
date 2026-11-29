@@ -15,15 +15,25 @@ CREATE TABLE public.payment_intents (
     display_amount BIGINT NOT NULL DEFAULT 0,
     charge_currency TEXT NOT NULL DEFAULT '',
     charge_amount TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'pending',
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'paid', 'failed', 'expired')),
     created_at BIGINT NOT NULL DEFAULT 0,
     expires_at BIGINT NOT NULL DEFAULT 0,
     paid_at BIGINT NOT NULL DEFAULT 0,
-    settled_at BIGINT NOT NULL DEFAULT 0
+    settled_at BIGINT NOT NULL DEFAULT 0,
+    settle_attempts INTEGER NOT NULL DEFAULT 0,
+    needs_attention BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 CREATE INDEX payment_intents_form_idx ON public.payment_intents (form_id);
 CREATE INDEX payment_intents_buyer_idx ON public.payment_intents (buyer_user_id);
+-- The reconciler reads paid, unsettled, not-yet-flagged rows in paid_at order.
+CREATE INDEX payment_intents_reconcile_idx
+    ON public.payment_intents (paid_at)
+    WHERE status = 'paid' AND settled_at = 0 AND needs_attention = FALSE;
+CREATE INDEX payment_intents_expiry_idx
+    ON public.payment_intents (expires_at)
+    WHERE status = 'pending';
 CREATE UNIQUE INDEX payment_intents_provider_payment_idx
     ON public.payment_intents (provider, provider_payment_id)
     WHERE provider_payment_id <> '';

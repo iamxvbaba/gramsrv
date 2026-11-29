@@ -89,15 +89,21 @@ func (p *PayHot) VerifyCallback(header http.Header, body []byte) (Callback, erro
 	var parsed struct {
 		EventType string `json:"event_type"`
 		Data      struct {
-			ID     string `json:"id"`
-			Status string `json:"status"`
+			ID          string `json:"id"`
+			Status      string `json:"status"`
+			AmountMinor string `json:"amount_minor"`
+			Currency    string `json:"currency"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return Callback{}, fmt.Errorf("payhot: decode callback: %w", err)
 	}
 	status := strings.ToLower(strings.TrimSpace(parsed.Data.Status))
-	return Callback{ProviderPaymentID: parsed.Data.ID, Status: status, Paid: status == "succeeded"}, nil
+	currency := strings.ToUpper(parsed.Data.Currency)
+	return Callback{
+		ProviderPaymentID: parsed.Data.ID, Status: status, Paid: status == "succeeded",
+		Amount: formatMinor(currency, asInt64(parsed.Data.AmountMinor)), Currency: currency,
+	}, nil
 }
 
 func parsePayHotSignature(header string) (timestamp, signature string, ok bool) {

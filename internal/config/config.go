@@ -179,6 +179,7 @@ type Config struct {
 	StarsTopupTiers          []domain.StarsTopupTier
 	PaymentIntentTTL         time.Duration
 	PaymentReconcileInterval time.Duration
+	PaymentReconcileAttempts int
 	// PaymentProviderConfigs are the external gateways enabled through
 	// TELESRV_PAYMENT_PROVIDERS, each carrying its TELESRV_PAYMENT_<NAME>_*
 	// settings. Using one shape for every gateway keeps the config in step with
@@ -1200,10 +1201,11 @@ func Load() (Config, error) {
 		MTProtoOutboundCriticalGlobalMaxBytes: envInt64Or("TELESRV_MTPROTO_OUTBOUND_CRITICAL_GLOBAL_MAX_BYTES", 64<<20),
 		AllowDevPayments:                      envBoolOr("TELESRV_ALLOW_DEV_PAYMENTS", false),
 		PaymentProviderOrder:                  envListOr("TELESRV_PAYMENT_PROVIDER_ORDER", []string{"cryptobot", "heleket", "platega", "stripe"}),
-		PaymentUSDToRUB:                       fileEnv.envFloatOr("TELESRV_PAYMENT_USD_RUB_RATE", 90),
+		PaymentUSDToRUB:                       fileEnv.envFloatOr("TELESRV_PAYMENT_USD_RUB_RATE", 0),
 		StarsTopupTiers:                       starsTopupTiers,
 		PaymentIntentTTL:                      envDurationOr("TELESRV_PAYMENT_INTENT_TTL", 15*time.Minute),
 		PaymentReconcileInterval:              envDurationOr("TELESRV_PAYMENT_RECONCILE_INTERVAL", time.Minute),
+		PaymentReconcileAttempts:              envIntOr("TELESRV_PAYMENT_RECONCILE_ATTEMPTS", 5),
 		PaymentProviderConfigs:                paymentProviderConfigs,
 
 		// Use 127.0.0.1 rather than localhost: on Windows localhost resolves to IPv6 ::1 first, while Docker
@@ -1863,11 +1865,8 @@ var knownPaymentProviders = []string{
 	"cloudpayments", "freekassa", "kassa_ai", "riopay", "severpay",
 	"rollypay", "overpay", "aurapay", "etoplatezhi", "antilopay",
 	"jupiter", "cispay", "tabpay", "anore", "payhot",
-	"paritypay", "donut", "lava", "cashera", "apple_iap",
+	"paritypay", "donut", "lava", "cashera",
 }
-
-// (apple_iap is registered last so its unconfigured-but-known id is reported
-// alongside the others.)
 
 // loadPaymentProviderConfigs resolves each enabled provider's settings from the
 // TELESRV_PAYMENT_<NAME>_* environment namespace. Process environment wins over
@@ -1921,21 +1920,6 @@ func collectPaymentSettings(name string, fileEnv envSource) map[string]string {
 		add(key, value, false)
 	}
 	return settings
-}
-
-func parseIntList(values []string) ([]int, error) {
-	if len(values) == 0 {
-		return nil, nil
-	}
-	out := make([]int, 0, len(values))
-	for _, v := range values {
-		n, err := strconv.Atoi(strings.TrimSpace(v))
-		if err != nil {
-			return nil, fmt.Errorf("%q is not an integer", v)
-		}
-		out = append(out, n)
-	}
-	return out, nil
 }
 
 func normalizeDefaultCountryCode(raw string) (string, error) {

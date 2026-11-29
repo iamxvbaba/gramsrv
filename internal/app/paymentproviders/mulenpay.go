@@ -65,7 +65,10 @@ func (p *MulenPay) VerifyCallback(_ http.Header, body []byte) (Callback, error) 
 	}
 	id := anyString(parsed["id"])
 	statusValue := strings.ToLower(firstNonEmpty(anyString(parsed["payment_status"]), anyString(parsed["status"]), anyString(parsed["paymentStatus"])))
-	return Callback{ProviderPaymentID: id, Status: statusValue, Paid: statusValue == "success"}, nil
+	return Callback{
+		ProviderPaymentID: id, Status: statusValue, Paid: statusValue == "success",
+		Amount: anyString(parsed["amount"]), Currency: strings.ToUpper(anyString(parsed["currency"])),
+	}, nil
 }
 
 // Check re-reads the payment; the callback is only a trigger.
@@ -78,14 +81,19 @@ func (p *MulenPay) Check(ctx context.Context, providerPaymentID string) (Callbac
 		return Callback{}, fmt.Errorf("mulenpay: check %s", statusSnippet(status, raw))
 	}
 	var parsed struct {
-		ID     int64  `json:"id"`
-		Status string `json:"status"`
+		ID       int64       `json:"id"`
+		Status   string      `json:"status"`
+		Amount   json.Number `json:"amount"`
+		Currency string      `json:"currency"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return Callback{}, fmt.Errorf("mulenpay: decode check: %w", err)
 	}
 	statusValue := strings.ToLower(parsed.Status)
-	return Callback{ProviderPaymentID: strconv.FormatInt(parsed.ID, 10), Status: statusValue, Paid: statusValue == "success"}, nil
+	return Callback{
+		ProviderPaymentID: strconv.FormatInt(parsed.ID, 10), Status: statusValue, Paid: statusValue == "success",
+		Amount: parsed.Amount.String(), Currency: strings.ToUpper(parsed.Currency),
+	}, nil
 }
 
 func anyString(value any) string {

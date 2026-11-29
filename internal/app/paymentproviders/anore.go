@@ -69,11 +69,14 @@ func (p *Anore) VerifyCallback(header http.Header, body []byte) (Callback, error
 		return Callback{}, fmt.Errorf("anore: invalid signature")
 	}
 	var parsed struct {
-		Event   string `json:"event"`
-		Status  string `json:"status"`
-		ID      string `json:"id"`
-		OrderID string `json:"orderId"`
-		Paid    bool   `json:"paid"`
+		Event     string      `json:"event"`
+		Status    string      `json:"status"`
+		ID        string      `json:"id"`
+		OrderID   string      `json:"orderId"`
+		Paid      bool        `json:"paid"`
+		Amount    json.Number `json:"amount"`
+		RubAmount json.Number `json:"rubAmount"`
+		Currency  string      `json:"currency"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return Callback{}, fmt.Errorf("anore: decode callback: %w", err)
@@ -83,7 +86,10 @@ func (p *Anore) VerifyCallback(header http.Header, body []byte) (Callback, error
 	if status == "" && paid {
 		status = "paid"
 	}
-	return Callback{ProviderPaymentID: parsed.ID, Status: status, Paid: paid}, nil
+	return Callback{
+		ProviderPaymentID: parsed.ID, Status: status, Paid: paid,
+		Amount: firstNonEmpty(parsed.Amount.String(), parsed.RubAmount.String()), Currency: strings.ToUpper(parsed.Currency),
+	}, nil
 }
 
 var _ = strconv.Itoa

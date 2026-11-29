@@ -55,10 +55,11 @@ func (p *Tribute) VerifyCallback(header http.Header, body []byte) (Callback, err
 		envelope.Payload = body
 	}
 	var payload struct {
-		ID             string `json:"id"`
-		PaymentID      string `json:"payment_id"`
-		Status         string `json:"status"`
-		TelegramUserID int64  `json:"telegram_user_id"`
+		ID             string      `json:"id"`
+		PaymentID      string      `json:"payment_id"`
+		Status         string      `json:"status"`
+		TelegramUserID int64       `json:"telegram_user_id"`
+		Amount         json.Number `json:"amount"`
 	}
 	_ = json.Unmarshal(envelope.Payload, &payload)
 	paid := envelope.Name == "new_donation" || envelope.Name == "recurrent_donation" || payload.Status == "paid"
@@ -66,5 +67,8 @@ func (p *Tribute) VerifyCallback(header http.Header, body []byte) (Callback, err
 	if id == "" {
 		id = fmt.Sprintf("tribute_%d_%s", payload.TelegramUserID, envelope.Name)
 	}
-	return Callback{ProviderPaymentID: id, Status: firstNonEmpty(envelope.Name, payload.Status), Paid: paid}, nil
+	return Callback{
+		ProviderPaymentID: id, Status: firstNonEmpty(envelope.Name, payload.Status), Paid: paid,
+		Amount: formatMinor("RUB", asInt64(payload.Amount)), Currency: "RUB",
+	}, nil
 }

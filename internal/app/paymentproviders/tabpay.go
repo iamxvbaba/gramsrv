@@ -67,13 +67,17 @@ func (p *TabPay) VerifyCallback(header http.Header, body []byte) (Callback, erro
 		return Callback{}, fmt.Errorf("tabpay: invalid signature")
 	}
 	var parsed struct {
-		ID      string `json:"id"`
-		OrderID string `json:"orderId"`
-		Status  string `json:"status"`
+		ID            string `json:"id"`
+		OrderID       string `json:"orderId"`
+		Status        string `json:"status"`
+		AmountKopecks int64  `json:"amountKopecks"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return Callback{}, fmt.Errorf("tabpay: decode callback: %w", err)
 	}
 	status := strings.ToUpper(strings.TrimSpace(parsed.Status))
-	return Callback{ProviderPaymentID: parsed.ID, Status: status, Paid: status == "SUCCESS"}, nil
+	return Callback{
+		ProviderPaymentID: parsed.ID, Status: status, Paid: status == "SUCCESS",
+		Amount: formatMinor("RUB", parsed.AmountKopecks), Currency: "RUB",
+	}, nil
 }

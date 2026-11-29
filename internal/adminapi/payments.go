@@ -59,6 +59,8 @@ func (s *Server) handlePaymentIntents(w http.ResponseWriter, r *http.Request) {
 			"expires_at":          it.ExpiresAt,
 			"paid_at":             it.PaidAt,
 			"settled_at":          it.SettledAt,
+			"settle_attempts":     it.SettleAttempts,
+			"needs_attention":     it.NeedsAttention,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"intents": out})

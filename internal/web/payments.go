@@ -142,6 +142,9 @@ body{font:16px/1.5 system-ui,sans-serif;background:#f4f6f8;color:#17212b;margin:
 </main><script>
 (() => {
   const token='{{.Token}}', formID='{{.FormID}}';
+  // Resolve relative to the checkout path so the page still works when the
+  // public web is mounted under a path prefix.
+  const statusURL=location.pathname.replace(/\/checkout\/?$/,'/status')+'?token='+encodeURIComponent(token);
   const statusEl=document.getElementById('status'), continueBtn=document.getElementById('continue');
   let finished=false;
   function submit(){
@@ -154,7 +157,7 @@ body{font:16px/1.5 system-ui,sans-serif;background:#f4f6f8;color:#17212b;margin:
   continueBtn.addEventListener('click', submit);
   async function poll(){
     try{
-      const res=await fetch('/payments/status?token='+encodeURIComponent(token),{cache:'no-store'});
+      const res=await fetch(statusURL,{cache:'no-store'});
       if(res.ok){const data=await res.json();
         if(data.status==='paid'){markPaid();return;}
         if(data.status==='failed'||data.status==='expired'){statusEl.textContent='This payment is no longer available.';return;}

@@ -73,7 +73,10 @@ func (p *CloudPayments) VerifyCallback(header http.Header, body []byte) (Callbac
 	fields := parseCallbackFields(body)
 	status := fields["Status"]
 	paid := (status == "Completed" || status == "Authorized") && (fields["Reason"] != "" || fields["AuthCode"] != "")
-	return Callback{ProviderPaymentID: firstNonEmpty(fields["InvoiceId"], fields["invoice_id"]), Status: status, Paid: paid}, nil
+	return Callback{
+		ProviderPaymentID: firstNonEmpty(fields["InvoiceId"], fields["invoice_id"]), Status: status, Paid: paid,
+		Amount: fields["Amount"], Currency: strings.ToUpper(fields["Currency"]),
+	}, nil
 }
 
 func verifyCloudPaymentsHMAC(signature string, body []byte, secret string) bool {

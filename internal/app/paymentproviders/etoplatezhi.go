@@ -98,5 +98,14 @@ func (p *Etoplatezhi) VerifyCallback(_ http.Header, body []byte) (Callback, erro
 		return Callback{}, fmt.Errorf("etoplatezhi: missing payment")
 	}
 	status := anyString(payment["status"])
-	return Callback{ProviderPaymentID: anyString(payment["id"]), Status: status, Paid: status == "success"}, nil
+	sum, _ := payment["sum"].(map[string]any)
+	currency := strings.ToUpper(anyString(sum["currency"]))
+	amount := ""
+	if currency != "" {
+		amount = formatMinor(currency, asInt64(sum["amount"]))
+	}
+	return Callback{
+		ProviderPaymentID: anyString(payment["id"]), Status: status, Paid: status == "success",
+		Amount: amount, Currency: currency,
+	}, nil
 }

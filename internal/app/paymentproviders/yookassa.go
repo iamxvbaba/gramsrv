@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // YooKassa is a RUB card/SBP acquirer. Payments are created with Basic auth and
@@ -60,13 +61,20 @@ func (p *YooKassa) VerifyCallback(_ http.Header, body []byte) (Callback, error) 
 			ID     string `json:"id"`
 			Status string `json:"status"`
 			Paid   bool   `json:"paid"`
+			Amount struct {
+				Value    string `json:"value"`
+				Currency string `json:"currency"`
+			} `json:"amount"`
 		} `json:"object"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return Callback{}, fmt.Errorf("yookassa: decode callback: %w", err)
 	}
 	paid := parsed.Event == "payment.succeeded" && parsed.Object.Status == "succeeded" && parsed.Object.Paid
-	return Callback{ProviderPaymentID: parsed.Object.ID, Status: parsed.Object.Status, Paid: paid}, nil
+	return Callback{
+		ProviderPaymentID: parsed.Object.ID, Status: parsed.Object.Status, Paid: paid,
+		Amount: parsed.Object.Amount.Value, Currency: strings.ToUpper(parsed.Object.Amount.Currency),
+	}, nil
 }
 
 // Check re-reads the payment from the API; the callback is unsigned.
@@ -82,9 +90,16 @@ func (p *YooKassa) Check(ctx context.Context, providerPaymentID string) (Callbac
 		ID     string `json:"id"`
 		Status string `json:"status"`
 		Paid   bool   `json:"paid"`
+		Amount struct {
+			Value    string `json:"value"`
+			Currency string `json:"currency"`
+		} `json:"amount"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return Callback{}, fmt.Errorf("yookassa: decode check: %w", err)
 	}
-	return Callback{ProviderPaymentID: parsed.ID, Status: parsed.Status, Paid: parsed.Status == "succeeded" && parsed.Paid}, nil
+	return Callback{
+		ProviderPaymentID: parsed.ID, Status: parsed.Status, Paid: parsed.Status == "succeeded" && parsed.Paid,
+		Amount: parsed.Amount.Value, Currency: strings.ToUpper(parsed.Amount.Currency),
+	}, nil
 }

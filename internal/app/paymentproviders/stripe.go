@@ -127,9 +127,11 @@ func (s *Stripe) VerifyCallback(header http.Header, body []byte) (Callback, erro
 		Type string `json:"type"`
 		Data struct {
 			Object struct {
-				ID          string `json:"id"`
-				PaymentLink string `json:"payment_link"`
-				PaymentStat string `json:"payment_status"`
+				ID          string      `json:"id"`
+				PaymentLink string      `json:"payment_link"`
+				PaymentStat string      `json:"payment_status"`
+				AmountTotal json.Number `json:"amount_total"`
+				Currency    string      `json:"currency"`
 				Metadata    struct {
 					Token string `json:"token"`
 				} `json:"metadata"`
@@ -141,10 +143,18 @@ func (s *Stripe) VerifyCallback(header http.Header, body []byte) (Callback, erro
 	}
 	paid := event.Type == "checkout.session.completed" ||
 		event.Type == "checkout.session.async_payment_succeeded"
+	amount := ""
+	if event.Data.Object.AmountTotal != "" {
+		if minor, err := event.Data.Object.AmountTotal.Int64(); err == nil {
+			amount = formatMinor(event.Data.Object.Currency, minor)
+		}
+	}
 	return Callback{
 		ProviderPaymentID: event.Data.Object.ID,
 		Status:            event.Type,
 		Paid:              paid,
+		Amount:            amount,
+		Currency:          strings.ToUpper(event.Data.Object.Currency),
 	}, nil
 }
 

@@ -1425,6 +1425,8 @@ export type PaymentIntentRow = {
   expires_at: number;
   paid_at: number;
   settled_at: number;
+  settle_attempts: number;
+  needs_attention: boolean;
 };
 
 export type PaymentProvidersResponse = { providers: PaymentProviderInfo[] };

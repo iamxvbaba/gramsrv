@@ -70,7 +70,10 @@ func (p *ParityPay) VerifyCallback(header http.Header, body []byte) (Callback, e
 		return Callback{}, fmt.Errorf("paritypay: invalid signature")
 	}
 	status := strings.ToUpper(anyString(parsed["status"]))
-	return Callback{ProviderPaymentID: anyString(parsed["id"]), Status: status, Paid: status == "PAID"}, nil
+	return Callback{
+		ProviderPaymentID: anyString(parsed["id"]), Status: status, Paid: status == "PAID",
+		Amount: anyString(parsed["amount"]), Currency: "RUB",
+	}, nil
 }
 
 func paritySign(secret string, payload map[string]any) string {

@@ -62,15 +62,21 @@ func (p *CisPay) VerifyCallback(header http.Header, body []byte) (Callback, erro
 		return Callback{}, fmt.Errorf("cispay: invalid signature")
 	}
 	var parsed struct {
-		ID      string `json:"id"`
-		OrderID string `json:"order_id"`
-		Status  string `json:"status"`
+		ID       string      `json:"id"`
+		OrderID  string      `json:"order_id"`
+		Status   string      `json:"status"`
+		Amount   json.Number `json:"amount"`
+		Currency string      `json:"currency"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return Callback{}, fmt.Errorf("cispay: decode callback: %w", err)
 	}
 	status := strings.ToUpper(strings.TrimSpace(parsed.Status))
-	return Callback{ProviderPaymentID: parsed.ID, Status: status, Paid: status == "PAID"}, nil
+	currency := strings.ToUpper(parsed.Currency)
+	return Callback{
+		ProviderPaymentID: parsed.ID, Status: status, Paid: status == "PAID",
+		Amount: formatMinor(currency, asInt64(parsed.Amount)), Currency: currency,
+	}, nil
 }
 
 var _ = strconv.Itoa
