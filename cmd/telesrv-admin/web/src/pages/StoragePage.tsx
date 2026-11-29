@@ -1,11 +1,11 @@
-import { ExternalLink, Loader2, RefreshCw, Search } from "lucide-react";
+import { ExternalLink, Loader2, RefreshCw, Search, ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
-import { Alert, EmptyRow, Metric, PageFrame, QueryPanel } from "../components/ui";
+import { Alert, EmptyRow, Metric, PageFrame, QueryPanel, SectionHead } from "../components/ui";
 import { useI18n } from "../i18n";
 import { formatBytes, formatDate, formatQuantity } from "../lib/format";
 import type { Navigate } from "../routing";
-import type { StorageObjectRow, StorageStatsResponse } from "../types";
+import type { StorageObjectRow, StorageOrphanReport, StorageStatsResponse } from "../types";
 
 // The storage page is read-only by design. The totals come from StorageStats;
 // the object list below is a deduplicated, filterable inventory of the SAME
@@ -87,7 +87,137 @@ export function StoragePage({ navigate }: { navigate: Navigate }) {
       </div>
 
       <ObjectBrowser />
+      <OrphanSection />
     </PageFrame>
+  );
+}
+
+// OrphanSection reports and reclaims on-disk objects that no file_blobs row
+// references. The report is read-only; the purge re-checks every object against
+// the reference set on the server immediately before deleting, is audited, and
+// defaults to a dry run. It never promises to reclaim all reclaimable space --
+// only objects with zero references at the moment they are examined.
+function OrphanSection() {
+  const { t } = useI18n();
+  const [report, setReport] = useState<StorageOrphanReport | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [reason, setReason] = useState("");
+  const [confirm, setConfirm] = useState(false);
+  const [result, setResult] = useState("");
+
+  async function load() {
+    setBusy(true);
+    setError("");
+    try {
+      setReport(await api.storageOrphans());
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  async function purge(dryRun: boolean) {
+    if (!report) return;
+    const objectKeys = (report.Orphans ?? []).map((orphan) => orphan.ObjectKey);
+    if (objectKeys.length === 0) return;
+    setBusy(true);
+    setError("");
+    setResult("");
+    try {
+      const res = await api.purgeStorageOrphans({
+        command_id: "",
+        reason: reason.trim(),
+        confirm: !dryRun,
+        object_keys: objectKeys,
+        batch_size: 200,
+      });
+      setResult(res.message);
+      if (!dryRun) {
+        setConfirm(false);
+        await load();
+      }
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const supported = report?.Supported ?? false;
+  const orphans = report?.Orphans ?? [];
+  const canPurge = supported && orphans.length > 0 && reason.trim().length > 0;
+
+  return (
+    <section className="section-block">
+      <SectionHead
+        title={t("storage.orphansTitle")}
+        text={t("storage.orphansIntro")}
+        action={
+          <button className="btn icon-text" type="button" onClick={() => void load()} disabled={busy}>
+            <RefreshCw size={15} className={busy ? "spin" : ""} /> {t("common.refresh")}
+          </button>
+        }
+      />
+      {error && <Alert>{error}</Alert>}
+      {supported ? (
+        <>
+          <div className="metric-row">
+            <Metric label={t("storage.onDiskObjects")} value={report ? formatQuantity(String(report.OnDiskCount)) : "-"} />
+            <Metric label={t("storage.referencedObjects")} value={report ? formatQuantity(String(report.ReferencedCount)) : "-"} />
+            <Metric label={t("storage.orphanCount")} value={report ? formatQuantity(String(report.OrphanCount)) : "-"} tone={(report?.OrphanCount ?? 0) > 0 ? "warn" : "neutral"} />
+            <Metric label={t("storage.orphanBytes")} value={report ? formatBytes(String(report.OrphanBytes)) : "-"} />
+          </div>
+          <Alert>
+            <ShieldAlert size={14} /> {t("storage.orphansWarning")}
+          </Alert>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>{t("storage.orphanKey")}</th>
+                  <th>{t("storage.orphanSize")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {orphans.map((orphan) => (
+                  <tr key={orphan.ObjectKey}>
+                    <td className="mono truncate" title={orphan.ObjectKey}>{orphan.ObjectKey}</td>
+                    <td className="mono">{formatBytes(String(orphan.SizeBytes))}</td>
+                  </tr>
+                ))}
+                {orphans.length === 0 && !busy && <EmptyRow colSpan={2} />}
+              </tbody>
+            </table>
+          </div>
+          {report?.Truncated && <p className="about-text">{t("storage.orphansTruncated")}</p>}
+          <div className="toolbar">
+            <label className="form-field">
+              <span>{t("storage.purgeReason")}</span>
+              <input type="text" value={reason} spellCheck={false} onChange={(event) => setReason(event.target.value)} placeholder={t("storage.purgeReasonPlaceholder")} />
+            </label>
+            <label className="checkbox-field">
+              <input type="checkbox" checked={confirm} onChange={(event) => setConfirm(event.target.checked)} />
+              <span>{t("storage.purgeConfirm")}</span>
+            </label>
+            <button className="btn icon-text" type="button" onClick={() => void purge(true)} disabled={busy || !canPurge}>
+              <Search size={15} /> {t("storage.purgeDryRun")}
+            </button>
+            <button className="btn danger icon-text" type="button" onClick={() => void purge(false)} disabled={busy || !canPurge || !confirm}>
+              <ShieldAlert size={15} /> {t("storage.purgeRun")}
+            </button>
+          </div>
+          {result && <p className="about-text">{result}</p>}
+        </>
+      ) : (
+        <Alert>{t("storage.orphansUnsupported")}</Alert>
+      )}
+    </section>
   );
 }
 

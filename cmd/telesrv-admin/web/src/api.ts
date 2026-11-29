@@ -52,6 +52,7 @@ import type {
   StarGiftListResponse,
   StickerSetListResponse,
   StorageObjectsResponse,
+  StorageOrphanReport,
   StorageStatsResponse,
   StatsResponse,
   GiftAttributesResponse,
@@ -237,6 +238,9 @@ export const api = {
   storageStats: () => request<StorageStatsResponse>("/api/storage/stats"),
   storageObjects: (params: URLSearchParams) =>
     request<StorageObjectsResponse>(`/api/storage/objects?${params.toString()}`),
+  storageOrphans: () => request<StorageOrphanReport>("/api/storage/orphans"),
+  purgeStorageOrphans: (payload: Record<string, unknown>) =>
+    request<CommandResult>("/api/actions/purge-storage-orphans", { method: "POST", body: JSON.stringify(payload) }),
   stats: (days?: number) => {
     const params = days && days > 0 ? `?days=${days}` : "";
     return request<StatsResponse>(`/api/stats${params}`);

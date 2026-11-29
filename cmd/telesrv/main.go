@@ -2264,6 +2264,7 @@ func run(logger *zap.Logger) error {
 		UserLookup:              userStore,
 		Account:                 accountService,
 		Photos:                  filesService,
+		StorageMaintenance:      filesService,
 		Donations:               donationsDeps,
 		Stars:                   starsService,
 		Premium:                 premiumService,

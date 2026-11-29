@@ -138,6 +138,8 @@ func (s *server) routes() http.Handler {
 	mux.Handle("GET /api/stars/ledger/{user_id}", s.scopedRoute(permissionStarsRead, http.HandlerFunc(s.handleStarsLedgerAPI)))
 	mux.Handle("GET /api/storage/stats", s.scopedRoute(permissionStorageRead, http.HandlerFunc(s.handleStorageStatsAPI)))
 	mux.Handle("GET /api/storage/objects", s.scopedRoute(permissionStorageRead, http.HandlerFunc(s.handleStorageObjectsAPI)))
+	mux.Handle("GET /api/storage/orphans", s.scopedRoute(permissionStorageRead, http.HandlerFunc(s.handleStorageOrphansAPI)))
+	mux.Handle("POST /api/actions/purge-storage-orphans", s.scopedRoute(permissionStorageManage, http.HandlerFunc(s.handlePurgeStorageOrphansAPI)))
 	mux.Handle("GET /api/moderation/cases", s.scopedRoute(permissionModerationReview, http.HandlerFunc(s.handleModerationCasesAPI)))
 	mux.Handle("GET /api/moderation/cases/{id}", s.scopedRoute(permissionModerationReview, http.HandlerFunc(s.handleModerationCaseAPI)))
 	mux.Handle("GET /api/moderation/reports/{id}", s.scopedRoute(permissionModerationReview, http.HandlerFunc(s.handleModerationReportAPI)))
@@ -327,6 +329,40 @@ func (s *server) handleStorageObjectsAPI(w http.ResponseWriter, r *http.Request)
 		"has_more":    hasMore,
 		"next_offset": offset + limit,
 	})
+}
+
+// handleStorageOrphansAPI proxies the read-only orphan report from the server,
+// which owns the blob bytes. Gated by storage.read.
+func (s *server) handleStorageOrphansAPI(w http.ResponseWriter, r *http.Request) {
+	s.proxyAdminJSONNoStore(w, r, "/v1/storage/orphans", 4<<20)
+}
+
+// purgeStorageOrphansAPIRequest mirrors the panel's action-envelope convention:
+// command_id/reason/confirm become the audit CommandMeta, and confirm=false is a
+// dry run.
+type purgeStorageOrphansAPIRequest struct {
+	CommandID  string   `json:"command_id"`
+	Reason     string   `json:"reason"`
+	Confirm    bool     `json:"confirm"`
+	ObjectKeys []string `json:"object_keys"`
+	BatchSize  int      `json:"batch_size"`
+}
+
+// handlePurgeStorageOrphansAPI forwards a storage.manage cleanup to the server.
+// The server re-checks every object against file_blobs immediately before it
+// deletes, and records the batch in the audit log.
+func (s *server) handlePurgeStorageOrphansAPI(w http.ResponseWriter, r *http.Request) {
+	var body purgeStorageOrphansAPIRequest
+	if !decodeAction(w, r, &body) {
+		return
+	}
+	req := admin.PurgeStorageOrphansRequest{
+		CommandMeta: s.commandMetaFromAPI(r, body.CommandID, body.Reason, body.Confirm, "purge-storage-orphans"),
+		ObjectKeys:  body.ObjectKeys,
+		BatchSize:   body.BatchSize,
+	}
+	result, err := s.callAdminAPI(r.Context(), "/v1/storage/purge", req)
+	writeCommandResultAPI(w, result, err)
 }
 
 func (s *server) handleDashboardAPI(w http.ResponseWriter, r *http.Request) {

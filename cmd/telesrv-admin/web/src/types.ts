@@ -1152,6 +1152,25 @@ export type StorageObjectsResponse = {
   next_offset: number;
 };
 
+// The orphan report is produced by the server, which owns the blob bytes.
+// Supported=false means the backend cannot enumerate objects, so the panel hides
+// the feature rather than showing an empty (and misleading) report.
+export type StorageOrphan = {
+  ObjectKey: string;
+  SizeBytes: number;
+};
+
+export type StorageOrphanReport = {
+  Backend: string;
+  Supported: boolean;
+  OnDiskCount: number;
+  ReferencedCount: number;
+  OrphanCount: number;
+  OrphanBytes: number;
+  Orphans: StorageOrphan[] | null;
+  Truncated: boolean;
+};
+
 export type DashboardCounts = {
   Users: number;
   OnlineUsers: number;

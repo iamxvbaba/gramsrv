@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,5 +92,46 @@ func TestBlobMigrationMetadataRoundTrip(t *testing.T) {
 		if err != nil || !ok || blob.Backend != domain.MediaBackendS3 {
 			t.Fatalf("get %s backend=%q ok=%v err=%v", key, blob.Backend, ok, err)
 		}
+	}
+}
+
+// The storage orphan report and purge lean on these two queries: the full set of
+// referenced object keys, and a per-key reference count used immediately before
+// a delete.
+func TestMediaStoreFileBlobReferenceQueries(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	media := NewMediaStore(pool)
+	suffix := time.Now().UnixNano()
+	blob := postgresTestBlob("blob-reference:"+time.Unix(0, suffix).Format("150405.000000000"), "shared-reference", 512, "application/octet-stream")
+	if err := media.PutFileBlob(ctx, blob); err != nil {
+		t.Fatalf("put blob: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DELETE FROM file_blobs WHERE location_key = $1", blob.LocationKey)
+	})
+
+	keys, err := media.ListFileBlobObjectKeys(ctx, domain.MediaBackendLocalFS)
+	if err != nil {
+		t.Fatalf("ListFileBlobObjectKeys: %v", err)
+	}
+	found := false
+	for _, key := range keys {
+		if key == blob.ObjectKey {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("referenced object key %s missing from list", blob.ObjectKey)
+	}
+
+	refs, err := media.CountFileBlobReferences(ctx, domain.MediaBackendLocalFS, blob.ObjectKey)
+	if err != nil || refs != 1 {
+		t.Fatalf("CountFileBlobReferences=%d err=%v, want 1", refs, err)
+	}
+	unreferenced, err := media.CountFileBlobReferences(ctx, domain.MediaBackendLocalFS, strings.Repeat("0", 64))
+	if err != nil || unreferenced != 0 {
+		t.Fatalf("unreferenced count=%d err=%v, want 0", unreferenced, err)
 	}
 }
