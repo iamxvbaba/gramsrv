@@ -157,10 +157,16 @@ client reads live NFT ownership through the collection/item contracts and
 refuses the deployment-specific writes (mint/transfer need a collection signer
 and the item contract).
 
-`internal/app/nameauction` drives a `ton.AuctionChain` for collectible usernames
-and +888 numbers, validates the name, and hands the settled name to an
-`Assigner` so the ownership registry is updated exactly once settlement
-confirms.
+`internal/app/nameauction` runs collectible username and +888 number auctions.
+Bids and settlement are persisted through `store.NameAuctionStore` (Postgres in
+production, in-memory in tests); a live name is unique, overbids and ties are
+refused, and settlement hands the name to the winner through an `Assigner` so
+the ownership registry is updated exactly once. The `ton.AuctionChain` contract
+remains for a future on-chain escrow.
+
+On the gift side, `CompleteStarGiftWithdrawalOnChain` writes the mainnet
+owner/gift addresses that CustomFragment verified, completing the
+mint-on-chain → confirm → bind flow with real addresses.
 
 `wallet.getNfts` is served from `NFTsByOwner` when an NFT chain is wired, so a
 deployment on the offline simulator sees its inventory end to end.
@@ -171,10 +177,12 @@ it to the registry, so "send this NFT gift to a user" is exercised end to end
 without a network. The same path serves collectible gifts, usernames and +888
 numbers.
 
-Still to wire into the existing stores and RPC: binding the existing collectible
-gift / username / phone registries to these contracts (mint-on-upgrade,
-transfer-on-resale, settle-to-owner) and projecting on-chain ownership into the
-gift and username rows.
+Still to wire into the existing RPC/admin surfaces: exposing the name-auction
+store through the admin API (there is no MTProto method for name auctions — the
+client uses Fragment) and binding the auction winner to the username/phone
+registry rows. Gasless relay also remains: the client expects a relayer address
+and a `DataGasless` payload whose format is deployment-specific, so telesrv
+refuses it rather than guessing.
 
 ## Testing
 
