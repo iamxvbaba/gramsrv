@@ -1,6 +1,7 @@
 package tonconnect
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
@@ -119,6 +120,51 @@ func TestTonConnectRejectsBadInput(t *testing.T) {
 	}
 	if _, err := svc.RegisterKey(ctx, 1, 999, "client"); !errors.Is(err, domain.ErrTonConnectSessionNotFound) {
 		t.Fatalf("unknown session err = %v", err)
+	}
+}
+
+func connectedSession(t *testing.T, svc *Service, userID int64) (domain.TonConnectSession, ed25519.PrivateKey) {
+	t.Helper()
+	ctx := context.Background()
+	session, err := svc.CreateSession(ctx, userID, "dapp", "https://dapp.test/manifest.json")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	registered, err := svc.RegisterKey(ctx, userID, session.ID, "client")
+	if err != nil {
+		t.Fatalf("RegisterKey: %v", err)
+	}
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	if _, err := svc.SubmitConnectResult(ctx, userID, session.ID, ed25519.Sign(priv, registered.Challenge), connectBody(t, pub), "", false); err != nil {
+		t.Fatalf("SubmitConnectResult: %v", err)
+	}
+	stored, found, err := svc.store.Session(ctx, userID, session.ID)
+	if err != nil || !found {
+		t.Fatalf("reload session: %v", err)
+	}
+	return stored, priv
+}
+
+func TestTonConnectVerifyOAuth(t *testing.T) {
+	svc := newTestService()
+	ctx := context.Background()
+	session, priv := connectedSession(t, svc, 9)
+
+	verified, err := svc.VerifyOAuth(ctx, 9, session.ID, int(time.Now().Unix()), ed25519.Sign(priv, session.Challenge))
+	if err != nil || verified.Address == "" {
+		t.Fatalf("VerifyOAuth = %+v err=%v", verified, err)
+	}
+	// Wrong signature.
+	if _, err := svc.VerifyOAuth(ctx, 9, session.ID, int(time.Now().Unix()), bytes.Repeat([]byte{1}, 64)); !errors.Is(err, domain.ErrTonConnectChallengeInvalid) {
+		t.Fatalf("wrong signature err = %v", err)
+	}
+	// Stale proof.
+	if _, err := svc.VerifyOAuth(ctx, 9, session.ID, int(time.Now().Add(-time.Hour).Unix()), ed25519.Sign(priv, session.Challenge)); !errors.Is(err, domain.ErrTonConnectChallengeInvalid) {
+		t.Fatalf("stale proof err = %v", err)
+	}
+	// Foreign owner.
+	if _, err := svc.VerifyOAuth(ctx, 10, session.ID, int(time.Now().Unix()), ed25519.Sign(priv, session.Challenge)); !errors.Is(err, domain.ErrTonConnectSessionNotFound) {
+		t.Fatalf("foreign owner err = %v", err)
 	}
 }
 
