@@ -58,7 +58,7 @@ type TonConnectManifest struct {
 
 // TonConnectSession is one wallet<->dapp session.
 type TonConnectSession struct {
-	// ID is a random 63-bit value, not a sequence: the wallet client shares it
+	// ID is a random 53-bit value, not a sequence: the wallet client shares it
 	// with the dapp as the bridge capability, so it must not be guessable.
 	ID           int64
 	UserID       int64

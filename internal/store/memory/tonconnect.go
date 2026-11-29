@@ -72,7 +72,7 @@ func (s *TonConnectStore) CreateSession(_ context.Context, session domain.TonCon
 }
 
 // SessionByID resolves the bridge capability without a user check. The id is a
-// random 63-bit value, so possession of it is the capability.
+// random 53-bit value, so possession of it is the capability.
 func (s *TonConnectStore) SessionByID(_ context.Context, sessionID int64) (domain.TonConnectSession, bool, error) {
 	if sessionID <= 0 {
 		return domain.TonConnectSession{}, false, nil
@@ -105,7 +105,14 @@ func (s *TonConnectStore) Sessions(_ context.Context, userID int64) ([]domain.To
 			out = append(out, cloneSession(*session))
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	sort.Slice(out, func(i, j int) bool {
+		// Newest first. The id is random, so it cannot order sessions; it only
+		// breaks ties between sessions created in the same second.
+		if !out[i].Date.Equal(out[j].Date) {
+			return out[i].Date.After(out[j].Date)
+		}
+		return out[i].ID > out[j].ID
+	})
 	return out, nil
 }
 

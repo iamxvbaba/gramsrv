@@ -1,6 +1,6 @@
 -- TON Connect wallet sessions and their dapp request queues.
 --
--- The session id is a random 63-bit value assigned by the server (not a
+-- The session id is a random 53-bit value assigned by the server (not a
 -- sequence): the id is the capability the wallet client shares with the dapp,
 -- and a sequential id would enumerate.
 CREATE TABLE ton_connect_sessions (

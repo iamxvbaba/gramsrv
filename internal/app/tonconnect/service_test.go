@@ -193,3 +193,48 @@ func TestTonConnectSubmitRejectsForgedSignature(t *testing.T) {
 		t.Fatalf("foreign session err = %v", err)
 	}
 }
+
+// The session id is the bridge capability and a dapp is a web page, so it must
+// stay inside Number.MAX_SAFE_INTEGER (2^53-1) or JSON.parse would round it.
+func TestNewSessionIDFitsJavaScriptSafeInteger(t *testing.T) {
+	const maxSafe = 1<<53 - 1
+	seen := map[int64]bool{}
+	for i := 0; i < 1000; i++ {
+		id, err := newSessionID()
+		if err != nil {
+			t.Fatalf("newSessionID: %v", err)
+		}
+		if id <= 0 || id > maxSafe {
+			t.Fatalf("id = %d, want 1..%d", id, maxSafe)
+		}
+		if seen[id] {
+			t.Fatalf("duplicate id %d", id)
+		}
+		seen[id] = true
+	}
+}
+
+// getPending without a session id resolves by dapp client id; a closed session
+// the dapp left behind must not shadow the live one.
+func TestPendingPrefersLiveSession(t *testing.T) {
+	svc := newTestService()
+	ctx := context.Background()
+	closed, err := svc.CreateSession(ctx, 1, "dapp-1", "https://dapp.test/manifest.json")
+	if err != nil {
+		t.Fatalf("CreateSession(closed): %v", err)
+	}
+	if _, err := svc.CloseSession(ctx, 1, closed.ID, nil); err != nil {
+		t.Fatalf("CloseSession: %v", err)
+	}
+	live, err := svc.CreateSession(ctx, 1, "dapp-1", "https://dapp.test/manifest.json")
+	if err != nil {
+		t.Fatalf("CreateSession(live): %v", err)
+	}
+	session, _, err := svc.Pending(ctx, 1, 0, "dapp-1")
+	if err != nil {
+		t.Fatalf("Pending: %v", err)
+	}
+	if session.ID != live.ID || session.Closed {
+		t.Fatalf("Pending picked session %d (closed=%v), want live %d", session.ID, session.Closed, live.ID)
+	}
+}

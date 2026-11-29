@@ -355,7 +355,7 @@ func (s *Service) Requests(ctx context.Context, sessionID int64, dappClientID st
 }
 
 // bridgeSession resolves a bridge capability and enforces the session's liveness
-// and dapp binding. The id is a random 63-bit value the wallet client shares with
+// and dapp binding. The id is a random 53-bit value the wallet client shares with
 // the dapp; the dapp_client_id check keeps a leaked id from being replayed by
 // another app.
 func (s *Service) bridgeSession(ctx context.Context, sessionID int64, dappClientID string) (domain.TonConnectSession, error) {
@@ -378,14 +378,21 @@ func (s *Service) bridgeSession(ctx context.Context, sessionID int64, dappClient
 	return session, nil
 }
 
-// newSessionID returns a random positive 63-bit id. It is not a sequence: the id
+// sessionIDMask keeps the id within 2^53-1, the largest integer JavaScript
+// represents exactly. The id doubles as the bridge capability, and a dapp is a
+// web page: a wider id would be rounded by JSON.parse and could never be
+// presented back. 53 bits (~9e15) stays unguessable next to the dapp client id
+// binding and the bridge's per-IP rate limit.
+const sessionIDMask = 1<<53 - 1
+
+// newSessionID returns a random positive 53-bit id. It is not a sequence: the id
 // is the bridge capability, so it must not be enumerable.
 func newSessionID() (int64, error) {
 	var buf [8]byte
 	if _, err := rand.Read(buf[:]); err != nil {
 		return 0, err
 	}
-	id := int64(binary.BigEndian.Uint64(buf[:]) & 0x7fffffffffffffff)
+	id := int64(binary.BigEndian.Uint64(buf[:]) & sessionIDMask)
 	if id == 0 {
 		id = 1
 	}
@@ -402,6 +409,19 @@ func (s *Service) resolveSession(ctx context.Context, userID, sessionID int64, d
 	sessions, err := s.store.Sessions(ctx, userID)
 	if err != nil {
 		return domain.TonConnectSession{}, false, err
+	}
+	// Sessions come newest first. Prefer one that can still take requests, so a
+	// closed or aged-out session left behind by the same dapp cannot shadow the
+	// live one; fall back to the newest match so the caller still sees its state.
+	now := s.now()
+	for _, session := range sessions {
+		if session.DappClientID != dappClientID || session.Closed {
+			continue
+		}
+		if !session.Date.IsZero() && !now.Before(session.Date.Add(domain.TonConnectSessionTTL)) {
+			continue
+		}
+		return session, true, nil
 	}
 	for _, session := range sessions {
 		if session.DappClientID == dappClientID {

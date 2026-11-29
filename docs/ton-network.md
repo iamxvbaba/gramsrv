@@ -132,7 +132,7 @@ events) and the rest refuse `WALLET_UNAVAILABLE`, so an unconfigured deployment
 is unchanged.
 
 Dapps talk to a session through the minimal HTTP relay mounted on the public
-web listener. The capability is the session's **random 63-bit id** (assigned by
+web listener. The capability is the session's **random 53-bit id** (assigned by
 the server, never a sequence) plus the session's dapp client id; the relay is
 also per-IP rate-limited. A closed or aged-out (24h) session is refused:
 

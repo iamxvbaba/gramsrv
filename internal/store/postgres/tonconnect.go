@@ -89,7 +89,7 @@ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
 }
 
 // SessionByID resolves the bridge capability without a user check. The id is a
-// random 63-bit value, so possession of it is the capability.
+// random 53-bit value, so possession of it is the capability.
 func (s *TonConnectStore) SessionByID(ctx context.Context, sessionID int64) (domain.TonConnectSession, bool, error) {
 	if s == nil || s.db == nil || sessionID <= 0 {
 		return domain.TonConnectSession{}, false, nil
@@ -124,7 +124,7 @@ func (s *TonConnectStore) Sessions(ctx context.Context, userID int64) ([]domain.
 	if s == nil || s.db == nil || userID <= 0 {
 		return nil, nil
 	}
-	rows, err := s.db.Query(ctx, `SELECT `+tonConnectSessionColumns+` FROM ton_connect_sessions WHERE user_id=$1 ORDER BY id DESC`, userID)
+	rows, err := s.db.Query(ctx, `SELECT `+tonConnectSessionColumns+` FROM ton_connect_sessions WHERE user_id=$1 ORDER BY date DESC, id DESC`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list ton connect sessions: %w", err)
 	}
