@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} - {{.AppName}}</title>
+  <link rel="canonical" href="{{.CanonicalURL}}">
+  <meta property="og:title" content="{{.Title}}">
+  <meta property="og:description" content="{{.Description}}">
+  <meta property="og:url" content="{{.CanonicalURL}}">
+  <meta name="robots" content="noindex">
+  <style>
+    :root { color-scheme: light dark; font-family: Arial, Helvetica, sans-serif; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f4f7fb; color: #15202b; }
+    main { width: min(92vw, 460px); padding: 32px; border: 1px solid #d9e1ea; border-radius: 8px; background: #fff; box-shadow: 0 16px 48px rgba(21, 32, 43, .08); }
+    h1 { margin: 0 0 10px; font-size: 28px; line-height: 1.18; font-weight: 700; }
+    p { margin: 0 0 18px; line-height: 1.5; color: #4a5b6b; }
+    .meta { font-size: 14px; color: #6b7b8b; }
+    a.button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 18px; border-radius: 6px; background: #1677c8; color: #fff; text-decoration: none; font-weight: 700; }
+    a.raw { color: #1677c8; overflow-wrap: anywhere; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #111820; color: #e9eef5; }
+      main { background: #18222d; border-color: #293849; box-shadow: none; }
+      p, .meta { color: #aebdca; }
+      a.button { background: #45a3ff; color: #06131f; }
+      a.raw { color: #74baff; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="meta">{{.KindLabel}}</p>
+    <h1>{{.Title}}</h1>
+    <p class="meta">{{.Subtitle}}</p>
+    <p><a class="button" href="{{.AppURL}}">Open in {{.AppName}}</a></p>
+    <p>{{.Description}}</p>
+    <p class="meta">Old test clients only: <a class="raw" href="{{.LegacyTgURL}}">open with tg://</a></p>
+    <p class="meta"><a class="raw" href="{{.CanonicalURL}}">{{.CanonicalURL}}</a></p>
+  </main>
+  <script>
+    window.setTimeout(function () {
+      window.location.href = {{.AppURLJS}};
+    }, 250);
+  </script>
+</body>
+</html>

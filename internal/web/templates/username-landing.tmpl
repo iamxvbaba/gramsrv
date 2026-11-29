@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0e1621">
+  <title>{{.Title}} (@{{.Username}}) - {{.AppName}}</title>
+  <meta name="description" content="{{.Description}}">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <link rel="canonical" href="{{.CanonicalURL}}">
+  <meta property="og:type" content="profile">
+  <meta property="og:site_name" content="{{.AppName}}">
+  <meta property="og:title" content="{{.Title}}">
+  <meta property="og:description" content="{{.Description}}">
+  <meta property="og:url" content="{{.CanonicalURL}}">
+  {{if .PhotoURL}}<meta property="og:image" content="{{.PhotoURL}}">{{end}}
+  <meta property="al:android:url" content="{{.AppURL}}">
+  <meta property="al:ios:url" content="{{.AppURL}}">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="{{.Title}}">
+  <meta name="twitter:description" content="{{.Description}}">
+  {{if .PhotoURL}}<meta name="twitter:image" content="{{.PhotoURL}}">{{end}}
+  <style>
+    :root { color-scheme: dark; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100svh; color: #f5f8fb; background:
+      radial-gradient(circle at 50% -20%, rgba(50, 161, 255, .25), transparent 42%), #0e1621; }
+    .shell { min-height: 100svh; display: grid; grid-template-rows: auto 1fr auto; }
+    .brand { display: flex; align-items: center; gap: 10px; width: fit-content; margin: 28px auto 0; color: #dceeff;
+      font-size: 17px; font-weight: 700; letter-spacing: .01em; text-decoration: none; }
+    .brand-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; color: white;
+      background: linear-gradient(145deg, #52b8ff, #168de2); box-shadow: 0 8px 24px rgba(31, 151, 232, .3); }
+    main { display: grid; place-items: center; padding: 32px 18px; }
+    .card { width: min(100%, 420px); padding: 34px 30px 28px; text-align: center; border: 1px solid rgba(255,255,255,.08);
+      border-radius: 24px; background: rgba(23, 33, 43, .92); box-shadow: 0 28px 90px rgba(0,0,0,.34); backdrop-filter: blur(18px); }
+    .avatar { display: grid; place-items: center; width: 112px; height: 112px; margin: 0 auto 22px; overflow: hidden;
+      border-radius: 50%; background: linear-gradient(145deg, #47b7ff, #167bc1); box-shadow: 0 16px 44px rgba(10, 112, 183, .3); }
+    .avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
+    .initials { font-size: 38px; font-weight: 750; letter-spacing: -.04em; color: white; }
+    h1 { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 0; font-size: clamp(25px, 7vw, 32px);
+      line-height: 1.18; letter-spacing: -.025em; overflow-wrap: anywhere; }
+    .verified { display: inline-grid; flex: 0 0 auto; place-items: center; width: 21px; height: 21px; border-radius: 50%;
+      color: #fff; background: #3aa8f7; font-size: 13px; font-weight: 900; }
+    .username { margin: 8px 0 0; color: #67bff9; font-size: 16px; overflow-wrap: anywhere; }
+    .extra { margin: 7px 0 0; color: #91a3b5; font-size: 14px; }
+    .description { margin: 22px auto 0; color: #c5d0da; font-size: 15px; line-height: 1.55; white-space: pre-line;
+      overflow-wrap: anywhere; }
+    .actions { display: grid; gap: 11px; margin-top: 28px; }
+    .button { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 20px; border-radius: 13px;
+      font-size: 15px; font-weight: 720; text-decoration: none; transition: transform .16s ease, background .16s ease; }
+    .button:hover { transform: translateY(-1px); }
+    .primary { color: #fff; background: linear-gradient(135deg, #31a9f5, #168de2); box-shadow: 0 10px 28px rgba(22,141,226,.25); }
+    .secondary { color: #a9dafa; background: rgba(72, 164, 226, .12); border: 1px solid rgba(89, 180, 241, .15); }
+    .legacy { margin: 18px 0 0; color: #718395; font-size: 12px; }
+    .legacy a { color: #83bddd; text-decoration: none; }
+    footer { padding: 0 18px 26px; color: #657789; font-size: 12px; text-align: center; }
+    @media (max-width: 480px) {
+      .brand { margin-top: 20px; }
+      main { padding: 24px 14px; align-items: start; }
+      .card { padding: 28px 22px 24px; border-radius: 20px; }
+      .avatar { width: 96px; height: 96px; }
+    }
+    @media (prefers-reduced-motion: reduce) { .button { transition: none; } }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <a class="brand" href="{{.HomeURL}}" aria-label="{{.AppName}} home"><span class="brand-mark">{{.AppInitial}}</span><span>{{.AppName}}</span></a>
+    <main>
+      <article class="card">
+        <div class="avatar">{{if .PhotoURL}}<img src="{{.PhotoURL}}" alt="{{.Title}} profile photo" width="112" height="112">{{else}}<span class="initials" aria-hidden="true">{{.Initials}}</span>{{end}}</div>
+        <h1><span>{{.Title}}</span>{{if .Verified}}<span class="verified" title="Verified" aria-label="Verified">✓</span>{{end}}</h1>
+        <p class="username">@{{.Username}}</p>
+        {{if .Extra}}<p class="extra">{{.Extra}}</p>{{end}}
+        <p class="description">{{.Description}}</p>
+        <div class="actions">
+          <a class="button primary" href="{{.AppURL}}">{{.ButtonLabel}}</a>
+          <a class="button secondary" href="{{.WebURL}}">Open in Web</a>
+        </div>
+        <p class="legacy">Old test clients only: <a href="{{.LegacyTgURL}}">open with tg://</a></p>
+      </article>
+    </main>
+    <footer>If you have {{.AppName}}, this page can open the chat directly.</footer>
+  </div>
+  <script>window.setTimeout(function () { window.location.href = {{.AppURLJS}}; }, 250);</script>
+</body>
+</html>

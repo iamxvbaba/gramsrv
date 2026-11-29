@@ -16,6 +16,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
+
 	"telesrv/internal/domain"
 )
 
@@ -33,6 +35,11 @@ type MiniAppsConfig struct {
 	// bot row in Tokens. They are never rendered or returned by an API.
 	BotFatherToken string
 	StickersToken  string
+
+	// CustomTemplatesDir lets the mini app pages use the same file-by-file
+	// overrides as the public landing pages. Nil Logger silences the loader.
+	CustomTemplatesDir string
+	Logger             *zap.Logger
 }
 
 type MiniAppBotManager interface {

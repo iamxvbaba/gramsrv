@@ -139,6 +139,10 @@ type Config struct {
 	// Production should listen only on loopback, with nginx reverse-proxying /<username>, /addstickers/, /addemoji/,
 	// /addlist/ and the hash-only /appeal/ route to this address.
 	PublicLinkWebAddr string
+	// CustomDir points at an operator-managed directory whose templates/
+	// subdirectory overrides the embedded public web pages file-by-file. Loaded
+	// from TELESRV_CUSTOM; the --custom-path server flag overrides it.
+	CustomDir string
 	// CustomFragment enables mainnet withdrawal of unique Gramsrv gifts. The
 	// mint authority key is file-backed; the server never exposes it to the Web
 	// App. Username minting is intentionally out of scope.
@@ -1145,6 +1149,7 @@ func Load() (Config, error) {
 		PublicWebBaseURL:                      publicWebBaseURL,
 		PublicAppName:                         publicAppName,
 		PublicLinkWebAddr:                     envAllowEmptyOr("TELESRV_PUBLIC_LINK_WEB_ADDR", ""),
+		CustomDir:                             envAllowEmptyOr("TELESRV_CUSTOM", ""),
 		CustomFragmentEnabled:                 envBoolOr("TELESRV_CUSTOM_FRAGMENT_ENABLE", false),
 		CustomFragmentPublicBaseURL:           customFragmentPublicBaseURL,
 		CustomFragmentSigningKeyFile:          envAllowEmptyOr("TELESRV_CUSTOM_FRAGMENT_SIGNING_KEY_FILE", ""),

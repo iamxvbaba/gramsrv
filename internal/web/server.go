@@ -22,12 +22,16 @@ import (
 )
 
 type Config struct {
-	Addr               string
-	PublicBaseURL      string
-	AppScheme          string
-	AppLinkBase        string
-	WebBaseURL         string
-	AppName            string
+	Addr          string
+	PublicBaseURL string
+	AppScheme     string
+	AppLinkBase   string
+	WebBaseURL    string
+	AppName       string
+	// CustomTemplatesDir, when set, points at a directory whose templates/
+	// subdirectory may override the embedded public pages file-by-file. An
+	// override that fails to parse or execute falls back to the embedded default.
+	CustomTemplatesDir string
 	StickerSets        StickerSetResolver
 	Users              UsernameResolver
 	Channels           PublicChannelResolver
@@ -208,6 +212,11 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 		payments:           cfg.Payments,
 		logger:             logger,
 	}
+	templates, err := loadTemplateSet(cfg.CustomTemplatesDir, logger)
+	if err != nil {
+		return nil, err
+	}
+	h.templates = templates
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.healthz)
 	if cfg.AllowDevPayments {
@@ -367,6 +376,7 @@ type handler struct {
 	appName            string
 	allowDevPayments   bool
 	payments           PaymentProviderHandler
+	templates          *templateSet
 	logger             *zap.Logger
 }
 
@@ -387,24 +397,6 @@ type devStarsCheckoutPage struct {
 	FormID  string
 }
 
-var devStarsCheckoutTemplate = template.Must(template.New("dev-stars-checkout").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow">
-<title>Dev Stars checkout · {{.AppName}}</title><style>
-body{font:16px/1.5 system-ui,sans-serif;background:#f4f6f8;color:#17212b;margin:0;padding:24px}.card{max-width:520px;margin:9vh auto;background:#fff;border-radius:16px;padding:28px;box-shadow:0 8px 32px #0002}h1{margin-top:0}.note{color:#53606d}.status{min-height:24px;color:#b42318}button{width:100%;border:0;border-radius:10px;padding:13px 18px;background:#2481cc;color:#fff;font:inherit;font-weight:650;cursor:pointer}button:disabled{opacity:.55;cursor:default}
-</style></head><body><main class="card"><h1>Complete dev purchase</h1>
-<p>This is a local telesrv test checkout. No card, Google Play, App Store, or external payment provider will be charged.</p>
-<p class="note">The package and fiat amount shown by the client are bound to form {{.FormID}}.</p>
-<button id="complete" type="button">Complete test purchase</button><p id="status" class="status" role="status"></p>
-</main><script>
-(() => { const button=document.getElementById('complete'), status=document.getElementById('status');
-button.addEventListener('click', () => { const proxy=window.TelegramWebviewProxy;
-if(!proxy || typeof proxy.postEvent !== 'function'){status.textContent='Open this checkout inside Telegram.';return;}
-button.disabled=true;status.textContent='Submitting…';
-proxy.postEvent('payment_form_submit', JSON.stringify({title:'telesrv dev payment',credentials:{type:'telesrv_dev',form_id:'{{.FormID}}'}}));
-}); })();
-</script></body></html>`))
-
 func (h *handler) devStarsCheckout(w http.ResponseWriter, r *http.Request) {
 	if !h.allowDevPayments {
 		http.NotFound(w, r)
@@ -418,21 +410,10 @@ func (h *handler) devStarsCheckout(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := devStarsCheckoutTemplate.Execute(w, devStarsCheckoutPage{AppName: h.appName, FormID: raw}); err != nil {
+	if err := h.templates.execute(w, "dev-stars-checkout", devStarsCheckoutPage{AppName: h.appName, FormID: raw}); err != nil {
 		h.logger.Warn("render dev Stars checkout failed", zap.Error(err))
 	}
 }
-
-var moderationAppealTemplate = template.Must(template.New("moderation-appeal").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>Moderation appeal · {{.AppName}}</title><style>
-body{font:16px/1.5 system-ui,sans-serif;background:#f4f6f8;color:#17212b;margin:0;padding:24px}.card{max-width:620px;margin:6vh auto;background:#fff;border-radius:16px;padding:28px;box-shadow:0 8px 32px #0002}h1{margin-top:0}textarea{box-sizing:border-box;width:100%;min-height:160px;padding:12px;border:1px solid #ccd4dc;border-radius:10px;font:inherit}button{border:0;border-radius:10px;padding:12px 18px;background:#2481cc;color:#fff;font-weight:600;cursor:pointer}.meta{color:#53606d}.error{color:#b42318}.done{color:#18864b;font-weight:600}
-</style></head><body><main class="card"><h1>Moderation appeal</h1><p class="meta">Case #{{.CaseID}} · link expires {{.ExpiresAt}}</p>
-{{if .Submitted}}{{if eq .AppealStatus "granted"}}<p class="done">Your appeal #{{.AppealID}} was granted. Reversible restrictions are being removed through the audited action queue.</p>
-{{else if eq .AppealStatus "rejected"}}<p class="error">Your appeal #{{.AppealID}} was not granted.</p>
-{{else}}<p class="done">Your appeal #{{.AppealID}} has been submitted. It will be reviewed by a separate moderation step.</p>{{end}}
-{{else}}{{if .Error}}<p class="error">{{.Error}}</p>{{end}}{{if .CanSubmit}}<p>Explain why the moderation decision should be reviewed. Do not include passwords, login codes, or payment details.</p><form method="post"><textarea name="appeal_text" maxlength="4000" required>{{.AppealText}}</textarea><p><button type="submit">Submit appeal</button></p></form>{{end}}{{end}}
-</main></body></html>`))
 
 func (h *handler) moderationAppeal(w http.ResponseWriter, r *http.Request) {
 	if h.appeals == nil {
@@ -501,7 +482,7 @@ func (h *handler) moderationAppeal(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.WriteHeader(status)
-	if err := moderationAppealTemplate.Execute(w, page); err != nil {
+	if err := h.templates.execute(w, "moderation-appeal", page); err != nil {
 		h.logger.Warn("render moderation appeal page failed",
 			zap.Int64("case_id", link.CaseID), zap.Error(err))
 	}
@@ -517,15 +498,6 @@ type starGiftWithdrawalPage struct {
 	ExpiresAt    string
 	CanComplete  bool
 }
-
-var starGiftWithdrawalTemplate = template.Must(template.New("star-gift-withdrawal").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow">
-<title>{{.Title}} · {{.AppName}}</title><style>
-body{font:16px/1.5 system-ui,sans-serif;background:#f4f6f8;color:#17212b;margin:0;padding:32px}.card{max-width:560px;margin:8vh auto;background:#fff;border-radius:16px;padding:28px;box-shadow:0 8px 32px #0002}h1{margin-top:0}.meta{overflow-wrap:anywhere;color:#53606d}button{border:0;border-radius:10px;padding:12px 18px;background:#2481cc;color:#fff;font-weight:600;cursor:pointer}.done{color:#18864b;font-weight:600}
-</style></head><body><main class="card"><h1>{{.Title}}</h1><p class="meta">Collectible: {{.Slug}}</p>
-{{if .CanComplete}}<p>This export is handled only by {{.AppName}}'s internal ledger. No external blockchain or wallet is contacted.</p><form method="post"><button type="submit">Complete local export</button></form><p class="meta">Expires: {{.ExpiresAt}}</p>{{else}}<p class="done">Status: {{.Status}}</p>{{if .OwnerAddress}}<p class="meta">Owner address: {{.OwnerAddress}}</p><p class="meta">Gift address: {{.GiftAddress}}</p>{{end}}{{end}}
-</main></body></html>`))
 
 func (h *handler) starGiftWithdrawal(w http.ResponseWriter, r *http.Request) {
 	if h.customFragment != nil {
@@ -570,7 +542,7 @@ func (h *handler) renderStarGiftWithdrawal(w http.ResponseWriter, r *http.Reques
 		page.Title = "Collectible gift export"
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := starGiftWithdrawalTemplate.Execute(w, page); err != nil {
+	if err := h.templates.execute(w, "star-gift-withdrawal", page); err != nil {
 		h.logger.Warn("render star gift withdrawal", zap.Error(err))
 	}
 }
@@ -585,17 +557,6 @@ type channelRevenueWithdrawalPage struct {
 	CanComplete bool
 	Error       string
 }
-
-var channelRevenueWithdrawalTemplate = template.Must(template.New("channel-revenue-withdrawal").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow">
-<title>Channel revenue claim · {{.AppName}}</title><style>
-body{font:16px/1.5 system-ui,sans-serif;background:#f4f6f8;color:#17212b;margin:0;padding:32px}.card{max-width:560px;margin:8vh auto;background:#fff;border-radius:16px;padding:28px;box-shadow:0 8px 32px #0002}h1{margin-top:0}.meta{overflow-wrap:anywhere;color:#53606d}.error{color:#b42318}button{border:0;border-radius:10px;padding:12px 18px;background:#2481cc;color:#fff;font-weight:600;cursor:pointer}.done{color:#18864b;font-weight:600}
-</style></head><body><main class="card"><h1>Channel revenue claim</h1>
-<p>Channel: {{.ChannelID}}</p><p>Amount: {{.Amount}} {{.Unit}}</p>
-{{if .Error}}<p class="error">{{.Error}}</p>{{end}}
-{{if .CanComplete}}<p>This transfers the channel's local revenue to its creator's personal {{.Unit}} balance. No external wallet or blockchain is contacted.</p><form method="post"><button type="submit">Claim revenue</button></form><p class="meta">Expires: {{.ExpiresAt}}</p>{{else}}<p class="done">Status: {{.Status}}</p>{{end}}
-</main></body></html>`))
 
 func (h *handler) channelRevenueWithdrawal(w http.ResponseWriter, r *http.Request) {
 	h.renderChannelRevenueWithdrawal(w, r, false)
@@ -657,7 +618,7 @@ func (h *handler) renderChannelRevenueWithdrawal(w http.ResponseWriter, r *http.
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	if renderErr := channelRevenueWithdrawalTemplate.Execute(w, page); renderErr != nil {
+	if renderErr := h.templates.execute(w, "channel-revenue-withdrawal", page); renderErr != nil {
 		h.logger.Warn("render channel revenue withdrawal", zap.Error(renderErr))
 	}
 }
@@ -695,7 +656,7 @@ func (h *handler) addList(w http.ResponseWriter, r *http.Request) {
 	data.AppURLJS = template.JS(strconv.Quote(app))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=60")
-	if err := landingTemplate.Execute(w, data); err != nil {
+	if err := h.templates.execute(w, "landing", data); err != nil {
 		http.Error(w, "render shared folder page failed", http.StatusInternalServerError)
 	}
 }
@@ -726,7 +687,7 @@ func (h *handler) inviteLink(w http.ResponseWriter, hash string) {
 	data.AppURLJS = template.JS(strconv.Quote(app))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=60")
-	if err := landingTemplate.Execute(w, data); err != nil {
+	if err := h.templates.execute(w, "landing", data); err != nil {
 		http.Error(w, "render invite page failed", http.StatusInternalServerError)
 	}
 }
@@ -783,7 +744,7 @@ func (h *handler) uniqueGift(w http.ResponseWriter, r *http.Request) {
 	data.AppURLJS = template.JS(strconv.Quote(app))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=60, must-revalidate")
-	if err := landingTemplate.Execute(w, data); err != nil {
+	if err := h.templates.execute(w, "landing", data); err != nil {
 		h.logger.Error("Render public unique star gift page failed", zap.String("slug", canonicalSlug), zap.Error(err))
 	}
 }
@@ -843,7 +804,7 @@ func (h *handler) usernameLink(w http.ResponseWriter, r *http.Request) {
 	data.AppURLJS = template.JS(strconv.Quote(app))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=60, must-revalidate")
-	if err := usernameLandingTemplate.Execute(w, data); err != nil {
+	if err := h.templates.execute(w, "username-landing", data); err != nil {
 		h.logger.Error("Render public username page failed", zap.String("username", peer.username), zap.Error(err))
 	}
 }
@@ -959,7 +920,7 @@ func (h *handler) serveSet(w http.ResponseWriter, r *http.Request, pathKind stri
 	data.AppURLJS = template.JS(strconv.Quote(app))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=60")
-	if err := landingTemplate.Execute(w, data); err != nil {
+	if err := h.templates.execute(w, "landing", data); err != nil {
 		http.Error(w, "render sticker set page failed", http.StatusInternalServerError)
 	}
 }
@@ -1477,7 +1438,7 @@ func (h *handler) serveUsernameNotFound(w http.ResponseWriter, username string) 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=30, must-revalidate")
 	w.WriteHeader(http.StatusNotFound)
-	if err := usernameNotFoundTemplate.Execute(w, struct {
+	if err := h.templates.execute(w, "username-not-found", struct {
 		Username string
 		HomeURL  string
 		AppName  string
@@ -1485,146 +1446,3 @@ func (h *handler) serveUsernameNotFound(w http.ResponseWriter, username string) 
 		h.logger.Error("Render public username not-found page failed", zap.String("username", username), zap.Error(err))
 	}
 }
-
-var usernameLandingTemplate = template.Must(template.New("username-landing").Parse(`<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0e1621">
-  <title>{{.Title}} (@{{.Username}}) - {{.AppName}}</title>
-  <meta name="description" content="{{.Description}}">
-  <meta name="robots" content="index,follow,max-image-preview:large">
-  <link rel="canonical" href="{{.CanonicalURL}}">
-  <meta property="og:type" content="profile">
-  <meta property="og:site_name" content="{{.AppName}}">
-  <meta property="og:title" content="{{.Title}}">
-  <meta property="og:description" content="{{.Description}}">
-  <meta property="og:url" content="{{.CanonicalURL}}">
-  {{if .PhotoURL}}<meta property="og:image" content="{{.PhotoURL}}">{{end}}
-  <meta property="al:android:url" content="{{.AppURL}}">
-  <meta property="al:ios:url" content="{{.AppURL}}">
-  <meta name="twitter:card" content="summary">
-  <meta name="twitter:title" content="{{.Title}}">
-  <meta name="twitter:description" content="{{.Description}}">
-  {{if .PhotoURL}}<meta name="twitter:image" content="{{.PhotoURL}}">{{end}}
-  <style>
-    :root { color-scheme: dark; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-    * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100svh; color: #f5f8fb; background:
-      radial-gradient(circle at 50% -20%, rgba(50, 161, 255, .25), transparent 42%), #0e1621; }
-    .shell { min-height: 100svh; display: grid; grid-template-rows: auto 1fr auto; }
-    .brand { display: flex; align-items: center; gap: 10px; width: fit-content; margin: 28px auto 0; color: #dceeff;
-      font-size: 17px; font-weight: 700; letter-spacing: .01em; text-decoration: none; }
-    .brand-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; color: white;
-      background: linear-gradient(145deg, #52b8ff, #168de2); box-shadow: 0 8px 24px rgba(31, 151, 232, .3); }
-    main { display: grid; place-items: center; padding: 32px 18px; }
-    .card { width: min(100%, 420px); padding: 34px 30px 28px; text-align: center; border: 1px solid rgba(255,255,255,.08);
-      border-radius: 24px; background: rgba(23, 33, 43, .92); box-shadow: 0 28px 90px rgba(0,0,0,.34); backdrop-filter: blur(18px); }
-    .avatar { display: grid; place-items: center; width: 112px; height: 112px; margin: 0 auto 22px; overflow: hidden;
-      border-radius: 50%; background: linear-gradient(145deg, #47b7ff, #167bc1); box-shadow: 0 16px 44px rgba(10, 112, 183, .3); }
-    .avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
-    .initials { font-size: 38px; font-weight: 750; letter-spacing: -.04em; color: white; }
-    h1 { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 0; font-size: clamp(25px, 7vw, 32px);
-      line-height: 1.18; letter-spacing: -.025em; overflow-wrap: anywhere; }
-    .verified { display: inline-grid; flex: 0 0 auto; place-items: center; width: 21px; height: 21px; border-radius: 50%;
-      color: #fff; background: #3aa8f7; font-size: 13px; font-weight: 900; }
-    .username { margin: 8px 0 0; color: #67bff9; font-size: 16px; overflow-wrap: anywhere; }
-    .extra { margin: 7px 0 0; color: #91a3b5; font-size: 14px; }
-    .description { margin: 22px auto 0; color: #c5d0da; font-size: 15px; line-height: 1.55; white-space: pre-line;
-      overflow-wrap: anywhere; }
-    .actions { display: grid; gap: 11px; margin-top: 28px; }
-    .button { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 20px; border-radius: 13px;
-      font-size: 15px; font-weight: 720; text-decoration: none; transition: transform .16s ease, background .16s ease; }
-    .button:hover { transform: translateY(-1px); }
-    .primary { color: #fff; background: linear-gradient(135deg, #31a9f5, #168de2); box-shadow: 0 10px 28px rgba(22,141,226,.25); }
-    .secondary { color: #a9dafa; background: rgba(72, 164, 226, .12); border: 1px solid rgba(89, 180, 241, .15); }
-    .legacy { margin: 18px 0 0; color: #718395; font-size: 12px; }
-    .legacy a { color: #83bddd; text-decoration: none; }
-    footer { padding: 0 18px 26px; color: #657789; font-size: 12px; text-align: center; }
-    @media (max-width: 480px) {
-      .brand { margin-top: 20px; }
-      main { padding: 24px 14px; align-items: start; }
-      .card { padding: 28px 22px 24px; border-radius: 20px; }
-      .avatar { width: 96px; height: 96px; }
-    }
-    @media (prefers-reduced-motion: reduce) { .button { transition: none; } }
-  </style>
-</head>
-<body>
-  <div class="shell">
-    <a class="brand" href="{{.HomeURL}}" aria-label="{{.AppName}} home"><span class="brand-mark">{{.AppInitial}}</span><span>{{.AppName}}</span></a>
-    <main>
-      <article class="card">
-        <div class="avatar">{{if .PhotoURL}}<img src="{{.PhotoURL}}" alt="{{.Title}} profile photo" width="112" height="112">{{else}}<span class="initials" aria-hidden="true">{{.Initials}}</span>{{end}}</div>
-        <h1><span>{{.Title}}</span>{{if .Verified}}<span class="verified" title="Verified" aria-label="Verified">✓</span>{{end}}</h1>
-        <p class="username">@{{.Username}}</p>
-        {{if .Extra}}<p class="extra">{{.Extra}}</p>{{end}}
-        <p class="description">{{.Description}}</p>
-        <div class="actions">
-          <a class="button primary" href="{{.AppURL}}">{{.ButtonLabel}}</a>
-          <a class="button secondary" href="{{.WebURL}}">Open in Web</a>
-        </div>
-        <p class="legacy">Old test clients only: <a href="{{.LegacyTgURL}}">open with tg://</a></p>
-      </article>
-    </main>
-    <footer>If you have {{.AppName}}, this page can open the chat directly.</footer>
-  </div>
-  <script>window.setTimeout(function () { window.location.href = {{.AppURLJS}}; }, 250);</script>
-</body>
-</html>
-`))
-
-var usernameNotFoundTemplate = template.Must(template.New("username-not-found").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex,nofollow"><title>Username not found - {{.AppName}}</title>
-<style>:root{color-scheme:dark;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}body{margin:0;min-height:100svh;display:grid;place-items:center;padding:24px;background:#0e1621;color:#f5f8fb}.card{width:min(100%,420px);padding:34px 28px;border:1px solid rgba(255,255,255,.08);border-radius:22px;background:#17212b;text-align:center}h1{margin:0 0 12px;font-size:26px}p{margin:0;color:#9fb0bf;line-height:1.55;overflow-wrap:anywhere}a{display:inline-block;margin-top:24px;color:#67bff9;text-decoration:none}</style>
-</head><body><main class="card"><h1>Username not found</h1><p>{{if .Username}}@{{.Username}} is not an active public {{.AppName}} username.{{else}}This is not a valid public {{.AppName}} username.{{end}}</p><a href="{{.HomeURL}}">Back to {{.AppName}}</a></main></body></html>`))
-
-var landingTemplate = template.Must(template.New("landing").Parse(`<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{.Title}} - {{.AppName}}</title>
-  <link rel="canonical" href="{{.CanonicalURL}}">
-  <meta property="og:title" content="{{.Title}}">
-  <meta property="og:description" content="{{.Description}}">
-  <meta property="og:url" content="{{.CanonicalURL}}">
-  <meta name="robots" content="noindex">
-  <style>
-    :root { color-scheme: light dark; font-family: Arial, Helvetica, sans-serif; }
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f4f7fb; color: #15202b; }
-    main { width: min(92vw, 460px); padding: 32px; border: 1px solid #d9e1ea; border-radius: 8px; background: #fff; box-shadow: 0 16px 48px rgba(21, 32, 43, .08); }
-    h1 { margin: 0 0 10px; font-size: 28px; line-height: 1.18; font-weight: 700; }
-    p { margin: 0 0 18px; line-height: 1.5; color: #4a5b6b; }
-    .meta { font-size: 14px; color: #6b7b8b; }
-    a.button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 18px; border-radius: 6px; background: #1677c8; color: #fff; text-decoration: none; font-weight: 700; }
-    a.raw { color: #1677c8; overflow-wrap: anywhere; }
-    @media (prefers-color-scheme: dark) {
-      body { background: #111820; color: #e9eef5; }
-      main { background: #18222d; border-color: #293849; box-shadow: none; }
-      p, .meta { color: #aebdca; }
-      a.button { background: #45a3ff; color: #06131f; }
-      a.raw { color: #74baff; }
-    }
-  </style>
-</head>
-<body>
-  <main>
-    <p class="meta">{{.KindLabel}}</p>
-    <h1>{{.Title}}</h1>
-    <p class="meta">{{.Subtitle}}</p>
-    <p><a class="button" href="{{.AppURL}}">Open in {{.AppName}}</a></p>
-    <p>{{.Description}}</p>
-    <p class="meta">Old test clients only: <a class="raw" href="{{.LegacyTgURL}}">open with tg://</a></p>
-    <p class="meta"><a class="raw" href="{{.CanonicalURL}}">{{.CanonicalURL}}</a></p>
-  </main>
-  <script>
-    window.setTimeout(function () {
-      window.location.href = {{.AppURLJS}};
-    }, 250);
-  </script>
-</body>
-</html>
-`))

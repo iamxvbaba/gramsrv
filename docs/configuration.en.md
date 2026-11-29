@@ -103,6 +103,7 @@ Retained typed graphs remain charged to the RPC scheduler budget above.
 | `TELESRV_PUBLIC_WEB_BASE_URL` | HTTP(S) URL / `https://weba.telesrv.net` | Web-client root used by public username pages. Same URL validation as `TELESRV_PUBLIC_BASE_URL`. |
 | `TELESRV_PUBLIC_APP_NAME` | string / `TELESRV_BRAND_PRODUCT_NAME` | Public landing-page product name; trimmed, non-empty, no control characters, maximum 64 Unicode characters. |
 | `TELESRV_PUBLIC_LINK_WEB_ADDR` | nullable address / empty | Username/avatar/sticker/emoji/chatlist/collectible-gift landing pages, the hash-only moderation appeal form, and short-lived unique-gift/channel-revenue confirmation pages. Empty disables the listener; moderation `freeze_account` actions, local gift export, and channel revenue withdrawal then fail closed because telesrv cannot issue a reachable confirmation URL. Public landing pages remain read-only; only exact bearer-token POST routes can commit their aggregate. Production should bind loopback behind exact nginx routes with token-route access logs disabled. `.env.example` enables `127.0.0.1:2401` for development. |
+| `TELESRV_CUSTOM` | nullable path / empty | Operator-managed directory whose `templates/` subdirectory overrides the embedded public web pages file-by-file. See [3.3 Custom public web templates](#33-custom-public-web-templates). The `--custom-path` server flag overrides this value. |
 | `TELESRV_MINIAPP_BOTFATHER_TOKEN` | `<93372553>:<35-char-secret>` / empty | Server-only token secret used to sign and verify the local BotFather Mini App. When set, it is written to the built-in BotFather row before RPC/Web services start; it is never rendered in HTML or returned by list APIs. |
 | `TELESRV_MINIAPP_STICKERS_TOKEN` | `<1063110917>:<35-char-secret>` / empty | Server-only token secret used to sign and verify the local Stickers Mini App. A 35-character secret is required for state-changing requests; empty keeps the app unavailable rather than accepting forgeable init data. |
 | `TELESRV_CUSTOM_FRAGMENT_ENABLE` | bool / `false` | Enable the self-hosted TON mainnet gift withdrawal flow and its CustomFragment routes. Requires the public Web listener and a configured collection/signing key. |
@@ -450,6 +451,33 @@ go run ./cmd/telegramloginkeygen -mode rotate-code -dir data/telegram-login
 Run `rotate-signing` separately for RS256, ES256, or EdDSA. `rotate-code` retains old code keys and
 adds a new active key. Do not edit manifests or PEM files manually, and never generate divergent
 key rings independently on different instances.
+
+### 3.3 Custom public web templates
+
+The public pages on `TELESRV_PUBLIC_LINK_WEB_ADDR` (username/landing pages, the moderation appeal
+form, the dev checkout, withdrawal confirmations) and the BotFather/Stickers mini apps are embedded
+in the binary as `.tmpl` files. Following Forgejo's convention, a same-named `.tmpl` under
+`$TELESRV_CUSTOM/templates/` replaces one of them wholesale:
+
+```
+data/custom/templates/username-landing.tmpl
+data/custom/templates/landing.tmpl
+```
+
+A run with no custom directory behaves exactly as before. A custom template that fails to parse, or
+fails while rendering, is reported as a warning and the embedded default is served instead -- a bad
+override never takes the page down or fails startup. Start from the shipped pages:
+
+```powershell
+telesrv embedded extract --out data/custom        # write the defaults to data/custom/templates/
+telesrv embedded list                             # names available for override
+```
+
+Overrides are **unsupported**: they are plain Go `html/template` files that may change between
+releases, and upgrades can break them. Keep them in version control and diff them against a fresh
+`extract` after upgrading. The pages are anonymous (no viewer identity), so nothing an operator adds
+here is a per-user data leak -- but the same anonymity means the templates must not be treated as a
+trusted place for secrets.
 
 ## 4. PostgreSQL, Redis, files, and seed data
 
