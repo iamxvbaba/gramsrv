@@ -140,6 +140,10 @@ func (r *Router) registerWallet(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.WalletTonConnectCloseSessionRequest](d, tlprofile.SemanticMethodWalletTonConnectCloseSession, func(ctx context.Context, req *tg.WalletTonConnectCloseSessionRequest) (any, error) {
 		return r.onTonConnectCloseSession(ctx, req)
 	})
+
+	// The remaining wallet.* / onramp methods, registered so clients do not spam
+	// compatibility traces; see wallet_longtail.go.
+	r.registerWalletLongtail(d)
 }
 
 // walletCapabilityUnsupported authenticates and rate-limits the caller, then
