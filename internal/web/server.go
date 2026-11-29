@@ -1335,6 +1335,9 @@ func publicSecurityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
+		// The public pages render in the visitor's language and are cached
+		// publicly, so a shared cache must key on Accept-Language.
+		w.Header().Add("Vary", "Accept-Language")
 		next.ServeHTTP(w, r)
 	})
 }

@@ -139,6 +139,10 @@ func (s *server) routes() http.Handler {
 	mux.Handle("GET /api/storage/stats", s.scopedRoute(permissionStorageRead, http.HandlerFunc(s.handleStorageStatsAPI)))
 	mux.Handle("GET /api/storage/objects", s.scopedRoute(permissionStorageRead, http.HandlerFunc(s.handleStorageObjectsAPI)))
 	mux.Handle("GET /api/storage/orphans", s.scopedRoute(permissionStorageRead, http.HandlerFunc(s.handleStorageOrphansAPI)))
+	// Storage-scoped preview: the same live-media proxy as /api/live/media, but
+	// gated by storage.read so an operator with only storage rights (not
+	// messages.read) can open an object from the storage page.
+	mux.Handle("GET /api/storage/media", s.scopedRoute(permissionStorageRead, http.HandlerFunc(s.handleLiveMediaAPI)))
 	mux.Handle("POST /api/actions/purge-storage-orphans", s.scopedRoute(permissionStorageManage, http.HandlerFunc(s.handlePurgeStorageOrphansAPI)))
 	mux.Handle("GET /api/moderation/cases", s.scopedRoute(permissionModerationReview, http.HandlerFunc(s.handleModerationCasesAPI)))
 	mux.Handle("GET /api/moderation/cases/{id}", s.scopedRoute(permissionModerationReview, http.HandlerFunc(s.handleModerationCaseAPI)))

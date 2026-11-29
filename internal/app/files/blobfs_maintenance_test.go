@@ -54,7 +54,7 @@ func TestLocalFSMaintenanceRoundTrip(t *testing.T) {
 		t.Fatalf("keys=%v, want 2", keys)
 	}
 
-	size, err := fs.StatObject(ctx, keyB)
+	size, _, err := fs.StatObject(ctx, keyB)
 	if err != nil {
 		t.Fatalf("StatObject: %v", err)
 	}
@@ -80,6 +80,35 @@ func TestLocalFSMaintenanceRoundTrip(t *testing.T) {
 	// already removed it.
 	if err := fs.DeleteObject(ctx, keyA); err != nil {
 		t.Fatalf("DeleteObject on missing key: %v", err)
+	}
+}
+
+// A maintenance key is taken from an admin request, so it must not be able to
+// point outside the blob root. Regression for the path-traversal report.
+func TestLocalFSMaintenanceRejectsTraversalKeys(t *testing.T) {
+	root := t.TempDir()
+	fs, err := NewLocalFS(root)
+	if err != nil {
+		t.Fatalf("NewLocalFS: %v", err)
+	}
+	ctx := context.Background()
+
+	victim := filepath.Join(root, "..", "victim.txt")
+	if err := os.WriteFile(victim, []byte("do not delete"), 0o644); err != nil {
+		t.Fatalf("write victim: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(victim) })
+
+	for _, key := range []string{"../victim.txt", "..\\victim.txt", "/etc/passwd", "doc:1:0", ""} {
+		if _, _, err := fs.StatObject(ctx, key); err == nil {
+			t.Fatalf("StatObject(%q) succeeded, want rejection", key)
+		}
+		if err := fs.DeleteObject(ctx, key); err == nil {
+			t.Fatalf("DeleteObject(%q) succeeded, want rejection", key)
+		}
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Fatalf("victim file was deleted through a traversal key: %v", err)
 	}
 }
 

@@ -3,6 +3,7 @@ package files
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/minio/minio-go/v7"
 )
@@ -21,17 +22,23 @@ func (s *S3FS) ListObjectKeys(ctx context.Context) ([]string, error) {
 	return keys, nil
 }
 
-// StatObject returns one object's size.
-func (s *S3FS) StatObject(ctx context.Context, objectKey string) (int64, error) {
+// StatObject returns one object's size and last-write time.
+func (s *S3FS) StatObject(ctx context.Context, objectKey string) (int64, time.Time, error) {
+	if !validBlobObjectKey(objectKey) {
+		return 0, time.Time{}, fmt.Errorf("invalid blob object key %q", objectKey)
+	}
 	info, err := s.client.StatObject(ctx, s.bucket, objectKey, minio.StatObjectOptions{})
 	if err != nil {
-		return 0, err
+		return 0, time.Time{}, err
 	}
-	return info.Size, nil
+	return info.Size, info.LastModified, nil
 }
 
 // DeleteObject removes one object. Callers must first prove no live file_blobs
 // row references the key.
 func (s *S3FS) DeleteObject(ctx context.Context, objectKey string) error {
+	if !validBlobObjectKey(objectKey) {
+		return fmt.Errorf("invalid blob object key %q", objectKey)
+	}
 	return s.Delete(ctx, objectKey)
 }

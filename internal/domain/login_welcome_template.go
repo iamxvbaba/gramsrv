@@ -77,11 +77,14 @@ func RenderWelcomeMessageTemplate(template string, values ...WelcomeMessageValue
 		{"{{location}}", v.Location},
 		{"{{time}}", v.Time},
 	}
-	out := template
+	// One replacer pass, not sequential ReplaceAll: a substituted value that
+	// itself contains a {{...}} token (a client-supplied device model, say)
+	// must be emitted verbatim, never re-substituted.
+	pairs := make([]string, 0, len(replacements)*2)
 	for _, r := range replacements {
-		out = strings.ReplaceAll(out, r.key, r.value)
+		pairs = append(pairs, r.key, r.value)
 	}
-	return out
+	return strings.NewReplacer(pairs...).Replace(template)
 }
 
 // WelcomeMessageValues are the login-notice placeholders an operator may use in

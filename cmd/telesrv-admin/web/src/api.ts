@@ -289,6 +289,8 @@ export const api = {
     return request<LivePeerNames>(`/api/live/peers?${params.toString()}`);
   },
   mediaURL: (key: string) => withBase(`/api/live/media?key=${encodeURIComponent(key)}`),
+  // Preview route scoped to storage.read, for the storage page's object list.
+  storageMediaURL: (key: string) => withBase(`/api/storage/media?key=${encodeURIComponent(key)}`),
   message: (ownerUserID: number, msgID: number) => {
     const params = new URLSearchParams({ owner_user_id: String(ownerUserID), msg_id: String(msgID) });
     return request<MessageDetail>(`/api/messages/detail?${params.toString()}`);

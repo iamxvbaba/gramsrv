@@ -360,7 +360,9 @@ SELECT backend, object_key, size, reference_count, sha256_hex, mime_type, create
 FROM objects
 ORDER BY %s
 LIMIT $4 OFFSET $5`, orderClause)
-	rows, err := s.pool.Query(ctx, statement, backend, mimePrefix, query, limit+1, offset)
+	// The key filter is a substring match, so a literal '%' or '_' in the
+	// operator's input must match itself rather than act as a wildcard.
+	rows, err := s.pool.Query(ctx, statement, backend, mimePrefix, escapeLikePattern(query), limit+1, offset)
 	if err != nil {
 		return nil, false, fmt.Errorf("list storage objects: %w", err)
 	}

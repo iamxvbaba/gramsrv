@@ -4,9 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"telesrv/internal/domain"
 )
+
+// orphanPurgeMinAge is how long an on-disk object must have existed before the
+// purge will remove it. blobs.Put writes the bytes before PutFileBlob inserts the
+// referencing row, so an object newer than this may still be mid-upload; skipping
+// it avoids deleting a live object and leaving a dangling file_blobs row.
+const orphanPurgeMinAge = time.Hour
 
 // ErrBlobMaintenanceUnsupported reports a store/backend that cannot enumerate
 // or delete permanent objects (for example an S3 backend with no listing, or a
@@ -20,8 +27,10 @@ var ErrBlobMaintenanceUnsupported = errors.New("blob backend does not support st
 type BlobMaintenanceBackend interface {
 	// ListObjectKeys returns every permanent on-disk object key.
 	ListObjectKeys(ctx context.Context) ([]string, error)
-	// StatObject returns one object's size in bytes.
-	StatObject(ctx context.Context, objectKey string) (int64, error)
+	// StatObject returns one object's size in bytes and last-write time. The
+	// modification time lets the purge skip objects recent enough that an
+	// in-flight upload may not yet have written its file_blobs row.
+	StatObject(ctx context.Context, objectKey string) (size int64, modTime time.Time, err error)
 	// DeleteObject removes one object's bytes. Callers must first prove no
 	// file_blobs row references the key.
 	DeleteObject(ctx context.Context, objectKey string) error
@@ -83,7 +92,7 @@ func (s *Service) StorageOrphanReport(ctx context.Context, maxObjects int) (doma
 		if _, ok := known[key]; ok {
 			continue
 		}
-		size, statErr := maintenance.StatObject(ctx, key)
+		size, _, statErr := maintenance.StatObject(ctx, key)
 		if statErr != nil {
 			continue
 		}
@@ -136,6 +145,13 @@ func (s *Service) PurgeStorageOrphans(ctx context.Context, objectKeys []string, 
 			return result, ctx.Err()
 		default:
 		}
+		// Only canonical content-addressed keys are eligible. A crafted or
+		// mistyped key (a traversal fragment, a location key) is neither
+		// counted nor deleted.
+		if !validBlobObjectKey(key) {
+			result.Failed++
+			continue
+		}
 		refs, err := checker.CountFileBlobReferences(ctx, backend, key)
 		if err != nil {
 			result.Failed++
@@ -145,7 +161,17 @@ func (s *Service) PurgeStorageOrphans(ctx context.Context, objectKeys []string, 
 			result.Skipped++
 			continue
 		}
-		size, _ := maintenance.StatObject(ctx, key)
+		size, modTime, statErr := maintenance.StatObject(ctx, key)
+		if statErr != nil {
+			result.Failed++
+			continue
+		}
+		// Skip objects young enough that an in-flight upload may not have
+		// written its file_blobs row yet.
+		if !modTime.IsZero() && time.Since(modTime) < orphanPurgeMinAge {
+			result.Skipped++
+			continue
+		}
 		if !dryRun {
 			if err := maintenance.DeleteObject(ctx, key); err != nil {
 				result.Failed++

@@ -334,7 +334,7 @@ function ObjectBrowser() {
                 <td>{formatDate(row.CreatedAt)}</td>
                 <td>
                   {row.PreviewLocationKey ? (
-                    <a className="row-link" href={api.mediaURL(row.PreviewLocationKey)} target="_blank" rel="noreferrer">
+                    <a className="row-link" href={api.storageMediaURL(row.PreviewLocationKey)} target="_blank" rel="noreferrer">
                       {t("storage.preview")} <ExternalLink size={14} />
                     </a>
                   ) : (

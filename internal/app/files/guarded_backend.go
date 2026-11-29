@@ -50,10 +50,10 @@ func (g *GuardedBlobBackend) ListObjectKeys(ctx context.Context) ([]string, erro
 	return maintenance.ListObjectKeys(ctx)
 }
 
-func (g *GuardedBlobBackend) StatObject(ctx context.Context, objectKey string) (int64, error) {
+func (g *GuardedBlobBackend) StatObject(ctx context.Context, objectKey string) (int64, time.Time, error) {
 	maintenance, ok := g.backend.(BlobMaintenanceBackend)
 	if !ok {
-		return 0, ErrBlobMaintenanceUnsupported
+		return 0, time.Time{}, ErrBlobMaintenanceUnsupported
 	}
 	return maintenance.StatObject(ctx, objectKey)
 }
