@@ -198,8 +198,10 @@ type Config struct {
 	// WalletKeyFile is the AES-256-GCM master key file for the wallet private key. When missing, a 0600
 	// file is generated on first startup; like the MTProto RSA identity key it is a "must back up" file under data/.
 	WalletKeyFile string
-	// WalletToncenterAPIKey is optional. Empty means no TON provider is contacted, and
-	// toncenter.performApiRequest returns WALLET_PROVIDER_UNAVAILABLE directly.
+	// WalletToncenterAPIKey is optional. Empty means the HTTP provider is not
+	// configured; when a TON chain is enabled the wallet serves the account reads
+	// from the chain, and only then does toncenter.performApiRequest fall back to
+	// WALLET_PROVIDER_UNAVAILABLE.
 	WalletToncenterAPIKey string
 	// TONEnabled switches the wallet from telesrv's fictional nanoton ledger to
 	// the real TON blockchain. When false (the default) balances and transfers

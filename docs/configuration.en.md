@@ -840,7 +840,10 @@ At minimum, production operators should explicitly review and override the devel
 with all account state. Missing files are created 0600, persisted custody keys
 are verified against the configured cipher on startup. No raw legacy key
 encoding is inferred. `TELESRV_WALLET_TONCENTER_API_KEY` is optional and requires
-an enabled state directory. Empty means no external TON provider connection.
+an enabled state directory. Empty means no external HTTP provider is contacted;
+when `TELESRV_TON_ENABLE` is set the wallet serves its account reads
+(`getAddressBalance` and the other account endpoints) from the configured chain,
+so `toncenter.performApiRequest` no longer fails for them.
 Balances/history come from this server's local nanoton ledger. Chain sending,
 gasless, wallet backup/export and TON Connect sessions remain unimplemented;
 this setting does not make them available.

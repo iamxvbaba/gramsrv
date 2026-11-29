@@ -2015,6 +2015,11 @@ func run(logger *zap.Logger) error {
 				chain = tonClient
 				chainHistory = tonClient
 			}
+			// Serve the wallet's toncenter surface (balance/state/seqno) from the
+			// chain, so enabling the network does not leave the provider the client
+			// polls on the Money screen answering WALLET_PROVIDER_UNAVAILABLE. An
+			// unsupported endpoint still falls through to the HTTP provider above.
+			walletProvider = walletapp.NewChainProvider(chain, walletProvider)
 			chainService, err := walletapp.NewChainService(chain, walletKeys, walletStore, cfg.TON.Gas, cfg.TON.Network)
 			if err != nil {
 				return fmt.Errorf("configure ton chain service: %w", err)

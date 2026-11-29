@@ -211,6 +211,13 @@ answer; the rest answer honestly rather than pretending:
 - `payments.getOnramp*` / `payments.createOnrampSession` — providers/base
   currencies empty, availability disallowed, limits/quote/session refused (no
   fiat provider configured).
+- `toncenter.performApiRequest` — the account reads (`getAddressBalance`,
+  `getAddressInformation`, `getExtendedAddressInformation`, `getWalletInformation`
+  and JSON-RPC `runGetMethod` for `seqno`) are served from the wired chain, so a
+  TON-enabled deployment does not answer `WALLET_PROVIDER_UNAVAILABLE` for the
+  probe the client makes on the Money screen. Any other endpoint falls through to
+  `TELESRV_WALLET_TONCENTER_API_KEY`; with neither source it still reports the
+  provider as unavailable rather than fabricating a result.
 - `wallet.getGaslessInfo` — **available** when a chain is wired: the custodial
   server wallet sponsors the fee and the account's own address is the relayer.
   `wallet.sendTransfer` accepts a `dataGasless` payload as the same transfer.

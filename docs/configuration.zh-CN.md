@@ -744,7 +744,7 @@ active key。不要手工编辑 manifest 或 PEM，不要在各实例上分别�
 `TELESRV_WALLET_KEY_FILE` 默认为 `data/wallet/keys.key`，Docker 默认位于同一持久
 卷的 wallet/keys.key。主密钥与完整账号状态必须共同备份；首次生成 0600 文件，
 重启校验已有密文与配置密钥一致，不推断没有存量证据的 raw-key 编码。
-可选 `TELESRV_WALLET_TONCENTER_API_KEY` 要求已配置目录；留空不访问外部 TON。
+可选 `TELESRV_WALLET_TONCENTER_API_KEY` 要求已配置目录；留空时不访问外部 HTTP provider。启用 `TELESRV_TON_ENABLE` 后，钱包直接从链上提供账户读取（`getAddressBalance` 等账户接口），因此这些请求不再令 `toncenter.performApiRequest` 失败。
 
 `TELESRV_WALLET_INTERNAL_TRANSFERS=false` 默认关闭，只控制本部署内部 Gram 账本的用户间转账。
 启用时必须配置钱包目录并使用兼容客户端；它不启用 TON 链上发送或 gasless。
