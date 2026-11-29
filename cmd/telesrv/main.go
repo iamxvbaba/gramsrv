@@ -1507,30 +1507,20 @@ func run(logger *zap.Logger) error {
 	// providers whose credentials are present are constructed; the registry
 	// orders them by the operator's declared preference.
 	var paymentProviders []paymentproviders.Provider
-	if cfg.CryptoBotToken != "" {
-		paymentProviders = append(paymentProviders, paymentproviders.NewCryptoBot(paymentproviders.CryptoBotConfig{
-			Token: cfg.CryptoBotToken, BaseURL: cfg.CryptoBotBaseURL, Testnet: cfg.CryptoBotTestnet,
-			Assets: cfg.CryptoBotAssets, ExpiresHours: cfg.CryptoBotExpiresHours,
-		}))
+	var paymentProvidersSkipped []string
+	for _, providerCfg := range cfg.PaymentProviderConfigs {
+		provider, ok := paymentproviders.Build(providerCfg.Name, providerCfg.Settings)
+		if !ok {
+			if paymentproviders.HasFactory(providerCfg.Name) {
+				paymentProvidersSkipped = append(paymentProvidersSkipped, providerCfg.Name)
+			}
+			continue
+		}
+		paymentProviders = append(paymentProviders, provider)
 	}
-	if cfg.HeleketMerchantID != "" && cfg.HeleketAPIKey != "" {
-		paymentProviders = append(paymentProviders, paymentproviders.NewHeleket(paymentproviders.HeleketConfig{
-			MerchantID: cfg.HeleketMerchantID, APIKey: cfg.HeleketAPIKey, BaseURL: cfg.HeleketBaseURL,
-			DefaultCurrency: cfg.HeleketDefaultCurrency, Network: cfg.HeleketNetwork,
-			LifetimeSeconds: cfg.HeleketLifetimeSeconds,
-		}))
-	}
-	if cfg.PlategaMerchantID != "" && cfg.PlategaSecret != "" {
-		paymentProviders = append(paymentProviders, paymentproviders.NewPlatega(paymentproviders.PlategaConfig{
-			MerchantID: cfg.PlategaMerchantID, Secret: cfg.PlategaSecret, BaseURL: cfg.PlategaBaseURL,
-			APIVersion: cfg.PlategaAPIVersion, Currency: cfg.PlategaCurrency, Methods: cfg.PlategaMethods,
-		}))
-	}
-	if cfg.StripeSecretKey != "" {
-		paymentProviders = append(paymentProviders, paymentproviders.NewStripe(paymentproviders.StripeConfig{
-			SecretKey: cfg.StripeSecretKey, WebhookSecret: cfg.StripeWebhookSecret,
-			BaseURL: cfg.StripeBaseURL, Currency: cfg.StripeCurrency,
-		}))
+	if len(paymentProvidersSkipped) > 0 {
+		logger.Info("payment providers listed without complete credentials",
+			zap.Strings("providers", paymentProvidersSkipped))
 	}
 	paymentProviderService := paymentproviders.NewService(paymentproviders.Config{
 		IntentStore:   postgres.NewPaymentIntentStore(pool),

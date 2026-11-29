@@ -189,6 +189,19 @@ func (s *Service) ConfirmWebhook(ctx context.Context, providerID string, header 
 	if !cb.Paid || cb.ProviderPaymentID == "" {
 		return nil
 	}
+	// Providers whose callback is unsigned (or only a trigger) must have the
+	// paid state re-read from the gateway, so a forged callback cannot mark an
+	// intent paid.
+	if checker, ok := p.(StatusChecker); ok {
+		verified, err := checker.Check(ctx, cb.ProviderPaymentID)
+		if err != nil {
+			return fmt.Errorf("paymentproviders: verify callback: %w", err)
+		}
+		if !verified.Paid {
+			return nil
+		}
+		cb = verified
+	}
 	paidAt := cb.PaidAt
 	if paidAt == 0 {
 		paidAt = int(s.now().Unix())

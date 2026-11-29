@@ -178,27 +178,11 @@ type Config struct {
 	StarsTopupTiers          []domain.StarsTopupTier
 	PaymentIntentTTL         time.Duration
 	PaymentReconcileInterval time.Duration
-	CryptoBotToken           string
-	CryptoBotBaseURL         string
-	CryptoBotTestnet         bool
-	CryptoBotAssets          []string
-	CryptoBotExpiresHours    int
-	HeleketMerchantID        string
-	HeleketAPIKey            string
-	HeleketBaseURL           string
-	HeleketDefaultCurrency   string
-	HeleketNetwork           string
-	HeleketLifetimeSeconds   int
-	PlategaMerchantID        string
-	PlategaSecret            string
-	PlategaBaseURL           string
-	PlategaAPIVersion        string
-	PlategaCurrency          string
-	PlategaMethods           []int
-	StripeSecretKey          string
-	StripeWebhookSecret      string
-	StripeBaseURL            string
-	StripeCurrency           string
+	// PaymentProviderConfigs are the external gateways enabled through
+	// TELESRV_PAYMENT_PROVIDERS, each carrying its TELESRV_PAYMENT_<NAME>_*
+	// settings. Using one shape for every gateway keeps the config in step with
+	// the provider registry instead of growing a field per gateway.
+	PaymentProviderConfigs []PaymentProviderConfig
 	// TelegramLoginEnabled mounts the self-hosted Telegram Login/OIDC provider
 	// on PublicLinkWebAddr. Secrets are file-backed so they are not exposed in
 	// process listings or accidentally copied into tracked .env templates.
@@ -934,6 +918,16 @@ type Config struct {
 	SFUAdvertiseIP string
 }
 
+// PaymentProviderConfig is one external payment gateway resolved from
+// TELESRV_PAYMENT_<NAME>_<FIELD> environment variables. Name is the lowercase
+// provider id (for example "yookassa"); Settings maps the lowercased field
+// suffix to its value. Every gateway uses this one shape so the configuration
+// stays in step with the provider registry.
+type PaymentProviderConfig struct {
+	Name     string
+	Settings map[string]string
+}
+
 // AdminScopedToken is one adminapi bearer token restricted to a permission set.
 // Name is the audit identity written next to actions performed with the token;
 // Permissions is the closed list of rights it carries ("*" means all).
@@ -1073,10 +1067,7 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("TELESRV_STARS_TOPUP_TIERS: %w", err)
 	}
-	plategaMethods, err := parseIntList(envListOr("TELESRV_PLATEGA_METHODS", nil))
-	if err != nil {
-		return Config{}, fmt.Errorf("TELESRV_PLATEGA_METHODS: %w", err)
-	}
+	paymentProviderConfigs := loadPaymentProviderConfigs(fileEnv)
 
 	cfg := Config{
 		ListenAddr:      envOr("TELESRV_LISTEN", "0.0.0.0:2398"),
@@ -1191,27 +1182,7 @@ func Load() (Config, error) {
 		StarsTopupTiers:                       starsTopupTiers,
 		PaymentIntentTTL:                      envDurationOr("TELESRV_PAYMENT_INTENT_TTL", 15*time.Minute),
 		PaymentReconcileInterval:              envDurationOr("TELESRV_PAYMENT_RECONCILE_INTERVAL", time.Minute),
-		CryptoBotToken:                        strings.TrimSpace(envAllowEmptyOr("TELESRV_CRYPTOBOT_API_TOKEN", "")),
-		CryptoBotBaseURL:                      strings.TrimSpace(envAllowEmptyOr("TELESRV_CRYPTOBOT_BASE_URL", "")),
-		CryptoBotTestnet:                      envBoolOr("TELESRV_CRYPTOBOT_TESTNET", false),
-		CryptoBotAssets:                       envListOr("TELESRV_CRYPTOBOT_ASSETS", []string{"USDT", "TON", "BTC", "ETH"}),
-		CryptoBotExpiresHours:                 envIntOr("TELESRV_CRYPTOBOT_EXPIRES_HOURS", 24),
-		HeleketMerchantID:                     strings.TrimSpace(envAllowEmptyOr("TELESRV_HELEKET_MERCHANT_ID", "")),
-		HeleketAPIKey:                         strings.TrimSpace(envAllowEmptyOr("TELESRV_HELEKET_API_KEY", "")),
-		HeleketBaseURL:                        strings.TrimSpace(envAllowEmptyOr("TELESRV_HELEKET_BASE_URL", "")),
-		HeleketDefaultCurrency:                strings.TrimSpace(envAllowEmptyOr("TELESRV_HELEKET_DEFAULT_CURRENCY", "USDT")),
-		HeleketNetwork:                        strings.TrimSpace(envAllowEmptyOr("TELESRV_HELEKET_NETWORK", "")),
-		HeleketLifetimeSeconds:                envIntOr("TELESRV_HELEKET_LIFETIME_SECONDS", 3600),
-		PlategaMerchantID:                     strings.TrimSpace(envAllowEmptyOr("TELESRV_PLATEGA_MERCHANT_ID", "")),
-		PlategaSecret:                         strings.TrimSpace(envAllowEmptyOr("TELESRV_PLATEGA_SECRET", "")),
-		PlategaBaseURL:                        strings.TrimSpace(envAllowEmptyOr("TELESRV_PLATEGA_BASE_URL", "")),
-		PlategaAPIVersion:                     strings.TrimSpace(envAllowEmptyOr("TELESRV_PLATEGA_API_VERSION", "v1")),
-		PlategaCurrency:                       strings.ToUpper(strings.TrimSpace(envAllowEmptyOr("TELESRV_PLATEGA_CURRENCY", "RUB"))),
-		PlategaMethods:                        plategaMethods,
-		StripeSecretKey:                       strings.TrimSpace(envAllowEmptyOr("TELESRV_STRIPE_SECRET_KEY", "")),
-		StripeWebhookSecret:                   strings.TrimSpace(envAllowEmptyOr("TELESRV_STRIPE_WEBHOOK_SECRET", "")),
-		StripeBaseURL:                         strings.TrimSpace(envAllowEmptyOr("TELESRV_STRIPE_BASE_URL", "")),
-		StripeCurrency:                        strings.ToUpper(strings.TrimSpace(envAllowEmptyOr("TELESRV_STRIPE_CURRENCY", "USD"))),
+		PaymentProviderConfigs:                paymentProviderConfigs,
 
 		// Use 127.0.0.1 rather than localhost: on Windows localhost resolves to IPv6 ::1 first, while Docker
 		// Desktop's port forwarding listens only on IPv4, so an IPv6 connection waits ~1s for the timeout before
@@ -1856,6 +1827,72 @@ func parseStarsTopupTiers(raw string) ([]domain.StarsTopupTier, error) {
 		tiers = append(tiers, domain.StarsTopupTier{Stars: stars, Currency: "USD", Amount: amount})
 	}
 	return tiers, nil
+}
+
+// knownPaymentProviders is the default TELESRV_PAYMENT_PROVIDERS list: every
+// gateway the server can build. A gateway named here but missing its required
+// credentials is skipped by its factory, so the default is safe.
+var knownPaymentProviders = []string{
+	"cryptobot", "heleket", "platega", "stripe",
+	"yookassa", "tribute", "mulenpay", "pal24", "wata",
+	"cloudpayments", "freekassa", "kassa_ai", "riopay", "severpay",
+	"rollypay", "overpay", "aurapay", "etoplatezhi", "antilopay",
+	"jupiter", "cispay", "tabpay", "anore", "payhot",
+	"paritypay", "donut", "lava", "cashera", "apple_iap",
+}
+
+// loadPaymentProviderConfigs resolves each enabled provider's settings from the
+// TELESRV_PAYMENT_<NAME>_* environment namespace. Process environment wins over
+// the config file, matching envOr.
+func loadPaymentProviderConfigs(fileEnv envSource) []PaymentProviderConfig {
+	names := fileEnv.envListOr("TELESRV_PAYMENT_PROVIDERS", knownPaymentProviders)
+	out := make([]PaymentProviderConfig, 0, len(names))
+	seen := make(map[string]struct{}, len(names))
+	for _, raw := range names {
+		name := strings.ToLower(strings.TrimSpace(raw))
+		if name == "" {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, PaymentProviderConfig{
+			Name:     name,
+			Settings: collectPaymentSettings(name, fileEnv),
+		})
+	}
+	return out
+}
+
+func collectPaymentSettings(name string, fileEnv envSource) map[string]string {
+	prefix := "TELESRV_PAYMENT_" + providerEnvSuffix(name) + "_"
+	settings := make(map[string]string)
+	add := func(key, value string, overwrite bool) {
+		if !strings.HasPrefix(key, prefix) {
+			return
+		}
+		suffix := strings.ToLower(strings.TrimPrefix(key, prefix))
+		if suffix == "" {
+			return
+		}
+		if _, exists := settings[suffix]; exists && !overwrite {
+			return
+		}
+		settings[suffix] = strings.TrimSpace(value)
+	}
+	// Process environment has the higher precedence.
+	for _, entry := range os.Environ() {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		add(key, value, true)
+	}
+	for key, value := range fileEnv {
+		add(key, value, false)
+	}
+	return settings
 }
 
 func parseIntList(values []string) ([]int, error) {
