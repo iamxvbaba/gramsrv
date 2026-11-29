@@ -185,36 +185,6 @@ func parseIPAPIS(body []byte) (Location, parseOutcome) {
 	return loc, parseOK
 }
 
-// internetDataResponse is the response of api.internetdata.io /{ip}, read
-// without a key (https://internetdata.io/terms#no-key). The location is
-// country-level there: there is no city or region field, so the timezone is
-// the only finer location, as with geojs.
-//
-// is_bogon=true is a reserved or private address (measured: every location
-// field is an empty string), a definite "none" like ipapi.is's.
-type internetDataResponse struct {
-	IsBogon  bool `json:"is_bogon"`
-	Location struct {
-		CountryName string `json:"country_name"`
-		Timezone    string `json:"timezone"`
-	} `json:"location"`
-}
-
-func parseInternetData(body []byte) (Location, parseOutcome) {
-	var payload internetDataResponse
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return Location{}, parseFailed
-	}
-	if payload.IsBogon {
-		return Location{}, parseNotFound
-	}
-	country := trimmedOrEmpty(payload.Location.CountryName)
-	if country == "" {
-		return Location{}, parseNotFound
-	}
-	return Location{Country: country, Region: trimmedOrEmpty(payload.Location.Timezone)}, parseOK
-}
-
 // genericJSONFieldAliases are the field names generic parsing tries in priority
 // order. They cover the four backends above plus the field-naming habits of
 // common self-hosted proxies (such as various MaxMind/GeoIP2 HTTP proxies).

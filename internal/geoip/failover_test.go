@@ -62,23 +62,6 @@ const (
 	// ipapiISBogonBody is its measured response for a reserved range: every field null.
 	ipapiISBogonBody = `{"ip":"203.0.113.7","is_bogon":true,"company":null,"asn":null,"city":null,` +
 		`"region":null,"country":null,"lat":null,"lon":null,"timezone":null}`
-	// internetDataBody is the measured api.internetdata.io response for 8.8.8.8, read without a key.
-	internetDataBody = `{"ip":"8.8.8.8","is_bogon":false,"is_tor":false,"is_relay":false,` +
-		`"is_anycast":true,"location":{"continent":"NA","continent_name":"North America",` +
-		`"country":"US","country_name":"United States","timezone":"America/Los_Angeles",` +
-		`"currency_code":"USD","currency_name":"Dollar","currency_symbol":"$",` +
-		`"flag_emoji":"🇺🇸","flag_unicode":"U+1F1FA U+1F1F8"},"tor":{},"relay":{},` +
-		`"asn":{"asn":15169,"name":"Google LLC","domain":"google.com",` +
-		`"prefix":"8.8.8.0/24","country":"US","rpki_status":"valid"},` +
-		`"hostname":"dns.google"}`
-	// internetDataBogonBody is its response for a private address (the address itself replaced by 10.0.0.1):
-	// is_bogon true and every location field an empty string.
-	internetDataBogonBody = `{"ip":"10.0.0.1","is_bogon":true,"is_tor":false,"is_relay":false,` +
-		`"is_anycast":false,"location":{"continent":"","continent_name":"","country":"",` +
-		`"country_name":"","timezone":"","currency_code":"","currency_name":"",` +
-		`"currency_symbol":"","flag_emoji":"","flag_unicode":""},"tor":{},"relay":{},` +
-		`"asn":{"asn":0,"name":"","domain":"","prefix":"","country":"","rpki_status":""},` +
-		`"hostname":""}`
 )
 
 // okServer makes every address return the given response.
@@ -142,43 +125,6 @@ func TestIPAPISParserHandlesBogonAndNullFields(t *testing.T) {
 	// is_bogon plus all-null: "null" must not be shown as a place name.
 	if _, outcome := parseIPAPIS([]byte(ipapiISBogonBody)); outcome != parseNotFound {
 		t.Fatalf("outcome = %v, want parseNotFound for is_bogon", outcome)
-	}
-}
-
-func TestInternetDataParserReadsCountryNameAndTimezone(t *testing.T) {
-	got, outcome := parseInternetData([]byte(internetDataBody))
-	if outcome != parseOK {
-		t.Fatalf("outcome = %v, want parseOK", outcome)
-	}
-	// location.country is "US"; using it would show a two-letter code in the UI.
-	if got.Country != "United States" || got.Region != "America/Los_Angeles" {
-		t.Fatalf("location = %+v, want United States/America/Los_Angeles", got)
-	}
-
-	// A private address is is_bogon with an empty location: a definite "none".
-	if _, outcome := parseInternetData([]byte(internetDataBogonBody)); outcome != parseNotFound {
-		t.Fatalf("outcome = %v, want parseNotFound for is_bogon", outcome)
-	}
-	// is_bogon wins over a location the answer might still carry.
-	if _, outcome := parseInternetData([]byte(`{"is_bogon":true,"location":{"country_name":"Iceland"}}`)); outcome != parseNotFound {
-		t.Fatalf("outcome = %v, want parseNotFound when is_bogon is set", outcome)
-	}
-	if _, outcome := parseInternetData([]byte(`<html>`)); outcome != parseFailed {
-		t.Fatalf("outcome = %v, want parseFailed for a body that is not JSON", outcome)
-	}
-}
-
-func TestParserForHostSelectsInternetDataByHostname(t *testing.T) {
-	// Generic parsing would read the country of this body; only the dedicated
-	// parser stops at is_bogon, so parseNotFound means it was selected.
-	const bogonWithCountry = `{"is_bogon":true,"location":{"country_name":"Iceland"}}`
-	for _, host := range []string{"api.internetdata.io", "internetdata.io", "API.InternetData.io"} {
-		if _, outcome := parserForHost(host)([]byte(bogonWithCountry)); outcome != parseNotFound {
-			t.Fatalf("%s: outcome = %v, want parseNotFound from the dedicated parser", host, outcome)
-		}
-		if loc, outcome := parserForHost(host)([]byte(internetDataBody)); outcome != parseOK || loc.Country != "United States" {
-			t.Fatalf("%s: got %+v, %v, want United States, parseOK", host, loc, outcome)
-		}
 	}
 }
 
