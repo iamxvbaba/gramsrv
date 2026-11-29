@@ -1841,6 +1841,9 @@ var knownPaymentProviders = []string{
 	"paritypay", "donut", "lava", "cashera", "apple_iap",
 }
 
+// (apple_iap is registered last so its unconfigured-but-known id is reported
+// alongside the others.)
+
 // loadPaymentProviderConfigs resolves each enabled provider's settings from the
 // TELESRV_PAYMENT_<NAME>_* environment namespace. Process environment wins over
 // the config file, matching envOr.

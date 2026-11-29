@@ -62,15 +62,19 @@ credit anyone.
 | Donut | fiat | RUB | body `signature`: HMAC-SHA256 over `key=value` chunks |
 | Lava | fiat | RUB | `Authorization`/`Signature`: HMAC-SHA256 (raw body or canonical JSON) |
 | Cashera | fiat + crypto | RUB | `X-Api-Key` + `X-Secret` constant-time compare |
+| Apple IAP | fiat (Apple) | USD | `signedPayload` JWS: ES256/RS256 over the x5c chain up to an Apple root |
 
 Only providers whose credentials are set are constructed. The first configured
 provider in `TELESRV_PAYMENT_PROVIDER_ORDER` serves the displayed Stars catalog;
 because each gateway claims one currency, USD and RUB gateways coexist.
 
-**Apple IAP is intentionally not wired.** It is a client-side StoreKit purchase
-(no server checkout), and its App Store Server Notifications require the App Store
-Server API plus Apple root certificates to verify — a different mechanism from
-the hosted checkout this layer implements.
+**Apple IAP** verifies App Store Server Notifications v2 rather than hosting a
+checkout. The iOS client obtains the checkout token, completes the StoreKit
+purchase with `appAccountToken` set to that token, and the notification's
+`signedTransactionInfo` is verified (JWS signature over the `x5c` leaf, chain up
+to the configured Apple root certificates) and matched back to the intent. Set
+`BUNDLE_ID` and `ROOT_CERT_PATHS` (comma-separated Apple root PEM files);
+`ALLOW_UNVERIFIED=true` skips chain verification and is for local testing only.
 
 ## Configuration
 
@@ -116,6 +120,7 @@ Per-gateway fields (see `.env.example` for the full list):
 - **donut**: `TOKEN`, `SECRET`, `BASE_URL`, `CURRENCY`, `METHOD_ID`
 - **lava**: `SHOP_ID`, `SECRET_KEY`, `WEBHOOK_SECRET`, `BASE_URL`, `CURRENCY`
 - **cashera**: `API_KEY`, `API_SECRET`, `BASE_URL`
+- **apple_iap**: `BUNDLE_ID`, `ROOT_CERT_PATHS` (Apple root PEM files), `ALLOW_UNVERIFIED`
 
 ## Operational notes
 

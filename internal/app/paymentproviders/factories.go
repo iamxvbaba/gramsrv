@@ -1,5 +1,10 @@
 package paymentproviders
 
+import (
+	"crypto/x509"
+	"os"
+)
+
 // Provider factories. Each reads its TELESRV_PAYMENT_<NAME>_* settings and
 // reports ok=false when the credentials it needs are absent, so
 // TELESRV_PAYMENT_PROVIDERS can list every gateway safely and only the
@@ -275,5 +280,24 @@ func init() {
 		}
 		return &Cashera{apiKey: apiKey, apiSecret: apiSecret,
 			baseURL: firstNonEmpty(s.get("base_url"), "https://api.cashera.cash/api/v1"), client: newHTTPClient()}, true
+	})
+	registerFactory("apple_iap", func(s Settings) (Provider, bool) {
+		bundleID := s.get("bundle_id")
+		if bundleID == "" {
+			return nil, false
+		}
+		provider := &AppleIAP{bundleID: bundleID, allowUnverified: s.bool("allow_unverified")}
+		paths := s.list("root_cert_paths")
+		if len(paths) > 0 {
+			pool := x509.NewCertPool()
+			for _, path := range paths {
+				data, err := os.ReadFile(path)
+				if err != nil || !pool.AppendCertsFromPEM(data) {
+					return nil, false
+				}
+			}
+			provider.roots = pool
+		}
+		return provider, true
 	})
 }
