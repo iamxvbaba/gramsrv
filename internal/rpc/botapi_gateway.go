@@ -289,6 +289,9 @@ func (r *Router) BotAPISendMessage(ctx context.Context, botID, chatID int64, tex
 	if utf8.RuneCountInString(text) > domain.MaxMessageTextLength {
 		return domain.Message{}, errors.New("MESSAGE_TOO_LONG")
 	}
+	if err := r.rejectBotAPIText(text); err != nil {
+		return domain.Message{}, err
+	}
 	// Server-side automatic entity augmentation must come before the private-chat/channel split, so both write paths land on the same result.
 	entities = r.augmentBotAPIAutoEntities(text, entities)
 	var reply *domain.MessageReply
@@ -937,6 +940,9 @@ func (r *Router) BotAPIEditMessageText(ctx context.Context, botID, chatID int64,
 	}
 	if text == "" {
 		return domain.Message{}, errors.New("MESSAGE_EMPTY")
+	}
+	if err := r.rejectBotAPIText(text); err != nil {
+		return domain.Message{}, err
 	}
 	if utf8.RuneCountInString(text) > domain.MaxMessageTextLength {
 		return domain.Message{}, errors.New("MESSAGE_TOO_LONG")

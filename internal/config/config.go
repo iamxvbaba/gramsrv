@@ -396,6 +396,23 @@ type Config struct {
 	StorageMinFreeBytes         int64
 	StorageMaxTotalBytes        int64
 	StorageUsageRefreshInterval time.Duration
+	// Abuse-hardening policies (see docs/abuse-hardening.md).
+	//
+	// FrozenAccountPolicy is "ban" (default: a frozen account is refused on every
+	// login path and every RPC) or "readonly" (Telegram-style read-only freeze).
+	FrozenAccountPolicy string
+	// StorageOpaqueUploadPolicy is block|log|off for uploads whose bytes have no
+	// recognized structure and look statistically random (client-side ciphertext).
+	StorageOpaqueUploadPolicy string
+	// StorageEncryptedContainerPolicy is block|log|off for recognized encrypted
+	// containers (password-protected archives, openssl/age/PGP/KeePass).
+	StorageEncryptedContainerPolicy string
+	// ChatTextPolicy is block|log|off for plain message text carrying the
+	// encryption-tool markers or bare public keys.
+	ChatTextPolicy string
+	// ContentPolicyAutoReport files automatic moderation reports for blocked
+	// content-policy hits.
+	ContentPolicyAutoReport bool
 	// StickerSeedDir is the reaction / sticker asset seed directory (imported into documents/sticker_sets + blob).
 	StickerSeedDir string
 	// GifSeedDir is an optional bounded .gif/.mp4 drop directory for @gif.
@@ -1256,6 +1273,11 @@ func Load() (Config, error) {
 		BlobBackendKind:                   strings.ToLower(strings.TrimSpace(envOr("TELESRV_BLOB_BACKEND", "localfs"))),
 		BlobDir:                           envOr("TELESRV_BLOB_DIR", "data/blobs"),
 		BlobStagingDir:                    envOr("TELESRV_BLOB_STAGING_DIR", "data/blob-staging"),
+		FrozenAccountPolicy:               strings.ToLower(strings.TrimSpace(envOr("TELESRV_FROZEN_ACCOUNT_POLICY", "ban"))),
+		StorageOpaqueUploadPolicy:         strings.ToLower(strings.TrimSpace(envOr("TELESRV_STORAGE_OPAQUE_UPLOAD_POLICY", "block"))),
+		StorageEncryptedContainerPolicy:   strings.ToLower(strings.TrimSpace(envOr("TELESRV_STORAGE_ENCRYPTED_CONTAINER_POLICY", "log"))),
+		ChatTextPolicy:                    strings.ToLower(strings.TrimSpace(envOr("TELESRV_CHAT_TEXT_POLICY", "block"))),
+		ContentPolicyAutoReport:           envBoolOr("TELESRV_CONTENT_POLICY_AUTO_REPORT", true),
 		S3Endpoint:                        strings.TrimSpace(envOr("TELESRV_S3_ENDPOINT", "")),
 		S3Region:                          strings.TrimSpace(envOr("TELESRV_S3_REGION", "us-east-1")),
 		S3Bucket:                          strings.TrimSpace(envOr("TELESRV_S3_BUCKET", "")),
@@ -1571,6 +1593,26 @@ func Load() (Config, error) {
 	}
 	if err := validateBlobStorageConfig(cfg); err != nil {
 		return Config{}, err
+	}
+	switch cfg.FrozenAccountPolicy {
+	case "ban", "readonly":
+	default:
+		return Config{}, fmt.Errorf("TELESRV_FROZEN_ACCOUNT_POLICY must be ban or readonly")
+	}
+	switch cfg.StorageOpaqueUploadPolicy {
+	case "block", "log", "off":
+	default:
+		return Config{}, fmt.Errorf("TELESRV_STORAGE_OPAQUE_UPLOAD_POLICY must be block, log, or off")
+	}
+	switch cfg.StorageEncryptedContainerPolicy {
+	case "block", "log", "off":
+	default:
+		return Config{}, fmt.Errorf("TELESRV_STORAGE_ENCRYPTED_CONTAINER_POLICY must be block, log, or off")
+	}
+	switch cfg.ChatTextPolicy {
+	case "block", "log", "off":
+	default:
+		return Config{}, fmt.Errorf("TELESRV_CHAT_TEXT_POLICY must be block, log, or off")
 	}
 	if cfg.DC <= 0 || int64(cfg.DC) > int64(1<<31-1) {
 		return Config{}, fmt.Errorf("TELESRV_DC must be a positive TL int32")

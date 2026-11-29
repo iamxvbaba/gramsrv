@@ -193,6 +193,46 @@ type handler struct {
 	logger        *zap.Logger
 	polls         botAPIPollRegistry
 	webhookClient *http.Client
+	freezes       BotAPIFreezeChecker
+}
+
+// BotAPIFreezeChecker reports whether a bot or its owner is frozen.
+type BotAPIFreezeChecker interface {
+	AccountFreeze(ctx context.Context, userID int64) (domain.AccountFreeze, bool, error)
+}
+
+// WithFreezeChecker refuses Bot API requests from a bot whose owner (or the bot
+// itself) is frozen, returning 401 BOT_BANNED.
+func WithFreezeChecker(checker BotAPIFreezeChecker) Option {
+	return func(h *handler) { h.freezes = checker }
+}
+
+// botBanned reports whether the bot or its owner is frozen. A lookup failure is
+// distinguished from a freeze so the caller can return 500, not 401.
+func (h *handler) botBanned(ctx context.Context, botID int64) (bool, error) {
+	if h.freezes == nil {
+		return false, nil
+	}
+	profile, found, err := h.bots.BotInfo(ctx, botID)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return true, nil
+	}
+	for _, id := range []int64{botID, profile.OwnerUserID} {
+		if id == 0 {
+			continue
+		}
+		freeze, ok, err := h.freezes.AccountFreeze(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		if ok && freeze.Frozen {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 type botAPIPollRegistry struct {
@@ -252,6 +292,14 @@ func (h *handler) handle(w http.ResponseWriter, r *http.Request) {
 	botID, ok := h.authenticate(r.Context(), token)
 	if !ok {
 		writeAPIError(w, http.StatusUnauthorized, "ACCESS_TOKEN_INVALID")
+		return
+	}
+	if banned, err := h.botBanned(r.Context(), botID); err != nil {
+		h.logger.Error("bot api freeze lookup failed", zap.Int64("bot_id", botID), zap.Error(err))
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR")
+		return
+	} else if banned {
+		writeAPIError(w, http.StatusUnauthorized, "BOT_BANNED")
 		return
 	}
 	switch strings.ToLower(method) {

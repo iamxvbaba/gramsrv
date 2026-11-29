@@ -15,4 +15,8 @@ var (
 	ErrStorageFull     = errors.New("storage full")
 	ErrPhotoInvalid    = errors.New("photo invalid")
 	ErrDocumentInvalid = errors.New("document invalid")
+	// ErrContentBlocked means the upload content policy rejected the bytes
+	// (client-side ciphertext, a fake header, or a blocked indicator). The rpc
+	// layer reports it as MEDIA_INVALID.
+	ErrContentBlocked = errors.New("content blocked by policy")
 )

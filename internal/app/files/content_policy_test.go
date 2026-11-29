@@ -1,0 +1,60 @@
+package files
+
+import (
+	"errors"
+	"testing"
+
+	"telesrv/internal/domain"
+)
+
+func TestApplyContentPolicyBlocksOpaqueAndFakeHeaders(t *testing.T) {
+	s := &Service{contentInspectSet: true, contentOpaquePolicy: "block", contentEncryptedPolicy: "log"}
+
+	if err := s.enforceContentBytes(randomBytes(16<<10), "application/octet-stream"); !errors.Is(err, domain.ErrContentBlocked) {
+		t.Fatalf("opaque upload err = %v, want ErrContentBlocked", err)
+	}
+	fake := append([]byte("PK\x03\x04"), randomBytes(16<<10)...)
+	if err := s.enforceContentBytes(fake, "application/zip"); !errors.Is(err, domain.ErrContentBlocked) {
+		t.Fatalf("fake header err = %v, want ErrContentBlocked", err)
+	}
+	if err := s.enforceContentBytes(realPNG(t), "image/png"); err != nil {
+		t.Fatalf("real png err = %v, want nil", err)
+	}
+}
+
+func TestApplyContentPolicyLogModeDoesNotBlock(t *testing.T) {
+	s := &Service{contentInspectSet: true, contentOpaquePolicy: "log", contentEncryptedPolicy: "log"}
+	if err := s.enforceContentBytes(randomBytes(16<<10), "application/octet-stream"); err != nil {
+		t.Fatalf("log mode err = %v, want nil", err)
+	}
+}
+
+func TestApplyContentPolicyAlwaysBlocksIndicator(t *testing.T) {
+	s := &Service{contentInspectSet: true, contentOpaquePolicy: "off", contentEncryptedPolicy: "off"}
+	data := append([]byte("ALICEU01"), randomBytes(9000)...)
+	if err := s.enforceContentBytes(data, ""); !errors.Is(err, domain.ErrContentBlocked) {
+		t.Fatalf("indicator err = %v, want ErrContentBlocked", err)
+	}
+}
+
+func TestApplyContentPolicyDisabledByDefault(t *testing.T) {
+	var s Service
+	if err := s.enforceContentBytes(randomBytes(16<<10), "application/octet-stream"); err != nil {
+		t.Fatalf("disabled err = %v, want nil", err)
+	}
+}
+
+func TestStripImageTrailer(t *testing.T) {
+	png := append(realPNG(t), []byte("evil trailing payload")...)
+	stripped := stripImageTrailer(png)
+	if got := InspectContent(stripped, "image/png", "a.png"); got.Verdict != ContentOK {
+		t.Fatalf("stripped png verdict = %s", got.Verdict)
+	}
+	if len(stripped) >= len(png) {
+		t.Fatalf("trailer was not stripped: %d >= %d", len(stripped), len(png))
+	}
+	jpeg := append(realJPEG(t), []byte("evil trailing payload")...)
+	if got := len(stripImageTrailer(jpeg)); got >= len(jpeg) {
+		t.Fatalf("jpeg trailer was not stripped: %d >= %d", got, len(jpeg))
+	}
+}

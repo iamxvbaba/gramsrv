@@ -86,6 +86,12 @@ type Service struct {
 	premiumPromoMu    sync.RWMutex
 	premiumPromo      domain.PremiumPromoCatalog
 	premiumPromoReady bool
+
+	// contentInspectSet enables upload content inspection; the two policies are
+	// block|log|off. See docs/abuse-hardening.md.
+	contentInspectSet      bool
+	contentOpaquePolicy    string
+	contentEncryptedPolicy string
 }
 
 // Option configures the optional capabilities of the files service.
@@ -136,6 +142,76 @@ func WithUploadPartBackend(backend UploadPartBackend) Option {
 	return func(s *Service) {
 		s.uploadParts = backend
 	}
+}
+
+// WithContentInspection enables structure-aware upload inspection. The opaque
+// policy covers files with no recognized structure that look random; the
+// encrypted policy covers recognized encrypted containers. Both are
+// block|log|off. A test-only value (empty) leaves inspection disabled.
+func WithContentInspection(opaquePolicy, encryptedPolicy string) Option {
+	return func(s *Service) {
+		s.contentInspectSet = true
+		s.contentOpaquePolicy = opaquePolicy
+		s.contentEncryptedPolicy = encryptedPolicy
+	}
+}
+
+// enforceContentPolicy samples and classifies an assembled blob object and
+// applies the configured policy. It returns domain.ErrContentBlocked when the
+// bytes must be refused.
+func (s *Service) enforceContentPolicy(ctx context.Context, objectKey, claimedMIME string, size int64) error {
+	if s == nil || s.blobs == nil || !s.contentInspectSet || objectKey == "" {
+		return nil
+	}
+	sample, total, err := s.blobs.GetRange(ctx, objectKey, 0, inspectSampleBytes)
+	if err != nil {
+		return err
+	}
+	truncated := total > int64(len(sample))
+	return s.applyContentPolicy(InspectBlobPrefix(sample, truncated, claimedMIME, ""), claimedMIME)
+}
+
+// enforceContentBytes applies the content policy to an in-memory payload.
+func (s *Service) enforceContentBytes(data []byte, claimedMIME string) error {
+	if s == nil || !s.contentInspectSet || len(data) == 0 {
+		return nil
+	}
+	return s.applyContentPolicy(InspectBlobPrefix(data, false, claimedMIME, ""), claimedMIME)
+}
+
+func (s *Service) applyContentPolicy(result ContentInspection, claimedMIME string) error {
+	switch result.Verdict {
+	case ContentOK:
+		return nil
+	case ContentBlocked:
+		// A hard indicator of the encryption tool: refuse regardless of policy.
+		s.logContentPolicyHit("blocked", "block", result, claimedMIME)
+		return domain.ErrContentBlocked
+	case ContentEncryptedContainer:
+		s.logContentPolicyHit("encrypted_container", s.contentEncryptedPolicy, result, claimedMIME)
+		if s.contentEncryptedPolicy == "block" {
+			return domain.ErrContentBlocked
+		}
+	case ContentOpaque, ContentFakeHeader:
+		s.logContentPolicyHit(result.Verdict.String(), s.contentOpaquePolicy, result, claimedMIME)
+		if s.contentOpaquePolicy == "block" {
+			return domain.ErrContentBlocked
+		}
+	}
+	return nil
+}
+
+func (s *Service) logContentPolicyHit(category, policy string, result ContentInspection, claimedMIME string) {
+	if s.log == nil || policy == "off" {
+		return
+	}
+	s.log.Warn("upload content policy hit",
+		zap.String("category", category),
+		zap.String("kind", result.Kind),
+		zap.String("mime", claimedMIME),
+		zap.String("reason", result.Reason),
+		zap.Bool("blocked", policy == "block"),
+	)
 }
 
 // NewService creates the files service. dc is this server's DC id, written as the dc_id of new documents/photos.

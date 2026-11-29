@@ -124,6 +124,36 @@ type Service struct {
 	// never fail registration). A nil joiner or an empty list disables the hook. See autoSubscribe.
 	autoSubscribeJoiner AutoSubscribeJoiner
 	autoSubscribeIDs    []int64
+	// accountFreeze/frozenLoginBlock enforce the "ban" freeze policy on every
+	// login path (auth.sendCode, sign-in, email, QR, passkey, bot import).
+	accountFreeze    accountFreezeProvider
+	frozenLoginBlock bool
+}
+
+// accountFreezeProvider is the minimal freeze lookup the login gate needs.
+type accountFreezeProvider interface {
+	AccountFreeze(ctx context.Context, userID int64) (domain.AccountFreeze, bool, error)
+}
+
+// WithFrozenLoginGate refuses login for a frozen account under the "ban" policy.
+// A nil provider or ban=false keeps the Telegram-style read-only freeze.
+func WithFrozenLoginGate(freezes accountFreezeProvider, ban bool) Option {
+	return func(s *Service) {
+		s.accountFreeze = freezes
+		s.frozenLoginBlock = ban
+	}
+}
+
+// loginFrozen reports whether userID is frozen under the ban policy.
+func (s *Service) loginFrozen(ctx context.Context, userID int64) (bool, error) {
+	if s == nil || s.accountFreeze == nil || !s.frozenLoginBlock || userID == 0 {
+		return false, nil
+	}
+	freeze, found, err := s.accountFreeze.AccountFreeze(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	return found && freeze.Frozen, nil
 }
 
 // AutoSubscribeJoiner is the minimal channel-join capability the registration auto-subscribe hook needs.
@@ -461,6 +491,15 @@ func (s *Service) SendCode(ctx context.Context, phone string) (string, error) {
 	}
 	if found && systemUserLoginForbidden(existing) {
 		return "", ErrSystemUserLoginForbidden
+	}
+	if found {
+		frozen, err := s.loginFrozen(ctx, existing.ID)
+		if err != nil {
+			return "", fmt.Errorf("lookup login freeze: %w", err)
+		}
+		if frozen {
+			return "", domain.ErrUserFrozen
+		}
 	}
 	issuedUserID := int64(0)
 	if found {
@@ -1176,6 +1215,13 @@ func (s *Service) finishSignIn(ctx context.Context, auth domain.Authorization, e
 	if systemUserLoginForbidden(existing) {
 		return domain.User{}, domain.Message{}, false, ErrSystemUserLoginForbidden
 	}
+	frozen, err := s.loginFrozen(ctx, existing.ID)
+	if err != nil {
+		return domain.User{}, domain.Message{}, false, err
+	}
+	if frozen {
+		return domain.User{}, domain.Message{}, false, domain.ErrUserFrozen
+	}
 	// For an account with two-step verification: mark the authorization as password_pending before
 	// writing, so business authorization rejects that auth_key until auth.checkPassword passes. Never
 	// write it as fully authorized first and then return SESSION_PASSWORD_NEEDED; otherwise the client
@@ -1340,6 +1386,16 @@ func (s *Service) SignInBot(ctx context.Context, auth domain.Authorization, toke
 	if systemUserLoginForbidden(u) {
 		return domain.User{}, domain.ErrBotTokenInvalid
 	}
+	if frozen, err := s.loginFrozen(ctx, profile.OwnerUserID); err != nil {
+		return domain.User{}, err
+	} else if frozen {
+		return domain.User{}, domain.ErrUserFrozen
+	}
+	if frozen, err := s.loginFrozen(ctx, u.ID); err != nil {
+		return domain.User{}, err
+	} else if frozen {
+		return domain.User{}, domain.ErrUserFrozen
+	}
 	auth.PasswordPending = false
 	if err := s.bind(ctx, auth, u.ID); err != nil {
 		return domain.User{}, err
@@ -1379,6 +1435,11 @@ func (s *Service) BindVerifiedLogin(ctx context.Context, auth domain.Authorizati
 	if systemUserLoginForbidden(u) {
 		return domain.User{}, ErrSystemUserLoginForbidden
 	}
+	if frozen, err := s.loginFrozen(ctx, userID); err != nil {
+		return domain.User{}, err
+	} else if frozen {
+		return domain.User{}, domain.ErrUserFrozen
+	}
 	auth.PasswordPending = false
 	if err := s.bind(ctx, auth, userID); err != nil {
 		return domain.User{}, err
@@ -1394,6 +1455,11 @@ func (s *Service) AcceptLoginToken(ctx context.Context, auth domain.Authorizatio
 	}
 	if domain.IsSystemUserID(userID) {
 		return domain.Authorization{}, ErrSystemUserLoginForbidden
+	}
+	if frozen, err := s.loginFrozen(ctx, userID); err != nil {
+		return domain.Authorization{}, err
+	} else if frozen {
+		return domain.Authorization{}, domain.ErrUserFrozen
 	}
 	auth.PasswordPending = false
 	if err := s.bind(ctx, auth, userID); err != nil {

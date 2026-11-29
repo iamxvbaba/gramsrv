@@ -363,6 +363,9 @@ func (r *Router) sendSingleSendMessage(ctx context.Context, req *tg.MessagesSend
 	if req.RichMessage == nil {
 		entities = r.augmentAutoEntities(req.Message, entities)
 	}
+	if err := r.checkChatTextPolicy(ctx, req.Message); err != nil {
+		return nil, false, err
+	}
 	suggestedInput, hasSuggestedPost := req.GetSuggestedPost()
 	// A normal user sending in a monoforum carries no reply_to, so saved_peer must be derived by
 	// the server as themselves; only admin replies must carry monoforum_peer_id explicitly.

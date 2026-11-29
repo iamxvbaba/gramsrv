@@ -1226,6 +1226,8 @@ func mediaUploadErr(err error) error {
 		return photoInvalidErr()
 	case errors.Is(err, domain.ErrDocumentInvalid):
 		return mediaInvalidErr()
+	case errors.Is(err, domain.ErrContentBlocked):
+		return mediaInvalidErr()
 	case errors.Is(err, domain.ErrStorageFull):
 		return storageFullErr()
 	default:

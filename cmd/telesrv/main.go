@@ -1057,6 +1057,7 @@ func run(logger *zap.Logger) error {
 	}
 	filesService := filesapp.NewService(mediaStore, blobBackend, cfg.DC,
 		filesapp.WithLogger(logger),
+		filesapp.WithContentInspection(cfg.StorageOpaqueUploadPolicy, cfg.StorageEncryptedContainerPolicy),
 		filesapp.WithGifCatalog(gifCatalogStore),
 		filesapp.WithUploadPartBackend(uploadPartBackend),
 		filesapp.WithUploadPartQuota(domain.UploadPartQuota{
@@ -1212,10 +1213,12 @@ func run(logger *zap.Logger) error {
 	clientTelemetryService := clienttelemetryapp.NewService(clientTelemetryStore)
 	rateLimiter := redisstore.NewRateLimiter(rdb)
 	activeSessions := mtprotoedge.NewSessionManager(logger.Named("mtprotoedge").Named("sessions"))
+	botStore := postgres.NewBotStore(pool)
 	adminService := adminapp.NewService(adminapp.Dependencies{
 		Commands:      adminStore,
 		Restrictions:  adminStore,
 		OfficialGifts: officialgifts.New(cfg.OfficialGiftsDir),
+		BotsOwned:     botStore,
 	})
 	userProjectionFacts := userprojection.NewDurableUserProjectionFacts(
 		adminService,
@@ -1271,7 +1274,6 @@ func run(logger *zap.Logger) error {
 		}
 	}
 
-	botStore := postgres.NewBotStore(pool)
 	// userCache is shared with the users service: after a bot metadata write
 	// (version bump) the cache must be invalidated, or getUsers returns a stale
 	// first_name/bot_info_version within the TTL.
@@ -1866,6 +1868,7 @@ func run(logger *zap.Logger) error {
 		}),
 		auth.WithPasswords(passwordStore),
 		auth.WithBotLogin(botStore),
+		auth.WithFrozenLoginGate(adminService, cfg.FrozenAccountPolicy == "ban"),
 		auth.WithPremiumGrant(cfg.PremiumGrantMonths),
 		auth.WithAutoSubscribe(channelsService, cfg.AutoSubscribeChannels),
 		auth.WithCodeTTL(cfg.AuthCodeTTL),
@@ -2135,6 +2138,9 @@ func run(logger *zap.Logger) error {
 		UpdatePublicURL:          cfg.UpdatePublicURL,
 		PublicAppScheme:          cfg.PublicAppScheme,
 		PublicAppLinkBase:        cfg.PublicAppLinkBase,
+		FrozenAccountPolicy:      cfg.FrozenAccountPolicy,
+		ChatTextPolicy:           cfg.ChatTextPolicy,
+		ContentPolicyAutoReport:  cfg.ContentPolicyAutoReport,
 		AllowDevPayments:         cfg.AllowDevPayments,
 		// PFS temp→perm resolution cache: an explicit revocation clears the cache and
 		// drops the connection, so a re-bind invalidates immediately; the configured
@@ -2487,7 +2493,11 @@ func run(logger *zap.Logger) error {
 			}(chain.Key, chainLog)
 		}
 	}
-	if _, err := botapi.Start(ctx, cfg.BotAPIAddr, botsService, usersService, router, router, router, logger.Named("botapi"), botapi.WithPrivateWebhookNetworks(cfg.BotAPIWebhookAllowPrivateNetworks)); err != nil {
+	botAPIOptions := []botapi.Option{botapi.WithPrivateWebhookNetworks(cfg.BotAPIWebhookAllowPrivateNetworks)}
+	if cfg.FrozenAccountPolicy == "ban" {
+		botAPIOptions = append(botAPIOptions, botapi.WithFreezeChecker(adminService))
+	}
+	if _, err := botapi.Start(ctx, cfg.BotAPIAddr, botsService, usersService, router, router, router, logger.Named("botapi"), botAPIOptions...); err != nil {
 		return fmt.Errorf("start bot api: %w", err)
 	}
 	// Scoped tokens carry a bounded permission set; the master token stays

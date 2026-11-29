@@ -409,6 +409,9 @@ func (r *Router) onAuthSendCode(ctx context.Context, req *tg.AuthSendCodeRequest
 			errors.Is(err, auth.ErrSystemUserLoginForbidden) {
 			return nil, phoneNumberInvalidErr()
 		}
+		if errors.Is(err, domain.ErrUserFrozen) {
+			return nil, phoneNumberBannedErr()
+		}
 		// The public MTProto error intentionally stays opaque, but operators need
 		// the wrapped store/provider cause to repair an update-related failure.
 		// Hash the normalized phone so neither the number nor the OTP reaches logs.
@@ -819,6 +822,9 @@ func (r *Router) onAuthResetLoginEmail(ctx context.Context, req *tg.AuthResetLog
 		if errors.Is(err, auth.ErrPhoneNumberInvalid) ||
 			errors.Is(err, auth.ErrSystemUserLoginForbidden) {
 			return nil, phoneNumberInvalidErr()
+		}
+		if errors.Is(err, domain.ErrUserFrozen) {
+			return nil, phoneNumberBannedErr()
 		}
 		return nil, internalErr()
 	}
