@@ -1275,6 +1275,10 @@ type Deps struct {
 	// read-only methods keep their honest empty answers and the stateful ones
 	// refuse, exactly as an unconfigured deployment does.
 	TonConnect TonConnectService
+	// ChainTransactions resolves wallet movements by the identifiers a client
+	// already holds (random_id, message hash). Nil makes getTransactionsByIDs /
+	// getTransactionsByMsgHash answer an empty set.
+	ChainTransactions store.WalletChainTransactionStore
 	// MainTabs stores account/channel setMainProfileTab; nil keeps the default tab.
 	MainTabs MainTabStore
 	Passkey  PasskeyService

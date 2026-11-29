@@ -26,8 +26,14 @@ func (r *Router) onWalletSendTransfer(ctx context.Context, req *tg.WalletSendTra
 		return nil, inputRequestInvalidErr()
 	}
 	data := req.GetDataNormal()
-	if gasless, _ := req.GetDataGasless(); len(gasless) != 0 {
-		return nil, notImplementedErr()
+	// A gasless transfer is the same movement: the custodial server wallet already
+	// sponsors the fee, so the gasless payload carries the transfer envelope.
+	// Only a deployment with a real chain can honour it.
+	if gasless, ok := req.GetDataGasless(); ok && len(gasless) != 0 {
+		if chain, isChain := r.deps.Wallet.(WalletOnChainService); !isChain || !chain.OnChainEnabled() {
+			return nil, notImplementedErr()
+		}
+		data = gasless
 	}
 	if len(data) == 0 {
 		return nil, inputRequestInvalidErr()
@@ -125,6 +131,25 @@ func (r *Router) onWalletSendTransfer(ctx context.Context, req *tg.WalletSendTra
 	return updates, nil
 }
 
+// onWalletGaslessInfo reports the gasless capability. With a real chain the
+// custodial server wallet pays the transfer fee, so gasless is available and the
+// account's own wallet address is the relayer; without a chain it is unavailable.
+func (r *Router) onWalletGaslessInfo(ctx context.Context) (any, error) {
+	uid, _, err := r.walletCaller(ctx, "gasless-info", 30)
+	if err != nil {
+		return nil, err
+	}
+	info := &tg.UpdateWalletGaslessInfo{}
+	if chain, ok := r.deps.Wallet.(WalletOnChainService); ok && chain.OnChainEnabled() {
+		if link, _, exists, stateErr := r.deps.Wallet.State(ctx, uid); stateErr == nil && exists {
+			info.Available = true
+			info.Left = -1 // unlimited
+			info.RelayerAddress = link.Address
+		}
+	}
+	return &tg.Updates{Updates: []tg.UpdateClass{info}, Date: int(r.clock.Now().Unix())}, nil
+}
+
 func walletTransferErr(err error) error {
 	switch {
 	case errors.Is(err, walletapp.ErrTransferDisabled), errors.Is(err, domain.ErrWalletTransferStartingGrant):
@@ -182,6 +207,20 @@ func (r *Router) onWalletSendTransferOnChain(ctx context.Context, uid int64, key
 	}
 	hash := sha256.Sum256(data)
 	date := int(now.Unix())
+	// Record the movement so getTransactionsByIDs / ByMsgHash can resolve it by
+	// the identifiers the client already holds. The transfer is already
+	// submitted, so a record failure must not fail the send.
+	if r.deps.ChainTransactions != nil {
+		_ = r.deps.ChainTransactions.RecordWalletChainTransaction(ctx, domain.WalletChainTransaction{
+			UserID: uid, RandomID: intent.RandomID,
+			MsgHash:    base64.StdEncoding.EncodeToString(hash[:]),
+			PeerUserID: recipientID, PeerAddress: peerAddress,
+			Comment:       intent.Comment,
+			AmountNanoton: -intent.AmountNanoton,
+			Incoming:      false,
+			Date:          date,
+		})
+	}
 	txn := tg.WalletTransaction{
 		ID:       strconv.FormatInt(intent.RandomID, 10),
 		Amount:   -intent.AmountNanoton,

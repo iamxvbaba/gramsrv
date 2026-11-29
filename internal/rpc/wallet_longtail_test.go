@@ -11,6 +11,7 @@ import (
 	"go.uber.org/zap/zaptest"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/store/memory"
 )
 
 // dispatchWalletCanonicalRaw dispatches without decoding the result plan. It is
@@ -53,6 +54,39 @@ func newWalletLongtailRouter(t *testing.T) *Router {
 		links:   []domain.WalletLink{{UserID: 42, Address: "EQ-sender", PublicKey: make([]byte, 32)}},
 		balance: 1000,
 	}}, zaptest.NewLogger(t), clock.System)
+}
+
+func TestWalletTransactionsLookupResolvesRecorded(t *testing.T) {
+	store := memory.NewWalletChainTransactionStore()
+	if err := store.RecordWalletChainTransaction(context.Background(), domain.WalletChainTransaction{
+		UserID: 42, RandomID: 77, MsgHash: "hash-77", PeerUserID: 7, PeerAddress: "EQ-peer",
+		Comment: "hi", AmountNanoton: -1_000_000_000, Date: 1700000000,
+	}); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	r := New(Config{}, Deps{
+		Wallet: &walletRPCFixture{
+			links:   []domain.WalletLink{{UserID: 42, Address: "EQ-sender", PublicKey: make([]byte, 32)}},
+			balance: 500,
+		},
+		ChainTransactions: store,
+	}, zaptest.NewLogger(t), clock.System)
+
+	out, err := dispatchWalletCanonical(t, r, &tg.WalletGetTransactionsByIDsRequest{ID: []string{"77"}})
+	if err != nil {
+		t.Fatalf("byIDs: %v", err)
+	}
+	txs, ok := out.(*tg.WalletTransactions)
+	if !ok || len(txs.Transactions) != 1 || txs.Transactions[0].ID != "77" || txs.Transactions[0].Amount != -1_000_000_000 || txs.Balance != 500 {
+		t.Fatalf("byIDs = %#v", out)
+	}
+	byHash, err := dispatchWalletCanonical(t, r, &tg.WalletGetTransactionsByMsgHashRequest{MsgHash: []string{"hash-77", "absent"}})
+	if err != nil {
+		t.Fatalf("byMsgHash: %v", err)
+	}
+	if txs, ok := byHash.(*tg.WalletTransactions); !ok || len(txs.Transactions) != 1 || txs.Transactions[0].ID != "77" {
+		t.Fatalf("byMsgHash = %#v", byHash)
+	}
 }
 
 // Every wallet.* / onramp method the client knows about must be handled, even

@@ -111,10 +111,10 @@ func (r *Router) registerWallet(d *tlprofile.Dispatcher) {
 		return nil, r.walletCapabilityUnsupported(ctx, "toncenter-stream", 60)
 	})
 
-	// No gasless relay is configured. Refuse this capability consistently with
-	// the app config rather than reporting a successful no-op.
+	// Gasless is available whenever a real chain is wired: the custodial server
+	// wallet sponsors the fee, so the user's own address acts as the relayer.
 	registerRPC[*tg.WalletGetGaslessInfoRequest](d, tlprofile.SemanticMethodWalletGetGaslessInfo, func(ctx context.Context, _ *tg.WalletGetGaslessInfoRequest) (any, error) {
-		return nil, r.walletCapabilityUnsupported(ctx, "gasless-info", 30)
+		return r.onWalletGaslessInfo(ctx)
 	})
 
 	// These drive a real session when the TON Connect backend is configured, and

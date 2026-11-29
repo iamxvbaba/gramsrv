@@ -23,6 +23,9 @@ type TonConnectService interface {
 	ClaimRequest(ctx context.Context, userID, sessionID int64, msgID int, appRequestID string, answer []byte, declined bool) (domain.TonConnectRequest, error)
 	SubmitResponse(ctx context.Context, userID, sessionID int64, msgID int, body []byte, traceID string) (domain.TonConnectRequest, error)
 	CloseSession(ctx context.Context, userID, sessionID int64, body []byte) (domain.TonConnectSession, error)
+	// VerifyOAuth authenticates a TON Connect login by re-verifying the wallet's
+	// proof over the session challenge, returning the connected session.
+	VerifyOAuth(ctx context.Context, userID, sessionID int64, proofTimestamp int, proofSignature []byte) (domain.TonConnectSession, error)
 }
 
 func tgTonConnectManifest(m domain.TonConnectManifest) tg.TonConnectManifest {

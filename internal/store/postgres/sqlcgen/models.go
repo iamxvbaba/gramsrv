@@ -3591,6 +3591,20 @@ type VerificationNotificationOutbox struct {
 	CreatedAt       pgtype.Timestamptz
 }
 
+type WalletChainTransaction struct {
+	ID            int64
+	UserID        int64
+	RandomID      int64
+	MsgHash       string
+	PeerUserID    int64
+	PeerAddress   string
+	Comment       string
+	AmountNanoton int64
+	Incoming      bool
+	Date          int32
+	CreatedAt     pgtype.Timestamptz
+}
+
 type WalletGiftTransfer struct {
 	ID                    int64
 	UniqueGiftID          int64

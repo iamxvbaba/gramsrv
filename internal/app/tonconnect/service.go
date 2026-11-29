@@ -117,6 +117,39 @@ func (s *Service) NextEventID(ctx context.Context, userID, sessionID int64) (int
 	return s.store.NextEventID(ctx, userID, sessionID)
 }
 
+// VerifyOAuth authenticates a TON Connect login ("wallet OAuth"). It requires a
+// session owned by the user that has already completed the connect handshake,
+// then re-verifies the wallet's signature over the session challenge. Returning
+// the session lets the caller bind the login request to the dapp the session was
+// opened for (its manifest host). It never accepts an unconnected or closed
+// session, so a wallet session cannot be silently treated as a plain login.
+func (s *Service) VerifyOAuth(ctx context.Context, userID, sessionID int64, proofTimestamp int, proofSignature []byte) (domain.TonConnectSession, error) {
+	if userID <= 0 || sessionID <= 0 || proofTimestamp <= 0 || len(proofSignature) != ed25519.SignatureSize {
+		return domain.TonConnectSession{}, domain.ErrTonConnectChallengeInvalid
+	}
+	session, found, err := s.store.Session(ctx, userID, sessionID)
+	if err != nil {
+		return domain.TonConnectSession{}, err
+	}
+	if !found || session.Closed {
+		return domain.TonConnectSession{}, domain.ErrTonConnectSessionNotFound
+	}
+	if session.Pending || len(session.PublicKey) != ed25519.PublicKeySize || session.Address == "" || len(session.Challenge) == 0 {
+		return domain.TonConnectSession{}, domain.ErrTonConnectChallengeInvalid
+	}
+	// Bound the proof freshness so a captured signature cannot be replayed later.
+	if delta := s.now().Unix() - int64(proofTimestamp); delta > oauthProofTTL || delta < -oauthProofTTL {
+		return domain.TonConnectSession{}, domain.ErrTonConnectChallengeInvalid
+	}
+	if !ed25519.Verify(ed25519.PublicKey(session.PublicKey), session.Challenge, proofSignature) {
+		return domain.TonConnectSession{}, domain.ErrTonConnectChallengeInvalid
+	}
+	return session, nil
+}
+
+// oauthProofTTL bounds how far a wallet-OAuth proof timestamp may drift.
+const oauthProofTTL = int64(5 * 60)
+
 // Pending returns a session and its requests. sessionID takes precedence; when
 // it is zero, dappClientID selects the newest matching session.
 func (s *Service) Pending(ctx context.Context, userID, sessionID int64, dappClientID string) (domain.TonConnectSession, []domain.TonConnectRequest, error) {

@@ -171,10 +171,7 @@ func (r *Router) onMessagesAcceptURLAuth(ctx context.Context, req *tg.MessagesAc
 		return nil, err
 	}
 	if req.Flags.Has(5) || !req.TonconnectSession.Zero() {
-		// Layer 231 wallet OAuth needs ownership proof verification and a binding
-		// between the login request and the wallet session. Reject before either
-		// approval or an already-approved replay can report plain-login success.
-		return nil, methodInvalidErr()
+		return r.onMessagesAcceptURLAuthWalletOAuth(ctx, userID, req)
 	}
 	_, hasPeer := req.GetPeer()
 	deepLink, hasURL := req.GetURL()
@@ -246,6 +243,76 @@ func (r *Router) onMessagesAcceptURLAuth(ctx context.Context, req *tg.MessagesAc
 		return nil, telegramLoginOAuthInvalidErr()
 	}
 	return r.telegramLoginAcceptedResult(ctx, approved, deepLink)
+}
+
+// onMessagesAcceptURLAuthWalletOAuth implements the Layer 231 TON Connect login
+// ("wallet OAuth"). It is only accepted when the wallet session is owned by the
+// user, has completed the connect handshake, re-verifies the proof against the
+// session challenge, and was opened for the same dapp origin as the login
+// request. Anything else refuses, so a wallet session can never be silently
+// treated as a plain login.
+func (r *Router) onMessagesAcceptURLAuthWalletOAuth(ctx context.Context, userID int64, req *tg.MessagesAcceptURLAuthRequest) (tg.URLAuthResultClass, error) {
+	if r.deps.TonConnect == nil || r.deps.TelegramLogin == nil || r.deps.Users == nil {
+		return nil, methodInvalidErr()
+	}
+	deepLink, hasURL := req.GetURL()
+	if _, hasPeer := req.GetPeer(); hasPeer || !hasURL || strings.TrimSpace(deepLink) == "" {
+		return nil, methodInvalidErr()
+	}
+	if _, hasMatchCode := req.GetMatchCode(); hasMatchCode {
+		return nil, methodInvalidErr()
+	}
+	session := req.TonconnectSession
+	if session.SessionID <= 0 {
+		return nil, methodInvalidErr()
+	}
+	request, err := r.deps.TelegramLogin.RequestByDeepLink(ctx, deepLink)
+	if err != nil {
+		return nil, telegramLoginRPCError(err)
+	}
+	verified, err := r.deps.TonConnect.VerifyOAuth(ctx, userID, session.SessionID, session.Proof.Timestamp, session.Proof.Signature)
+	if err != nil {
+		return nil, methodInvalidErr()
+	}
+	if !sameDappOrigin(request.Origin, request.Domain, verified.Manifest.URL) {
+		return nil, telegramLoginOAuthInvalidErr()
+	}
+	if request.Status == domain.TelegramLoginRequestApproved {
+		if request.AuthorizedUserID == userID {
+			return r.telegramLoginAcceptedResult(ctx, request, deepLink)
+		}
+		return nil, telegramLoginOAuthInvalidErr()
+	}
+	if request.Status != domain.TelegramLoginRequestPending {
+		return nil, telegramLoginURLExpiredErr()
+	}
+	self, err := r.deps.Users.Self(ctx, userID)
+	if err != nil {
+		return nil, internalErr()
+	}
+	approved, _, err := r.deps.TelegramLogin.Approve(ctx, deepLink, r.telegramLoginIdentity(self), req.WriteAllowed, req.SharePhoneNumber, "")
+	if err != nil {
+		return nil, telegramLoginRPCError(err)
+	}
+	if approved.AuthorizedUserID != userID {
+		return nil, telegramLoginOAuthInvalidErr()
+	}
+	return r.telegramLoginAcceptedResult(ctx, approved, deepLink)
+}
+
+// sameDappOrigin reports whether the login request's origin/domain matches the
+// host of the dapp manifest the wallet session was opened for. A session with no
+// resolvable manifest cannot be bound and is refused by the caller.
+func sameDappOrigin(origin, domainName, manifestURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(manifestURL))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if o, err := url.Parse(strings.TrimSpace(origin)); err == nil && o.Host != "" {
+		return strings.EqualFold(o.Hostname(), host)
+	}
+	return domainName != "" && strings.EqualFold(strings.TrimSpace(domainName), host)
 }
 
 func (r *Router) telegramLoginIdentity(self domain.User) domain.TelegramLoginIdentitySnapshot {

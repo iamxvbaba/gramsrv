@@ -46,6 +46,7 @@ func TestLayer230WalletSurfaceIsFullyRegistered(t *testing.T) {
 		"tonConnect":   &tg.WalletTonConnectGetSessionsRequest{},
 		"onramp":       &tg.PaymentsGetOnrampProvidersRequest{},
 		"transactions": &tg.WalletGetTransactionsRequest{},
+		"gasless":      &tg.WalletGetGaslessInfoRequest{},
 	}
 	for name, query := range answer {
 		wire := bin.Buffer{}
@@ -58,7 +59,6 @@ func TestLayer230WalletSurfaceIsFullyRegistered(t *testing.T) {
 	}
 
 	for name, query := range map[string]bin.Object{
-		"gasless":          &tg.WalletGetGaslessInfoRequest{},
 		"streaming":        &tg.ToncenterGetStreamingURLRequest{},
 		"tonConnectCreate": &tg.WalletTonConnectCreateSessionRequest{},
 	} {

@@ -1956,6 +1956,7 @@ func run(logger *zap.Logger) error {
 		walletService     rpc.WalletService
 		tonConnectService rpc.TonConnectService
 		tonConnectBridge  http.Handler
+		chainTransactions storepkg.WalletChainTransactionStore
 	)
 	if cfg.WalletStateDir != "" {
 		walletStore, err := walletapp.NewFileStore(cfg.WalletStateDir)
@@ -2037,6 +2038,7 @@ func run(logger *zap.Logger) error {
 		)
 		tonConnectService = tonConnectSvc
 		tonConnectBridge = tonconnectapp.NewBridge(tonConnectSvc, logger.Named("tonconnect"))
+		chainTransactions = postgres.NewWalletChainTransactionStore(pool)
 		logger.Info("in-app TON wallet enabled",
 			zap.String("state_dir", cfg.WalletStateDir),
 			zap.Bool("ton_provider", walletProvider != nil),
@@ -2149,6 +2151,7 @@ func run(logger *zap.Logger) error {
 		Gifts:                        giftsService,
 		Wallet:                       walletService,
 		TonConnect:                   tonConnectService,
+		ChainTransactions:            chainTransactions,
 		MainTabs:                     postgres.NewPeerMainTabStore(pool),
 		Passkey:                      passkeyService,
 		Themes:                       themeService,

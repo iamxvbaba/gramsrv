@@ -2,9 +2,12 @@ package rpc
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/iamxvbaba/td/tg"
 	"github.com/iamxvbaba/td/tlprofile"
+
+	"telesrv/internal/domain"
 )
 
 // registerWalletLongtail registers the remaining wallet.* and onramp methods the
@@ -13,11 +16,11 @@ import (
 // server-custodied wallet has no mnemonic backup, and there is no onramp
 // provider, so those refuse or answer empty rather than pretending.
 func (r *Router) registerWalletLongtail(d *tlprofile.Dispatcher) {
-	registerRPC[*tg.WalletGetTransactionsByIDsRequest](d, tlprofile.SemanticMethodWalletGetTransactionsByIDs, func(ctx context.Context, _ *tg.WalletGetTransactionsByIDsRequest) (any, error) {
-		return r.onWalletTransactionsLookup(ctx)
+	registerRPC[*tg.WalletGetTransactionsByIDsRequest](d, tlprofile.SemanticMethodWalletGetTransactionsByIDs, func(ctx context.Context, req *tg.WalletGetTransactionsByIDsRequest) (any, error) {
+		return r.onWalletTransactionsLookup(ctx, req.ID, nil)
 	})
-	registerRPC[*tg.WalletGetTransactionsByMsgHashRequest](d, tlprofile.SemanticMethodWalletGetTransactionsByMsgHash, func(ctx context.Context, _ *tg.WalletGetTransactionsByMsgHashRequest) (any, error) {
-		return r.onWalletTransactionsLookup(ctx)
+	registerRPC[*tg.WalletGetTransactionsByMsgHashRequest](d, tlprofile.SemanticMethodWalletGetTransactionsByMsgHash, func(ctx context.Context, req *tg.WalletGetTransactionsByMsgHashRequest) (any, error) {
+		return r.onWalletTransactionsLookup(ctx, nil, req.MsgHash)
 	})
 
 	// A server-custodied wallet holds no exportable mnemonic, so backup and
@@ -84,19 +87,60 @@ func (r *Router) registerWalletLongtail(d *tlprofile.Dispatcher) {
 	})
 }
 
-// onWalletTransactionsLookup answers getTransactionsByIDs / ByMsgHash. There is
-// no by-hash index over telesrv's chain history, so it returns the live balance
-// and an empty transaction set rather than a wrong match.
-func (r *Router) onWalletTransactionsLookup(ctx context.Context) (any, error) {
+// onWalletTransactionsLookup answers getTransactionsByIDs / getTransactionsByMsgHash
+// from the durable wallet-movement records, using the identifiers the client
+// already holds. Movements telesrv did not record (pure inbound history) are not
+// resolved, so the answer is exact rather than a guessed chain match.
+func (r *Router) onWalletTransactionsLookup(ctx context.Context, ids, hashes []string) (any, error) {
 	uid, _, err := r.walletCaller(ctx, "transactions", 60)
 	if err != nil {
 		return nil, err
 	}
+	if len(ids) > 100 || len(hashes) > 100 {
+		return nil, inputRequestInvalidErr()
+	}
 	out := &tg.WalletTransactions{Transactions: []tg.WalletTransaction{}}
+	if r.deps.ChainTransactions != nil {
+		var found []domain.WalletChainTransaction
+		if len(ids) > 0 {
+			found, err = r.deps.ChainTransactions.WalletChainTransactionsByIDs(ctx, uid, ids)
+			if err != nil {
+				return nil, internalErr()
+			}
+		}
+		if len(hashes) > 0 {
+			more, hashErr := r.deps.ChainTransactions.WalletChainTransactionsByMsgHash(ctx, uid, hashes)
+			if hashErr != nil {
+				return nil, internalErr()
+			}
+			found = append(found, more...)
+		}
+		for _, tx := range found {
+			out.Transactions = append(out.Transactions, walletChainTransactionToTL(tx))
+		}
+	}
 	if r.deps.Wallet != nil {
 		if _, balance, ok, stateErr := r.deps.Wallet.State(ctx, uid); stateErr == nil && ok {
 			out.Balance = balance
 		}
 	}
 	return out, nil
+}
+
+func walletChainTransactionToTL(tx domain.WalletChainTransaction) tg.WalletTransaction {
+	out := tg.WalletTransaction{
+		ID:       strconv.FormatInt(tx.RandomID, 10),
+		Amount:   tx.AmountNanoton,
+		Date:     tx.Date,
+		Incoming: tx.Incoming,
+	}
+	if tx.PeerUserID > 0 {
+		out.Peer = &tg.WalletTransactionPeerUser{UserID: tx.PeerUserID, Address: tx.PeerAddress}
+	} else {
+		out.Peer = &tg.WalletTransactionPeerUnsupported{}
+	}
+	if tx.Comment != "" {
+		out.SetComment(tx.Comment)
+	}
+	return out
 }
