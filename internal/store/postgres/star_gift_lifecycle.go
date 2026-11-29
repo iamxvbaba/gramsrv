@@ -919,7 +919,7 @@ func (s *StarGiftLifecycleStore) SendStarGiftOnchainOffer(ctx context.Context, r
 	if s == nil || s.messages == nil || req.BuyerUserID <= 0 || req.Owner.Type != domain.PeerTypeUser ||
 		req.Owner.ID <= 0 || req.Owner.ID == req.BuyerUserID || strings.TrimSpace(req.Slug) == "" ||
 		req.Price.Currency != domain.StarGiftCurrencyTON || req.Price.Amount <= 0 ||
-		!validStarGiftOfferDuration(req.Duration) || req.RandomID == 0 || req.OfferID <= 0 ||
+		req.Duration <= 0 || req.RandomID == 0 || req.OfferID <= 0 ||
 		strings.TrimSpace(req.OfferAddress) == "" || req.Date <= 0 {
 		return domain.StarGiftOfferResult{}, domain.ErrStarGiftOfferInvalid
 	}
@@ -927,8 +927,7 @@ func (s *StarGiftLifecycleStore) SendStarGiftOnchainOffer(ctx context.Context, r
 		return domain.StarGiftOfferResult{}, err
 	}
 	unique, found, err := NewStarGiftStore(s.db).UniqueBySlug(ctx, req.Slug)
-	if err != nil || !found || unique.Owner != req.Owner || unique.Burned ||
-		unique.GiftAddress == "" || unique.OwnerAddress == "" {
+	if err != nil || !found || unique.Burned || unique.GiftAddress == "" || unique.OwnerAddress == "" {
 		return domain.StarGiftOfferResult{}, domain.ErrStarGiftOfferInvalid
 	}
 	expiresAt := req.Date + req.Duration
@@ -950,8 +949,7 @@ func (s *StarGiftLifecycleStore) SendStarGiftOnchainOffer(ctx context.Context, r
 				return err
 			}
 			gift, found, err := NewStarGiftStore(tx).UniqueByID(ctx, unique.ID)
-			if err != nil || !found || gift.Owner != req.Owner || gift.Burned ||
-				gift.GiftAddress == "" || gift.OwnerAddress == "" {
+			if err != nil || !found || gift.Burned || gift.GiftAddress == "" || gift.OwnerAddress == "" {
 				return domain.ErrStarGiftOfferInvalid
 			}
 			var activeOwner bool

@@ -232,10 +232,15 @@ func (r *Router) onPaymentsSendStarGiftOnchainOffer(ctx context.Context, req *tg
 		return nil, err
 	}
 	// Announce the offer as a service message so the client learns its message
-	// id (offer_msg_id). There is no Stars escrow: the value moves on-chain.
-	if store, ok := r.deps.Gifts.(onchainGiftOfferStore); ok && gift.Owner.Type == domain.PeerTypeUser {
+	// id (offer_msg_id). An exported gift has no owner peer (ownership is on
+	// chain), so the recipient is its hosting profile when that is a user.
+	recipient := gift.Owner
+	if recipient.Type != domain.PeerTypeUser {
+		recipient = gift.Host
+	}
+	if store, ok := r.deps.Gifts.(onchainGiftOfferStore); ok && recipient.Type == domain.PeerTypeUser && recipient.ID != userID {
 		if _, err := store.SendOnchainOffer(ctx, domain.StarGiftOfferRequest{
-			BuyerUserID: userID, Owner: gift.Owner, Slug: req.Slug,
+			BuyerUserID: userID, Owner: recipient, Slug: req.Slug,
 			Price:    domain.StarGiftAmount{Currency: domain.StarGiftCurrencyTON, Amount: req.Amount},
 			Duration: req.Duration, RandomID: req.RandomID, OfferID: req.RandomID, OfferAddress: market,
 			Date:            int(r.clock.Now().Unix()),
