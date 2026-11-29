@@ -1957,6 +1957,28 @@ type ModerationReportItem struct {
 	EvidenceHash          []byte
 }
 
+type NameAuction struct {
+	ID                int64
+	Kind              string
+	Name              string
+	MinBidNanoton     int64
+	HighestBidNanoton int64
+	HighestBidder     string
+	OwnerAddress      string
+	EndsAt            pgtype.Timestamptz
+	Settled           bool
+	SettledAt         pgtype.Timestamptz
+	CreatedAt         pgtype.Timestamptz
+}
+
+type NameAuctionBid struct {
+	ID            int64
+	AuctionID     int64
+	BidderAddress string
+	AmountNanoton int64
+	Date          pgtype.Timestamptz
+}
+
 type NotifySetting struct {
 	OwnerUserID       int64
 	ScopeKind         string
