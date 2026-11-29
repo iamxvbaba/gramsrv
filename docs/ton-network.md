@@ -190,17 +190,28 @@ Every `wallet.*` method the client knows about is registered, so polling never
 produces an "Unhandled RPC (compatibility trace)" warning. Implemented ones
 answer; the rest answer honestly rather than pretending:
 
-- `wallet.getTransactionsByIDs` / `getTransactionsByMsgHash` — the live balance
-  and an empty set (there is no by-hash index over the chain history).
+- `wallet.getTransactionsByIDs` / `getTransactionsByMsgHash` — resolved from a
+  durable `wallet_chain_transactions` receipt store (recorded on each on-chain
+  send); movements telesrv did not record are simply absent. An exact answer,
+  never a guessed chain match.
 - `wallet.enableBackup` / `disableBackup` / `exportSecretPhrase` /
-  `fetchEncryptedSecretPhrasePart` — refused (`WALLET_UNAVAILABLE`): a
-  server-custodied wallet holds no exportable mnemonic.
+  `fetchEncryptedSecretPhrasePart` — refused (`WALLET_UNAVAILABLE`). A
+  server-custodied wallet holds a raw Ed25519 key, not a BIP-39 mnemonic, and
+  the wallet-engine phrase→key derivation is not published; a synthesized phrase
+  would not restore the same address, so exporting one is a fund-loss hazard.
 - `wallet.getBackupHolderDcs` — empty list.
 - `wallet.setCardStickers` — acknowledges and returns the current card
   (address/balance); no sticker store.
-- `payments.getOnramp*` — providers/base currencies empty, availability
-  disallowed, limits/quote refused (no onramp integration).
-- `wallet.getGaslessInfo` — refused (no relayer).
+- `payments.getOnramp*` / `payments.createOnrampSession` — providers/base
+  currencies empty, availability disallowed, limits/quote/session refused (no
+  fiat provider configured).
+- `wallet.getGaslessInfo` — **available** when a chain is wired: the custodial
+  server wallet sponsors the fee and the account's own address is the relayer.
+  `wallet.sendTransfer` accepts a `dataGasless` payload as the same transfer.
+- `messages.acceptUrlAuth` TON Connect OAuth — **accepted** when the session is
+  owned by the user, connected, its proof re-verifies over the session challenge
+  within a freshness window, and its dapp-origin matches the login request;
+  otherwise refused.
 
 TON Connect **OAuth** (`messages.acceptUrlAuth` with an
 `inputTonConnectOauthSession`) is deliberately refused and pinned by tests; it is
