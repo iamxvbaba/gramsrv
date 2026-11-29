@@ -292,6 +292,21 @@ address parsing, and the exact signed-message layout (signature verification,
 opcode, wallet id, seqno, send mode, internal message). Only `TestOnlineProbe`
 touches the real network and it is opt-in.
 
+## On-ramp (fiat → crypto into the wallet)
+
+The `payments.getOnramp*` / `payments.createOnrampSession` family is wired to
+`internal/app/onramp` through `rpc.Deps.Onramp`. The service holds configured
+providers and opens a checkout through a `Gateway`; a provider exposes only
+metadata (crypto/base currencies, limits, methods) plus `Create`, so the
+Stars/Premium gateway stack (`internal/app/paymentproviders`) plugs in with a
+thin adapter — its `Provider.Create` maps onto `onramp.Gateway`.
+
+With no `Onramp` wired the methods keep their historical fail-closed answers
+(`getOnrampAvailability` not allowed, empty lists, `WALLET_UNAVAILABLE` for
+limits/quote/session). Providers that price only at session creation report
+`supports_quote=false`, so the client never calls `getOnrampQuote`.
+
+
 ## Not yet implemented
 
 - **Real-chain NFT writes**: the network client reads live ownership through the
@@ -306,8 +321,6 @@ touches the real network and it is opt-in.
 - **TON Connect `ton_proof`**: `wallet.tonconnect*` OAuth verifies the wallet's
   Ed25519 signature over the session challenge, not the domain-separated
   `ton-proof-item-v2` digest a stock TON wallet emits.
-- **Onramp**: `payments.getOnramp*` / `payments.createOnrampSession` refuse
-  because no fiat provider is configured.
 
 Capability metadata must not advertise any of these until they exist.
 

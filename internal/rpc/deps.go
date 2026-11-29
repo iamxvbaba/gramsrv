@@ -1288,6 +1288,10 @@ type Deps struct {
 	// (no real chain / no marketplace configured) the on-chain gift methods keep
 	// failing closed with STARGIFT_ONCHAIN_UNAVAILABLE.
 	GiftMarket ton.GiftMarketChain
+	// Onramp is the wallet on-ramp (app/onramp): buying crypto into the wallet
+	// through an external fiat/crypto gateway. Nil keeps the
+	// payments.getOnramp*/createOnrampSession methods fail-closed.
+	Onramp OnrampService
 	// MainTabs stores account/channel setMainProfileTab; nil keeps the default tab.
 	MainTabs MainTabStore
 	Passkey  PasskeyService
@@ -1408,6 +1412,19 @@ type StarsService interface {
 	Credit(ctx context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, title, desc string) (domain.StarsBalance, error)
 	Debit(ctx context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, title, desc string) (domain.StarsBalance, error)
 	ListTransactions(ctx context.Context, userID int64, query domain.StarsTransactionQuery) (domain.StarsTransactionPage, error)
+}
+
+// OnrampService abstracts the wallet on-ramp (app/onramp): the configured
+// fiat/crypto gateways and the checkout sessions they open to buy crypto into a
+// user's wallet. Only domain DTOs cross this boundary.
+type OnrampService interface {
+	Available() bool
+	Providers() []domain.OnrampProvider
+	Availability() domain.OnrampAvailability
+	BaseCurrencies(provider, cryptoCurrency string) ([]string, error)
+	Limits(provider, cryptoCurrency, baseCurrency, paymentMethod string) (domain.OnrampLimits, bool, error)
+	Quote(req domain.OnrampQuoteRequest) (domain.OnrampQuote, bool, error)
+	CreateSession(ctx context.Context, req domain.OnrampSessionRequest) (domain.OnrampSession, error)
 }
 
 // WalletService abstracts the Layer 230 in-app TON wallet (app/wallet): ownership

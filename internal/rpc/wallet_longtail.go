@@ -230,28 +230,22 @@ func (r *Router) registerWalletLongtail(d *tlprofile.Dispatcher) {
 		return &tg.WalletCard{Address: link.Address, Balance: balance}, nil
 	})
 
-	// No onramp provider is configured, so availability is refused honestly and
-	// the list endpoints answer empty.
+	// On-ramp: served from the configured gateways via app/onramp; fail-closed
+	// when no gateway is wired.
 	registerRPC[*tg.PaymentsGetOnrampAvailabilityRequest](d, tlprofile.SemanticMethodPaymentsGetOnrampAvailability, func(ctx context.Context, _ *tg.PaymentsGetOnrampAvailabilityRequest) (any, error) {
-		if _, _, err := r.walletCaller(ctx, "onramp", 60); err != nil {
-			return nil, err
-		}
-		return &tg.OnrampAvailability{Allowed: false}, nil
+		return r.onPaymentsGetOnrampAvailability(ctx)
 	})
-	registerRPC[*tg.PaymentsGetOnrampBaseCurrenciesRequest](d, tlprofile.SemanticMethodPaymentsGetOnrampBaseCurrencies, func(ctx context.Context, _ *tg.PaymentsGetOnrampBaseCurrenciesRequest) (any, error) {
-		if _, _, err := r.walletCaller(ctx, "onramp", 60); err != nil {
-			return nil, err
-		}
-		return []string{}, nil
+	registerRPC[*tg.PaymentsGetOnrampBaseCurrenciesRequest](d, tlprofile.SemanticMethodPaymentsGetOnrampBaseCurrencies, func(ctx context.Context, req *tg.PaymentsGetOnrampBaseCurrenciesRequest) (any, error) {
+		return r.onPaymentsGetOnrampBaseCurrencies(ctx, req)
 	})
-	registerRPC[*tg.PaymentsGetOnrampLimitsRequest](d, tlprofile.SemanticMethodPaymentsGetOnrampLimits, func(ctx context.Context, _ *tg.PaymentsGetOnrampLimitsRequest) (any, error) {
-		return nil, r.walletCapabilityUnsupported(ctx, "onramp", 60)
+	registerRPC[*tg.PaymentsGetOnrampLimitsRequest](d, tlprofile.SemanticMethodPaymentsGetOnrampLimits, func(ctx context.Context, req *tg.PaymentsGetOnrampLimitsRequest) (any, error) {
+		return r.onPaymentsGetOnrampLimits(ctx, req)
 	})
-	registerRPC[*tg.PaymentsGetOnrampQuoteRequest](d, tlprofile.SemanticMethodPaymentsGetOnrampQuote, func(ctx context.Context, _ *tg.PaymentsGetOnrampQuoteRequest) (any, error) {
-		return nil, r.walletCapabilityUnsupported(ctx, "onramp", 60)
+	registerRPC[*tg.PaymentsGetOnrampQuoteRequest](d, tlprofile.SemanticMethodPaymentsGetOnrampQuote, func(ctx context.Context, req *tg.PaymentsGetOnrampQuoteRequest) (any, error) {
+		return r.onPaymentsGetOnrampQuote(ctx, req)
 	})
-	registerRPC[*tg.PaymentsCreateOnrampSessionRequest](d, tlprofile.SemanticMethodPaymentsCreateOnrampSession, func(ctx context.Context, _ *tg.PaymentsCreateOnrampSessionRequest) (any, error) {
-		return nil, r.walletCapabilityUnsupported(ctx, "onramp", 30)
+	registerRPC[*tg.PaymentsCreateOnrampSessionRequest](d, tlprofile.SemanticMethodPaymentsCreateOnrampSession, func(ctx context.Context, req *tg.PaymentsCreateOnrampSessionRequest) (any, error) {
+		return r.onPaymentsCreateOnrampSession(ctx, req)
 	})
 }
 
