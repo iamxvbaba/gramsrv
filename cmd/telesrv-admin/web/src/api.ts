@@ -51,6 +51,7 @@ import type {
   StarGiftCollectiblePreview,
   StarGiftListResponse,
   StickerSetListResponse,
+  StorageObjectsResponse,
   StorageStatsResponse,
   StatsResponse,
   GiftAttributesResponse,
@@ -234,6 +235,8 @@ export const api = {
   paymentIntentRetry: (token: string) =>
     request<{ reset: boolean }>(`/api/payments/intents/${encodeURIComponent(token)}/retry`, { method: "POST", body: "{}" }),
   storageStats: () => request<StorageStatsResponse>("/api/storage/stats"),
+  storageObjects: (params: URLSearchParams) =>
+    request<StorageObjectsResponse>(`/api/storage/objects?${params.toString()}`),
   stats: (days?: number) => {
     const params = days && days > 0 ? `?days=${days}` : "";
     return request<StatsResponse>(`/api/stats${params}`);
