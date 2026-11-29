@@ -177,12 +177,16 @@ it to the registry, so "send this NFT gift to a user" is exercised end to end
 without a network. The same path serves collectible gifts, usernames and +888
 numbers.
 
-Still to wire into the existing RPC/admin surfaces: exposing the name-auction
-store through the admin API (there is no MTProto method for name auctions — the
-client uses Fragment) and binding the auction winner to the username/phone
-registry rows. Gasless relay also remains: the client expects a relayer address
-and a `DataGasless` payload whose format is deployment-specific, so telesrv
-refuses it rather than guessing.
+Name auctions are driven through the admin API (`/v1/name-auctions`: open, bid,
+settle, plus list/detail/bids) and the admin panel's Name auctions page, not
+MTProto — the client uses Fragment. Settlement binds the winner to the
+username/phone registry rows through the `Assigner`, once.
+
+Gasless is not a relay. The custodial server wallet already sponsors the
+transfer fee, so `wallet.getGaslessInfo` reports the account's own address as
+the relayer and `wallet.sendTransfer` accepts a `dataGasless` payload as the
+same transfer. Both require a wired chain; without one they answer
+`NOT_IMPLEMENTED` rather than guessing a relayer.
 
 ## Method surface
 
@@ -216,8 +220,10 @@ answer; the rest answer honestly rather than pretending:
   otherwise refused.
 
 TON Connect **OAuth** (`messages.acceptUrlAuth` with an
-`inputTonConnectOauthSession`) is deliberately refused and pinned by tests; it is
-a separate web-login flow, not the wallet surface.
+`inputTonConnectOauthSession`) is a separate web-login flow. It is accepted only
+under the conditions above and refused outright when the TON Connect backend is
+absent (`METHOD_INVALID`); the refusal path is pinned by tests, so a wallet
+session can never be treated as a plain login.
 
 ## Testing
 
@@ -228,6 +234,11 @@ touches the real network and it is opt-in.
 
 ## Not yet implemented
 
-Still to land: gift/NFT items on the real chain, on-chain username auctions and
-+888 number NFTs, and gasless relay. Capability metadata must not advertise
-them until they exist.
+Real-chain NFT writes: the network client reads live ownership through the
+collection/item contracts, but `MintNFT` and `TransferNFT` need a collection
+signer and the item contract, so the real client returns `ErrUnavailable`; the
+offline chain implements both. On-chain auction escrow: name auctions run
+server-side through `store.NameAuctionStore`, and `ton.AuctionChain` is kept for
+a future on-chain escrow contract. Onramp: `payments.getOnramp*` /
+`payments.createOnrampSession` refuse because no fiat provider is configured.
+Capability metadata must not advertise any of these until they exist.

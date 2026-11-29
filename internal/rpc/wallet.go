@@ -78,8 +78,7 @@ func (r *Router) registerWallet(d *tlprofile.Dispatcher) {
 	// before. Registering them either way also avoids an "Unhandled RPC
 	// (compatibility trace)" warning on every poll.
 	//
-	// The gasless pair is the same story: telesrv fronts transfers itself rather
-	// than relaying them, so there is nothing to report.
+	// The gasless pair is handled below; it is not part of TON Connect.
 	registerRPC[*tg.WalletTonConnectGetSessionsRequest](d, tlprofile.SemanticMethodWalletTonConnectGetSessions, func(ctx context.Context, _ *tg.WalletTonConnectGetSessionsRequest) (any, error) {
 		return r.onTonConnectSessions(ctx)
 	})
