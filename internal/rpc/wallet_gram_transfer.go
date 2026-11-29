@@ -199,12 +199,15 @@ func (r *Router) onWalletSendTransferOnChain(ctx context.Context, uid int64, key
 	// non-replayable: a second attempt with the same proof finds no grant. The
 	// ledger path consumes it inside the debit transaction; the chain path has no
 	// such transaction, so it consumes the grant explicitly before signing.
-	if err := r.deps.Account.ConsumeTmpPassword(ctx, uid, key, intent.TmpPassword, now); err != nil {
-		return nil, walletTransferErr(err)
-	}
+	//
+	// Validate everything that can be checked without spending the grant first, so
+	// a bad recipient does not burn the user's one-time proof.
 	if peerAddress == "" {
 		// Nowhere to send: the recipient has no wallet binding.
 		return nil, inputRequestInvalidErr()
+	}
+	if err := r.deps.Account.ConsumeTmpPassword(ctx, uid, key, intent.TmpPassword, now); err != nil {
+		return nil, walletTransferErr(err)
 	}
 	result, err := chain.TransferOnChain(ctx, walletapp.ChainTransferRequest{
 		FromUserID:    uid,

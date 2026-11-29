@@ -3279,7 +3279,6 @@ type TonConnectSession struct {
 	Address         string
 	CreatedAt       pgtype.Timestamptz
 	Date            pgtype.Timestamptz
-	Token           string
 }
 
 type TonTransaction struct {

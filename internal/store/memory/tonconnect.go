@@ -43,6 +43,9 @@ func cloneRequest(r domain.TonConnectRequest) domain.TonConnectRequest {
 func (s *TonConnectStore) CreateSession(_ context.Context, session domain.TonConnectSession) (domain.TonConnectSession, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if session.ID <= 0 {
+		return domain.TonConnectSession{}, domain.ErrTonConnectInputInvalid
+	}
 	// Drop the user's closed or aged-out sessions first, so they do not keep
 	// counting toward the quota forever, then count only the ones still live.
 	open := 0
@@ -60,27 +63,27 @@ func (s *TonConnectStore) CreateSession(_ context.Context, session domain.TonCon
 	if open >= domain.MaxTonConnectSessions {
 		return domain.TonConnectSession{}, domain.ErrTonConnectInputInvalid
 	}
-	if session.Token == "" {
+	if _, exists := s.sessions[session.ID]; exists {
 		return domain.TonConnectSession{}, domain.ErrTonConnectInputInvalid
 	}
-	s.nextSessionID++
-	session.ID = s.nextSessionID
-	s.sessions[session.ID] = &session
-	return cloneSession(session), nil
+	stored := session
+	s.sessions[stored.ID] = &stored
+	return cloneSession(stored), nil
 }
 
-func (s *TonConnectStore) SessionByToken(_ context.Context, token string) (domain.TonConnectSession, bool, error) {
-	if token == "" {
+// SessionByID resolves the bridge capability without a user check. The id is a
+// random 63-bit value, so possession of it is the capability.
+func (s *TonConnectStore) SessionByID(_ context.Context, sessionID int64) (domain.TonConnectSession, bool, error) {
+	if sessionID <= 0 {
 		return domain.TonConnectSession{}, false, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, session := range s.sessions {
-		if session.Token == token {
-			return cloneSession(*session), true, nil
-		}
+	session, ok := s.sessions[sessionID]
+	if !ok {
+		return domain.TonConnectSession{}, false, nil
 	}
-	return domain.TonConnectSession{}, false, nil
+	return cloneSession(*session), true, nil
 }
 
 func (s *TonConnectStore) Session(_ context.Context, userID, sessionID int64) (domain.TonConnectSession, bool, error) {

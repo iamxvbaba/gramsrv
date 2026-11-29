@@ -132,16 +132,20 @@ events) and the rest refuse `WALLET_UNAVAILABLE`, so an unconfigured deployment
 is unchanged.
 
 Dapps talk to a session through the minimal HTTP relay mounted on the public
-web listener. The capability is the session's **unguessable 256-bit token**
-(never the sequential row id) plus the session's dapp client id; the relay is
+web listener. The capability is the session's **random 63-bit id** (assigned by
+the server, never a sequence) plus the session's dapp client id; the relay is
 also per-IP rate-limited. A closed or aged-out (24h) session is refused:
 
-- `POST /tonconnect/bridge/message` `{token, dapp_client_id, app_request_id, body(base64), topic?, ttl_seconds?}` → `{msg_id}`
-- `GET /tonconnect/bridge/message` with query parameters `token`, `dapp_client_id` and `from` → `{messages:[{msg_id, state, body, response, trace_id}], next}`
+- `POST /tonconnect/bridge/message` `{session_id, dapp_client_id, app_request_id, body(base64), topic?, ttl_seconds?}` → `{msg_id}`
+- `GET /tonconnect/bridge/message` with query parameters `session_id`, `dapp_client_id` and `from` → `{messages:[{msg_id, state, body, response, trace_id}], next}`
 
 This is a simplified relay (JSON polling, no client-scoped topic or string
 encryption); it is for deployments that do not run the public TON Connect
-bridge. The token is the capability, so it must be treated as a secret.
+bridge. The session id is the capability, so it must be treated as a secret.
+
+The bridge's per-IP rate limit keys on the socket address (`RemoteAddr`). Behind a
+reverse proxy every dapp shares one bucket, so a deployment behind one should
+enforce its own limit at the proxy.
 
 ## NFT gifts, usernames and +888 numbers
 
@@ -215,7 +219,11 @@ answer; the rest answer honestly rather than pretending:
   It needs no key derivation, so it works for imported wallets whose owner holds
   the phrase; `wallet.getState` reports the backup capability flags. A deployment
   is a single DC, so the returned holder DC is the server's own; refused only when
-  the wallet is unbound or no backup exists.
+  the wallet is unbound or no backup exists. `enableBackup` and `disableBackup`
+  are destructive to the recovery material, so both require proof of key
+  possession: the client first calls `wallet.getProofChallenge` and signs the
+  returned challenge with the wallet key (`disableBackup` also accepts the account
+  2FA password). The shards themselves stay opaque to telesrv.
 - `wallet.setCardStickers` — acknowledges and returns the current card
   (address/balance); no sticker store.
 - `payments.getOnramp*` / `payments.createOnrampSession` — providers/base

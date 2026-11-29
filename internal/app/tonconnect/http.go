@@ -21,10 +21,10 @@ import (
 // simple (JSON, no long-polling or SSE); a dapp that can reach this origin can
 // run a TON Connect flow.
 //
-// The capability is the session's unguessable token, never the sequential row
-// id, and the caller must also present the session's dapp client id. It is not a
-// full TON Connect bridge (no client-scoped topic, no string encryption); it is
-// the telesrv-hosted relay for deployments that do not run the public bridge.
+// The capability is the session's random (non-sequential) id, and the caller
+// must also present the session's dapp client id. It is not a full TON Connect
+// bridge (no client-scoped topic, no string encryption); it is the telesrv-hosted
+// relay for deployments that do not run the public bridge.
 type Bridge struct {
 	service *Service
 	log     *zap.Logger
@@ -62,7 +62,7 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type bridgeEnqueueRequest struct {
-	Token        string `json:"token"`
+	SessionID    int64  `json:"session_id"`
 	DappClientID string `json:"dapp_client_id"`
 	AppRequestID string `json:"app_request_id"`
 	Body         string `json:"body"` // base64
@@ -91,7 +91,7 @@ func (b *Bridge) enqueue(w http.ResponseWriter, r *http.Request) {
 		ttl = 300
 	}
 	expires := time.Now().Add(time.Duration(ttl) * time.Second)
-	request, err := b.service.EnqueueRequest(r.Context(), req.Token, req.DappClientID, req.AppRequestID, body, expires, req.Topic)
+	request, err := b.service.EnqueueRequest(r.Context(), req.SessionID, req.DappClientID, req.AppRequestID, body, expires, req.Topic)
 	if err != nil {
 		b.writeError(w, err)
 		return
@@ -114,14 +114,18 @@ type bridgePollResponse struct {
 
 func (b *Bridge) poll(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
-	token := strings.TrimSpace(query.Get("token"))
+	sessionID, err := strconv.ParseInt(strings.TrimSpace(query.Get("session_id")), 10, 64)
+	if err != nil || sessionID <= 0 {
+		http.Error(w, "invalid session_id", http.StatusBadRequest)
+		return
+	}
 	dappClientID := strings.TrimSpace(query.Get("dapp_client_id"))
-	if token == "" || dappClientID == "" {
-		http.Error(w, "invalid token", http.StatusBadRequest)
+	if dappClientID == "" {
+		http.Error(w, "invalid dapp_client_id", http.StatusBadRequest)
 		return
 	}
 	from, _ := strconv.Atoi(strings.TrimSpace(query.Get("from")))
-	requests, err := b.service.Requests(r.Context(), token, dappClientID)
+	requests, err := b.service.Requests(r.Context(), sessionID, dappClientID)
 	if err != nil {
 		b.writeError(w, err)
 		return

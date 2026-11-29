@@ -10,13 +10,14 @@ import (
 // memory backend is the shipped implementation; sessions are short-lived, but
 // the interface leaves room for a durable backend.
 type TonConnectStore interface {
-	// CreateSession commits a new session and returns it with its assigned ID.
+	// CreateSession commits a new session (with its caller-assigned random id)
+	// and returns it.
 	CreateSession(ctx context.Context, session domain.TonConnectSession) (domain.TonConnectSession, error)
 	// Session returns one of the user's sessions by ID.
 	Session(ctx context.Context, userID, sessionID int64) (domain.TonConnectSession, bool, error)
-	// SessionByToken returns a session by its unguessable bridge capability. It
-	// has no user check: the token is the capability the dapp presents.
-	SessionByToken(ctx context.Context, token string) (domain.TonConnectSession, bool, error)
+	// SessionByID returns a session by id without a user check. The id is the
+	// unguessable bridge capability the dapp presents.
+	SessionByID(ctx context.Context, sessionID int64) (domain.TonConnectSession, bool, error)
 	// Sessions returns the user's sessions, newest first.
 	Sessions(ctx context.Context, userID int64) ([]domain.TonConnectSession, error)
 	// UpdateSession stores a mutated session.

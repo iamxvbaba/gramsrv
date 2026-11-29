@@ -43,9 +43,6 @@ const (
 	MaxTonConnectRequests      = 64
 	TonConnectChallengeBytes   = 32
 	TonConnectNonceBytes       = 32
-	// TonConnectTokenBytes is the size of the unguessable bridge capability. The
-	// session row id is sequential, so it must never be used as a capability.
-	TonConnectTokenBytes = 32
 )
 
 // TonConnectSessionTTL bounds how long a dapp session may stay open for bridge
@@ -61,12 +58,11 @@ type TonConnectManifest struct {
 
 // TonConnectSession is one wallet<->dapp session.
 type TonConnectSession struct {
+	// ID is a random 63-bit value, not a sequence: the wallet client shares it
+	// with the dapp as the bridge capability, so it must not be guessable.
 	ID           int64
 	UserID       int64
 	DappClientID string
-	// Token is the unguessable bridge capability a dapp presents (instead of the
-	// sequential row id) to enqueue and poll requests.
-	Token        string
 	ClientID     string
 	Nonce        []byte
 	Manifest     TonConnectManifest

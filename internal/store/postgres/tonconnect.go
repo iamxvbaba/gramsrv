@@ -25,7 +25,7 @@ func NewTonConnectStore(db sqlcgen.DBTX) *TonConnectStore {
 	return &TonConnectStore{db: db}
 }
 
-const tonConnectSessionColumns = `id,user_id,dapp_client_id,token,client_id,nonce,manifest_url,manifest_name,manifest_icon_url,manifest_error,pending,closing,closed,event_id,challenge,public_key,address,date`
+const tonConnectSessionColumns = `id,user_id,dapp_client_id,client_id,nonce,manifest_url,manifest_name,manifest_icon_url,manifest_error,pending,closing,closed,event_id,challenge,public_key,address,date`
 
 // nonNil keeps an absent byte slice as an empty value rather than SQL NULL, so
 // the NOT NULL columns never reject a session that has no nonce yet.
@@ -43,7 +43,7 @@ type tonConnectSessionScanner interface {
 func scanTonConnectSession(row tonConnectSessionScanner) (domain.TonConnectSession, error) {
 	var session domain.TonConnectSession
 	var challenge, publicKey []byte
-	if err := row.Scan(&session.ID, &session.UserID, &session.DappClientID, &session.Token, &session.ClientID, &session.Nonce,
+	if err := row.Scan(&session.ID, &session.UserID, &session.DappClientID, &session.ClientID, &session.Nonce,
 		&session.Manifest.URL, &session.Manifest.Name, &session.Manifest.IconURL, &session.ManifestError,
 		&session.Pending, &session.Closing, &session.Closed, &session.EventID, &challenge, &publicKey, &session.Address,
 		&session.Date); err != nil {
@@ -55,10 +55,9 @@ func scanTonConnectSession(row tonConnectSessionScanner) (domain.TonConnectSessi
 }
 
 func (s *TonConnectStore) CreateSession(ctx context.Context, session domain.TonConnectSession) (domain.TonConnectSession, error) {
-	if s == nil || s.db == nil || session.UserID <= 0 || !domain.ValidTonConnectClientID(session.DappClientID) || session.Token == "" {
+	if s == nil || s.db == nil || session.UserID <= 0 || session.ID <= 0 || !domain.ValidTonConnectClientID(session.DappClientID) {
 		return domain.TonConnectSession{}, domain.ErrTonConnectInputInvalid
 	}
-	var id int64
 	ttlSeconds := int64(domain.TonConnectSessionTTL / time.Second)
 	err := withTx(ctx, s.db, "create ton connect session", func(tx pgx.Tx) error {
 		// Prune the user's closed and aged-out sessions so they stop counting
@@ -74,34 +73,34 @@ func (s *TonConnectStore) CreateSession(ctx context.Context, session domain.TonC
 		if count >= domain.MaxTonConnectSessions {
 			return domain.ErrTonConnectInputInvalid
 		}
-		return tx.QueryRow(ctx, `INSERT INTO ton_connect_sessions
-(user_id,dapp_client_id,token,client_id,nonce,manifest_url,manifest_name,manifest_icon_url,manifest_error,pending,closing,closed,event_id,challenge,public_key,address,date)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
-			session.UserID, session.DappClientID, session.Token, session.ClientID, nonNil(session.Nonce),
+		_, err := tx.Exec(ctx, `INSERT INTO ton_connect_sessions
+(id,user_id,dapp_client_id,client_id,nonce,manifest_url,manifest_name,manifest_icon_url,manifest_error,pending,closing,closed,event_id,challenge,public_key,address,date)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+			session.ID, session.UserID, session.DappClientID, session.ClientID, nonNil(session.Nonce),
 			session.Manifest.URL, session.Manifest.Name, session.Manifest.IconURL, session.ManifestError,
 			session.Pending, session.Closing, session.Closed, session.EventID,
-			nonNil(session.Challenge), nonNil(session.PublicKey), session.Address, session.Date).Scan(&id)
+			nonNil(session.Challenge), nonNil(session.PublicKey), session.Address, session.Date)
+		return err
 	})
 	if err != nil {
 		return domain.TonConnectSession{}, err
 	}
-	session.ID = id
 	return session, nil
 }
 
-// SessionByToken resolves the unguessable bridge capability. There is no user
-// check: the token itself is the capability the dapp presents.
-func (s *TonConnectStore) SessionByToken(ctx context.Context, token string) (domain.TonConnectSession, bool, error) {
-	if s == nil || s.db == nil || token == "" {
+// SessionByID resolves the bridge capability without a user check. The id is a
+// random 63-bit value, so possession of it is the capability.
+func (s *TonConnectStore) SessionByID(ctx context.Context, sessionID int64) (domain.TonConnectSession, bool, error) {
+	if s == nil || s.db == nil || sessionID <= 0 {
 		return domain.TonConnectSession{}, false, nil
 	}
 	session, err := scanTonConnectSession(s.db.QueryRow(ctx,
-		`SELECT `+tonConnectSessionColumns+` FROM ton_connect_sessions WHERE token=$1`, token))
+		`SELECT `+tonConnectSessionColumns+` FROM ton_connect_sessions WHERE id=$1`, sessionID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.TonConnectSession{}, false, nil
 	}
 	if err != nil {
-		return domain.TonConnectSession{}, false, fmt.Errorf("load ton connect session by token: %w", err)
+		return domain.TonConnectSession{}, false, fmt.Errorf("load ton connect session by id: %w", err)
 	}
 	return session, true, nil
 }

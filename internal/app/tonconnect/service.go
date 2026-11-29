@@ -11,13 +11,14 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"syscall"
@@ -26,6 +27,7 @@ import (
 	"go.uber.org/zap"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/geoip"
 	"telesrv/internal/store"
 )
 
@@ -86,14 +88,14 @@ func (s *Service) CreateSession(ctx context.Context, userID int64, dappClientID,
 	if _, err := rand.Read(nonce); err != nil {
 		return domain.TonConnectSession{}, err
 	}
-	token := make([]byte, domain.TonConnectTokenBytes)
-	if _, err := rand.Read(token); err != nil {
+	id, err := newSessionID()
+	if err != nil {
 		return domain.TonConnectSession{}, err
 	}
 	session := domain.TonConnectSession{
+		ID:           id,
 		UserID:       userID,
 		DappClientID: dappClientID,
-		Token:        base64.RawURLEncoding.EncodeToString(token),
 		Nonce:        nonce,
 		Pending:      true,
 		Date:         s.now().UTC(),
@@ -309,13 +311,14 @@ func (s *Service) CloseSession(ctx context.Context, userID, sessionID int64, bod
 
 // EnqueueRequest is the dapp-facing entry point: it appends a request to a
 // session. It is not user-authenticated because the dapp, not the user, calls
-// it; the unguessable session token is the capability, and the caller must also
-// name the session's dapp client id. Closed or aged-out sessions are refused.
-func (s *Service) EnqueueRequest(ctx context.Context, token, dappClientID, appRequestID string, body []byte, expires time.Time, topic string) (domain.TonConnectRequest, error) {
-	if token == "" || len(body) == 0 || len(body) > domain.MaxTonConnectBodyBytes {
+// it; the session id is the capability the wallet client shared with the dapp,
+// and the caller must also name the session's dapp client id. Closed or
+// aged-out sessions are refused.
+func (s *Service) EnqueueRequest(ctx context.Context, sessionID int64, dappClientID, appRequestID string, body []byte, expires time.Time, topic string) (domain.TonConnectRequest, error) {
+	if sessionID <= 0 || len(body) == 0 || len(body) > domain.MaxTonConnectBodyBytes {
 		return domain.TonConnectRequest{}, domain.ErrTonConnectInputInvalid
 	}
-	session, err := s.bridgeSession(ctx, token, dappClientID)
+	session, err := s.bridgeSession(ctx, sessionID, dappClientID)
 	if err != nil {
 		return domain.TonConnectRequest{}, err
 	}
@@ -331,8 +334,8 @@ func (s *Service) EnqueueRequest(ctx context.Context, token, dappClientID, appRe
 
 // Requests returns a session's live requests (used by the bridge to poll
 // answers). Expired requests are omitted.
-func (s *Service) Requests(ctx context.Context, token, dappClientID string) ([]domain.TonConnectRequest, error) {
-	session, err := s.bridgeSession(ctx, token, dappClientID)
+func (s *Service) Requests(ctx context.Context, sessionID int64, dappClientID string) ([]domain.TonConnectRequest, error) {
+	session, err := s.bridgeSession(ctx, sessionID, dappClientID)
 	if err != nil {
 		return nil, err
 	}
@@ -352,13 +355,14 @@ func (s *Service) Requests(ctx context.Context, token, dappClientID string) ([]d
 }
 
 // bridgeSession resolves a bridge capability and enforces the session's liveness
-// and dapp binding. The token is unguessable, so it is the capability; the
-// dapp_client_id check keeps a leaked token from being replayed by another app.
-func (s *Service) bridgeSession(ctx context.Context, token, dappClientID string) (domain.TonConnectSession, error) {
-	if token == "" || dappClientID == "" {
+// and dapp binding. The id is a random 63-bit value the wallet client shares with
+// the dapp; the dapp_client_id check keeps a leaked id from being replayed by
+// another app.
+func (s *Service) bridgeSession(ctx context.Context, sessionID int64, dappClientID string) (domain.TonConnectSession, error) {
+	if sessionID <= 0 || dappClientID == "" {
 		return domain.TonConnectSession{}, domain.ErrTonConnectSessionNotFound
 	}
-	session, found, err := s.store.SessionByToken(ctx, token)
+	session, found, err := s.store.SessionByID(ctx, sessionID)
 	if err != nil {
 		return domain.TonConnectSession{}, err
 	}
@@ -372,6 +376,20 @@ func (s *Service) bridgeSession(ctx context.Context, token, dappClientID string)
 		return domain.TonConnectSession{}, domain.ErrTonConnectSessionNotFound
 	}
 	return session, nil
+}
+
+// newSessionID returns a random positive 63-bit id. It is not a sequence: the id
+// is the bridge capability, so it must not be enumerable.
+func newSessionID() (int64, error) {
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return 0, err
+	}
+	id := int64(binary.BigEndian.Uint64(buf[:]) & 0x7fffffffffffffff)
+	if id == 0 {
+		id = 1
+	}
+	return id, nil
 }
 
 func (s *Service) resolveSession(ctx context.Context, userID, sessionID int64, dappClientID string) (domain.TonConnectSession, bool, error) {
@@ -410,23 +428,16 @@ func validManifestURL(raw string) bool {
 }
 
 // hostIsPublic rejects manifest hosts that point at the deployment itself or its
-// private network. A literal address is checked directly; a hostname is resolved
-// again at dial time by the fetcher's Control hook (DNS rebinding).
+// private network. A literal address is checked against the shared special-use
+// boundary; a hostname is resolved again at dial time by the fetcher's Control
+// hook (DNS rebinding).
 func hostIsPublic(host string) bool {
 	if host == "" || strings.EqualFold(host, "localhost") {
 		return false
 	}
 	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
-		return isPublicIP(ip)
-	}
-	return true
-}
-
-func isPublicIP(ip net.IP) bool {
-	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsMulticast() ||
-		ip.IsPrivate() {
-		return false
+		addr, ok := netip.AddrFromSlice(ip)
+		return ok && geoip.IsPublicAddr(addr)
 	}
 	return true
 }
@@ -509,7 +520,7 @@ func NewHTTPManifestFetcher() *HTTPManifestFetcher {
 			if err != nil {
 				return err
 			}
-			if ip := net.ParseIP(host); ip == nil || !isPublicIP(ip) {
+			if !geoip.IsPublicHost(host) {
 				return fmt.Errorf("manifest host %s is not public", host)
 			}
 			return nil

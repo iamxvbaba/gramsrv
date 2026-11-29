@@ -50,7 +50,7 @@ func TestTonConnectFullSessionLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
-	if session.ID == 0 || !session.Pending || session.DappClientID != "dapp-1" || session.Token == "" {
+	if session.ID == 0 || !session.Pending || session.DappClientID != "dapp-1" {
 		t.Fatalf("unexpected session %+v", session)
 	}
 
@@ -76,7 +76,7 @@ func TestTonConnectFullSessionLifecycle(t *testing.T) {
 		t.Fatalf("Pending: %v", err)
 	}
 
-	request, err := svc.EnqueueRequest(ctx, session.Token, session.DappClientID, "req-1", []byte("payload"), time.Now().Add(time.Minute), "topic")
+	request, err := svc.EnqueueRequest(ctx, session.ID, session.DappClientID, "req-1", []byte("payload"), time.Now().Add(time.Minute), "topic")
 	if err != nil {
 		t.Fatalf("EnqueueRequest: %v", err)
 	}
@@ -91,16 +91,16 @@ func TestTonConnectFullSessionLifecycle(t *testing.T) {
 	if _, err := svc.SubmitResponse(ctx, 1, session.ID, request.MsgID, []byte("response"), ""); err != nil {
 		t.Fatalf("SubmitResponse: %v", err)
 	}
-	requests, err := svc.Requests(ctx, session.Token, session.DappClientID)
+	requests, err := svc.Requests(ctx, session.ID, session.DappClientID)
 	if err != nil || len(requests) != 1 || requests[0].State != domain.TonConnectRequestResponded || string(requests[0].Response) != "response" {
 		t.Fatalf("requests = %+v err=%v", requests, err)
 	}
 
-	// The bridge capability is the unguessable token, bound to its dapp client.
-	if _, err := svc.Requests(ctx, "00000000000000000000000000000000000000000000", session.DappClientID); !errors.Is(err, domain.ErrTonConnectSessionNotFound) {
-		t.Fatalf("foreign token err = %v", err)
+	// The bridge capability is the unguessable session id, bound to its dapp.
+	if _, err := svc.Requests(ctx, 999999999, session.DappClientID); !errors.Is(err, domain.ErrTonConnectSessionNotFound) {
+		t.Fatalf("unknown id err = %v", err)
 	}
-	if _, err := svc.Requests(ctx, session.Token, "other-dapp"); !errors.Is(err, domain.ErrTonConnectSessionNotFound) {
+	if _, err := svc.Requests(ctx, session.ID, "other-dapp"); !errors.Is(err, domain.ErrTonConnectSessionNotFound) {
 		t.Fatalf("mismatched dapp err = %v", err)
 	}
 
