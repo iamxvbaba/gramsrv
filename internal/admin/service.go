@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"telesrv/internal/app/giftpack"
+	nameauctionapp "telesrv/internal/app/nameauction"
 	"telesrv/internal/domain"
 	"telesrv/internal/officialgifts"
 )
@@ -448,6 +449,18 @@ type CollectibleUsernamesService interface {
 	Transfers(ctx context.Context, collectibleID int64, limit int) ([]domain.CollectibleUsernameTransfer, error)
 }
 
+// NameAuctionsService is the operator-facing slice of the collectible name
+// auction engine (usernames and +888 numbers). Auctions are held on the chain;
+// this only drives and inspects them.
+type NameAuctionsService interface {
+	Open(ctx context.Context, req nameauctionapp.OpenRequest) (domain.NameAuction, error)
+	Bid(ctx context.Context, auctionID int64, bidderAddress string, amount int64) (domain.NameAuction, error)
+	Settle(ctx context.Context, auctionID int64) (domain.NameAuction, error)
+	Info(ctx context.Context, auctionID int64) (domain.NameAuction, bool, error)
+	List(ctx context.Context, kind domain.NameAuctionKind, limit int) ([]domain.NameAuction, error)
+	Bids(ctx context.Context, auctionID int64, limit int) ([]domain.NameAuctionBid, error)
+}
+
 type CollectiblePhonesService interface {
 	MintCollectiblePhone(context.Context, domain.MintCollectiblePhoneRequest) (domain.CollectiblePhone, bool, error)
 	UpdateCollectiblePhonePrice(context.Context, domain.UpdateCollectiblePhonePriceRequest) (domain.CollectiblePhone, bool, error)
@@ -517,6 +530,7 @@ type Dependencies struct {
 	GifCatalog              GifCatalogService
 	Moderation              ModerationService
 	Usernames               CollectibleUsernamesService
+	NameAuctions            NameAuctionsService
 	CollectiblePhones       CollectiblePhonesService
 	Rating                  AccountRatingService
 	Verification            VerificationService
@@ -561,6 +575,7 @@ type Service struct {
 	gifCatalog              GifCatalogService
 	moderation              ModerationService
 	usernames               CollectibleUsernamesService
+	nameAuctions            NameAuctionsService
 	collectiblePhones       CollectiblePhonesService
 	rating                  AccountRatingService
 	verification            VerificationService
@@ -667,6 +682,9 @@ func (s *Service) Configure(deps Dependencies) *Service {
 	}
 	if deps.Usernames != nil {
 		s.usernames = deps.Usernames
+	}
+	if deps.NameAuctions != nil {
+		s.nameAuctions = deps.NameAuctions
 	}
 	if deps.CollectiblePhones != nil {
 		s.collectiblePhones = deps.CollectiblePhones

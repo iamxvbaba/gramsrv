@@ -31,6 +31,9 @@ import type {
   CollectibleUsernameListResponse,
   CollectiblePhoneListResponse,
   CollectiblePhoneDetail,
+  NameAuctionBidListResponse,
+  NameAuctionListResponse,
+  NameAuctionRow,
   CommandResult,
   DashboardResponse,
   GroupMessageDetail,
@@ -194,6 +197,18 @@ export const api = {
     request<CollectiblePhoneListResponse>(`/api/collectible-phones?${params.toString()}`),
   collectiblePhone: (id: string) =>
     request<CollectiblePhoneDetail>(`/api/collectible-phones/${encodeURIComponent(id)}`),
+  nameAuctions: (params?: URLSearchParams) => {
+    const query = params && params.toString() ? `?${params.toString()}` : "";
+    return request<NameAuctionListResponse>(`/api/name-auctions${query}`);
+  },
+  nameAuctionBids: (id: number) =>
+    request<NameAuctionBidListResponse>(`/api/name-auctions/${id}/bids`),
+  openNameAuction: (payload: Record<string, unknown>) =>
+    request<{ auction: NameAuctionRow }>("/api/name-auctions/open", { method: "POST", body: JSON.stringify(payload) }),
+  bidNameAuction: (payload: Record<string, unknown>) =>
+    request<{ auction: NameAuctionRow }>("/api/name-auctions/bid", { method: "POST", body: JSON.stringify(payload) }),
+  settleNameAuction: (payload: Record<string, unknown>) =>
+    request<{ auction: NameAuctionRow }>("/api/name-auctions/settle", { method: "POST", body: JSON.stringify(payload) }),
   nftGifts: (params: URLSearchParams) =>
     request<UniqueStarGiftListResponse>(`/api/nft-gifts?${params.toString()}`),
   accountRatings: (params: URLSearchParams) =>

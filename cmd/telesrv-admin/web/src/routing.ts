@@ -27,6 +27,7 @@ export function routeTitle(pathname: string, t: TFunction): string {
   if (pathname.startsWith("/server-settings")) return t("route.serverSettings");
   if (pathname.startsWith("/collectible-usernames")) return t("route.collectibleUsernames");
   if (pathname.startsWith("/collectible-phones")) return t("route.collectiblePhones");
+  if (pathname.startsWith("/name-auctions")) return t("route.nameAuctions");
   if (pathname.startsWith("/account-ratings")) return t("route.accountRatings");
   if (pathname.startsWith("/stars")) return t("route.stars");
   if (pathname.startsWith("/storage")) return t("route.storage");
@@ -60,6 +61,7 @@ export function routeSubtitle(pathname: string, t: TFunction): string {
   if (pathname.startsWith("/server-settings")) return t("route.serverSettingsSubtitle");
   if (pathname.startsWith("/collectible-usernames")) return t("route.collectibleUsernamesSubtitle");
   if (pathname.startsWith("/collectible-phones")) return t("route.collectiblePhonesSubtitle");
+  if (pathname.startsWith("/name-auctions")) return t("route.nameAuctionsSubtitle");
   if (pathname.startsWith("/account-ratings")) return t("route.accountRatingsSubtitle");
   if (pathname.startsWith("/stars")) return t("route.starsSubtitle");
   if (pathname.startsWith("/storage")) return t("route.storageSubtitle");

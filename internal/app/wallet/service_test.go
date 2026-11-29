@@ -140,6 +140,54 @@ func TestServiceCreatesServerHeldWallet(t *testing.T) {
 	}
 }
 
+// VerifyOwnership re-verifies a fresh ownership proof (used to gate enableBackup)
+// and rejects a wrong key, a stale timestamp, a bad signature, and no challenge.
+func TestServiceVerifyOwnership(t *testing.T) {
+	store, err := NewFileStore(filepath.Join(t.TempDir(), "wallet"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	service := NewService(store, nil, "wallet.test",
+		WithBalanceSource(TONLedgerBalanceSource(func(context.Context, int64) (int64, error) { return 0, nil })))
+	ctx := context.Background()
+	link, _, err := bindImportedWallet(t, service)
+	if err != nil {
+		t.Fatalf("bindImportedWallet: %v", err)
+	}
+	challenge, err := service.GetProofChallenge(ctx, 42, [8]byte{1})
+	if err != nil {
+		t.Fatalf("GetProofChallenge: %v", err)
+	}
+	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, 32))
+	addr, err := InitialAddress(link.PublicKey, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timestamp := time.Now().Unix()
+	hash, err := ProofHash(0, addr.Data(), challenge.Domain, uint64(timestamp), challenge.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := ed25519.Sign(private, hash[:])
+	if err := service.VerifyOwnership(ctx, 42, [8]byte{1}, int(timestamp), sig); err != nil {
+		t.Fatalf("valid proof rejected: %v", err)
+	}
+	// A signature from another key must not verify.
+	_, other, _ := ed25519.GenerateKey(nil)
+	if err := service.VerifyOwnership(ctx, 42, [8]byte{1}, int(timestamp), ed25519.Sign(other, hash[:])); !errors.Is(err, domain.ErrWalletProofInvalid) {
+		t.Fatalf("wrong key err = %v, want ErrWalletProofInvalid", err)
+	}
+	// A proof outside the freshness window must not verify.
+	if err := service.VerifyOwnership(ctx, 42, [8]byte{1}, int(timestamp)-3600, sig); !errors.Is(err, domain.ErrWalletProofInvalid) {
+		t.Fatalf("stale proof err = %v, want ErrWalletProofInvalid", err)
+	}
+	// No challenge for this authorization.
+	if err := service.VerifyOwnership(ctx, 7, [8]byte{2}, int(timestamp), sig); !errors.Is(err, domain.ErrWalletProofInvalid) {
+		t.Fatalf("missing challenge err = %v, want ErrWalletProofInvalid", err)
+	}
+}
+
 // The sealed key must open again with the same master key and fail under another.
 func TestKeyCipherRoundTripAndIsolation(t *testing.T) {
 	dir := t.TempDir()

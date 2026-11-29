@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"telesrv/internal/domain"
 )
@@ -20,6 +21,10 @@ type PasswordStore interface {
 type TmpPasswordStore interface {
 	PutTmpPassword(ctx context.Context, grant domain.TmpPasswordGrant) error
 	TmpPasswordByAuthKey(ctx context.Context, authKeyID [8]byte) (domain.TmpPasswordGrant, bool, error)
+	// DeleteTmpPassword removes the grant only if it still matches the proof and
+	// has not expired, returning whether a row was deleted. It is the single-use
+	// guard for callers outside the ledger transaction (the on-chain wallet path).
+	DeleteTmpPassword(ctx context.Context, authKeyID [8]byte, userID int64, secretHash [32]byte, now time.Time) (bool, error)
 }
 
 // AccountReactionSettingsStore persists account-level reaction preferences.

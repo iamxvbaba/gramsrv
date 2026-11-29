@@ -1957,6 +1957,28 @@ type ModerationReportItem struct {
 	EvidenceHash          []byte
 }
 
+type NameAuction struct {
+	ID                int64
+	Kind              string
+	Name              string
+	MinBidNanoton     int64
+	HighestBidNanoton int64
+	HighestBidder     string
+	OwnerAddress      string
+	EndsAt            pgtype.Timestamptz
+	Settled           bool
+	SettledAt         pgtype.Timestamptz
+	CreatedAt         pgtype.Timestamptz
+}
+
+type NameAuctionBid struct {
+	ID            int64
+	AuctionID     int64
+	BidderAddress string
+	AmountNanoton int64
+	Date          pgtype.Timestamptz
+}
+
 type NotifySetting struct {
 	OwnerUserID       int64
 	ScopeKind         string
@@ -3224,6 +3246,41 @@ type TonBalance struct {
 	UpdatedAt      pgtype.Timestamptz
 }
 
+type TonConnectRequest struct {
+	SessionID       int64
+	MsgID           int32
+	AppRequestID    string
+	Body            []byte
+	ExpiresAt       pgtype.Timestamptz
+	Topic           string
+	TraceID         string
+	State           string
+	ChallengeAnswer []byte
+	Response        []byte
+	CreatedAt       pgtype.Timestamptz
+}
+
+type TonConnectSession struct {
+	ID              int64
+	UserID          int64
+	DappClientID    string
+	ClientID        string
+	Nonce           []byte
+	ManifestUrl     string
+	ManifestName    string
+	ManifestIconUrl string
+	ManifestError   int32
+	Pending         bool
+	Closing         bool
+	Closed          bool
+	EventID         int64
+	Challenge       []byte
+	PublicKey       []byte
+	Address         string
+	CreatedAt       pgtype.Timestamptz
+	Date            pgtype.Timestamptz
+}
+
 type TonTransaction struct {
 	ID            int64
 	UserID        int64
@@ -3532,6 +3589,20 @@ type VerificationNotificationOutbox struct {
 	DeliveredAt     pgtype.Timestamptz
 	LastError       string
 	CreatedAt       pgtype.Timestamptz
+}
+
+type WalletChainTransaction struct {
+	ID            int64
+	UserID        int64
+	RandomID      int64
+	MsgHash       string
+	PeerUserID    int64
+	PeerAddress   string
+	Comment       string
+	AmountNanoton int64
+	Incoming      bool
+	Date          int32
+	CreatedAt     pgtype.Timestamptz
 }
 
 type WalletGiftTransfer struct {

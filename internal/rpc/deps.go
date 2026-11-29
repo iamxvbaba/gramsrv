@@ -495,6 +495,7 @@ type AccountService interface {
 	CheckPassword(ctx context.Context, userID int64, check domain.PasswordCheck) error
 	IssueTmpPassword(ctx context.Context, userID int64, authKeyID [8]byte, check domain.PasswordCheck, period int, now time.Time) (domain.TmpPassword, error)
 	CheckTmpPassword(ctx context.Context, userID int64, authKeyID [8]byte, tmpPassword []byte, now time.Time) error
+	ConsumeTmpPassword(ctx context.Context, userID int64, authKeyID [8]byte, tmpPassword []byte, now time.Time) error
 	RevenueWithdrawalPasswordState(ctx context.Context, userID int64) (domain.RevenueWithdrawalPasswordState, error)
 	RequestPasswordRecovery(ctx context.Context, userID int64) (string, error)
 	CheckRecoveryPassword(ctx context.Context, userID int64, code string) error
@@ -1271,6 +1272,14 @@ type Deps struct {
 	Gifts       GiftsService
 	// Wallet is the Layer 230 in-app TON wallet; when nil, wallet.* returns WALLET_UNAVAILABLE.
 	Wallet WalletService
+	// TonConnect is the TON Connect wallet backend. When nil the wallet.tonConnect*
+	// read-only methods keep their honest empty answers and the stateful ones
+	// refuse, exactly as an unconfigured deployment does.
+	TonConnect TonConnectService
+	// ChainTransactions resolves wallet movements by the identifiers a client
+	// already holds (random_id, message hash). Nil makes getTransactionsByIDs /
+	// getTransactionsByMsgHash answer an empty set.
+	ChainTransactions store.WalletChainTransactionStore
 	// MainTabs stores account/channel setMainProfileTab; nil keeps the default tab.
 	MainTabs MainTabStore
 	Passkey  PasskeyService

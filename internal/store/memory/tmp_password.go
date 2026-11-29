@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"sync"
+	"time"
 
 	"telesrv/internal/domain"
 )
@@ -31,4 +32,17 @@ func (s *TmpPasswordStore) TmpPasswordByAuthKey(_ context.Context, authKeyID [8]
 	grant, found := s.grants[authKeyID]
 	s.mu.RUnlock()
 	return grant, found, nil
+}
+
+// DeleteTmpPassword consumes the grant under the write lock, so only one of two
+// concurrent proofs can match.
+func (s *TmpPasswordStore) DeleteTmpPassword(_ context.Context, authKeyID [8]byte, userID int64, secretHash [32]byte, now time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	grant, found := s.grants[authKeyID]
+	if !found || grant.UserID != userID || grant.SecretHash != secretHash || now.Unix() >= grant.ValidUntil.Unix() {
+		return false, nil
+	}
+	delete(s.grants, authKeyID)
+	return true, nil
 }

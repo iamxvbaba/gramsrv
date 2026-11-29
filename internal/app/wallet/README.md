@@ -15,15 +15,24 @@ wallet; storage, challenge, master-key and ledger failures remain errors.
 Every wallet method authenticates the account and auth key and applies its
 rate limit. Address-only lookup is restricted to self.
 
-The balance and transaction source is the existing local `ton_balances` /
-`ton_transactions` ledger. Its configured first-read grant remains a local
-server policy. These balances are not evidence of on-chain deposits or
-redeemability. `TonUSDRate` is a fixed server reference rate, not a live quote.
-There is no chain transfer, gasless relay, backup/export, NFT inventory, onramp
-or TON Connect session implementation. Capability metadata must not advertise
-these paths. Read-only empty session/NFT/provider lists are stubs; mutating
-unsupported methods refuse or retain compatibility tracing. No wallet RPC
-allocates PTS or emits wallet updates.
+The balance and transaction source is, by default, the existing local
+`ton_balances` / `ton_transactions` ledger. Its configured first-read grant
+remains a local server policy. These balances are not evidence of on-chain
+deposits or redeemability. `TonUSDRate` is a fixed server reference rate, not a
+live quote.
+
+Set `TELESRV_TON_ENABLE` to switch the balance source to the real chain and to
+execute `wallet.sendTransfer` as a signed on-chain transfer from the sender's
+server-custodied wallet (`chain.go`; see [docs/ton-network.md](../../docs/ton-network.md)).
+Custody is unchanged: only wallets telesrv generated itself can send, because an
+imported wallet has no server-held key. TON Connect sessions are implemented in
+`internal/app/tonconnect`, `wallet.getNfts` reads the on-chain inventory when an
+NFT chain is wired, gasless transfers are sponsored by the custodial wallet, and
+the encrypted-phrase backup is stored/relayed (`enableBackup` /
+`exportSecretPhrase` / `fetchEncryptedSecretPhrasePart`). Onramp remains
+unimplemented; capability metadata must not advertise it. Read-only empty session/NFT/provider
+lists are stubs; mutating unsupported methods refuse or retain compatibility
+tracing. No wallet RPC allocates PTS or emits wallet updates.
 
 `TELESRV_WALLET_KEY_FILE` selects the AES-256-GCM master key (hex-encoded,
 0600). The wallet directory is 0700 and account records are 0600, with a

@@ -79,6 +79,23 @@ func (f *tmpPasswordFixture) check(secret []byte, at time.Time) error {
 	return f.svc.CheckTmpPassword(context.Background(), f.userID, f.authKey, secret, at)
 }
 
+// ConsumeTmpPassword accepts the proof once and then has nothing left to match,
+// so a replay fails. CheckTmpPassword stays idempotent (the ledger relies on it).
+func TestConsumeTmpPasswordIsSingleUse(t *testing.T) {
+	f := newTmpPasswordFixture(t)
+	tmp := f.issue(t, 600)
+	ctx := context.Background()
+	if err := f.svc.ConsumeTmpPassword(ctx, f.userID, f.authKey, tmp.Secret, f.now); err != nil {
+		t.Fatalf("first consume: %v", err)
+	}
+	if err := f.svc.ConsumeTmpPassword(ctx, f.userID, f.authKey, tmp.Secret, f.now); !errors.Is(err, domain.ErrTmpPasswordInvalid) {
+		t.Fatalf("second consume err = %v, want ErrTmpPasswordInvalid", err)
+	}
+	if _, found, _ := f.grants.TmpPasswordByAuthKey(ctx, f.authKey); found {
+		t.Fatal("grant survived consumption")
+	}
+}
+
 func TestTmpPasswordIssuedSecretIsValidUntilItsDeadline(t *testing.T) {
 	f := newTmpPasswordFixture(t)
 	tmp := f.issue(t, 600)
