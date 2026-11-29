@@ -52,6 +52,7 @@ import (
 	messageapp "telesrv/internal/app/messages"
 	moderationapp "telesrv/internal/app/moderation"
 	nameauctionapp "telesrv/internal/app/nameauction"
+	onrampapp "telesrv/internal/app/onramp"
 	passkeyapp "telesrv/internal/app/passkey"
 	paymentproviders "telesrv/internal/app/paymentproviders"
 	phoneapp "telesrv/internal/app/phone"
@@ -2108,7 +2109,19 @@ func run(logger *zap.Logger, opts runOptions) error {
 		walletStreamHandler http.Handler
 		chainTransactions   storepkg.WalletChainTransactionStore
 		giftMarket          ton.GiftMarketChain
+		onrampService       rpc.OnrampService
 	)
+	// Wallet on-ramp: the RPC surface is served from the configured gateways.
+	// The payment Gateway is attached where a gateway implementation exists
+	// (the paymentproviders stack); with none, providers are listed and sessions
+	// fail closed. The wallet-credit seam settles verified top-ups.
+	if len(cfg.OnrampProviders) > 0 {
+		onrampService = onrampapp.New(
+			onrampProvidersFromConfig(cfg.OnrampProviders),
+			onrampapp.WithCreditor(onrampWalletCreditor{gifts: giftsService}),
+		)
+		logger.Info("wallet onramp enabled", zap.Int("providers", len(cfg.OnrampProviders)))
+	}
 	if cfg.WalletStateDir != "" {
 		walletStore, err := walletapp.NewFileStore(cfg.WalletStateDir)
 		if err != nil {
@@ -2327,6 +2340,7 @@ func run(logger *zap.Logger, opts runOptions) error {
 		TonConnect:                   tonConnectService,
 		ChainTransactions:            chainTransactions,
 		GiftMarket:                   giftMarket,
+		Onramp:                       onrampService,
 		MainTabs:                     postgres.NewPeerMainTabStore(pool),
 		Passkey:                      passkeyService,
 		Themes:                       themeService,

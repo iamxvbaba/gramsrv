@@ -91,9 +91,57 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
+// Creditor credits a settled top-up into the user's wallet. The gateway's
+// verified callback (or its reconciler) calls Service.Settle; the wallet layer
+// owns the actual credit.
+type Creditor interface {
+	CreditWallet(ctx context.Context, userID, amountNanoton int64, date int) (int64, error)
+}
+
+// WithCreditor attaches the wallet-credit seam so settled top-ups can be paid out.
+func WithCreditor(c Creditor) Option {
+	return func(s *Service) {
+		if c != nil {
+			s.creditor = c
+		}
+	}
+}
+
+// SettleRequest is a verified gateway payment to credit.
+type SettleRequest struct {
+	Provider          string
+	ProviderPaymentID string
+	UserID            int64
+	AmountNanoton     int64
+	Date              int
+}
+
+// SettleResult carries the credited wallet balance.
+type SettleResult struct {
+	Balance int64
+}
+
+// Settle credits a verified gateway payment into the user's wallet. It is the
+// seam the payment reconciler calls once per gateway payment; the reconciler
+// owns idempotency.
+func (s *Service) Settle(ctx context.Context, req SettleRequest) (SettleResult, error) {
+	if s == nil || s.creditor == nil {
+		return SettleResult{}, ErrOnrampUnavailable
+	}
+	if req.UserID <= 0 || req.AmountNanoton <= 0 || req.Date <= 0 {
+		return SettleResult{}, ErrOnrampInvalid
+	}
+	balance, err := s.creditor.CreditWallet(ctx, req.UserID, req.AmountNanoton, req.Date)
+	if err != nil {
+		return SettleResult{}, err
+	}
+	return SettleResult{Balance: balance}, nil
+}
+
 // Service answers the on-ramp RPC family from the configured providers.
 type Service struct {
 	providers []Provider
+	creditor  Creditor
 	now       func() time.Time
 }
 

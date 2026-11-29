@@ -71,6 +71,35 @@ func TestOnrampServiceMetadataAndSession(t *testing.T) {
 	}
 }
 
+type fakeCreditor struct {
+	credited int64
+	userID   int64
+	balance  int64
+}
+
+func (c *fakeCreditor) CreditWallet(_ context.Context, userID, amountNanoton int64, _ int) (int64, error) {
+	c.credited = amountNanoton
+	c.userID = userID
+	return c.balance, nil
+}
+
+func TestOnrampServiceSettleCreditsWallet(t *testing.T) {
+	creditor := &fakeCreditor{balance: 5000}
+	svc := New(nil, WithCreditor(creditor))
+	result, err := svc.Settle(context.Background(), SettleRequest{
+		Provider: "cryptobot", ProviderPaymentID: "inv-1", UserID: 42, AmountNanoton: 1000, Date: 1,
+	})
+	if err != nil || result.Balance != 5000 || creditor.credited != 1000 || creditor.userID != 42 {
+		t.Fatalf("settle = %+v creditor=%+v err=%v", result, creditor, err)
+	}
+	if _, err := New(nil).Settle(context.Background(), SettleRequest{UserID: 42, AmountNanoton: 1, Date: 1}); !errors.Is(err, ErrOnrampUnavailable) {
+		t.Fatalf("no-creditor settle err = %v, want unavailable", err)
+	}
+	if _, err := svc.Settle(context.Background(), SettleRequest{UserID: 42, AmountNanoton: 0, Date: 1}); !errors.Is(err, ErrOnrampInvalid) {
+		t.Fatalf("bad settle err = %v, want invalid", err)
+	}
+}
+
 func TestOnrampServiceUnavailableWithoutProviders(t *testing.T) {
 	svc := New(nil)
 	if svc.Available() {

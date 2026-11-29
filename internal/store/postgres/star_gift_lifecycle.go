@@ -2036,6 +2036,33 @@ VALUES($1,$2,$3,$4)`, userID, s.tonStartingGrant, string(domain.StarsReasonGrant
 	return balance, nil
 }
 
+// CreditWalletTon credits a user's internal TON wallet balance from a settled
+// external top-up (e.g. an on-ramp gateway). The store does not dedupe: the
+// caller's payment reconciler settles each gateway payment exactly once.
+func (s *StarGiftLifecycleStore) CreditWalletTon(ctx context.Context, userID, amountNanoton int64, date int) (int64, error) {
+	if s == nil || s.db == nil || userID <= 0 || amountNanoton <= 0 || date <= 0 {
+		return 0, domain.ErrStarsInvalidAmount
+	}
+	var balance int64
+	err := withTx(ctx, s.db, "credit wallet ton", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO ton_balances(user_id,balance_nanoton,granted) VALUES($1,0,false)
+ON CONFLICT(user_id) DO NOTHING`, userID); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `UPDATE ton_balances SET balance_nanoton=balance_nanoton+$2,updated_at=now()
+WHERE user_id=$1 RETURNING balance_nanoton`, userID, amountNanoton).Scan(&balance); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO ton_transactions(user_id,amount_nanoton,reason,date) VALUES($1,$2,$3,$4)`,
+			userID, amountNanoton, string(domain.StarsReasonTopup), date)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return balance, nil
+}
+
 func (s *StarGiftLifecycleStore) TonTransactions(ctx context.Context, userID int64, query domain.StarsTransactionQuery) (domain.TonTransactionPage, error) {
 	if userID <= 0 {
 		return domain.TonTransactionPage{}, domain.ErrStarGiftOwnerInvalid

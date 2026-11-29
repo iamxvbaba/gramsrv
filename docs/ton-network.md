@@ -303,8 +303,17 @@ thin adapter — its `Provider.Create` maps onto `onramp.Gateway`.
 
 With no `Onramp` wired the methods keep their historical fail-closed answers
 (`getOnrampAvailability` not allowed, empty lists, `WALLET_UNAVAILABLE` for
-limits/quote/session). Providers that price only at session creation report
+limits/quote/session). Providers are declared through `TELESRV_ONRAMP_PROVIDERS`
+(a JSON array); providers that price only at session creation report
 `supports_quote=false`, so the client never calls `getOnrampQuote`.
+
+Once a settled gateway payment is verified, `onramp.Service.Settle` credits the
+user's internal TON wallet through the `Creditor` seam
+(`app/stargifts.CreditWalletTon`); the payment reconciler owns idempotency. The
+one remaining wiring step is attaching a concrete `Gateway` — the
+Stars/Premium gateway stack (`internal/app/paymentproviders`) already exposes the
+matching `Create` contract, so `cmd/telesrv`'s `onrampProvidersFromConfig` only
+needs the adapter.
 
 
 ## Not yet implemented
