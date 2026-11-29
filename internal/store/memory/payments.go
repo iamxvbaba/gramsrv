@@ -1,0 +1,170 @@
+package memory
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"sync"
+
+	"telesrv/internal/domain"
+	"telesrv/internal/store"
+)
+
+// PaymentIntentStore is the in-memory implementation of
+// store.PaymentIntentStore. It mirrors the postgres version: all transitions
+// happen under one mutex, so a replayed callback is a no-op.
+type PaymentIntentStore struct {
+	mu         sync.Mutex
+	byToken    map[string]domain.PaymentIntent
+	byProvider map[string]string // "provider\x00id" -> token
+}
+
+// NewPaymentIntentStore creates an in-memory PaymentIntentStore.
+func NewPaymentIntentStore() *PaymentIntentStore {
+	return &PaymentIntentStore{
+		byToken:    make(map[string]domain.PaymentIntent),
+		byProvider: make(map[string]string),
+	}
+}
+
+func paymentProviderKey(provider, id string) string { return provider + "\x00" + id }
+
+func (s *PaymentIntentStore) CreatePaymentIntent(_ context.Context, intent domain.PaymentIntent) (domain.PaymentIntent, error) {
+	if intent.Token == "" {
+		return domain.PaymentIntent{}, errors.New("payment intent token is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.byToken[intent.Token]; ok {
+		return domain.PaymentIntent{}, store.ErrPaymentIntentExists
+	}
+	s.byToken[intent.Token] = intent
+	return intent, nil
+}
+
+func (s *PaymentIntentStore) AttachPaymentIntentProvider(_ context.Context, token, provider, providerPaymentID, payURL string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	intent, ok := s.byToken[token]
+	if !ok {
+		return errors.New("payment intent not found")
+	}
+	intent.Provider = provider
+	intent.ProviderPaymentID = providerPaymentID
+	intent.PayURL = payURL
+	s.byToken[token] = intent
+	if providerPaymentID != "" {
+		s.byProvider[paymentProviderKey(provider, providerPaymentID)] = token
+	}
+	return nil
+}
+
+func (s *PaymentIntentStore) PaymentIntentByToken(_ context.Context, token string) (domain.PaymentIntent, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	intent, ok := s.byToken[token]
+	return intent, ok, nil
+}
+
+func (s *PaymentIntentStore) PaymentIntentByProvider(_ context.Context, provider, providerPaymentID string) (domain.PaymentIntent, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	token, ok := s.byProvider[paymentProviderKey(provider, providerPaymentID)]
+	if !ok {
+		return domain.PaymentIntent{}, false, nil
+	}
+	intent, ok := s.byToken[token]
+	return intent, ok, nil
+}
+
+func (s *PaymentIntentStore) MarkPaymentIntentPaid(_ context.Context, provider, providerPaymentID string, paidAt int) (domain.PaymentIntent, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	token, ok := s.byProvider[paymentProviderKey(provider, providerPaymentID)]
+	if !ok {
+		return domain.PaymentIntent{}, false, nil
+	}
+	intent := s.byToken[token]
+	if intent.Status == domain.PaymentIntentPaid {
+		return intent, false, nil
+	}
+	intent.Status = domain.PaymentIntentPaid
+	intent.PaidAt = paidAt
+	s.byToken[token] = intent
+	return intent, true, nil
+}
+
+func (s *PaymentIntentStore) MarkPaymentIntentStatus(_ context.Context, token string, status domain.PaymentIntentStatus) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	intent, ok := s.byToken[token]
+	if !ok {
+		return errors.New("payment intent not found")
+	}
+	if intent.Status == domain.PaymentIntentPaid {
+		return nil
+	}
+	intent.Status = status
+	s.byToken[token] = intent
+	return nil
+}
+
+func (s *PaymentIntentStore) MarkPaymentIntentSettled(_ context.Context, token string, settledAt int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	intent, ok := s.byToken[token]
+	if !ok {
+		return errors.New("payment intent not found")
+	}
+	if intent.Status == domain.PaymentIntentPaid && intent.SettledAt == 0 {
+		intent.SettledAt = settledAt
+		s.byToken[token] = intent
+	}
+	return nil
+}
+
+func (s *PaymentIntentStore) PaidUnsettledPaymentIntents(_ context.Context, limit int) ([]domain.PaymentIntent, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]domain.PaymentIntent, 0)
+	for _, intent := range s.byToken {
+		if intent.Status == domain.PaymentIntentPaid && intent.SettledAt == 0 {
+			out = append(out, intent)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].PaidAt != out[j].PaidAt {
+			return out[i].PaidAt < out[j].PaidAt
+		}
+		return out[i].Token < out[j].Token
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (s *PaymentIntentStore) ListPaymentIntents(_ context.Context, limit int) ([]domain.PaymentIntent, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]domain.PaymentIntent, 0, len(s.byToken))
+	for _, intent := range s.byToken {
+		out = append(out, intent)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt != out[j].CreatedAt {
+			return out[i].CreatedAt > out[j].CreatedAt
+		}
+		return out[i].Token < out[j].Token
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}

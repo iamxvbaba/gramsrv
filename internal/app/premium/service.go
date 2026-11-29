@@ -163,6 +163,15 @@ func (s *Service) IssuePaymentForm(ctx context.Context, form domain.PremiumPayme
 	return s.store.IssuePremiumPaymentForm(ctx, form)
 }
 
+// PaymentForm reads a persisted Premium form so the payment reconciler can
+// settle a paid checkout without a client.
+func (s *Service) PaymentForm(ctx context.Context, buyerUserID, formID int64) (domain.PremiumPaymentForm, bool, error) {
+	if s == nil || s.store == nil || buyerUserID <= 0 || formID == 0 {
+		return domain.PremiumPaymentForm{}, false, nil
+	}
+	return s.store.PremiumPaymentFormByID(ctx, buyerUserID, formID)
+}
+
 func (s *Service) Balance(ctx context.Context, userID int64) (domain.StarsBalance, error) {
 	if s == nil || s.stars == nil || userID <= 0 {
 		return domain.StarsBalance{}, domain.ErrStarsInvalidAmount

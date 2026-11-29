@@ -1,0 +1,99 @@
+package domain
+
+// Payment providers: a server-hosted checkout that fronts an external payment
+// gateway (CryptoBot, Heleket, Platega, ...) for Stars and Premium fiat
+// purchases. A PaymentIntent is the durable link between one MTProto payment
+// form and one provider invoice: the RPC layer creates it when the form is
+// issued, the provider callback flips it to paid, and settlement reads it back
+// before crediting the buyer.
+
+// PaymentProductKind identifies what a checkout buys. It mirrors the Stars and
+// Premium purchase aggregates but is protocol-agnostic.
+type PaymentProductKind string
+
+const (
+	PaymentProductStarsTopup    PaymentProductKind = "stars_topup"
+	PaymentProductStarsGift     PaymentProductKind = "stars_gift"
+	PaymentProductStarsGiveaway PaymentProductKind = "stars_giveaway"
+	PaymentProductPremium       PaymentProductKind = "premium"
+	PaymentProductPremiumGift   PaymentProductKind = "premium_gift"
+)
+
+// PaymentIntentStatus is the durable lifecycle of one provider invoice. The
+// only forward transitions are pending->paid and pending->failed/expired; a
+// paid intent is terminal and drives settlement exactly once.
+type PaymentIntentStatus string
+
+const (
+	PaymentIntentPending PaymentIntentStatus = "pending"
+	PaymentIntentPaid    PaymentIntentStatus = "paid"
+	PaymentIntentFailed  PaymentIntentStatus = "failed"
+	PaymentIntentExpired PaymentIntentStatus = "expired"
+)
+
+// PaymentIntent binds one payment form to one external provider invoice.
+//
+// Display fields are what the client showed and what settlement validates;
+// charge fields are what the provider actually invoiced (they may differ when
+// the provider's currency differs from the display currency).
+type PaymentIntent struct {
+	Token             string
+	FormID            int64
+	BuyerUserID       int64
+	Product           PaymentProductKind
+	Provider          string
+	ProviderPaymentID string
+	PayURL            string
+	DisplayCurrency   string
+	DisplayAmount     int64
+	ChargeCurrency    string
+	ChargeAmount      string
+	Status            PaymentIntentStatus
+	CreatedAt         int
+	ExpiresAt         int
+	PaidAt            int
+	SettledAt         int
+}
+
+// Paid reports whether the intent has been confirmed by the provider.
+func (p PaymentIntent) Paid() bool { return p.Status == PaymentIntentPaid }
+
+// PaymentProviderInfo is the admin-facing summary of a configured provider.
+type PaymentProviderInfo struct {
+	ID          string
+	DisplayName string
+	Kind        string
+	Currency    string
+}
+
+// StarsTopupTier is one Stars package in the active provider's currency.
+// Amount is in the currency's minor unit (cents/kopecks), matching
+// tg.StarsTopupOption.Amount.
+type StarsTopupTier struct {
+	Stars    int64
+	Currency string
+	Amount   int64
+}
+
+// PaymentCheckoutRequest asks the provider layer to open a checkout for one
+// already-issued form. Currency/Amount are the display values the client sent;
+// the provider layer converts to the provider's currency when they differ.
+type PaymentCheckoutRequest struct {
+	BuyerUserID int64
+	FormID      int64
+	Product     PaymentProductKind
+	Stars       int64
+	Currency    string
+	Amount      int64
+	Title       string
+	Description string
+	ReturnURL   string
+}
+
+// PaymentCheckoutResult is the created provider checkout: the intent token the
+// checkout page and credentials carry, plus the provider's pay URL.
+type PaymentCheckoutResult struct {
+	Token    string
+	Provider string
+	PayURL   string
+}

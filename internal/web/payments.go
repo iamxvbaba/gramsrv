@@ -1,0 +1,168 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"io"
+	"net/http"
+	"strings"
+
+	"go.uber.org/zap"
+
+	"telesrv/internal/domain"
+)
+
+// PaymentProviderHandler is the public-web view of the payment-provider layer
+// (app/paymentproviders). It exposes only what the hosted checkout page and the
+// provider callbacks need.
+type PaymentProviderHandler interface {
+	PaymentIntentByToken(ctx context.Context, token string) (domain.PaymentIntent, bool, error)
+	ConfirmWebhook(ctx context.Context, providerID string, header http.Header, body []byte) error
+	ProviderIDs() []string
+}
+
+// maxPaymentWebhookBytes bounds an incoming provider callback body.
+const maxPaymentWebhookBytes = 1 << 16
+
+func (h *handler) paymentCheckout(w http.ResponseWriter, r *http.Request) {
+	if h.payments == nil {
+		http.NotFound(w, r)
+		return
+	}
+	token := strings.TrimSpace(r.URL.Query().Get("token"))
+	if token == "" {
+		http.NotFound(w, r)
+		return
+	}
+	intent, found, err := h.payments.PaymentIntentByToken(r.Context(), token)
+	if err != nil {
+		h.logger.Warn("load payment intent failed", zap.Error(err))
+		http.Error(w, "checkout unavailable", http.StatusInternalServerError)
+		return
+	}
+	if !found {
+		http.NotFound(w, r)
+		return
+	}
+	page := providerCheckoutPage{
+		AppName:  h.appName,
+		Token:    intent.Token,
+		FormID:   fmt.Sprintf("%d", intent.FormID),
+		Status:   string(intent.Status),
+		PayURL:   intent.PayURL,
+		Currency: intent.DisplayCurrency,
+		Amount:   formatMinorAmount(intent.DisplayAmount),
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := providerCheckoutTemplate.Execute(w, page); err != nil {
+		h.logger.Warn("render provider checkout failed", zap.Error(err))
+	}
+}
+
+func (h *handler) paymentStatus(w http.ResponseWriter, r *http.Request) {
+	if h.payments == nil {
+		http.NotFound(w, r)
+		return
+	}
+	token := strings.TrimSpace(r.URL.Query().Get("token"))
+	intent, found, err := h.payments.PaymentIntentByToken(r.Context(), token)
+	if err != nil {
+		h.logger.Warn("load payment intent failed", zap.Error(err))
+		http.Error(w, "status unavailable", http.StatusInternalServerError)
+		return
+	}
+	if !found {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"status":  string(intent.Status),
+		"pay_url": intent.PayURL,
+	})
+}
+
+func (h *handler) paymentWebhook(w http.ResponseWriter, r *http.Request) {
+	if h.payments == nil {
+		http.NotFound(w, r)
+		return
+	}
+	providerID := strings.TrimSpace(r.PathValue("provider"))
+	if providerID == "" {
+		http.NotFound(w, r)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxPaymentWebhookBytes))
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if err := h.payments.ConfirmWebhook(r.Context(), providerID, r.Header, body); err != nil {
+		h.logger.Warn("payment webhook rejected", zap.String("provider", providerID), zap.Error(err))
+		http.Error(w, "rejected", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ok"))
+}
+
+func formatMinorAmount(minor int64) string {
+	if minor < 0 {
+		minor = -minor
+		return "-" + formatMinorAmount(minor)
+	}
+	return fmt.Sprintf("%d.%02d", minor/100, minor%100)
+}
+
+type providerCheckoutPage struct {
+	AppName  string
+	Token    string
+	FormID   string
+	Status   string
+	PayURL   string
+	Currency string
+	Amount   string
+}
+
+var providerCheckoutTemplate = template.Must(template.New("provider-checkout").Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow">
+<title>Payment · {{.AppName}}</title><style>
+body{font:16px/1.5 system-ui,sans-serif;background:#f4f6f8;color:#17212b;margin:0;padding:24px}.card{max-width:520px;margin:9vh auto;background:#fff;border-radius:16px;padding:28px;box-shadow:0 8px 32px #0002}h1{margin-top:0}.note{color:#53606d}.status{min-height:24px;color:#b42318}.done{color:#18864b;font-weight:650}a.pay,button{display:block;box-sizing:border-box;width:100%;text-align:center;text-decoration:none;border:0;border-radius:10px;padding:13px 18px;background:#2481cc;color:#fff;font:inherit;font-weight:650;cursor:pointer}button:disabled{opacity:.55;cursor:default}
+</style></head><body><main class="card"><h1>Complete payment</h1>
+<p class="note">Amount: {{.Amount}} {{.Currency}}</p>
+{{if .PayURL}}<p><a class="pay" id="pay" href="{{.PayURL}}" target="_blank" rel="noopener noreferrer">Open payment page</a></p>{{end}}
+<p id="status" class="status" role="status">Waiting for payment confirmation…</p>
+<button id="continue" type="button" disabled>Continue</button>
+</main><script>
+(() => {
+  const token='{{.Token}}', formID='{{.FormID}}';
+  const statusEl=document.getElementById('status'), continueBtn=document.getElementById('continue');
+  let finished=false;
+  function submit(){
+    if(finished) return; finished=true;
+    const proxy=window.TelegramWebviewProxy;
+    if(!proxy||typeof proxy.postEvent!=='function'){statusEl.textContent='Open this checkout inside Telegram.';return;}
+    proxy.postEvent('payment_form_submit', JSON.stringify({title:'payment', credentials:{type:'telesrv_provider', intent:token, form_id:formID}}));
+  }
+  function markPaid(){statusEl.textContent='Payment confirmed.';statusEl.className='done';continueBtn.disabled=false;submit();}
+  continueBtn.addEventListener('click', submit);
+  async function poll(){
+    try{
+      const res=await fetch('/payments/status?token='+encodeURIComponent(token),{cache:'no-store'});
+      if(res.ok){const data=await res.json();
+        if(data.status==='paid'){markPaid();return;}
+        if(data.status==='failed'||data.status==='expired'){statusEl.textContent='This payment is no longer available.';return;}
+        if(data.pay_url&&!document.getElementById('pay')){const a=document.createElement('a');a.className='pay';a.id='pay';a.href=data.pay_url;a.target='_blank';a.rel='noopener noreferrer';a.textContent='Open payment page';statusEl.parentNode.insertBefore(a,statusEl);}
+      }
+    }catch(e){}
+    setTimeout(poll,3000);
+  }
+  poll();
+})();
+</script></body></html>`))

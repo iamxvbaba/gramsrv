@@ -1269,6 +1269,9 @@ type Deps struct {
 	SecretChats SecretChatService
 	Stars       StarsService
 	Gifts       GiftsService
+	// PaymentProviders fronts external Stars/Premium fiat checkouts; nil keeps
+	// the dev-only checkout behaviour.
+	PaymentProviders PaymentProvidersService
 	// Wallet is the Layer 230 in-app TON wallet; when nil, wallet.* returns WALLET_UNAVAILABLE.
 	Wallet WalletService
 	// MainTabs stores account/channel setMainProfileTab; nil keeps the default tab.
@@ -1367,6 +1370,18 @@ type GiftsService interface {
 	IssuePurchaseForm(ctx context.Context, form domain.StarGiftPurchaseForm) (domain.StarGiftPurchaseForm, error)
 	ValidatePurchaseForm(ctx context.Context, req domain.StarGiftPurchaseRequest) error
 	Purchase(ctx context.Context, req domain.StarGiftPurchaseRequest) (domain.StarGiftPurchaseResult, error)
+}
+
+// PaymentProvidersService abstracts the external payment-provider layer
+// (app/paymentproviders): the Stars catalog in the active provider's currency,
+// opening a hosted checkout for an issued form, and reading an intent back so
+// settlement can require it to be provider-confirmed. When nil or unavailable,
+// fiat forms fall back to the dev checkout (if enabled) or NOT_IMPLEMENTED.
+type PaymentProvidersService interface {
+	Available() bool
+	TopupOptions() []domain.StarsTopupTier
+	CreateCheckout(ctx context.Context, req domain.PaymentCheckoutRequest) (domain.PaymentCheckoutResult, error)
+	PaymentIntentByToken(ctx context.Context, token string) (domain.PaymentIntent, bool, error)
 }
 
 // StarsService abstracts the local Stars ledger (app/stars): balance query,

@@ -34,6 +34,12 @@ type StarsPurchaseStore interface {
 	PurchaseStars(context.Context, domain.StarsPurchaseRequest) (domain.StarsPurchaseResult, error)
 }
 
+// StarsPurchaseFormStore is the optional capability to read a persisted fiat
+// Stars form (used by the payment reconciler to settle without a client).
+type StarsPurchaseFormStore interface {
+	StarsPurchaseFormByID(ctx context.Context, formID int64) (domain.StarsPurchaseForm, bool, error)
+}
+
 // StarsGiveawayStore exposes the viewer-specific state of launch cards without
 // forcing lightweight purchase-store fakes to implement the read model.
 type StarsGiveawayStore interface {

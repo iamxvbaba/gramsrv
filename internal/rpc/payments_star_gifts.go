@@ -109,11 +109,163 @@ func (r *Router) devPaymentsErr() error {
 	return notImplementedErr()
 }
 
+// providerPaymentsAvailable reports whether a real external checkout is wired.
+func (r *Router) providerPaymentsAvailable() bool {
+	return r.deps.PaymentProviders != nil && r.deps.PaymentProviders.Available()
+}
+
+// starsTopupOptions returns the Stars catalog in the active provider's
+// currency, falling back to the dev catalog when no provider is configured.
+func (r *Router) starsTopupOptions() []tg.StarsTopupOption {
+	if r.providerPaymentsAvailable() {
+		tiers := r.deps.PaymentProviders.TopupOptions()
+		if len(tiers) > 0 {
+			out := make([]tg.StarsTopupOption, 0, len(tiers))
+			for _, t := range tiers {
+				out = append(out, tg.StarsTopupOption{Stars: t.Stars, Currency: t.Currency, Amount: t.Amount})
+			}
+			return out
+		}
+	}
+	return devStarsTopupOptions()
+}
+
+// starsGiftOptions mirrors starsTopupOptions for the friend-gift catalog.
+func (r *Router) starsGiftOptions() []tg.StarsGiftOption {
+	tiers := r.starsTopupOptions()
+	out := make([]tg.StarsGiftOption, 0, len(tiers))
+	for _, t := range tiers {
+		out = append(out, tg.StarsGiftOption{Stars: t.Stars, Currency: t.Currency, Amount: t.Amount})
+	}
+	return out
+}
+
+// starsGiveawayOptions keeps the dev giveaway shape but re-prices each tier in
+// the active provider's currency.
+func (r *Router) starsGiveawayOptions() []tg.StarsGiveawayOption {
+	options := devStarsGiveawayOptions()
+	tiers := r.starsTopupOptions()
+	for i := range options {
+		for _, t := range tiers {
+			if t.Stars == options[i].Stars {
+				options[i].Currency = t.Currency
+				options[i].Amount = t.Amount
+			}
+		}
+	}
+	return options
+}
+
+// providerWireID maps a provider id to the opaque positive ProviderID the
+// client shows on the payment form.
+func providerWireID(provider string) int64 {
+	switch provider {
+	case "cryptobot":
+		return 0x43525054
+	case "heleket":
+		return 0x484c4b54
+	case "platega":
+		return 0x504c5447
+	default:
+		return domain.OfficialSystemUserID
+	}
+}
+
+// providerCredentialToken extracts the checkout token from a provider
+// credentials payload emitted by the hosted checkout page. It rejects any
+// payload whose form binding does not match the request.
+func providerCredentialToken(credentials tg.InputPaymentCredentialsClass, formID int64) (string, bool) {
+	value, ok := credentials.(*tg.InputPaymentCredentials)
+	if !ok || value == nil || value.Save || formID == 0 {
+		return "", false
+	}
+	var payload map[string]string
+	if err := json.Unmarshal([]byte(value.Data.Data), &payload); err != nil {
+		return "", false
+	}
+	if payload["type"] != "telesrv_provider" {
+		return "", false
+	}
+	token := payload["intent"]
+	if token == "" || payload["form_id"] != strconv.FormatInt(formID, 10) {
+		return "", false
+	}
+	return token, true
+}
+
+// authorizePaymentForm accepts either a provider checkout token whose intent is
+// server-side paid, or the dev form marker when dev payments are enabled. The
+// client's credentials are never trusted for payment status.
+func (r *Router) authorizePaymentForm(ctx context.Context, userID int64, req *tg.PaymentsSendPaymentFormRequest) error {
+	if token, ok := providerCredentialToken(req.Credentials, req.FormID); ok {
+		if r.deps.PaymentProviders == nil {
+			return tgerr.New(400, "PAYMENT_CREDENTIALS_INVALID")
+		}
+		intent, found, err := r.deps.PaymentProviders.PaymentIntentByToken(ctx, token)
+		if err != nil {
+			return internalErr()
+		}
+		if !found || intent.BuyerUserID != userID || intent.FormID != req.FormID || !intent.Paid() {
+			return tgerr.New(400, "PAYMENT_CREDENTIALS_INVALID")
+		}
+		return nil
+	}
+	if err := r.devPaymentsErr(); err != nil {
+		return err
+	}
+	if !validDevStarsPaymentCredentials(req.Credentials, req.FormID) {
+		return tgerr.New(400, "PAYMENT_CREDENTIALS_INVALID")
+	}
+	return nil
+}
+
+// providerFormSpec carries the display fields for one hosted provider checkout.
+type providerFormSpec struct {
+	BuyerUserID int64
+	FormID      int64
+	Product     domain.PaymentProductKind
+	Stars       int64
+	Currency    string
+	Amount      int64
+	BotID       int64
+	Title       string
+	Description string
+	Users       []domain.User
+	Invoice     tg.Invoice
+}
+
+// providerPaymentForm opens a hosted provider checkout for an already-issued
+// form and returns the fiat payment form pointing at it.
+func (r *Router) providerPaymentForm(ctx context.Context, spec providerFormSpec) (tg.PaymentsPaymentFormClass, error) {
+	if !r.providerPaymentsAvailable() {
+		return nil, notImplementedErr()
+	}
+	res, err := r.deps.PaymentProviders.CreateCheckout(ctx, domain.PaymentCheckoutRequest{
+		BuyerUserID: spec.BuyerUserID, FormID: spec.FormID, Product: spec.Product,
+		Stars: spec.Stars, Currency: spec.Currency, Amount: spec.Amount,
+		Title: spec.Title, Description: spec.Description,
+	})
+	if err != nil {
+		return nil, starsPurchaseErr(err)
+	}
+	botID := spec.BotID
+	if botID == 0 {
+		botID = domain.OfficialSystemUserID
+	}
+	return &tg.PaymentsPaymentForm{
+		FormID: spec.FormID, BotID: botID, Title: spec.Title, Description: spec.Description,
+		Invoice:    spec.Invoice,
+		ProviderID: providerWireID(res.Provider),
+		URL:        res.PayURL,
+		Users:      r.tgUsersForViewer(spec.BuyerUserID, spec.Users),
+	}, nil
+}
+
 func (r *Router) onPaymentsGetStarsGiveawayOptions(ctx context.Context) ([]tg.StarsGiveawayOption, error) {
 	if _, _, err := r.currentUserID(ctx); err != nil {
 		return nil, internalErr()
 	}
-	return devStarsGiveawayOptions(), nil
+	return r.starsGiveawayOptions(), nil
 }
 
 func (r *Router) onPaymentsGetGiveawayInfo(ctx context.Context, req *tg.PaymentsGetGiveawayInfoRequest) (tg.PaymentsGiveawayInfoClass, error) {
@@ -184,7 +336,7 @@ func (r *Router) onPaymentsGetStarsGiftOptions(ctx context.Context, req *tg.Paym
 			}
 		}
 	}
-	return devStarsGiftOptions(), nil
+	return r.starsGiftOptions(), nil
 }
 
 func (r *Router) starsGiftRecipient(ctx context.Context, buyerUserID int64, input tg.InputUserClass) (domain.User, error) {
@@ -588,8 +740,11 @@ func (r *Router) starsGiftPaymentForm(ctx context.Context, buyerUserID int64, pu
 	if !ok {
 		return nil, notImplementedErr()
 	}
-	if err := r.devPaymentsErr(); err != nil {
-		return nil, err
+	providerReady := r.providerPaymentsAvailable()
+	if !providerReady {
+		if err := r.devPaymentsErr(); err != nil {
+			return nil, err
+		}
 	}
 	now := int(r.clock.Now().Unix())
 	form, err := service.IssuePurchaseForm(ctx, domain.StarsPurchaseForm{
@@ -601,6 +756,14 @@ func (r *Router) starsGiftPaymentForm(ctx context.Context, buyerUserID int64, pu
 		return nil, starsPurchaseErr(err)
 	}
 	users := []domain.User{domain.OfficialSystemUser(), recipient}
+	if providerReady {
+		return r.providerPaymentForm(ctx, providerFormSpec{
+			BuyerUserID: buyerUserID, FormID: form.FormID, Product: domain.PaymentProductStarsGift,
+			Stars: form.Stars, Currency: form.Currency, Amount: form.Amount,
+			Title: "Gift Stars", Description: "Gift Stars to a friend", Users: users,
+			Invoice: tg.Invoice{Currency: form.Currency, Prices: []tg.LabeledPrice{{Label: branding.StarsName(), Amount: form.Amount}}},
+		})
+	}
 	return r.devStarsFiatPaymentForm(buyerUserID, form,
 		"Gift Stars", "Gift Stars to a friend", users), nil
 }
@@ -778,11 +941,8 @@ func (r *Router) onPaymentsSendPaymentForm(ctx context.Context, req *tg.Payments
 			return result, err
 		}
 	}
-	if err := r.devPaymentsErr(); err != nil {
+	if err := r.authorizePaymentForm(ctx, userID, req); err != nil {
 		return nil, err
-	}
-	if !validDevStarsPaymentCredentials(req.Credentials, req.FormID) {
-		return nil, tgerr.New(400, "PAYMENT_CREDENTIALS_INVALID")
 	}
 	if _, present := req.GetRequestedInfoID(); present || req.RequestedInfoID != "" {
 		return nil, tgerr.New(400, "REQUESTED_INFO_ID_INVALID")
@@ -932,7 +1092,7 @@ func (r *Router) validateStarsTopupPurpose(ctx context.Context, userID int64, pu
 	}
 	var matched tg.StarsTopupOption
 	found := false
-	for _, opt := range devStarsTopupOptions() {
+	for _, opt := range r.starsTopupOptions() {
 		if opt.Stars == purpose.Stars && opt.Currency == purpose.Currency && opt.Amount == purpose.Amount {
 			matched = opt
 			found = true
@@ -958,8 +1118,11 @@ func (r *Router) starsTopupPaymentForm(ctx context.Context, userID int64, purpos
 	if !ok {
 		return nil, notImplementedErr()
 	}
-	if err := r.devPaymentsErr(); err != nil {
-		return nil, err
+	providerReady := r.providerPaymentsAvailable()
+	if !providerReady {
+		if err := r.devPaymentsErr(); err != nil {
+			return nil, err
+		}
 	}
 	_, peer, err := r.validateStarsTopupPurpose(ctx, userID, purpose)
 	if err != nil {
@@ -974,6 +1137,15 @@ func (r *Router) starsTopupPaymentForm(ctx context.Context, userID int64, purpos
 	})
 	if err != nil {
 		return nil, starsPurchaseErr(err)
+	}
+	if providerReady {
+		return r.providerPaymentForm(ctx, providerFormSpec{
+			BuyerUserID: userID, FormID: form.FormID, Product: domain.PaymentProductStarsTopup,
+			Stars: form.Stars, Currency: form.Currency, Amount: form.Amount,
+			Title: branding.StarsName(), Description: branding.ProductName() + " Stars top-up",
+			Users:   []domain.User{domain.OfficialSystemUser()},
+			Invoice: tg.Invoice{Currency: form.Currency, Prices: []tg.LabeledPrice{{Label: branding.StarsName(), Amount: form.Amount}}},
+		})
 	}
 	return r.devStarsFiatPaymentForm(userID, form,
 		branding.StarsName(), branding.ProductName()+" dev Stars top-up",

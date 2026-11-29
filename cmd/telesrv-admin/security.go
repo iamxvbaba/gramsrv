@@ -48,6 +48,10 @@ const (
 	// product prices, the product kill switches and the stars rate the bot
 	// bills star purchases at.
 	permissionPricesManage       = "prices.manage"
+	// permissionPaymentsManage gates the external payment-provider surface:
+	// viewing configured providers and checkout intents, and triggering a
+	// reconciliation sweep. It never reveals provider credentials.
+	permissionPaymentsManage = "payments.manage"
 	permissionBotTokenRead       = "bots.token.read"
 	permissionVerificationReview = "verification.review"
 	permissionVerificationRevoke = "verification.revoke"
@@ -162,6 +166,7 @@ func assignablePermissions() []string {
 		permissionPremiumManage,
 		permissionDonationsManage,
 		permissionPricesManage,
+		permissionPaymentsManage,
 		permissionBotTokenRead,
 		permissionVerificationReview,
 		permissionVerificationRevoke,

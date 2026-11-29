@@ -59,7 +59,10 @@ import type {
   VerificationApplicationListResponse,
   VerificationCountsResponse,
   LiveChatListResponse,
-  LivePeerNames
+  LivePeerNames,
+  PaymentIntentsResponse,
+  PaymentProvidersResponse,
+  PaymentReconcileResponse
 } from "./types";
 
 export class APIError extends Error {
@@ -210,6 +213,9 @@ export const api = {
   donationChains: () => request<DonationChainsResponse>("/api/donations/chains"),
   donationDeposits: (params: URLSearchParams) => request<DonationDepositListResponse>(`/api/donations/deposits?${params.toString()}`),
   itemPrices: () => request<ItemPricesResponse>("/api/item-prices"),
+  paymentProviders: () => request<PaymentProvidersResponse>("/api/payments/providers"),
+  paymentIntents: () => request<PaymentIntentsResponse>("/api/payments/intents"),
+  paymentReconcile: () => request<PaymentReconcileResponse>("/api/payments/reconcile", { method: "POST", body: "{}" }),
   storageStats: () => request<StorageStatsResponse>("/api/storage/stats"),
   stats: (days?: number) => {
     const params = days && days > 0 ? `?days=${days}` : "";

@@ -31,6 +31,7 @@ import {
   permissionGiftsRead,
   permissionMessagesRead,
   permissionModerationReview,
+  permissionPaymentsManage,
   permissionPhonesRead,
   permissionPremiumManage,
   permissionPricesManage,
@@ -143,6 +144,7 @@ export const navSections: NavSection[] = [
       },
       { path: "/prices", labelKey: "nav.botPrices", permission: permissionPricesManage },
       { path: "/donations", labelKey: "layout.donations", permission: permissionDonationsManage },
+      { path: "/payments", labelKey: "layout.payments", permission: permissionPaymentsManage },
       { path: "/account-ratings", labelKey: "layout.accountRatings", permission: permissionRatingsRead }
     ]
   },
@@ -257,6 +259,7 @@ const routePermissions: { prefix: string; permission: string }[] = [
   { prefix: "/admin-users", permission: permissionAdminsManage },
   { prefix: "/audit-log", permission: permissionAuditRead },
   { prefix: "/donations", permission: permissionDonationsManage },
+  { prefix: "/payments", permission: permissionPaymentsManage },
   { prefix: "/prices", permission: permissionPricesManage },
   { prefix: "/server-settings", permission: permissionServerManage },
   { prefix: "/stars", permission: permissionStarsRead },

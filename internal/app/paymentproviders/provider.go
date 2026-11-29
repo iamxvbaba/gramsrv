@@ -1,0 +1,65 @@
+// Package paymentproviders fronts external payment gateways for Stars and
+// Premium fiat purchases. A server-hosted checkout page drives a Provider
+// invoice; the provider's signed callback is the source of truth for payment,
+// and the MTProto RPC layer settles only after the intent is paid.
+package paymentproviders
+
+import (
+	"context"
+	"net/http"
+)
+
+// Kind classifies a provider's rail for display and selection.
+type Kind string
+
+const (
+	KindCrypto Kind = "crypto"
+	KindFiat   Kind = "fiat"
+)
+
+// Provider is one external payment gateway. Implementations translate the
+// generic checkout request into the gateway's own API and verify its callbacks.
+type Provider interface {
+	// ID is the stable lowercase identifier used in config and webhook paths.
+	ID() string
+	// DisplayName is the operator-facing label.
+	DisplayName() string
+	// Kind is the rail classification.
+	Kind() Kind
+	// Currency is the ISO 4217 currency the gateway invoices in.
+	Currency() string
+	// Create opens an invoice and returns its provider id and pay URL.
+	Create(ctx context.Context, req ChargeRequest) (Charge, error)
+	// VerifyCallback authenticates a raw callback and normalizes its status.
+	// It must return an error for any request whose signature does not verify.
+	VerifyCallback(header http.Header, body []byte) (Callback, error)
+}
+
+// ChargeRequest is the provider-agnostic invoice request. Amount and Currency
+// are already in the provider's own currency and decimal-string form.
+type ChargeRequest struct {
+	Token       string
+	OrderID     string
+	Amount      string
+	Currency    string
+	Description string
+	ReturnURL   string
+	CallbackURL string
+	BuyerUserID int64
+	BuyerEmail  string
+}
+
+// Charge is a created provider invoice.
+type Charge struct {
+	ProviderPaymentID string
+	PayURL            string
+	ExpiresAt         int
+}
+
+// Callback is a verified provider callback in normalized form.
+type Callback struct {
+	ProviderPaymentID string
+	Status            string
+	Paid              bool
+	PaidAt            int
+}

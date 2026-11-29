@@ -99,6 +99,7 @@
 | `stars.read` | View the Stars ledger — Browse Stars balances and signed per-account history |
 | `prices.manage` | Manage shop prices — Edit product prices, hide products and set the Stars rate |
 | `donations.manage` | Manage crypto donations — Watch the deposit wallet, configure chains and read the deposit ledger |
+| `payments.manage` | Manage payment providers — View external payment providers and checkouts, and run reconciliation |
 | **The console itself** | |
 | `admins.manage` | Manage operators — Create operators and decide what everyone can do |
 | `audit.read` | View the audit log — See who did what across the console |
@@ -230,6 +231,7 @@ URL по-прежнему приводит туда, а не в 404 по зак�
 | Economy | Premium | `/monetization` | `premium.manage` (also served at `/premium`, `/star-issue`) |
 | Economy | Bot prices | `/prices` | `prices.manage` |
 | Economy | Donations | `/donations` | `donations.manage` |
+| Economy | Payment providers | `/payments` | `payments.manage` |
 | Economy | Account Rating | `/account-ratings` | `ratings.read` |
 | Gifts | Star Gift Catalog | `/gifts` | `gifts.read` |
 | Gifts | Give Gifts | `/give-gifts` | `gifts.read` |

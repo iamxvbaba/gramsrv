@@ -51,6 +51,7 @@ import (
 	messageapp "telesrv/internal/app/messages"
 	moderationapp "telesrv/internal/app/moderation"
 	passkeyapp "telesrv/internal/app/passkey"
+	paymentproviders "telesrv/internal/app/paymentproviders"
 	phoneapp "telesrv/internal/app/phone"
 	pollsapp "telesrv/internal/app/polls"
 	premiumapp "telesrv/internal/app/premium"
@@ -1502,6 +1503,46 @@ func run(logger *zap.Logger) error {
 		return fmt.Errorf("sync Premium plans: %w", err)
 	}
 	botsService.SetPremium(premiumService)
+	// External payment providers for Stars/Premium fiat checkouts. Only the
+	// providers whose credentials are present are constructed; the registry
+	// orders them by the operator's declared preference.
+	var paymentProviders []paymentproviders.Provider
+	if cfg.CryptoBotToken != "" {
+		paymentProviders = append(paymentProviders, paymentproviders.NewCryptoBot(paymentproviders.CryptoBotConfig{
+			Token: cfg.CryptoBotToken, BaseURL: cfg.CryptoBotBaseURL, Testnet: cfg.CryptoBotTestnet,
+			Assets: cfg.CryptoBotAssets, ExpiresHours: cfg.CryptoBotExpiresHours,
+		}))
+	}
+	if cfg.HeleketMerchantID != "" && cfg.HeleketAPIKey != "" {
+		paymentProviders = append(paymentProviders, paymentproviders.NewHeleket(paymentproviders.HeleketConfig{
+			MerchantID: cfg.HeleketMerchantID, APIKey: cfg.HeleketAPIKey, BaseURL: cfg.HeleketBaseURL,
+			DefaultCurrency: cfg.HeleketDefaultCurrency, Network: cfg.HeleketNetwork,
+			LifetimeSeconds: cfg.HeleketLifetimeSeconds,
+		}))
+	}
+	if cfg.PlategaMerchantID != "" && cfg.PlategaSecret != "" {
+		paymentProviders = append(paymentProviders, paymentproviders.NewPlatega(paymentproviders.PlategaConfig{
+			MerchantID: cfg.PlategaMerchantID, Secret: cfg.PlategaSecret, BaseURL: cfg.PlategaBaseURL,
+			APIVersion: cfg.PlategaAPIVersion, Currency: cfg.PlategaCurrency, Methods: cfg.PlategaMethods,
+		}))
+	}
+	if cfg.StripeSecretKey != "" {
+		paymentProviders = append(paymentProviders, paymentproviders.NewStripe(paymentproviders.StripeConfig{
+			SecretKey: cfg.StripeSecretKey, WebhookSecret: cfg.StripeWebhookSecret,
+			BaseURL: cfg.StripeBaseURL, Currency: cfg.StripeCurrency,
+		}))
+	}
+	paymentProviderService := paymentproviders.NewService(paymentproviders.Config{
+		IntentStore:   postgres.NewPaymentIntentStore(pool),
+		Registry:      paymentproviders.NewRegistry(cfg.PaymentProviderOrder, paymentProviders...),
+		PublicBaseURL: cfg.PublicBaseURL,
+		TopupTiers:    cfg.StarsTopupTiers,
+		USDToRUB:      cfg.PaymentUSDToRUB,
+		IntentTTL:     cfg.PaymentIntentTTL,
+		Logger:        logger.Named("payment-providers"),
+	})
+	paymentProviderService.SetSettler(paymentIntentSettler{stars: starsService, premium: premiumService, now: time.Now})
+	go paymentProviderService.RunReconciler(ctx, cfg.PaymentReconcileInterval)
 	starGiftStore := postgres.NewStarGiftStore(pool)
 	starGiftUpgradeStore := postgres.NewStarGiftUpgradeStore(pool, messageStore, postgres.WithStarGiftLifecyclePolicy(domain.StarGiftLifecyclePolicy{
 		TransferStars: cfg.StarGiftTransferStars, DropOriginalDetailsStars: cfg.StarGiftDropOriginalDetailsStars,
@@ -2082,6 +2123,7 @@ func run(logger *zap.Logger) error {
 		Stars:                        starsService,
 		Premium:                      premiumService,
 		Gifts:                        giftsService,
+		PaymentProviders:             paymentProviderService,
 		Wallet:                       walletService,
 		MainTabs:                     postgres.NewPeerMainTabStore(pool),
 		Passkey:                      passkeyService,
@@ -2374,6 +2416,7 @@ func run(logger *zap.Logger) error {
 		Addr:         cfg.AdminAPIAddr,
 		Token:        cfg.AdminAPIToken,
 		ScopedTokens: adminScopedTokens,
+		Payments:     paymentProviderService,
 	}, adminService, logger.Named("adminapi")); err != nil {
 		return fmt.Errorf("start admin api: %w", err)
 	}
@@ -2385,6 +2428,7 @@ func run(logger *zap.Logger) error {
 		WebBaseURL:         cfg.PublicWebBaseURL,
 		AppName:            cfg.PublicAppName,
 		AllowDevPayments:   cfg.AllowDevPayments,
+		Payments:           paymentProviderService,
 		StickerSets:        filesService,
 		Users:              userStore,
 		Channels:           channelStore,

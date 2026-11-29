@@ -170,6 +170,35 @@ type Config struct {
 	// environments so production never mints Stars or Premium without a real
 	// XTR payment.
 	AllowDevPayments bool
+	// External payment providers for Stars/Premium fiat checkouts. Each is
+	// enabled by its own credentials; PaymentProviderOrder selects which
+	// configured provider serves the displayed Stars catalog first.
+	PaymentProviderOrder     []string
+	PaymentUSDToRUB          float64
+	StarsTopupTiers          []domain.StarsTopupTier
+	PaymentIntentTTL         time.Duration
+	PaymentReconcileInterval time.Duration
+	CryptoBotToken           string
+	CryptoBotBaseURL         string
+	CryptoBotTestnet         bool
+	CryptoBotAssets          []string
+	CryptoBotExpiresHours    int
+	HeleketMerchantID        string
+	HeleketAPIKey            string
+	HeleketBaseURL           string
+	HeleketDefaultCurrency   string
+	HeleketNetwork           string
+	HeleketLifetimeSeconds   int
+	PlategaMerchantID        string
+	PlategaSecret            string
+	PlategaBaseURL           string
+	PlategaAPIVersion        string
+	PlategaCurrency          string
+	PlategaMethods           []int
+	StripeSecretKey          string
+	StripeWebhookSecret      string
+	StripeBaseURL            string
+	StripeCurrency           string
 	// TelegramLoginEnabled mounts the self-hosted Telegram Login/OIDC provider
 	// on PublicLinkWebAddr. Secrets are file-backed so they are not exposed in
 	// process listings or accidentally copied into tracked .env templates.
@@ -1040,6 +1069,14 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("TELESRV_PREMIUM_PLANS: %w", err)
 	}
+	starsTopupTiers, err := parseStarsTopupTiers(envOr("TELESRV_STARS_TOPUP_TIERS", "1000:99,2500:199,5000:399"))
+	if err != nil {
+		return Config{}, fmt.Errorf("TELESRV_STARS_TOPUP_TIERS: %w", err)
+	}
+	plategaMethods, err := parseIntList(envListOr("TELESRV_PLATEGA_METHODS", nil))
+	if err != nil {
+		return Config{}, fmt.Errorf("TELESRV_PLATEGA_METHODS: %w", err)
+	}
 
 	cfg := Config{
 		ListenAddr:      envOr("TELESRV_LISTEN", "0.0.0.0:2398"),
@@ -1149,6 +1186,32 @@ func Load() (Config, error) {
 		AdminSessionKey:                       envOr("TELESRV_ADMIN_SESSION_KEY", ""),
 		MTProtoOutboundCriticalGlobalMaxBytes: envInt64Or("TELESRV_MTPROTO_OUTBOUND_CRITICAL_GLOBAL_MAX_BYTES", 64<<20),
 		AllowDevPayments:                      envBoolOr("TELESRV_ALLOW_DEV_PAYMENTS", false),
+		PaymentProviderOrder:                  envListOr("TELESRV_PAYMENT_PROVIDER_ORDER", []string{"cryptobot", "heleket", "platega", "stripe"}),
+		PaymentUSDToRUB:                       fileEnv.envFloatOr("TELESRV_PAYMENT_USD_RUB_RATE", 90),
+		StarsTopupTiers:                       starsTopupTiers,
+		PaymentIntentTTL:                      envDurationOr("TELESRV_PAYMENT_INTENT_TTL", 15*time.Minute),
+		PaymentReconcileInterval:              envDurationOr("TELESRV_PAYMENT_RECONCILE_INTERVAL", time.Minute),
+		CryptoBotToken:                        strings.TrimSpace(envAllowEmptyOr("TELESRV_CRYPTOBOT_API_TOKEN", "")),
+		CryptoBotBaseURL:                      strings.TrimSpace(envAllowEmptyOr("TELESRV_CRYPTOBOT_BASE_URL", "")),
+		CryptoBotTestnet:                      envBoolOr("TELESRV_CRYPTOBOT_TESTNET", false),
+		CryptoBotAssets:                       envListOr("TELESRV_CRYPTOBOT_ASSETS", []string{"USDT", "TON", "BTC", "ETH"}),
+		CryptoBotExpiresHours:                 envIntOr("TELESRV_CRYPTOBOT_EXPIRES_HOURS", 24),
+		HeleketMerchantID:                     strings.TrimSpace(envAllowEmptyOr("TELESRV_HELEKET_MERCHANT_ID", "")),
+		HeleketAPIKey:                         strings.TrimSpace(envAllowEmptyOr("TELESRV_HELEKET_API_KEY", "")),
+		HeleketBaseURL:                        strings.TrimSpace(envAllowEmptyOr("TELESRV_HELEKET_BASE_URL", "")),
+		HeleketDefaultCurrency:                strings.TrimSpace(envAllowEmptyOr("TELESRV_HELEKET_DEFAULT_CURRENCY", "USDT")),
+		HeleketNetwork:                        strings.TrimSpace(envAllowEmptyOr("TELESRV_HELEKET_NETWORK", "")),
+		HeleketLifetimeSeconds:                envIntOr("TELESRV_HELEKET_LIFETIME_SECONDS", 3600),
+		PlategaMerchantID:                     strings.TrimSpace(envAllowEmptyOr("TELESRV_PLATEGA_MERCHANT_ID", "")),
+		PlategaSecret:                         strings.TrimSpace(envAllowEmptyOr("TELESRV_PLATEGA_SECRET", "")),
+		PlategaBaseURL:                        strings.TrimSpace(envAllowEmptyOr("TELESRV_PLATEGA_BASE_URL", "")),
+		PlategaAPIVersion:                     strings.TrimSpace(envAllowEmptyOr("TELESRV_PLATEGA_API_VERSION", "v1")),
+		PlategaCurrency:                       strings.ToUpper(strings.TrimSpace(envAllowEmptyOr("TELESRV_PLATEGA_CURRENCY", "RUB"))),
+		PlategaMethods:                        plategaMethods,
+		StripeSecretKey:                       strings.TrimSpace(envAllowEmptyOr("TELESRV_STRIPE_SECRET_KEY", "")),
+		StripeWebhookSecret:                   strings.TrimSpace(envAllowEmptyOr("TELESRV_STRIPE_WEBHOOK_SECRET", "")),
+		StripeBaseURL:                         strings.TrimSpace(envAllowEmptyOr("TELESRV_STRIPE_BASE_URL", "")),
+		StripeCurrency:                        strings.ToUpper(strings.TrimSpace(envAllowEmptyOr("TELESRV_STRIPE_CURRENCY", "USD"))),
 
 		// Use 127.0.0.1 rather than localhost: on Windows localhost resolves to IPv6 ::1 first, while Docker
 		// Desktop's port forwarding listens only on IPv4, so an IPv6 connection waits ~1s for the timeout before
@@ -1765,6 +1828,49 @@ func parsePremiumPlans(raw string) ([]domain.PremiumPlan, error) {
 		plans = append(plans, plan)
 	}
 	return plans, nil
+}
+
+// parseStarsTopupTiers parses the Stars catalog in USD minor units, e.g.
+// "1000:99,2500:199". The active provider re-prices it into its own currency.
+func parseStarsTopupTiers(raw string) ([]domain.StarsTopupTier, error) {
+	parts := strings.Split(strings.TrimSpace(raw), ",")
+	if len(parts) == 0 {
+		return nil, fmt.Errorf("at least one tier is required")
+	}
+	tiers := make([]domain.StarsTopupTier, 0, len(parts))
+	seen := make(map[int64]struct{}, len(parts))
+	for _, item := range parts {
+		fields := strings.Split(strings.TrimSpace(item), ":")
+		if len(fields) != 2 {
+			return nil, fmt.Errorf("tier %q must use stars:usd_cents", item)
+		}
+		stars, errStars := strconv.ParseInt(strings.TrimSpace(fields[0]), 10, 64)
+		amount, errAmount := strconv.ParseInt(strings.TrimSpace(fields[1]), 10, 64)
+		if errStars != nil || errAmount != nil || stars <= 0 || amount <= 0 {
+			return nil, fmt.Errorf("tier %q contains a non-positive integer", item)
+		}
+		if _, exists := seen[stars]; exists {
+			return nil, fmt.Errorf("duplicate %d-star tier", stars)
+		}
+		seen[stars] = struct{}{}
+		tiers = append(tiers, domain.StarsTopupTier{Stars: stars, Currency: "USD", Amount: amount})
+	}
+	return tiers, nil
+}
+
+func parseIntList(values []string) ([]int, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	out := make([]int, 0, len(values))
+	for _, v := range values {
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return nil, fmt.Errorf("%q is not an integer", v)
+		}
+		out = append(out, n)
+	}
+	return out, nil
 }
 
 func normalizeDefaultCountryCode(raw string) (string, error) {
