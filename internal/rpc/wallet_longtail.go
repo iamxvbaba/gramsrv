@@ -79,6 +79,9 @@ func (r *Router) registerWalletLongtail(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.PaymentsGetOnrampQuoteRequest](d, tlprofile.SemanticMethodPaymentsGetOnrampQuote, func(ctx context.Context, _ *tg.PaymentsGetOnrampQuoteRequest) (any, error) {
 		return nil, r.walletCapabilityUnsupported(ctx, "onramp", 60)
 	})
+	registerRPC[*tg.PaymentsCreateOnrampSessionRequest](d, tlprofile.SemanticMethodPaymentsCreateOnrampSession, func(ctx context.Context, _ *tg.PaymentsCreateOnrampSessionRequest) (any, error) {
+		return nil, r.walletCapabilityUnsupported(ctx, "onramp", 30)
+	})
 }
 
 // onWalletTransactionsLookup answers getTransactionsByIDs / ByMsgHash. There is
