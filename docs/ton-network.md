@@ -205,7 +205,9 @@ answer; the rest answer honestly rather than pretending:
 - `wallet.getTransactionsByIDs` / `getTransactionsByMsgHash` — resolved from a
   durable `wallet_chain_transactions` receipt store (recorded on each on-chain
   send); movements telesrv did not record are simply absent. An exact answer,
-  never a guessed chain match.
+  never a guessed chain match. The ids `wallet.getTransactions` derives for a
+  chain movement are opaque handles, not the `random_id` this method keys on, so
+  only a movement the submitting client already holds an id for resolves here.
 - `wallet.enableBackup` / `disableBackup` / `exportSecretPhrase` /
   `fetchEncryptedSecretPhrasePart` / `getBackupHolderDcs` — **implemented** as an
   opaque encrypted-shard relay: the client encrypts and shards its own mnemonic

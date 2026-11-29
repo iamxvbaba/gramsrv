@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/ton"
 )
 
 // Completing a CustomFragment export must write the addresses that were
@@ -95,12 +96,15 @@ func TestCompleteStarGiftWithdrawalOnChainPostgres(t *testing.T) {
 
 	onChainOwner := "0:" + strings.Repeat("ab", 32)
 	giftAddress := "0:" + strings.Repeat("cd", 32)
+	// The store canonicalises to the friendly form, matching wallet links.
+	wantOwner, _ := ton.ParseAddress(onChainOwner)
+	wantGift, _ := ton.ParseAddress(giftAddress)
 	completed, err := lifecycle.CompleteStarGiftWithdrawalOnChain(ctx, recorded.ProviderRequestID, onChainOwner, giftAddress, now+2)
 	if err != nil {
 		t.Fatalf("complete on-chain withdrawal: %v", err)
 	}
-	if completed.Status != "completed" || completed.Gift.OwnerAddress != onChainOwner || completed.Gift.GiftAddress != giftAddress {
-		t.Fatalf("completed = %+v, want owner=%s gift=%s", completed, onChainOwner, giftAddress)
+	if completed.Status != "completed" || completed.Gift.OwnerAddress != wantOwner.String() || completed.Gift.GiftAddress != wantGift.String() {
+		t.Fatalf("completed = %+v, want owner=%s gift=%s", completed, wantOwner.String(), wantGift.String())
 	}
 
 	var ownerType, ownerAddress, giftAddrRow string
@@ -109,7 +113,7 @@ func TestCompleteStarGiftWithdrawalOnChainPostgres(t *testing.T) {
 FROM unique_star_gifts WHERE id=$1`, granted.Unique.ID).Scan(&ownerType, &ownerID, &ownerAddress, &giftAddrRow); err != nil {
 		t.Fatalf("read unique gift: %v", err)
 	}
-	if ownerType != "" || ownerID != 0 || ownerAddress != onChainOwner || giftAddrRow != giftAddress {
+	if ownerType != "" || ownerID != 0 || ownerAddress != wantOwner.String() || giftAddrRow != wantGift.String() {
 		t.Fatalf("unique projection = type=%q id=%d owner=%q gift=%q", ownerType, ownerID, ownerAddress, giftAddrRow)
 	}
 	var lifecycleStatus string
@@ -122,7 +126,7 @@ FROM unique_star_gifts WHERE id=$1`, granted.Unique.ID).Scan(&ownerType, &ownerI
 
 	// A replay of the same completion is a no-op, not a second mutation.
 	again, err := lifecycle.CompleteStarGiftWithdrawalOnChain(ctx, recorded.ProviderRequestID, onChainOwner, giftAddress, now+3)
-	if err != nil || again.Gift.GiftAddress != giftAddress {
+	if err != nil || again.Gift.GiftAddress != wantGift.String() {
 		t.Fatalf("replay = %+v err %v", again, err)
 	}
 

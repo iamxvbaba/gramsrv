@@ -16,6 +16,7 @@ import (
 	"telesrv/internal/domain"
 	"telesrv/internal/store"
 	"telesrv/internal/store/postgres/sqlcgen"
+	"telesrv/internal/ton"
 )
 
 type StarGiftLifecycleStore struct {
@@ -1725,7 +1726,17 @@ func (s *StarGiftLifecycleStore) CompleteStarGiftWithdrawalOnChain(ctx context.C
 	if ownerAddress == "" || giftAddress == "" || len(ownerAddress) > 256 || len(giftAddress) > 256 {
 		return domain.StarGiftWithdrawal{}, domain.ErrStarGiftWithdrawalUnavailable
 	}
-	return s.completeStarGiftWithdrawal(ctx, providerRequestID, ownerAddress, giftAddress, date)
+	// Store the friendly address form, matching wallet links, so a later
+	// comparison between the two never fails on a 0:hex vs base64 spelling.
+	ownerCanonical, err := ton.ParseAddress(ownerAddress)
+	if err != nil {
+		return domain.StarGiftWithdrawal{}, domain.ErrStarGiftWithdrawalUnavailable
+	}
+	giftCanonical, err := ton.ParseAddress(giftAddress)
+	if err != nil {
+		return domain.StarGiftWithdrawal{}, domain.ErrStarGiftWithdrawalUnavailable
+	}
+	return s.completeStarGiftWithdrawal(ctx, providerRequestID, ownerCanonical.String(), giftCanonical.String(), date)
 }
 
 // completeStarGiftWithdrawal is the shared body of the local and on-chain
