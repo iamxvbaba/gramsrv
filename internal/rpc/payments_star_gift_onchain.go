@@ -53,6 +53,13 @@ func starGiftOnchainUnavailableErr() error {
 	return tgerr.New(400, "STARGIFT_ONCHAIN_UNAVAILABLE")
 }
 
+// onchainGiftOfferStore persists and resolves on-chain gift offers as service
+// messages, so offer_msg_id is a real message id (app/stargifts + postgres).
+type onchainGiftOfferStore interface {
+	SendOnchainOffer(ctx context.Context, req domain.StarGiftOfferRequest) (domain.StarGiftOfferResult, error)
+	ResolveOnchainOffer(ctx context.Context, req domain.StarGiftResolveOfferRequest) (domain.StarGiftOfferResult, error)
+}
+
 // onchainRequester authenticates the caller and returns their user id.
 func (r *Router) onchainRequester(ctx context.Context) (int64, error) {
 	userID, ok, err := r.currentUserID(ctx)
@@ -203,7 +210,8 @@ func (r *Router) onPaymentsCancelStarGiftOnchainSale(ctx context.Context, req *t
 }
 
 func (r *Router) onPaymentsSendStarGiftOnchainOffer(ctx context.Context, req *tg.PaymentsSendStarGiftOnchainOfferRequest) (any, error) {
-	if _, err := r.onchainRequester(ctx); err != nil {
+	userID, err := r.onchainRequester(ctx)
+	if err != nil {
 		return nil, err
 	}
 	if req == nil || req.Slug == "" {
@@ -219,9 +227,23 @@ func (r *Router) onPaymentsSendStarGiftOnchainOffer(ctx context.Context, req *tg
 	if market == "" {
 		return nil, starGiftOnchainUnavailableErr()
 	}
-	_, itemAddress, err := r.onchainGift(ctx, req.Slug)
+	gift, itemAddress, err := r.onchainGift(ctx, req.Slug)
 	if err != nil {
 		return nil, err
+	}
+	// Announce the offer as a service message so the client learns its message
+	// id (offer_msg_id). There is no Stars escrow: the value moves on-chain.
+	if store, ok := r.deps.Gifts.(onchainGiftOfferStore); ok && gift.Owner.Type == domain.PeerTypeUser {
+		if _, err := store.SendOnchainOffer(ctx, domain.StarGiftOfferRequest{
+			BuyerUserID: userID, Owner: gift.Owner, Slug: req.Slug,
+			Price:    domain.StarGiftAmount{Currency: domain.StarGiftCurrencyTON, Amount: req.Amount},
+			Duration: req.Duration, RandomID: req.RandomID, OfferID: req.RandomID, OfferAddress: market,
+			Date:            int(r.clock.Now().Unix()),
+			OriginAuthKeyID: rawAuthKeyIDForOrigin(ctx),
+			OriginSessionID: sessionIDOrZero(ctx),
+		}); err != nil {
+			return nil, starGiftLifecycleErr(err)
+		}
 	}
 	item, err := ton.ParseAddress(itemAddress)
 	if err != nil {
@@ -261,7 +283,8 @@ func (r *Router) onPaymentsCancelStarGiftOnchainOffer(ctx context.Context, req *
 }
 
 func (r *Router) onPaymentsGiftOfferAction(ctx context.Context, op uint32, offerMsgID int) (any, error) {
-	if _, err := r.onchainRequester(ctx); err != nil {
+	userID, err := r.onchainRequester(ctx)
+	if err != nil {
 		return nil, err
 	}
 	if offerMsgID <= 0 {
@@ -271,25 +294,28 @@ func (r *Router) onPaymentsGiftOfferAction(ctx context.Context, op uint32, offer
 	if market == "" || marketChain == nil {
 		return nil, starGiftOnchainUnavailableErr()
 	}
-	offer, found, err := marketChain.GiftOffer(ctx, int64(offerMsgID))
+	itemAddress, resolvedOfferID, resolved := r.resolveOnchainOfferByMessage(ctx, userID, offerMsgID)
+	if !resolved {
+		offer, found, err := marketChain.GiftOffer(ctx, int64(offerMsgID))
+		if err != nil {
+			return nil, starGiftOnchainUnavailableErr()
+		}
+		if !found {
+			return nil, starGiftInvalidErr()
+		}
+		itemAddress, resolvedOfferID = offer.ItemAddress, offer.OfferID
+	}
+	item, err := ton.ParseAddress(itemAddress)
 	if err != nil {
 		return nil, starGiftOnchainUnavailableErr()
 	}
-	if !found {
-		return nil, starGiftInvalidErr()
-	}
-	item, err := ton.ParseAddress(offer.ItemAddress)
-	if err != nil {
-		return nil, starGiftOnchainUnavailableErr()
-	}
-	body, err := ton.BuildGiftOfferActionBody(op, giftMarketQueryID(), item, offer.OfferID)
+	body, err := ton.BuildGiftOfferActionBody(op, giftMarketQueryID(), item, resolvedOfferID)
 	if err != nil {
 		return nil, starGiftOnchainUnavailableErr()
 	}
 	return &tg.PaymentsStarGiftOnchainOfferTx{
-		OfferID:      offer.OfferID,
+		OfferID:      resolvedOfferID,
 		OfferAddress: market,
-		ExpiresAt:    int(offer.ExpiresAt),
 		Message: tg.PaymentsStarGiftOnchainOfferTxMessage{
 			Destination: market,
 			Mode:        0,
@@ -298,8 +324,28 @@ func (r *Router) onPaymentsGiftOfferAction(ctx context.Context, op uint32, offer
 	}, nil
 }
 
+// resolveOnchainOfferByMessage maps an offer's service-message id (offer_msg_id)
+// to the offered item and the marketplace offer id, using the gift-offer store.
+// It reports false when no store is wired or the message is not an on-chain
+// offer, so callers can fall back to a marketplace read.
+func (r *Router) resolveOnchainOfferByMessage(ctx context.Context, userID int64, offerMsgID int) (string, int64, bool) {
+	store, ok := r.deps.Gifts.(onchainGiftOfferStore)
+	if !ok {
+		return "", 0, false
+	}
+	res, err := store.ResolveOnchainOffer(ctx, domain.StarGiftResolveOfferRequest{
+		OwnerUserID: userID, OfferMsgID: offerMsgID, Date: int(r.clock.Now().Unix()),
+		OriginAuthKeyID: rawAuthKeyIDForOrigin(ctx), OriginSessionID: sessionIDOrZero(ctx),
+	})
+	if err != nil || res.Offer.Gift.GiftAddress == "" {
+		return "", 0, false
+	}
+	return res.Offer.Gift.GiftAddress, res.Offer.OfferID, true
+}
+
 func (r *Router) onPaymentsDeclineStarGiftOnchainOffer(ctx context.Context, req *tg.PaymentsDeclineStarGiftOnchainOfferRequest) (any, error) {
-	if _, err := r.onchainRequester(ctx); err != nil {
+	userID, err := r.onchainRequester(ctx)
+	if err != nil {
 		return nil, err
 	}
 	if req == nil || req.OfferMsgID <= 0 {
@@ -309,12 +355,12 @@ func (r *Router) onPaymentsDeclineStarGiftOnchainOffer(ctx context.Context, req 
 	if market == "" || marketChain == nil {
 		return nil, starGiftOnchainUnavailableErr()
 	}
-	_, found, err := marketChain.GiftOffer(ctx, int64(req.OfferMsgID))
-	if err != nil {
-		return nil, starGiftOnchainUnavailableErr()
-	}
-	if !found {
-		return nil, starGiftInvalidErr()
+	if _, _, resolved := r.resolveOnchainOfferByMessage(ctx, userID, req.OfferMsgID); !resolved {
+		if _, found, err := marketChain.GiftOffer(ctx, int64(req.OfferMsgID)); err != nil {
+			return nil, starGiftOnchainUnavailableErr()
+		} else if !found {
+			return nil, starGiftInvalidErr()
+		}
 	}
 	// The decline itself is applied by the marketplace when the signed message
 	// is submitted; the RPC acknowledges the transition with an empty update

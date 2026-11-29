@@ -738,6 +738,23 @@ func (s *Service) ResolveOffer(ctx context.Context, req domain.StarGiftResolveOf
 	return s.lifecycle.ResolveStarGiftOffer(ctx, req)
 }
 
+// SendOnchainOffer announces an on-chain marketplace offer as a service message
+// so the client learns its message id (payments.sendStarGiftOnchainOffer).
+func (s *Service) SendOnchainOffer(ctx context.Context, req domain.StarGiftOfferRequest) (domain.StarGiftOfferResult, error) {
+	if s == nil || s.lifecycle == nil {
+		return domain.StarGiftOfferResult{}, domain.ErrStarGiftOfferInvalid
+	}
+	return s.lifecycle.SendStarGiftOnchainOffer(ctx, req)
+}
+
+// ResolveOnchainOffer resolves an on-chain offer by its service-message id.
+func (s *Service) ResolveOnchainOffer(ctx context.Context, req domain.StarGiftResolveOfferRequest) (domain.StarGiftOfferResult, error) {
+	if s == nil || s.lifecycle == nil {
+		return domain.StarGiftOfferResult{}, domain.ErrStarGiftOfferInvalid
+	}
+	return s.lifecycle.ResolveStarGiftOnchainOffer(ctx, req)
+}
+
 func (s *Service) ListCraft(ctx context.Context, userID, giftID int64, offset string, limit int) (domain.SavedStarGiftPage, error) {
 	if s == nil || s.lifecycle == nil {
 		return domain.SavedStarGiftPage{}, domain.ErrStarGiftCraftUnavailable

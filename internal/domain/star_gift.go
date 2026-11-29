@@ -707,6 +707,10 @@ type StarGiftOfferRequest struct {
 	Date            int
 	OriginAuthKeyID [8]byte
 	OriginSessionID int64
+	// OfferID / OfferAddress are set only for an on-chain marketplace offer
+	// (payments.sendStarGiftOnchainOffer); the Stars offer path leaves them zero.
+	OfferID      int64
+	OfferAddress string
 }
 
 type StarGiftOffer struct {
@@ -723,6 +727,10 @@ type StarGiftOffer struct {
 	ExpiresAt    int
 	ResolvedAt   int
 	Gift         UniqueStarGift
+	// Onchain marks an on-chain marketplace offer (no Stars escrow).
+	Onchain      bool
+	OfferID      int64
+	OfferAddress string
 }
 
 type StarGiftOfferResult struct {

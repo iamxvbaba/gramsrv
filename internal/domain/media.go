@@ -629,7 +629,11 @@ const (
 	MessageServiceActionStarGiftUnique        MessageServiceActionKind = "star_gift_unique"
 	MessageServiceActionStarGiftOffer         MessageServiceActionKind = "star_gift_offer"
 	MessageServiceActionStarGiftOfferDeclined MessageServiceActionKind = "star_gift_offer_declined"
-	MessageServiceActionGiftPremium           MessageServiceActionKind = "gift_premium"
+	// MessageServiceActionStarGiftOnchainOffer maps messageActionStarGiftOnchainOffer:
+	// the buyer's on-chain marketplace offer is announced as a service message so
+	// the client learns its message id.
+	MessageServiceActionStarGiftOnchainOffer MessageServiceActionKind = "star_gift_onchain_offer"
+	MessageServiceActionGiftPremium          MessageServiceActionKind = "gift_premium"
 	// MessageServiceActionPayment is messageActionPaymentSentMe: a payer settled
 	// an invoice of ours.
 	MessageServiceActionPayment MessageServiceActionKind = "payment_sent_me"
@@ -721,6 +725,7 @@ type MessageServiceAction struct {
 	StarGiftUnique        *MessageStarGiftUniqueAction        `json:"star_gift_unique,omitempty"`
 	StarGiftOffer         *MessageStarGiftOfferAction         `json:"star_gift_offer,omitempty"`
 	StarGiftOfferDeclined *MessageStarGiftOfferDeclinedAction `json:"star_gift_offer_declined,omitempty"`
+	StarGiftOnchainOffer  *MessageStarGiftOnchainOfferAction  `json:"star_gift_onchain_offer,omitempty"`
 	GiftPremium           *MessageGiftPremiumAction           `json:"gift_premium,omitempty"`
 	Payment               *MessagePaymentAction               `json:"payment,omitempty"`
 }
@@ -830,6 +835,25 @@ type MessageStarGiftOfferDeclinedAction struct {
 	Gift    UniqueStarGift `json:"gift"`
 	Price   StarGiftAmount `json:"price"`
 	Expired bool           `json:"expired,omitempty"`
+}
+
+// MessageStarGiftOnchainOfferAction is the messageActionStarGiftOnchainOffer
+// snapshot: the buyer's on-chain marketplace offer, carried by the service
+// message so the client learns its message id (offer_msg_id).
+type MessageStarGiftOnchainOfferAction struct {
+	Gift         UniqueStarGift `json:"gift"`
+	OfferID      int64          `json:"offer_id"`
+	Amount       int64          `json:"amount"`
+	FeeBps       int            `json:"fee_bps,omitempty"`
+	ExpiresAt    int            `json:"expires_at"`
+	OfferAddress string         `json:"offer_address"`
+	Accepted     bool           `json:"accepted,omitempty"`
+	Declined     bool           `json:"declined,omitempty"`
+	Cancelled    bool           `json:"cancelled,omitempty"`
+	Expired      bool           `json:"expired,omitempty"`
+	Settled      bool           `json:"settled,omitempty"`
+	Buyer        bool           `json:"buyer,omitempty"`
+	Cancelling   bool           `json:"cancelling,omitempty"`
 }
 
 // MessageMedia is the business representation of a message's media payload (persisted as a JSONB snapshot on the message row).

@@ -912,6 +912,121 @@ func (s *StarGiftLifecycleStore) SendStarGiftOffer(ctx context.Context, req doma
 	return result, nil
 }
 
+// SendStarGiftOnchainOffer announces a Layer 234 on-chain marketplace offer as a
+// messageActionStarGiftOnchainOffer service message so the client learns its
+// message id. There is no Stars escrow: the offer value moves on-chain.
+func (s *StarGiftLifecycleStore) SendStarGiftOnchainOffer(ctx context.Context, req domain.StarGiftOfferRequest) (domain.StarGiftOfferResult, error) {
+	if s == nil || s.messages == nil || req.BuyerUserID <= 0 || req.Owner.Type != domain.PeerTypeUser ||
+		req.Owner.ID <= 0 || req.Owner.ID == req.BuyerUserID || strings.TrimSpace(req.Slug) == "" ||
+		req.Price.Currency != domain.StarGiftCurrencyTON || req.Price.Amount <= 0 ||
+		!validStarGiftOfferDuration(req.Duration) || req.RandomID == 0 || req.OfferID <= 0 ||
+		strings.TrimSpace(req.OfferAddress) == "" || req.Date <= 0 {
+		return domain.StarGiftOfferResult{}, domain.ErrStarGiftOfferInvalid
+	}
+	if err := s.expireStarGiftOffers(ctx, req.Date); err != nil {
+		return domain.StarGiftOfferResult{}, err
+	}
+	unique, found, err := NewStarGiftStore(s.db).UniqueBySlug(ctx, req.Slug)
+	if err != nil || !found || unique.Owner != req.Owner || unique.Burned ||
+		unique.GiftAddress == "" || unique.OwnerAddress == "" {
+		return domain.StarGiftOfferResult{}, domain.ErrStarGiftOfferInvalid
+	}
+	expiresAt := req.Date + req.Duration
+	messageReq := domain.SendPrivateTextRequest{
+		SenderUserID: req.BuyerUserID, RecipientUserID: req.Owner.ID, RandomID: req.RandomID, Date: req.Date,
+		OriginAuthKeyID: req.OriginAuthKeyID, OriginSessionID: req.OriginSessionID, OriginUserID: req.BuyerUserID,
+		Media: &domain.MessageMedia{Kind: domain.MessageMediaKindService, ServiceAction: &domain.MessageServiceAction{
+			Kind: domain.MessageServiceActionStarGiftOnchainOffer,
+			StarGiftOnchainOffer: &domain.MessageStarGiftOnchainOfferAction{
+				Gift: unique, OfferID: req.OfferID, Amount: req.Price.Amount, ExpiresAt: expiresAt,
+				OfferAddress: req.OfferAddress, Buyer: true,
+			},
+		}},
+	}
+	var result domain.StarGiftOfferResult
+	hooks := privateSendTxHooks{
+		before: func(ctx context.Context, tx pgx.Tx, send *domain.SendPrivateTextRequest) error {
+			if _, err := tx.Exec(ctx, `SELECT id FROM unique_star_gifts WHERE id=$1 FOR UPDATE`, unique.ID); err != nil {
+				return err
+			}
+			gift, found, err := NewStarGiftStore(tx).UniqueByID(ctx, unique.ID)
+			if err != nil || !found || gift.Owner != req.Owner || gift.Burned ||
+				gift.GiftAddress == "" || gift.OwnerAddress == "" {
+				return domain.ErrStarGiftOfferInvalid
+			}
+			var activeOwner bool
+			if err := tx.QueryRow(ctx, `SELECT deleted_at IS NULL FROM users WHERE id=$1 FOR SHARE`, req.Owner.ID).Scan(&activeOwner); err != nil {
+				return err
+			}
+			if !activeOwner {
+				return domain.ErrStarGiftOfferInvalid
+			}
+			var offerID int64
+			if err := tx.QueryRow(ctx, `INSERT INTO star_gift_offers(buyer_user_id,owner_peer_type,owner_peer_id,
+			 unique_gift_id,currency,amount,random_id,created_at,expires_at,balance_after)
+			 VALUES($1,'user',$2,$3,$4,$5,$6,$7,$8,0) RETURNING id`, req.BuyerUserID, req.Owner.ID,
+				gift.ID, string(req.Price.Currency), req.Price.Amount, req.RandomID, req.Date, expiresAt).Scan(&offerID); err != nil {
+				return err
+			}
+			result.Offer = domain.StarGiftOffer{ID: offerID, BuyerUserID: req.BuyerUserID, Owner: req.Owner,
+				UniqueGiftID: gift.ID, Price: req.Price, RandomID: req.RandomID, Status: "pending",
+				CreatedAt: req.Date, ExpiresAt: expiresAt, Gift: gift, Onchain: true,
+				OfferID: req.OfferID, OfferAddress: req.OfferAddress}
+			send.Media.ServiceAction.StarGiftOnchainOffer.Gift = gift
+			return nil
+		},
+		after: func(ctx context.Context, tx pgx.Tx, sent domain.SendPrivateTextResult) error {
+			ownerMsgID := sent.RecipientMessage.ID
+			buyerMsgID := sent.SenderMessage.ID
+			if _, err := tx.Exec(ctx, `UPDATE star_gift_offers SET offer_msg_id=$2,buyer_msg_id=$3 WHERE id=$1`, result.Offer.ID, ownerMsgID, buyerMsgID); err != nil {
+				return err
+			}
+			result.Offer.OfferMsgID, result.Offer.BuyerMsgID = ownerMsgID, buyerMsgID
+			return nil
+		},
+	}
+	sent, err := s.messages.sendPrivateTextWithHooks(ctx, messageReq, hooks)
+	if err != nil {
+		return domain.StarGiftOfferResult{}, err
+	}
+	result.Send, result.Duplicate = sent, sent.Duplicate
+	return result, nil
+}
+
+// ResolveStarGiftOnchainOffer resolves an on-chain offer by the message id the
+// buyer and seller hold. Offer id == random id (the RPC sets it) and the offer
+// address is the deployment's configured marketplace.
+func (s *StarGiftLifecycleStore) ResolveStarGiftOnchainOffer(ctx context.Context, req domain.StarGiftResolveOfferRequest) (domain.StarGiftOfferResult, error) {
+	if s == nil || s.db == nil || req.OwnerUserID <= 0 || req.OfferMsgID <= 0 || req.Date <= 0 {
+		return domain.StarGiftOfferResult{}, domain.ErrStarGiftOfferInvalid
+	}
+	if err := s.expireStarGiftOffers(ctx, req.Date); err != nil {
+		return domain.StarGiftOfferResult{}, err
+	}
+	offer, err := scanStarGiftOffer(s.db.QueryRow(ctx, `SELECT id,buyer_user_id,owner_peer_type,owner_peer_id,unique_gift_id,
+	 currency,amount,random_id,offer_msg_id,buyer_msg_id,status,created_at,expires_at,resolved_at,balance_after
+	 FROM star_gift_offers WHERE owner_peer_type='user' AND owner_peer_id=$1 AND offer_msg_id=$2`, req.OwnerUserID, req.OfferMsgID))
+	if err != nil || offer.Status != "pending" || offer.ExpiresAt <= req.Date {
+		return domain.StarGiftOfferResult{}, domain.ErrStarGiftOfferExpired
+	}
+	gift, found, err := NewStarGiftStore(s.db).UniqueByID(ctx, offer.UniqueGiftID)
+	if err != nil || !found {
+		return domain.StarGiftOfferResult{}, domain.ErrStarGiftOfferInvalid
+	}
+	offer.Gift = gift
+	offer.Onchain = true
+	offer.OfferID = offer.RandomID
+	status := "accepted"
+	if req.Decline {
+		status = "declined"
+	}
+	if _, err := s.db.Exec(ctx, `UPDATE star_gift_offers SET status=$2,resolved_at=$3 WHERE id=$1`, offer.ID, status, req.Date); err != nil {
+		return domain.StarGiftOfferResult{}, err
+	}
+	offer.Status, offer.ResolvedAt = status, req.Date
+	return domain.StarGiftOfferResult{Offer: offer}, nil
+}
+
 func validStarGiftOfferDuration(duration int) bool {
 	switch duration {
 	case 120, 21600, 43200, 86400, 129600, 172800, 259200:

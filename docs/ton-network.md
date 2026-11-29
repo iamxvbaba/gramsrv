@@ -213,8 +213,8 @@ submits:
 | --- | --- |
 | `updateStarGiftOnchainPrice` / `cancelStarGiftOnchainSale` | `payments.starGiftOnchainSalePayload` (`nft_address`, `amount`, `payload`) |
 | `buyStarGiftOnchain` | `payments.starGiftOnchainFixedSalePayload` (`sale_address`, messages to the marketplace) |
-| `sendStarGiftOnchainOffer` | `payments.starGiftOnchainOfferTx` (`offer_id` = the request `random_id`) |
-| `acceptStarGiftOnchainOffer` / `cancelStarGiftOnchainOffer` | `payments.starGiftOnchainOfferTx` (offer resolved by the marketplace) |
+| `sendStarGiftOnchainOffer` | `payments.starGiftOnchainOfferTx` (`offer_id` = the request `random_id`) and a `messageActionStarGiftOnchainOffer` service message |
+| `acceptStarGiftOnchainOffer` / `cancelStarGiftOnchainOffer` | `payments.starGiftOnchainOfferTx` (offer resolved by its service-message id) |
 | `declineStarGiftOnchainOffer` | `Updates` |
 
 The offline simulator applies the bodies end to end. `starGiftUnique` projects
@@ -223,9 +223,10 @@ live listing. Without a configured marketplace the methods fail closed with
 `STARGIFT_ONCHAIN_UNAVAILABLE`, and the generic client refuses marketplace reads
 (a deployment layers its own reader, like `NFTChain`).
 
-`payments.withdrawStarsRevenueToWallet` remains unavailable
-(`STARS_REVENUE_WITHDRAWAL_UNAVAILABLE`): it needs a Stars-revenue → TON bridge,
-not merely chain access.
+`payments.withdrawStarsRevenueToWallet` debits the channel's Stars (or TON)
+revenue and credits the creator in one transaction, authenticated by a one-use
+`account.getTmpPassword` proof — the wallet-direct counterpart of
+`payments.getStarsRevenueWithdrawalUrl`.
 
 ## Method surface
 
