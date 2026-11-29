@@ -11,9 +11,11 @@ import (
 	"encoding/json"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/ton"
 )
 
 type Store interface {
@@ -27,6 +29,16 @@ type Store interface {
 	// the stored link with reused=true so a retry cannot mint a second wallet.
 	CommitWalletCreated(context.Context, domain.WalletChallenge, domain.WalletLink, *StoredWalletKey, bool, time.Time) (domain.WalletLink, bool, error)
 	WalletLinks(context.Context, []int64) ([]domain.WalletLink, error)
+	// WalletKey returns the sealed custody key of a server-generated wallet. It
+	// is absent for imported wallets, which never have key material here, so
+	// only server-custodied wallets can sign an on-chain transfer.
+	WalletKey(context.Context, int64) (*StoredWalletKey, bool, error)
+	// WalletBackup returns the client's stored encrypted phrase backup.
+	WalletBackup(context.Context, int64) (domain.WalletBackup, bool, error)
+	// CommitWalletBackup stores the client's encrypted phrase backup.
+	CommitWalletBackup(context.Context, int64, domain.WalletBackup) error
+	// ClearWalletBackup removes a stored phrase backup.
+	ClearWalletBackup(context.Context, int64) error
 }
 
 type Provider interface {
@@ -110,6 +122,179 @@ func WithKeyCipher(keys *KeyCipher) ServiceOption {
 	}
 }
 
+// WithChain attaches the real TON network. It is independent of the internal
+// ledger: an operator can run the chain read-only (balance) or with transfers.
+func WithChain(chain *ChainService) ServiceOption {
+	return func(s *Service) {
+		s.chain = chain
+	}
+}
+
+// WithBackupDC sets the DC id reported as holding the encrypted phrase backup.
+func WithBackupDC(dc int) ServiceOption {
+	return func(s *Service) {
+		s.backupDC = dc
+	}
+}
+
+// EnableBackup stores the client's encrypted secret-phrase backup for a bound
+// wallet. The parts are opaque; telesrv never sees the phrase or its derivation.
+func (s *Service) EnableBackup(ctx context.Context, userID int64, parts [][]byte, newPublicKey []byte) (domain.WalletLink, int64, error) {
+	if s == nil || s.store == nil || userID <= 0 || len(parts) == 0 || len(parts) > 8 {
+		return domain.WalletLink{}, 0, domain.ErrWalletProofInvalid
+	}
+	total := 0
+	for _, part := range parts {
+		if len(part) == 0 || len(part) > 4096 {
+			return domain.WalletLink{}, 0, domain.ErrWalletProofInvalid
+		}
+		total += len(part)
+	}
+	if total > 16384 {
+		return domain.WalletLink{}, 0, domain.ErrWalletProofInvalid
+	}
+	links, err := s.store.WalletLinks(ctx, []int64{userID})
+	if err != nil {
+		return domain.WalletLink{}, 0, err
+	}
+	if len(links) == 0 {
+		return domain.WalletLink{}, 0, domain.ErrWalletProofInvalid
+	}
+	token := make([]byte, 24)
+	if _, err := rand.Read(token); err != nil {
+		return domain.WalletLink{}, 0, err
+	}
+	backup := domain.WalletBackup{
+		Enabled: true, Token: base64.RawURLEncoding.EncodeToString(token),
+		PublicKey: bytes.Clone(newPublicKey), Parts: parts, CreatedAt: s.now().UTC(),
+	}
+	if err := s.store.CommitWalletBackup(ctx, userID, backup); err != nil {
+		return domain.WalletLink{}, 0, err
+	}
+	balance, err := s.accountBalance(ctx, userID, links[0].Address)
+	if err != nil {
+		return links[0], 0, err
+	}
+	return links[0], balance, nil
+}
+
+// DisableBackup removes the stored phrase backup.
+func (s *Service) DisableBackup(ctx context.Context, userID int64) (domain.WalletLink, int64, error) {
+	if s == nil || s.store == nil || userID <= 0 {
+		return domain.WalletLink{}, 0, domain.ErrWalletProofInvalid
+	}
+	if err := s.store.ClearWalletBackup(ctx, userID); err != nil {
+		return domain.WalletLink{}, 0, err
+	}
+	links, err := s.store.WalletLinks(ctx, []int64{userID})
+	if err != nil || len(links) == 0 {
+		return domain.WalletLink{}, 0, domain.ErrWalletProofInvalid
+	}
+	balance, err := s.accountBalance(ctx, userID, links[0].Address)
+	if err != nil {
+		return links[0], 0, err
+	}
+	return links[0], balance, nil
+}
+
+// Backup returns the stored phrase backup.
+func (s *Service) Backup(ctx context.Context, userID int64) (domain.WalletBackup, bool, error) {
+	if s == nil || s.store == nil || userID <= 0 {
+		return domain.WalletBackup{}, false, domain.ErrWalletProofInvalid
+	}
+	return s.store.WalletBackup(ctx, userID)
+}
+
+// VerifyOwnership re-verifies an ownership proof against the challenge this
+// authorization most recently requested, without consuming it. It gates wallet
+// management actions (backup enable/disable) on possession of the wallet key, the
+// same proof wallet.replaceWallet uses to import a wallet.
+func (s *Service) VerifyOwnership(ctx context.Context, userID int64, key [8]byte, timestamp int, signature []byte) error {
+	if s == nil || s.store == nil || userID <= 0 || key == ([8]byte{}) || timestamp <= 0 {
+		return domain.ErrWalletProofInvalid
+	}
+	c, found, err := s.store.WalletChallenge(ctx, userID, key)
+	if err != nil {
+		return err
+	}
+	now := s.now().UTC()
+	if !found || !now.Before(c.ExpiresAt) || int64(timestamp) < c.IssuedAt.Unix()-30 || int64(timestamp) > now.Unix()+30 {
+		return domain.ErrWalletProofInvalid
+	}
+	links, err := s.store.WalletLinks(ctx, []int64{userID})
+	if err != nil || len(links) == 0 {
+		return domain.ErrWalletProofInvalid
+	}
+	publicKey := links[0].PublicKey
+	addr, err := InitialAddress(publicKey, false)
+	if err != nil {
+		return domain.ErrWalletProofInvalid
+	}
+	if err := VerifyProof(0, addr.Data(), publicKey, c.Domain, uint64(timestamp), c.Payload, signature); err != nil {
+		return domain.ErrWalletProofInvalid
+	}
+	return nil
+}
+
+// BackupDC is the DC id reported as holding the backup.
+func (s *Service) BackupDC() int {
+	if s == nil {
+		return 0
+	}
+	if s.backupDC <= 0 {
+		return DefaultBackupDC
+	}
+	return s.backupDC
+}
+
+// DefaultBackupDC is used when the deployment does not set one.
+const DefaultBackupDC = 2
+
+// WithNFTChain attaches the NFT inventory source (wallet.getNfts).
+func WithNFTChain(chain ton.NFTChain) ServiceOption {
+	return func(s *Service) {
+		s.nfts = chain
+	}
+}
+
+// NFTs lists the account's on-chain NFT items. It fails closed without an NFT
+// chain, so an unconfigured deployment keeps reporting an empty inventory.
+func (s *Service) NFTs(ctx context.Context, userID int64, limit int, cursor string) ([]ton.NFTItem, string, error) {
+	if s == nil || s.nfts == nil {
+		return nil, "", ErrChainDisabled
+	}
+	links, err := s.store.WalletLinks(ctx, []int64{userID})
+	if err != nil {
+		return nil, "", err
+	}
+	if len(links) == 0 {
+		return []ton.NFTItem{}, "", nil
+	}
+	return s.nfts.NFTsByOwner(ctx, links[0].Address, limit, cursor)
+}
+
+// Chain returns the wired real-chain service, or nil when TON is disabled.
+func (s *Service) Chain() *ChainService {
+	if s == nil {
+		return nil
+	}
+	return s.chain
+}
+
+// OnChainEnabled reports whether transfers can be signed on the real network.
+func (s *Service) OnChainEnabled() bool {
+	return s != nil && s.chain != nil
+}
+
+// TransferOnChain signs and submits one custodial transfer. It fails closed
+// when no chain is configured.
+func (s *Service) TransferOnChain(ctx context.Context, req ChainTransferRequest) (ChainTransferResult, error) {
+	if s == nil || s.chain == nil {
+		return ChainTransferResult{}, ErrChainDisabled
+	}
+	return s.chain.Transfer(ctx, req)
+}
+
 type Service struct {
 	store        Store
 	provider     Provider
@@ -117,8 +302,14 @@ type Service struct {
 	transactions TransactionSource
 	transfers    TransferStore
 	keys         *KeyCipher
+	chain        *ChainService
+	nfts         ton.NFTChain
+	backupDC     int
 	domain       string
 	now          func() time.Time
+
+	streamMu     sync.Mutex
+	streamTokens map[string]streamToken
 }
 
 // NewService wires the wallet identity store. provider may be nil: telesrv does

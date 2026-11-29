@@ -50,6 +50,7 @@ import (
 	"telesrv/internal/app/maintenance"
 	messageapp "telesrv/internal/app/messages"
 	moderationapp "telesrv/internal/app/moderation"
+	nameauctionapp "telesrv/internal/app/nameauction"
 	passkeyapp "telesrv/internal/app/passkey"
 	paymentproviders "telesrv/internal/app/paymentproviders"
 	phoneapp "telesrv/internal/app/phone"
@@ -64,6 +65,7 @@ import (
 	"telesrv/internal/app/systemidentity"
 	telegramloginapp "telesrv/internal/app/telegramlogin"
 	themesapp "telesrv/internal/app/themes"
+	tonconnectapp "telesrv/internal/app/tonconnect"
 	transcriptionapp "telesrv/internal/app/transcription"
 	translationapp "telesrv/internal/app/translation"
 	"telesrv/internal/app/updates"
@@ -98,6 +100,8 @@ import (
 	"telesrv/internal/store/postgres"
 	"telesrv/internal/store/redisstore"
 	"telesrv/internal/telegramloginhttp"
+	"telesrv/internal/ton"
+	"telesrv/internal/ton/offline"
 	"telesrv/internal/tondns"
 	"telesrv/internal/turnsrv"
 	"telesrv/internal/updatecdn"
@@ -1980,7 +1984,13 @@ func run(logger *zap.Logger) error {
 	// state lives only in local data/wallet, and the balance comes from telesrv's own
 	// TON ledger. The provider (toncenter) is unconfigured by default, so neither
 	// toncenter.* nor balance queries contact any external TON node.
-	var walletService rpc.WalletService
+	var (
+		walletService       rpc.WalletService
+		tonConnectService   rpc.TonConnectService
+		tonConnectBridge    http.Handler
+		walletStreamHandler http.Handler
+		chainTransactions   storepkg.WalletChainTransactionStore
+	)
 	if cfg.WalletStateDir != "" {
 		walletStore, err := walletapp.NewFileStore(cfg.WalletStateDir)
 		if err != nil {
@@ -2001,14 +2011,83 @@ func run(logger *zap.Logger) error {
 		if err := walletStore.ValidateKeyCipher(walletKeys); err != nil {
 			return fmt.Errorf("validate wallet custody keys: %w", err)
 		}
-		walletService = walletapp.NewService(walletStore, walletProvider, cfg.AdvertiseIP,
-			walletapp.WithBalanceSource(walletapp.TONLedgerBalanceSource(starGiftLifecycleStore.TonBalance)),
+		// The balance source is the real chain when TON is enabled, and the
+		// local ledger otherwise. Either way the rest of the wallet is unchanged.
+		walletBalance := walletapp.TONLedgerBalanceSource(starGiftLifecycleStore.TonBalance)
+		walletOpts := []walletapp.ServiceOption{
 			walletapp.WithTransactionSource(walletapp.TONLedgerTransactionSource(starGiftLifecycleStore.TonTransactions)),
 			walletapp.WithKeyCipher(walletKeys),
-			walletapp.WithInternalTransfers(cfg.WalletInternalTransfers, postgres.NewWalletTransferStore(pool, messageStore, cfg.StarGiftTONStartingGrant)))
+			walletapp.WithBackupDC(cfg.DC),
+			walletapp.WithInternalTransfers(cfg.WalletInternalTransfers, postgres.NewWalletTransferStore(pool, messageStore, cfg.StarGiftTONStartingGrant)),
+		}
+		if cfg.TONEnabled {
+			var (
+				chain        ton.Chain
+				chainHistory ton.HistoryChain
+			)
+			if cfg.TONOffline {
+				chain = offline.New(cfg.TON.Network)
+				chainHistory = chain.(ton.HistoryChain)
+				logger.Info("ton network offline", zap.String("network", string(cfg.TON.Network)))
+			} else {
+				tonClient, err := ton.NewClient(cfg.TON)
+				if err != nil {
+					return fmt.Errorf("configure ton network: %w", err)
+				}
+				defer tonClient.Close()
+				probeCtx, cancelProbe := context.WithTimeout(context.Background(), 10*time.Second)
+				if err := tonClient.Probe(probeCtx); err != nil {
+					logger.Warn("ton network probe failed; wallet chain calls will fail until it recovers",
+						zap.String("network", string(cfg.TON.Network)), zap.Error(err))
+				} else {
+					logger.Info("ton network online", zap.String("network", string(cfg.TON.Network)))
+				}
+				cancelProbe()
+				chain = tonClient
+				chainHistory = tonClient
+			}
+			// Serve the wallet's toncenter surface (balance/state/seqno) from the
+			// chain, so enabling the network does not leave the provider the client
+			// polls on the Money screen answering WALLET_PROVIDER_UNAVAILABLE. An
+			// unsupported endpoint still falls through to the HTTP provider above.
+			walletProvider = walletapp.NewChainProvider(chain, walletProvider)
+			chainService, err := walletapp.NewChainService(chain, walletKeys, walletStore, cfg.TON.Gas, cfg.TON.Network)
+			if err != nil {
+				return fmt.Errorf("configure ton chain service: %w", err)
+			}
+			walletBalance = walletapp.TONChainBalanceSource(chain, walletStore.WalletLinks)
+			chainAccountBalance := func(ctx context.Context, address string) (int64, error) {
+				account, err := chain.Account(ctx, address)
+				if err != nil {
+					return 0, err
+				}
+				return account.BalanceNanoton, nil
+			}
+			walletOpts = append(walletOpts,
+				walletapp.WithChain(chainService),
+				walletapp.WithNFTChain(chain.(ton.NFTChain)),
+				walletapp.WithTransactionSource(walletapp.TONChainTransactionSource(chainHistory, walletStore.WalletLinks, chainAccountBalance)))
+		}
+		walletOpts = append([]walletapp.ServiceOption{walletapp.WithBalanceSource(walletBalance)}, walletOpts...)
+		walletSvc := walletapp.NewService(walletStore, walletProvider, cfg.AdvertiseIP, walletOpts...)
+		walletService = walletSvc
+		if cfg.TONEnabled && strings.TrimSpace(cfg.PublicBaseURL) != "" {
+			walletStreamHandler = walletapp.NewStreamHandler(walletSvc, "/wallet/stream")
+		}
+		tonConnectSvc := tonconnectapp.NewService(
+			tonconnectapp.WithStore(postgres.NewTonConnectStore(pool)),
+			tonconnectapp.WithManifestFetcher(tonconnectapp.NewHTTPManifestFetcher()),
+			tonconnectapp.WithLogger(logger.Named("tonconnect")),
+		)
+		tonConnectService = tonConnectSvc
+		tonConnectBridge = tonconnectapp.NewBridge(tonConnectSvc, logger.Named("tonconnect"))
+		chainTransactions = postgres.NewWalletChainTransactionStore(pool)
 		logger.Info("in-app TON wallet enabled",
 			zap.String("state_dir", cfg.WalletStateDir),
-			zap.Bool("ton_provider", walletProvider != nil))
+			zap.Bool("ton_provider", walletProvider != nil),
+			zap.Bool("ton_chain", cfg.TONEnabled),
+			zap.Bool("ton_offline", cfg.TONOffline),
+			zap.Bool("ton_connect", true))
 	} else {
 		logger.Info("in-app TON wallet disabled: wallet.* returns WALLET_UNAVAILABLE")
 	}
@@ -2115,6 +2194,8 @@ func run(logger *zap.Logger) error {
 		Gifts:                        giftsService,
 		PaymentProviders:             paymentProviderService,
 		Wallet:                       walletService,
+		TonConnect:                   tonConnectService,
+		ChainTransactions:            chainTransactions,
 		MainTabs:                     postgres.NewPeerMainTabStore(pool),
 		Passkey:                      passkeyService,
 		Themes:                       themeService,
@@ -2188,6 +2269,7 @@ func run(logger *zap.Logger) error {
 		GifCatalog:              filesService,
 		Moderation:              moderationService,
 		Usernames:               usernamesService,
+		NameAuctions:            nameauctionapp.NewService(nameauctionapp.WithStore(postgres.NewNameAuctionStore(pool))),
 		CollectiblePhones:       collectiblePhoneStore,
 		Rating:                  ratingService,
 		Verification:            verificationService,
@@ -2442,6 +2524,8 @@ func run(logger *zap.Logger) error {
 		}),
 		ModerationAppeals: moderationService,
 		TelegramLogin:     telegramLoginHTTPHandler,
+		TonConnectBridge:  tonConnectBridge,
+		WalletStream:      walletStreamHandler,
 	}, logger.Named("public-web")); err != nil {
 		return fmt.Errorf("start public Web: %w", err)
 	}

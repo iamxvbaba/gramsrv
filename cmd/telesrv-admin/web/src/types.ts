@@ -620,6 +620,31 @@ export type CollectibleUsernameDetail = {
   transfers: CollectibleUsernameTransferRow[] | null;
 };
 
+export type NameAuctionRow = {
+  id: number;
+  kind: string;
+  name: string;
+  min_bid_nanoton: number;
+  highest_bid_nanoton: number;
+  highest_bidder: string;
+  owner_address: string;
+  settled: boolean;
+  ends_at?: number;
+  settled_at?: number;
+};
+
+export type NameAuctionListResponse = { auctions: NameAuctionRow[] | null };
+
+export type NameAuctionBidRow = {
+  id: number;
+  auction_id: number;
+  bidder_address: string;
+  amount_nanoton: number;
+  date: number;
+};
+
+export type NameAuctionBidListResponse = { bids: NameAuctionBidRow[] | null };
+
 // One minted collectible star gift (an NFT-style, numbered gift instance) as the
 // NFT Items -> NFT Gifts tab lists it. int64 columns arrive as JSON strings.
 export type UniqueStarGiftRow = {

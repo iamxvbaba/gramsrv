@@ -18,6 +18,7 @@ import (
 	"telesrv/internal/branding"
 	"telesrv/internal/domain"
 	"telesrv/internal/links"
+	"telesrv/internal/ton"
 )
 
 const (
@@ -210,9 +211,23 @@ type Config struct {
 	// WalletKeyFile is the AES-256-GCM master key file for the wallet private key. When missing, a 0600
 	// file is generated on first startup; like the MTProto RSA identity key it is a "must back up" file under data/.
 	WalletKeyFile string
-	// WalletToncenterAPIKey is optional. Empty means no TON provider is contacted, and
-	// toncenter.performApiRequest returns WALLET_PROVIDER_UNAVAILABLE directly.
+	// WalletToncenterAPIKey is optional. Empty means the HTTP provider is not
+	// configured; when a TON chain is enabled the wallet serves the account reads
+	// from the chain, and only then does toncenter.performApiRequest fall back to
+	// WALLET_PROVIDER_UNAVAILABLE.
 	WalletToncenterAPIKey string
+	// TONEnabled switches the wallet from telesrv's fictional nanoton ledger to
+	// the real TON blockchain. When false (the default) balances and transfers
+	// stay local and offline, exactly as before.
+	TONEnabled bool
+	// TON is the real-chain configuration (network, lite servers, gas policy).
+	// It is validated even while disabled so a typo surfaces at startup, but it
+	// is only connected to when TONEnabled is set.
+	TON ton.Config
+	// TONOffline selects the in-memory chain simulator instead of a live network.
+	// It is for development and tests: the wallet runs the full path with no
+	// internet connection. Requires TONEnabled.
+	TONOffline bool
 	// The admin UI's standalone-process config items are kept in the unified config, and cmd/telesrv-admin reads them under the same env names.
 	AdminUIAddr     string
 	AdminUIPassword string
@@ -1068,6 +1083,10 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("TELESRV_STARS_TOPUP_TIERS: %w", err)
 	}
 	paymentProviderConfigs := loadPaymentProviderConfigs(fileEnv)
+	tonConfig, tonEnabled, err := parseTONConfig(fileEnv)
+	if err != nil {
+		return Config{}, err
+	}
 
 	cfg := Config{
 		ListenAddr:      envOr("TELESRV_LISTEN", "0.0.0.0:2398"),
@@ -1159,6 +1178,9 @@ func Load() (Config, error) {
 		WalletStateDir:                        strings.TrimSpace(envAllowEmptyOr("TELESRV_WALLET_STATE_DIR", "")),
 		WalletKeyFile:                         envOr("TELESRV_WALLET_KEY_FILE", "data/wallet/keys.key"),
 		WalletToncenterAPIKey:                 strings.TrimSpace(envAllowEmptyOr("TELESRV_WALLET_TONCENTER_API_KEY", "")),
+		TONEnabled:                            tonEnabled,
+		TON:                                   tonConfig,
+		TONOffline:                            tonEnabled && envBoolOr("TELESRV_TON_OFFLINE", false),
 		AdminUIPermissions:                    envListOr("TELESRV_ADMIN_UI_PERMISSIONS", []string{adminPermissionAll}),
 		AdminScopedTokens:                     adminScopedTokens,
 		GeoIPEndpoints:                        envListOr("TELESRV_GEOIP_ENDPOINTS", nil),
@@ -1514,6 +1536,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if err := validateWalletConfig(cfg); err != nil {
+		return Config{}, err
+	}
+	if err := validateTONConfig(cfg); err != nil {
 		return Config{}, err
 	}
 	if err := validateAccountRatingConfig(cfg); err != nil {
@@ -2040,6 +2065,97 @@ func validateTelegramLoginConfig(cfg Config) error {
 		}
 	}
 	return nil
+}
+
+// parseTONConfig reads the real-chain settings. TON defaults to disabled and
+// offline: leaving every TELESRV_TON_* variable unset keeps the wallet on the
+// local ledger. Parse errors and an invalid configuration fail startup even
+// while disabled, so a typo is not silently ignored until the day it is enabled.
+func parseTONConfig(env envSource) (ton.Config, bool, error) {
+	enabled := env.envBoolOr("TELESRV_TON_ENABLE", false)
+	cfg := ton.DefaultConfig()
+	if network := strings.ToLower(strings.TrimSpace(env.envOr("TELESRV_TON_NETWORK", string(ton.NetworkMainnet)))); network != "" {
+		cfg.Network = ton.Network(network)
+	}
+	cfg.UsePublicPool = env.envBoolOr("TELESRV_TON_USE_PUBLIC_POOL", true)
+	cfg.ConfigURL = strings.TrimSpace(env.envAllowEmptyOr("TELESRV_TON_CONFIG_URL", ""))
+	for _, raw := range env.envListOr("TELESRV_TON_LITESERVERS", nil) {
+		ep, err := ton.ParseEndpoint(raw)
+		if err != nil {
+			return ton.Config{}, false, err
+		}
+		cfg.Liteservers = append(cfg.Liteservers, ep)
+	}
+	cfg.ConnectTimeout = env.envDurationOr("TELESRV_TON_CONNECT_TIMEOUT", ton.DefaultConnectTimeout)
+	cfg.RequestTimeout = env.envDurationOr("TELESRV_TON_REQUEST_TIMEOUT", ton.DefaultRequestTimeout)
+	maxRetries, err := envIntStrict(env, "TELESRV_TON_MAX_RETRIES", 2)
+	if err != nil {
+		return ton.Config{}, false, err
+	}
+	cfg.MaxRetries = maxRetries
+	cfg.RetryTimeout = env.envDurationOr("TELESRV_TON_RETRY_TIMEOUT", 4*time.Second)
+	forward, err := envInt64Strict(env, "TELESRV_TON_GAS_FORWARD_NANOTON", 0)
+	if err != nil {
+		return ton.Config{}, false, err
+	}
+	sendMode, err := envIntStrict(env, "TELESRV_TON_GAS_SEND_MODE", 3)
+	if err != nil {
+		return ton.Config{}, false, err
+	}
+	if sendMode < 0 || sendMode > 255 {
+		return ton.Config{}, false, fmt.Errorf("TELESRV_TON_GAS_SEND_MODE must be 0..255")
+	}
+	maxFee, err := envInt64Strict(env, "TELESRV_TON_GAS_MAX_FEE_NANOTON", 50_000_000)
+	if err != nil {
+		return ton.Config{}, false, err
+	}
+	cfg.Gas = ton.GasPolicy{
+		ForwardNanoton: forward,
+		SendMode:       uint8(sendMode),
+		Bounce:         env.envBoolOr("TELESRV_TON_GAS_BOUNCE", true),
+		Expiry:         env.envDurationOr("TELESRV_TON_GAS_EXPIRY", 60*time.Second),
+		MaxFeeNanoton:  maxFee,
+	}
+	if err := cfg.Validate(); err != nil {
+		return ton.Config{}, false, fmt.Errorf("TELESRV_TON_*: %w", err)
+	}
+	return cfg, enabled, nil
+}
+
+func envIntStrict(env envSource, key string, def int) (int, error) {
+	raw := strings.TrimSpace(env.envAllowEmptyOr(key, ""))
+	if raw == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a base-10 integer: %w", key, err)
+	}
+	return n, nil
+}
+
+func envInt64Strict(env envSource, key string, def int64) (int64, error) {
+	raw := strings.TrimSpace(env.envAllowEmptyOr(key, ""))
+	if raw == "" {
+		return def, nil
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a base-10 int64: %w", key, err)
+	}
+	return n, nil
+}
+
+func validateTONConfig(cfg Config) error {
+	if !cfg.TONEnabled {
+		return nil
+	}
+	// A real-chain wallet without server custody cannot sign a transfer, so
+	// enabling the chain without the wallet state directory is a half-state.
+	if cfg.WalletStateDir == "" {
+		return fmt.Errorf("TELESRV_TON_ENABLE requires TELESRV_WALLET_STATE_DIR")
+	}
+	return cfg.TON.Validate()
 }
 
 func validateWalletConfig(cfg Config) error {

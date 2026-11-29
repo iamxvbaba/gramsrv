@@ -24,3 +24,16 @@ type WalletChallenge struct {
 	IssuedAt  time.Time
 	ExpiresAt time.Time
 }
+
+// WalletBackup is the client's encrypted secret-phrase backup as telesrv stores
+// it. The parts are opaque: the client encrypts and shards its own mnemonic and
+// the server only relays the bytes, so it never needs the wallet's key
+// derivation. The Token identifies the set; PublicKey is the key the client
+// registered for the backup.
+type WalletBackup struct {
+	Enabled   bool
+	Token     string
+	PublicKey []byte
+	Parts     [][]byte
+	CreatedAt time.Time
+}

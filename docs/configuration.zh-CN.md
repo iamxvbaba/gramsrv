@@ -506,7 +506,7 @@ active key。不要手工编辑 manifest 或 PEM，不要在各实例上分别�
 |---|---|---|
 | `TELESRV_MAPBOX_TOKEN` | secret string / 空 | `upload.getWebFile` 地图缩略图使用的 Mapbox Static Images token；空值使用确定性占位图。 |
 | `TELESRV_MAPTILE_CACHE_DIR` | path / `data/maptiles` | 地图缩略图磁盘缓存，保证分片下载字节稳定并控制上游配额。 |
-| `TELESRV_GEOIP_ENDPOINTS` | list / 空 | 部署者主动启用的地理后端有序 failover 链，用于 `account.getAuthorizations` 和扫码登录确认所返回授权的国家/地区文案。每项必须含 `{ip}` 且使用 `http`/`https`。代码默认值和 `.env.example` 均为空：位置继续为 `Unknown`，不发 GeoIP 请求。启用会将会话 IP 发送给所选供应商，应先审查其隐私政策或使用自建代理。HTTP 前过滤私网、CGNAT、文档、基准测试、本地与保留地址，包含 IPv4-mapped 形式。可选地址：`https://api.ipapi.is/?q={ip}`、`https://reallyfreegeoip.org/json/{ip}`、`https://hackmyip.com/api/lookup?ip={ip}`、`https://get.geojs.io/v1/ip/geo/{ip}.json`。未识别的主机走通用 JSON 解析。 |
+| `TELESRV_GEOIP_ENDPOINTS` | list / 空 | 部署者主动启用的地理后端有序 failover 链，用于 `account.getAuthorizations` 和扫码登录确认所返回授权的国家/地区文案。每项必须含 `{ip}` 且使用 `http`/`https`。代码默认值和 `.env.example` 均为空：位置继续为 `Unknown`，不发 GeoIP 请求。启用会将会话 IP 发送给所选供应商，应先审查其隐私政策或使用自建代理。HTTP 前过滤私网、CGNAT、文档、基准测试、本地与保留地址，包含 IPv4-mapped 形式。可选地址：`https://api.ipapi.is/?q={ip}`、`https://reallyfreegeoip.org/json/{ip}`、`https://hackmyip.com/api/lookup?ip={ip}`、`https://get.geojs.io/v1/ip/geo/{ip}.json`、`https://api.internetdata.io/{ip}`。未识别的主机走通用 JSON 解析。 |
 | `TELESRV_GEOIP_TIMEOUT` | duration / `2s` | 单个地理后端的单次请求超时；必须为正数且不超过 `10s`。 |
 | `TELESRV_GEOIP_CONCURRENCY` | int / `4` | 单批会话列表解析在所有后端上的在途请求总数上限；必须为 `1..32`。 |
 | `TELESRV_GEOIP_CACHE_TTL` | duration / `24h` | 解析成功地址的缓存有效期（不论由哪个后端解析）；必须为正数且长于负缓存 TTL。 |
@@ -744,7 +744,7 @@ active key。不要手工编辑 manifest 或 PEM，不要在各实例上分别�
 `TELESRV_WALLET_KEY_FILE` 默认为 `data/wallet/keys.key`，Docker 默认位于同一持久
 卷的 wallet/keys.key。主密钥与完整账号状态必须共同备份；首次生成 0600 文件，
 重启校验已有密文与配置密钥一致，不推断没有存量证据的 raw-key 编码。
-可选 `TELESRV_WALLET_TONCENTER_API_KEY` 要求已配置目录；留空不访问外部 TON。
+可选 `TELESRV_WALLET_TONCENTER_API_KEY` 要求已配置目录；留空时不访问外部 HTTP provider。启用 `TELESRV_TON_ENABLE` 后，钱包直接从链上提供账户读取（`getAddressBalance` 等账户接口），因此这些请求不再令 `toncenter.performApiRequest` 失败。
 
 `TELESRV_WALLET_INTERNAL_TRANSFERS=false` 默认关闭，只控制本部署内部 Gram 账本的用户间转账。
 启用时必须配置钱包目录并使用兼容客户端；它不启用 TON 链上发送或 gasless。

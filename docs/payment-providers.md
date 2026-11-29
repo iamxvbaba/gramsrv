@@ -129,7 +129,7 @@ Per-gateway fields (see `.env.example` for the full list):
   by both the client and the gateway. Configure each gateway to call
   `https://<TELESRV_PUBLIC_BASE_URL>/payments/webhook/<provider>`.
 - Payment intents are stored in `payment_intents` (migration
-  `20261129010000_payment_providers`).
+  `20261129040000_payment_providers`).
 - A paid intent settles during `payments.sendPaymentForm`. If the client
   disappears after paying, the reconciler rebuilds the persisted form and
   settles with no origin session; settlement is idempotent.

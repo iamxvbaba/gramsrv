@@ -123,3 +123,23 @@ func (s *Service) CheckTmpPassword(ctx context.Context, userID int64, authKeyID 
 	}
 	return nil
 }
+
+// ConsumeTmpPassword verifies a tmp_password proof and then deletes its grant, so
+// the same proof can never be spent twice. Unlike CheckTmpPassword it is not
+// idempotent. It is the replay guard for the on-chain send path, which cannot
+// consume the grant inside the ledger transaction the way TransferWalletGram
+// does. Two concurrent calls race on the conditional delete; only one wins.
+func (s *Service) ConsumeTmpPassword(ctx context.Context, userID int64, authKeyID [8]byte, secret []byte, now time.Time) error {
+	if err := s.CheckTmpPassword(ctx, userID, authKeyID, secret, now); err != nil {
+		return err
+	}
+	digest := sha256.Sum256(secret)
+	consumed, err := s.tmpPasswords.DeleteTmpPassword(ctx, authKeyID, userID, digest, now)
+	if err != nil {
+		return err
+	}
+	if !consumed {
+		return domain.ErrTmpPasswordInvalid
+	}
+	return nil
+}

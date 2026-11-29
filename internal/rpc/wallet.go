@@ -70,31 +70,20 @@ func (r *Router) registerWallet(d *tlprofile.Dispatcher) {
 
 	// -- TON Connect -------------------------------------------------------
 	//
-	// TON Connect is the bridge to external wallet apps. telesrv's wallet is
-	// server-side, so it holds no TON Connect sessions and cannot serve one.
+	// TON Connect is the bridge to external dapps. When deps.TonConnect is
+	// configured these methods drive a real session (create, register key,
+	// submit the connect result, claim and answer requests, close). Without it
+	// the two read-only methods answer that there are no sessions and no events,
+	// and the rest refuse: an unconfigured deployment must behave exactly as
+	// before. Registering them either way also avoids an "Unhandled RPC
+	// (compatibility trace)" warning on every poll.
 	//
-	// Registering these is the point of the exercise, not implementing them: an
-	// unregistered method is logged as an "Unhandled RPC (compatibility trace)"
-	// warning on *every* call, and clients poll tonConnectGetSessions on a loop,
-	// so leaving them out costs hundreds of warn lines a day. Two of the nine can
-	// still answer truthfully -- there are no sessions, and therefore no events --
-	// and the rest refuse, because each of them would have to create or drive a
-	// session that cannot exist here.
-	//
-	// The gasless pair is the same story: telesrv fronts transfers itself rather
-	// than relaying them, so there is nothing to report.
+	// The gasless pair is handled below; it is not part of TON Connect.
 	registerRPC[*tg.WalletTonConnectGetSessionsRequest](d, tlprofile.SemanticMethodWalletTonConnectGetSessions, func(ctx context.Context, _ *tg.WalletTonConnectGetSessionsRequest) (any, error) {
-		if _, _, err := r.walletCaller(ctx, "tonconnect-sessions", 30); err != nil {
-			return nil, err
-		}
-		return &tg.WalletTonConnectSessions{Sessions: []tg.TonConnectSession{}}, nil
+		return r.onTonConnectSessions(ctx)
 	})
-	registerRPC[*tg.WalletTonConnectNextEventIDRequest](d, tlprofile.SemanticMethodWalletTonConnectNextEventID, func(ctx context.Context, _ *tg.WalletTonConnectNextEventIDRequest) (any, error) {
-		if _, _, err := r.walletCaller(ctx, "tonconnect-events", 30); err != nil {
-			return nil, err
-		}
-		// Layer 230 returns the boxed TonConnectNextEventId constructor.
-		return &tg.TonConnectNextEventID{EventID: 0}, nil
+	registerRPC[*tg.WalletTonConnectNextEventIDRequest](d, tlprofile.SemanticMethodWalletTonConnectNextEventID, func(ctx context.Context, req *tg.WalletTonConnectNextEventIDRequest) (any, error) {
+		return r.onTonConnectNextEventID(ctx, req)
 	})
 	// The four methods the client polls on the Money screen. All of them were
 	// unregistered, and an unregistered method logs a compatibility trace on
@@ -109,13 +98,7 @@ func (r *Router) registerWallet(d *tlprofile.Dispatcher) {
 		return r.onWalletTransactions(ctx, req)
 	})
 	registerRPC[*tg.WalletGetNftsRequest](d, tlprofile.SemanticMethodWalletGetNfts, func(ctx context.Context, req *tg.WalletGetNftsRequest) (any, error) {
-		if _, _, err := r.walletCaller(ctx, "nfts", 60); err != nil {
-			return nil, err
-		}
-		if req.Limit < 0 || req.Limit > 100 {
-			return nil, inputRequestInvalidErr()
-		}
-		return &tg.WalletNftItems{Items: []tg.WalletNftItem{}, NextOffset: ""}, nil
+		return r.onWalletGetNfts(ctx, req)
 	})
 	registerRPC[*tg.PaymentsGetOnrampProvidersRequest](d, tlprofile.SemanticMethodPaymentsGetOnrampProviders, func(ctx context.Context, _ *tg.PaymentsGetOnrampProvidersRequest) (any, error) {
 		if _, _, err := r.walletCaller(ctx, "onramp", 60); err != nil {
@@ -124,37 +107,42 @@ func (r *Router) registerWallet(d *tlprofile.Dispatcher) {
 		return []tg.OnrampProviderInfo{}, nil
 	})
 	registerRPC[*tg.ToncenterGetStreamingURLRequest](d, tlprofile.SemanticMethodToncenterGetStreamingURL, func(ctx context.Context, _ *tg.ToncenterGetStreamingURLRequest) (any, error) {
-		return nil, r.walletCapabilityUnsupported(ctx, "toncenter-stream", 60)
+		return r.onToncenterStreamingURL(ctx)
 	})
 
-	// No gasless relay is configured. Refuse this capability consistently with
-	// the app config rather than reporting a successful no-op.
+	// Gasless is reported unavailable (telesrv runs no fee relayer); the method is
+	// still registered so polling never logs an unhandled-method trace.
 	registerRPC[*tg.WalletGetGaslessInfoRequest](d, tlprofile.SemanticMethodWalletGetGaslessInfo, func(ctx context.Context, _ *tg.WalletGetGaslessInfoRequest) (any, error) {
-		return nil, r.walletCapabilityUnsupported(ctx, "gasless-info", 30)
+		return r.onWalletGaslessInfo(ctx)
 	})
 
-	// Each of these would have to create or drive a session, so each refuses.
-	registerRPC[*tg.WalletTonConnectGetPendingRequest](d, tlprofile.SemanticMethodWalletTonConnectGetPending, func(ctx context.Context, _ *tg.WalletTonConnectGetPendingRequest) (any, error) {
-		return nil, r.walletCapabilityUnsupported(ctx, "tonconnect-pending", 30)
+	// These drive a real session when the TON Connect backend is configured, and
+	// refuse (through their handlers) when it is not.
+	registerRPC[*tg.WalletTonConnectGetPendingRequest](d, tlprofile.SemanticMethodWalletTonConnectGetPending, func(ctx context.Context, req *tg.WalletTonConnectGetPendingRequest) (any, error) {
+		return r.onTonConnectGetPending(ctx, req)
 	})
-	registerRPC[*tg.WalletTonConnectCreateSessionRequest](d, tlprofile.SemanticMethodWalletTonConnectCreateSession, func(ctx context.Context, _ *tg.WalletTonConnectCreateSessionRequest) (any, error) {
-		return nil, r.walletCapabilityUnsupported(ctx, "tonconnect-create", 5)
+	registerRPC[*tg.WalletTonConnectCreateSessionRequest](d, tlprofile.SemanticMethodWalletTonConnectCreateSession, func(ctx context.Context, req *tg.WalletTonConnectCreateSessionRequest) (any, error) {
+		return r.onTonConnectCreateSession(ctx, req)
 	})
-	registerRPC[*tg.WalletTonConnectRegisterKeyRequest](d, tlprofile.SemanticMethodWalletTonConnectRegisterKey, func(ctx context.Context, _ *tg.WalletTonConnectRegisterKeyRequest) (any, error) {
-		return nil, r.walletCapabilityUnsupported(ctx, "tonconnect-register", 5)
+	registerRPC[*tg.WalletTonConnectRegisterKeyRequest](d, tlprofile.SemanticMethodWalletTonConnectRegisterKey, func(ctx context.Context, req *tg.WalletTonConnectRegisterKeyRequest) (any, error) {
+		return r.onTonConnectRegisterKey(ctx, req)
 	})
-	registerRPC[*tg.WalletTonConnectSubmitConnectResultRequest](d, tlprofile.SemanticMethodWalletTonConnectSubmitConnectResult, func(ctx context.Context, _ *tg.WalletTonConnectSubmitConnectResultRequest) (any, error) {
-		return nil, r.walletCapabilityUnsupported(ctx, "tonconnect-connect-result", 5)
+	registerRPC[*tg.WalletTonConnectSubmitConnectResultRequest](d, tlprofile.SemanticMethodWalletTonConnectSubmitConnectResult, func(ctx context.Context, req *tg.WalletTonConnectSubmitConnectResultRequest) (any, error) {
+		return r.onTonConnectSubmitConnectResult(ctx, req)
 	})
-	registerRPC[*tg.WalletTonConnectClaimRequestRequest](d, tlprofile.SemanticMethodWalletTonConnectClaimRequest, func(ctx context.Context, _ *tg.WalletTonConnectClaimRequestRequest) (any, error) {
-		return nil, r.walletCapabilityUnsupported(ctx, "tonconnect-claim", 10)
+	registerRPC[*tg.WalletTonConnectClaimRequestRequest](d, tlprofile.SemanticMethodWalletTonConnectClaimRequest, func(ctx context.Context, req *tg.WalletTonConnectClaimRequestRequest) (any, error) {
+		return r.onTonConnectClaimRequest(ctx, req)
 	})
-	registerRPC[*tg.WalletTonConnectSubmitResponseRequest](d, tlprofile.SemanticMethodWalletTonConnectSubmitResponse, func(ctx context.Context, _ *tg.WalletTonConnectSubmitResponseRequest) (any, error) {
-		return nil, r.walletCapabilityUnsupported(ctx, "tonconnect-response", 10)
+	registerRPC[*tg.WalletTonConnectSubmitResponseRequest](d, tlprofile.SemanticMethodWalletTonConnectSubmitResponse, func(ctx context.Context, req *tg.WalletTonConnectSubmitResponseRequest) (any, error) {
+		return r.onTonConnectSubmitResponse(ctx, req)
 	})
-	registerRPC[*tg.WalletTonConnectCloseSessionRequest](d, tlprofile.SemanticMethodWalletTonConnectCloseSession, func(ctx context.Context, _ *tg.WalletTonConnectCloseSessionRequest) (any, error) {
-		return nil, r.walletCapabilityUnsupported(ctx, "tonconnect-close", 10)
+	registerRPC[*tg.WalletTonConnectCloseSessionRequest](d, tlprofile.SemanticMethodWalletTonConnectCloseSession, func(ctx context.Context, req *tg.WalletTonConnectCloseSessionRequest) (any, error) {
+		return r.onTonConnectCloseSession(ctx, req)
 	})
+
+	// The remaining wallet.* / onramp methods, registered so clients do not spam
+	// compatibility traces; see wallet_longtail.go.
+	r.registerWalletLongtail(d)
 }
 
 // walletCapabilityUnsupported authenticates and rate-limits the caller, then
@@ -247,9 +235,7 @@ func (r *Router) onWalletReplace(ctx context.Context, req *tg.WalletReplaceWalle
 	if err != nil {
 		return nil, walletRPCError(err)
 	}
-	// Backup, phrase export and gasless are server capabilities telesrv does not
-	// implement yet. Advertising them would make clients offer flows that fail.
-	return &tg.WalletState{Address: link.Address, PublicKey: link.PublicKey, Balance: balance}, nil
+	return r.walletStateWithCapabilities(ctx, uid, link, balance), nil
 }
 
 // onWalletState answers wallet.getState. An account without a wallet gets
@@ -274,7 +260,7 @@ func (r *Router) onWalletState(ctx context.Context) (any, error) {
 	if !ok {
 		return &tg.WalletStateEmpty{}, nil
 	}
-	return &tg.WalletState{Address: link.Address, PublicKey: link.PublicKey, Balance: balance}, nil
+	return r.walletStateWithCapabilities(ctx, uid, link, balance), nil
 }
 
 // onWalletTransactions answers wallet.getTransactions from telesrv's own

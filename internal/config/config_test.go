@@ -1381,6 +1381,101 @@ func TestLoadCustomFragmentPublicBaseURL(t *testing.T) {
 	}
 }
 
+func TestLoadTONDefaultsOffline(t *testing.T) {
+	disableDefaultConfigFile(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.TONEnabled {
+		t.Fatal("TON must be disabled by default")
+	}
+	if cfg.TON.Network != "mainnet" || !cfg.TON.UsePublicPool {
+		t.Fatalf("unexpected default TON config: %+v", cfg.TON)
+	}
+}
+
+func TestLoadTONEnabledParsesEverything(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_TON_ENABLE", "1")
+	t.Setenv("TELESRV_WALLET_STATE_DIR", t.TempDir())
+	t.Setenv("TELESRV_TON_NETWORK", "testnet")
+	t.Setenv("TELESRV_TON_USE_PUBLIC_POOL", "0")
+	t.Setenv("TELESRV_TON_LITESERVERS", "127.0.0.1:4443=Zm9vYmFy, [::1]:4444=YmFy")
+	t.Setenv("TELESRV_TON_GAS_FORWARD_NANOTON", "1000000")
+	t.Setenv("TELESRV_TON_GAS_SEND_MODE", "1")
+	t.Setenv("TELESRV_TON_GAS_BOUNCE", "0")
+	t.Setenv("TELESRV_TON_GAS_EXPIRY", "2m")
+	t.Setenv("TELESRV_TON_GAS_MAX_FEE_NANOTON", "20000000")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.TONEnabled {
+		t.Fatal("TONEnabled = false")
+	}
+	if cfg.TON.Network != "testnet" || cfg.TON.UsePublicPool || len(cfg.TON.Liteservers) != 2 {
+		t.Fatalf("unexpected network config: %+v", cfg.TON)
+	}
+	if cfg.TON.Liteservers[1].Address != "[::1]:4444" || cfg.TON.Liteservers[1].PublicKey != "YmFy" {
+		t.Fatalf("unexpected second endpoint: %+v", cfg.TON.Liteservers[1])
+	}
+	gas := cfg.TON.Gas
+	if gas.ForwardNanoton != 1_000_000 || gas.SendMode != 1 || gas.Bounce || gas.Expiry != 2*time.Minute || gas.MaxFeeNanoton != 20_000_000 {
+		t.Fatalf("unexpected gas policy: %+v", gas)
+	}
+}
+
+func TestLoadTONOfflineOnlyWhenEnabled(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_TON_OFFLINE", "1")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.TONOffline {
+		t.Fatal("TON_OFFLINE must not take effect while TON is disabled")
+	}
+	t.Setenv("TELESRV_TON_ENABLE", "1")
+	t.Setenv("TELESRV_WALLET_STATE_DIR", t.TempDir())
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.TONOffline {
+		t.Fatal("TON_OFFLINE not parsed")
+	}
+}
+
+func TestLoadTONRejectsBadValues(t *testing.T) {
+	tests := []struct {
+		name string
+		env  map[string]string
+	}{
+		{name: "enable without wallet dir", env: map[string]string{"TELESRV_TON_ENABLE": "1"}},
+		{name: "unknown network", env: map[string]string{"TELESRV_TON_NETWORK": "devnet"}},
+		{name: "self hosted without servers", env: map[string]string{"TELESRV_TON_USE_PUBLIC_POOL": "0"}},
+		{name: "bad liteserver", env: map[string]string{"TELESRV_TON_LITESERVERS": "no-port"}},
+		{name: "non-numeric gas", env: map[string]string{"TELESRV_TON_GAS_FORWARD_NANOTON": "lots"}},
+		{name: "send mode out of range", env: map[string]string{"TELESRV_TON_GAS_SEND_MODE": "256"}},
+		{name: "carry all balance", env: map[string]string{"TELESRV_TON_GAS_SEND_MODE": "128"}},
+		{name: "fee above cap", env: map[string]string{"TELESRV_TON_GAS_MAX_FEE_NANOTON": "9999999999"}},
+		{name: "expiry too long", env: map[string]string{"TELESRV_TON_GAS_EXPIRY": "1h"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			disableDefaultConfigFile(t)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			if _, err := Load(); err == nil {
+				t.Fatalf("Load succeeded with %v", tc.env)
+			}
+		})
+	}
+}
+
 func TestLoadRejectsInvalidPublicLinkClientConfig(t *testing.T) {
 	tests := []struct {
 		name  string

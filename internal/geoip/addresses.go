@@ -69,3 +69,38 @@ func publicAddr(raw string) (netip.Addr, bool) {
 	}
 	return addr, true
 }
+
+// IsPublicAddr reports whether addr is a normal globally-routable address by the
+// outbound privacy boundary: loopback, private, link-local, multicast, CGNAT,
+// documentation, benchmarking, reserved and metadata ranges are all rejected. It
+// shares the special-use prefix lists with publicAddr so both boundaries agree.
+func IsPublicAddr(addr netip.Addr) bool {
+	addr = addr.Unmap().WithZone("")
+	if !addr.IsValid() || !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLinkLocalUnicast() {
+		return false
+	}
+	if addr.Is6() && !ipv6GlobalUnicast.Contains(addr) {
+		return false
+	}
+	for _, prefix := range publicSpecialPrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	for _, prefix := range nonPublicPrefixes {
+		if prefix.Contains(addr) {
+			return false
+		}
+	}
+	return true
+}
+
+// IsPublicHost parses host (an IP literal, optionally with brackets/zone) and
+// reports whether it is globally routable. A hostname is not resolved here.
+func IsPublicHost(host string) bool {
+	addr, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(host), "[]"))
+	if err != nil {
+		return false
+	}
+	return IsPublicAddr(addr)
+}

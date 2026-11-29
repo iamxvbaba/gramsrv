@@ -34,6 +34,53 @@ func signChallenge(t *testing.T, c domain.WalletChallenge, seed byte) ([]byte, [
 	return public, ed25519.Sign(private, hash[:])
 }
 
+func TestFileWalletBackupRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "wallet")
+	store, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(store, &balanceProvider{}, "wallet.example", WithBackupDC(5))
+	key := [8]byte{9}
+	c, err := svc.GetProofChallenge(ctx, 77, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, sig := signChallenge(t, c, 2)
+	if _, _, err := svc.ReplaceImported(ctx, 77, key, public, int(c.IssuedAt.Unix()), sig, false); err != nil {
+		t.Fatalf("ReplaceImported: %v", err)
+	}
+	parts := [][]byte{[]byte("shard-a"), []byte("shard-b")}
+	if _, _, err := svc.EnableBackup(ctx, 77, parts, public); err != nil {
+		t.Fatalf("EnableBackup: %v", err)
+	}
+	if svc.BackupDC() != 5 {
+		t.Fatalf("BackupDC = %d", svc.BackupDC())
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A restart must read the backup back unchanged.
+	store2, err := NewFileStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store2.Close()
+	svc2 := NewService(store2, &balanceProvider{}, "wallet.example", WithBackupDC(5))
+	backup, found, err := svc2.Backup(ctx, 77)
+	if err != nil || !found || !backup.Enabled || backup.Token == "" || len(backup.Parts) != 2 || string(backup.Parts[0]) != "shard-a" {
+		t.Fatalf("reloaded backup = %+v found=%v err=%v", backup, found, err)
+	}
+	if _, _, err := svc2.DisableBackup(ctx, 77); err != nil {
+		t.Fatalf("DisableBackup: %v", err)
+	}
+	if _, found, _ := svc2.Backup(ctx, 77); found {
+		t.Fatal("backup still present after disable")
+	}
+}
+
 func TestFileWalletLifecycle(t *testing.T) {
 	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "wallet")
