@@ -22,7 +22,8 @@ func (f *fakePaymentAdmin) Providers() []domain.PaymentProviderInfo { return f.p
 func (f *fakePaymentAdmin) PaymentIntents(context.Context, int) ([]domain.PaymentIntent, error) {
 	return f.intents, nil
 }
-func (f *fakePaymentAdmin) ReconcileOnce(context.Context) (int, error) { return f.settled, nil }
+func (f *fakePaymentAdmin) ReconcileOnce(context.Context) (int, error)  { return f.settled, nil }
+func (f *fakePaymentAdmin) Retry(context.Context, string) (bool, error) { return true, nil }
 
 func TestPaymentAdminHandlers(t *testing.T) {
 	s := &Server{

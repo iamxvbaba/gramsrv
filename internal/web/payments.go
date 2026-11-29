@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -103,7 +104,15 @@ func (h *handler) paymentWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.payments.ConfirmWebhook(r.Context(), providerID, r.Header, body); err != nil {
 		h.logger.Warn("payment webhook rejected", zap.String("provider", providerID), zap.Error(err))
-		http.Error(w, "rejected", http.StatusBadRequest)
+		switch {
+		case errors.Is(err, domain.ErrPaymentRateLimited):
+			// Gateways retry on 429 instead of treating it as final.
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+		case errors.Is(err, domain.ErrPaymentUnknownProvider):
+			http.Error(w, "unknown provider", http.StatusNotFound)
+		default:
+			http.Error(w, "rejected", http.StatusBadRequest)
+		}
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

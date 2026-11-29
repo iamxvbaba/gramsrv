@@ -58,11 +58,12 @@ func (s *PaymentIntentStore) CreatePaymentIntent(ctx context.Context, intent dom
 	return out, nil
 }
 
-func (s *PaymentIntentStore) AttachPaymentIntentProvider(ctx context.Context, token, provider, providerPaymentID, payURL string) error {
+func (s *PaymentIntentStore) AttachPaymentIntentProvider(ctx context.Context, token, provider, providerPaymentID, payURL string, expiresAt int) error {
 	tag, err := s.db.Exec(ctx, `
 		UPDATE payment_intents
-		SET provider = $2, provider_payment_id = $3, pay_url = $4
-		WHERE token = $1 AND status = 'pending'`, token, provider, providerPaymentID, payURL)
+		SET provider = $2, provider_payment_id = $3, pay_url = $4,
+		    expires_at = GREATEST(expires_at, $5)
+		WHERE token = $1 AND status = 'pending'`, token, provider, providerPaymentID, payURL, expiresAt)
 	if err != nil {
 		return fmt.Errorf("attach payment intent provider: %w", err)
 	}
@@ -103,10 +104,13 @@ func (s *PaymentIntentStore) MarkPaymentIntentPaid(ctx context.Context, provider
 	if providerPaymentID == "" {
 		return domain.PaymentIntent{}, false, nil
 	}
+	// A gateway may confirm after our TTL has elapsed (crypto invoices are often
+	// longer-lived); a late callback must still settle, so an expired intent is
+	// accepted too.
 	row := s.db.QueryRow(ctx, `
 		UPDATE payment_intents
 		SET status = 'paid', paid_at = $3
-		WHERE provider = $1 AND provider_payment_id = $2 AND status = 'pending'
+		WHERE provider = $1 AND provider_payment_id = $2 AND status IN ('pending', 'expired')
 		RETURNING `+paymentIntentColumns, provider, providerPaymentID, paidAt)
 	intent, err := scanPaymentIntent(row)
 	if err == nil {
@@ -161,6 +165,17 @@ func (s *PaymentIntentStore) RecordPaymentIntentSettleFailure(ctx context.Contex
 	return nil
 }
 
+func (s *PaymentIntentStore) ResetPaymentIntentAttention(ctx context.Context, token string) (bool, error) {
+	tag, err := s.db.Exec(ctx, `
+		UPDATE payment_intents
+		SET needs_attention = FALSE, settle_attempts = 0
+		WHERE token = $1 AND status = 'paid' AND settled_at = 0 AND needs_attention = TRUE`, token)
+	if err != nil {
+		return false, fmt.Errorf("reset payment intent attention: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 func (s *PaymentIntentStore) ExpirePendingPaymentIntents(ctx context.Context, now, limit int) (int, error) {
 	if limit <= 0 {
 		limit = 500
@@ -186,8 +201,7 @@ func (s *PaymentIntentStore) DeleteTerminalPaymentIntents(ctx context.Context, b
 	tag, err := s.db.Exec(ctx, `
 		WITH stale AS (
 			SELECT token FROM payment_intents
-			WHERE created_at < $1
-			  AND (status IN ('expired', 'failed') OR (status = 'paid' AND settled_at > 0))
+			WHERE created_at < $1 AND status IN ('expired', 'failed')
 			ORDER BY created_at LIMIT $2
 		)
 		DELETE FROM payment_intents WHERE token IN (SELECT token FROM stale)`, before, limit)

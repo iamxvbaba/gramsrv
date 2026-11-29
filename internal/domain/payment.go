@@ -1,5 +1,16 @@
 package domain
 
+import "errors"
+
+// Payment-layer sentinel errors, shared so the web layer can map a callback
+// result to the right HTTP status without importing the provider package.
+var (
+	// ErrPaymentUnknownProvider marks a callback addressed to an unknown id.
+	ErrPaymentUnknownProvider = errors.New("payment: unknown provider")
+	// ErrPaymentRateLimited marks a webhook rejected by the rate limiter.
+	ErrPaymentRateLimited = errors.New("payment: webhook rate limited")
+)
+
 // Payment providers: a server-hosted checkout that fronts an external payment
 // gateway (CryptoBot, Heleket, Platega, ...) for Stars and Premium fiat
 // purchases. A PaymentIntent is the durable link between one MTProto payment

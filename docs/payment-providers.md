@@ -100,6 +100,7 @@ gateways to enable (a listed gateway missing its credentials is skipped).
 | `TELESRV_PAYMENT_INTENT_TTL` | `15m` | Checkout intent lifetime |
 | `TELESRV_PAYMENT_RECONCILE_INTERVAL` | `1m` | Reconciler sweep; `0` disables |
 | `TELESRV_PAYMENT_RECONCILE_ATTEMPTS` | `5` | Failures before an intent is flagged for attention |
+| `TELESRV_PAYMENT_INTENT_RETENTION` | `2160h` (90d) | Retention for expired/failed intents; paid rows are kept |
 | `TELESRV_PAYMENT_USD_RUB_RATE` | (required for a non-USD gateway) | Must be set when the active gateway invoices in RUB |
 
 Per-gateway fields (see `.env.example` for the full list):
@@ -144,10 +145,20 @@ Per-gateway fields (see `.env.example` for the full list):
   disappears after paying, the reconciler rebuilds the persisted form and
   settles with no origin session; settlement is idempotent. A settlement that
   keeps failing is retried up to `TELESRV_PAYMENT_RECONCILE_ATTEMPTS` times and
-  then flagged `needs_attention` (shown in the admin panel) so it leaves the
-  sweep and cannot block newer paid intents. Pending intents past their expiry
-  are moved to `expired`, and settled/terminal rows older than 30 days are
-  pruned.
+  then flagged `needs_attention` so it leaves the sweep and cannot block newer
+  paid intents. The admin panel shows the badge with a **Retry** button that
+  clears the flag and re-queues the intent.
+- **Late callbacks are honoured.** The intent TTL is `max(TELESRV_PAYMENT_INTENT_TTL,
+  gateway expiry)`; if a gateway still confirms after our TTL has elapsed (crypto
+  invoices are often longer-lived), the pending→expired intent is still moved to
+  paid and the reconciler settles it, rather than dropping the money.
+- Expired/failed intents are pruned after `TELESRV_PAYMENT_INTENT_RETENTION`;
+  paid rows are kept as the purchase audit trail.
+- Startup fails if a configured gateway invoices in a currency other than USD or
+  RUB (those are the only two the catalog conversion understands).
+- The webhook answers `429` when rate-limited (gateways retry) and `404` for an
+  unknown provider, so a burst or a misconfigured endpoint is not mistaken for a
+  bad signature.
 - Overpay expects mTLS; terminate the client certificate at the operator's
   reverse proxy and point `TELESRV_PAYMENT_OVERPAY_BASE_URL` at it.
 

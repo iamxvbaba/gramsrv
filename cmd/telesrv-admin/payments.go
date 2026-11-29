@@ -3,6 +3,8 @@ package main
 import (
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 )
 
 // Payment-provider reads are proxied to the internal Admin API, which owns the
@@ -19,7 +21,24 @@ func (s *server) handlePaymentIntentsAPI(w http.ResponseWriter, r *http.Request)
 // handlePaymentReconcileAPI triggers a reconciliation sweep and returns
 // {"settled": n}. It is a POST proxy because the sweep mutates intent state.
 func (s *server) handlePaymentReconcileAPI(w http.ResponseWriter, r *http.Request) {
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, s.cfg.AdminAPIURL+"/v1/payments/reconcile", nil)
+	s.proxyAdminPostNoStore(w, r, "/v1/payments/reconcile")
+}
+
+// handlePaymentIntentRetryAPI clears a paid intent's needs_attention flag so it
+// rejoins the reconciler sweep.
+func (s *server) handlePaymentIntentRetryAPI(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimSpace(r.PathValue("token"))
+	if token == "" {
+		writeAPIError(w, http.StatusBadRequest, "missing intent token")
+		return
+	}
+	s.proxyAdminPostNoStore(w, r, "/v1/payments/intents/"+url.PathEscape(token)+"/retry")
+}
+
+// proxyAdminPostNoStore forwards a mutating payment request to the admin API and
+// copies its response verbatim.
+func (s *server) proxyAdminPostNoStore(w http.ResponseWriter, r *http.Request, apiPath string) {
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, s.cfg.AdminAPIURL+apiPath, nil)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, err.Error())
 		return

@@ -180,6 +180,7 @@ type Config struct {
 	PaymentIntentTTL         time.Duration
 	PaymentReconcileInterval time.Duration
 	PaymentReconcileAttempts int
+	PaymentIntentRetention   time.Duration
 	// PaymentProviderConfigs are the external gateways enabled through
 	// TELESRV_PAYMENT_PROVIDERS, each carrying its TELESRV_PAYMENT_<NAME>_*
 	// settings. Using one shape for every gateway keeps the config in step with
@@ -1206,6 +1207,7 @@ func Load() (Config, error) {
 		PaymentIntentTTL:                      envDurationOr("TELESRV_PAYMENT_INTENT_TTL", 15*time.Minute),
 		PaymentReconcileInterval:              envDurationOr("TELESRV_PAYMENT_RECONCILE_INTERVAL", time.Minute),
 		PaymentReconcileAttempts:              envIntOr("TELESRV_PAYMENT_RECONCILE_ATTEMPTS", 5),
+		PaymentIntentRetention:                envDurationOr("TELESRV_PAYMENT_INTENT_RETENTION", 90*24*time.Hour),
 		PaymentProviderConfigs:                paymentProviderConfigs,
 
 		// Use 127.0.0.1 rather than localhost: on Windows localhost resolves to IPv6 ::1 first, while Docker

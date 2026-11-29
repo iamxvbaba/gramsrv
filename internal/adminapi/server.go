@@ -50,6 +50,7 @@ type PaymentAdmin interface {
 	Providers() []domain.PaymentProviderInfo
 	PaymentIntents(ctx context.Context, limit int) ([]domain.PaymentIntent, error)
 	ReconcileOnce(ctx context.Context) (int, error)
+	Retry(ctx context.Context, token string) (bool, error)
 }
 
 type Service interface {
@@ -267,6 +268,7 @@ func (s *Server) routes() http.Handler {
 		mux.HandleFunc("GET /v1/payments/providers", s.authorized(PermissionPaymentsManage, s.handlePaymentProviders))
 		mux.HandleFunc("GET /v1/payments/intents", s.authorized(PermissionPaymentsManage, s.handlePaymentIntents))
 		mux.HandleFunc("POST /v1/payments/reconcile", s.authorized(PermissionPaymentsManage, s.handlePaymentReconcile))
+		mux.HandleFunc("POST /v1/payments/intents/{token}/retry", s.authorized(PermissionPaymentsManage, s.handlePaymentIntentRetry))
 	}
 	mux.HandleFunc("GET /v1/item-prices", s.authorized(PermissionPricesManage, s.handleItemPrices))
 	mux.HandleFunc("POST /v1/item-prices/update", s.authorized(PermissionPricesManage, s.handleUpdateItemPrice))

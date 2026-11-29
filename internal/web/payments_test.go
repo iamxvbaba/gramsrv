@@ -98,4 +98,19 @@ func TestPaymentWebhookAcceptsAndRejects(t *testing.T) {
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("rejected webhook status = %d", rr.Code)
 	}
+
+	// A rate-limited webhook asks the gateway to retry; an unknown provider is
+	// a 404 so a misconfigured endpoint is not mistaken for a bad signature.
+	handler.webhookErr = domain.ErrPaymentRateLimited
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/payments/webhook/cryptobot", strings.NewReader(`{}`)))
+	if rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("rate-limited webhook status = %d, want 429", rr.Code)
+	}
+	handler.webhookErr = domain.ErrPaymentUnknownProvider
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/payments/webhook/cryptobot", strings.NewReader(`{}`)))
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("unknown-provider webhook status = %d, want 404", rr.Code)
+	}
 }

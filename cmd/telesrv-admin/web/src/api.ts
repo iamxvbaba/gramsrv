@@ -231,6 +231,8 @@ export const api = {
   paymentProviders: () => request<PaymentProvidersResponse>("/api/payments/providers"),
   paymentIntents: () => request<PaymentIntentsResponse>("/api/payments/intents"),
   paymentReconcile: () => request<PaymentReconcileResponse>("/api/payments/reconcile", { method: "POST", body: "{}" }),
+  paymentIntentRetry: (token: string) =>
+    request<{ reset: boolean }>(`/api/payments/intents/${encodeURIComponent(token)}/retry`, { method: "POST", body: "{}" }),
   storageStats: () => request<StorageStatsResponse>("/api/storage/stats"),
   stats: (days?: number) => {
     const params = days && days > 0 ? `?days=${days}` : "";

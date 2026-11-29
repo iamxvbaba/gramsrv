@@ -23,9 +23,9 @@ var (
 	// ErrNoProvider is returned when no payment provider is configured.
 	ErrNoProvider = errors.New("paymentproviders: no provider configured")
 	// ErrUnknownProvider is returned for a callback addressed to an unknown id.
-	ErrUnknownProvider = errors.New("paymentproviders: unknown provider")
+	ErrUnknownProvider = domain.ErrPaymentUnknownProvider
 	// ErrRateLimited is returned when the webhook endpoint is over its budget.
-	ErrRateLimited = errors.New("paymentproviders: webhook rate limited")
+	ErrRateLimited = domain.ErrPaymentRateLimited
 )
 
 // Settler finalizes a paid intent with no client session, so a checkout whose
@@ -214,7 +214,7 @@ func (s *Service) CreateCheckout(ctx context.Context, req domain.PaymentCheckout
 		_ = s.store.MarkPaymentIntentStatus(ctx, token, domain.PaymentIntentFailed)
 		return domain.PaymentCheckoutResult{}, fmt.Errorf("paymentproviders: create charge: %w", err)
 	}
-	if err := s.store.AttachPaymentIntentProvider(ctx, token, p.ID(), charge.ProviderPaymentID, charge.PayURL); err != nil {
+	if err := s.store.AttachPaymentIntentProvider(ctx, token, p.ID(), charge.ProviderPaymentID, charge.PayURL, charge.ExpiresAt); err != nil {
 		return domain.PaymentCheckoutResult{}, fmt.Errorf("paymentproviders: attach provider: %w", err)
 	}
 	return domain.PaymentCheckoutResult{Token: token, Provider: p.ID(), PayURL: charge.PayURL}, nil
@@ -295,7 +295,7 @@ func callbackCoversIntent(intent domain.PaymentIntent, cb Callback) bool {
 	if strings.TrimSpace(cb.Amount) == "" || strings.TrimSpace(cb.Currency) == "" {
 		return true
 	}
-	if !strings.EqualFold(cb.Currency, intent.ChargeCurrency) {
+	if normalizeCurrency(cb.Currency) != normalizeCurrency(intent.ChargeCurrency) {
 		return true
 	}
 	paidMinor, ok := parseMinor(cb.Amount)
@@ -307,6 +307,32 @@ func callbackCoversIntent(intent domain.PaymentIntent, cb Callback) bool {
 		return true
 	}
 	return paidMinor >= chargedMinor
+}
+
+// normalizeCurrency uppercases a currency and maps the ISO 4217 numeric code to
+// its alpha code, so a gateway that reports "643" still compares equal to "RUB".
+func normalizeCurrency(currency string) string {
+	switch strings.ToUpper(strings.TrimSpace(currency)) {
+	case "643":
+		return "RUB"
+	case "840":
+		return "USD"
+	case "978":
+		return "EUR"
+	case "826":
+		return "GBP"
+	default:
+		return strings.ToUpper(strings.TrimSpace(currency))
+	}
+}
+
+// Retry clears a paid intent's needs_attention flag and attempt counter so it
+// re-enters the reconciler sweep. It returns whether the flag was set.
+func (s *Service) Retry(ctx context.Context, token string) (bool, error) {
+	if s == nil || s.store == nil {
+		return false, nil
+	}
+	return s.store.ResetPaymentIntentAttention(ctx, token)
 }
 
 // SetSettler attaches the reconciler's settlement backend after construction.

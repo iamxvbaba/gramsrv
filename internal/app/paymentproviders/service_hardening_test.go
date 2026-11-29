@@ -158,6 +158,45 @@ func TestReconcileExpiresPendingIntents(t *testing.T) {
 	}
 }
 
+func TestConfirmWebhookAcceptsLateCallbackAfterExpiry(t *testing.T) {
+	store := memory.NewPaymentIntentStore()
+	provider := &paymentFake{id: "fake", currency: "USD", paid: true, amount: "1.00", cbCurrency: "USD", checkPaid: true}
+	svc := newSvc(store, provider, noopSettler{})
+	intent := openIntent(t, svc)
+
+	// Force the intent past its TTL (as the sweep would).
+	if _, err := store.ExpirePendingPaymentIntents(context.Background(), int(time.Now().Unix())+1_000_000, 10); err != nil {
+		t.Fatalf("expire: %v", err)
+	}
+	expired, _, _ := svc.PaymentIntentByToken(context.Background(), intent.Token)
+	if expired.Status != domain.PaymentIntentExpired {
+		t.Fatalf("intent should be expired, got %+v", expired)
+	}
+
+	// A callback that arrives after expiry must still be accepted...
+	if err := svc.ConfirmWebhook(context.Background(), "fake", nil, nil); err != nil {
+		t.Fatalf("late callback should be accepted: %v", err)
+	}
+	paid, _, _ := svc.PaymentIntentByToken(context.Background(), intent.Token)
+	if !paid.Paid() {
+		t.Fatalf("late callback should mark the intent paid: %+v", paid)
+	}
+	// ...and the reconciler settles it.
+	if n, err := svc.ReconcileOnce(context.Background()); err != nil || n != 1 {
+		t.Fatalf("late-paid intent should settle: n=%d err=%v", n, err)
+	}
+}
+
+func TestCallbackCoversIntentNormalizesCurrency(t *testing.T) {
+	intent := domain.PaymentIntent{ChargeAmount: "1.00", ChargeCurrency: "RUB"}
+	if !callbackCoversIntent(intent, Callback{Amount: "1.00", Currency: "643"}) {
+		t.Fatal("ISO numeric currency should compare equal to RUB")
+	}
+	if callbackCoversIntent(intent, Callback{Amount: "0.50", Currency: "643"}) {
+		t.Fatal("underpayment in numeric currency must be rejected")
+	}
+}
+
 func TestCreateCheckoutRoutesByCurrency(t *testing.T) {
 	store := memory.NewPaymentIntentStore()
 	usd := &paymentFake{id: "usd", currency: "USD"}

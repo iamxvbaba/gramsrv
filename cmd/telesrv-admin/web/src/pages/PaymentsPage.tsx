@@ -48,6 +48,16 @@ export function PaymentsPage() {
 
   useEffect(() => { void load(); }, []);
 
+  async function retryIntent(token: string) {
+    setError("");
+    try {
+      await api.paymentIntentRetry(token);
+      await load();
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }
+
   async function reconcile() {
     setReconciling(true);
     setError("");
@@ -149,7 +159,14 @@ export function PaymentsPage() {
                   </td>
                   <td>
                     <Badge tone={statusTone(intent.status)}>{intent.status}</Badge>
-                    {intent.needs_attention && <Badge tone="danger">{t("payments.needsAttention")}</Badge>}
+                    {intent.needs_attention && (
+                      <>
+                        <Badge tone="danger">{t("payments.needsAttention")}</Badge>
+                        <button className="btn icon-text" type="button" onClick={() => void retryIntent(intent.token)}>
+                          {t("payments.retry")}
+                        </button>
+                      </>
+                    )}
                   </td>
                   <td className="mono">{formatMinor(intent.display_amount, intent.display_currency)}</td>
                   <td className="mono">{intent.charge_amount} {intent.charge_currency}</td>

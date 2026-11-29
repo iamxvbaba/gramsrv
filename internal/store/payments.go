@@ -18,9 +18,11 @@ type PaymentIntentStore interface {
 	// CreatePaymentIntent persists a new pending intent. A duplicate token is
 	// rejected by the unique index and returned as an error.
 	CreatePaymentIntent(ctx context.Context, intent domain.PaymentIntent) (domain.PaymentIntent, error)
-	// AttachPaymentIntentProvider records the provider invoice id and pay URL
-	// once the external checkout has been created.
-	AttachPaymentIntentProvider(ctx context.Context, token, provider, providerPaymentID, payURL string) error
+	// AttachPaymentIntentProvider records the provider invoice id, pay URL and
+	// the gateway's own expiry once the external checkout has been created. The
+	// stored expiry is never moved earlier, so an intent is not expired before
+	// the gateway does.
+	AttachPaymentIntentProvider(ctx context.Context, token, provider, providerPaymentID, payURL string, expiresAt int) error
 	// PaymentIntentByToken looks up one intent by its public checkout token.
 	PaymentIntentByToken(ctx context.Context, token string) (domain.PaymentIntent, bool, error)
 	// PaymentIntentByProvider looks up one intent by provider + provider id.
@@ -45,9 +47,13 @@ type PaymentIntentStore interface {
 	// ExpirePendingPaymentIntents flips pending intents past their expiry to
 	// expired, returning how many changed.
 	ExpirePendingPaymentIntents(ctx context.Context, now, limit int) (int, error)
-	// DeleteTerminalPaymentIntents removes settled/expired/failed intents older
-	// than before, returning how many were deleted (retention).
+	// DeleteTerminalPaymentIntents removes expired/failed intents older than
+	// before, returning how many were deleted (retention). Settled (paid) rows
+	// are kept as the purchase audit trail.
 	DeleteTerminalPaymentIntents(ctx context.Context, before, limit int) (int, error)
+	// ResetPaymentIntentAttention clears the needs_attention flag and attempt
+	// counter so a flagged paid intent re-enters the reconciler sweep.
+	ResetPaymentIntentAttention(ctx context.Context, token string) (bool, error)
 	// ListPaymentIntents returns the most recent intents for the admin panel.
 	ListPaymentIntents(ctx context.Context, limit int) ([]domain.PaymentIntent, error)
 }

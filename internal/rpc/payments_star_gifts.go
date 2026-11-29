@@ -266,8 +266,11 @@ func (r *Router) providerPaymentForm(ctx context.Context, spec providerFormSpec)
 		FormID: spec.FormID, BotID: botID, Title: spec.Title, Description: spec.Description,
 		Invoice:    spec.Invoice,
 		ProviderID: providerWireID(res.Provider),
-		URL:        res.PayURL,
-		Users:      r.tgUsersForViewer(spec.BuyerUserID, spec.Users),
+		// NativeProvider gives the client a human-readable provider name even
+		// though ProviderID is a non-resolvable synthetic id.
+		NativeProvider: res.Provider,
+		URL:            res.PayURL,
+		Users:          r.tgUsersForViewer(spec.BuyerUserID, spec.Users),
 	}, nil
 }
 

@@ -1528,11 +1528,16 @@ func run(logger *zap.Logger) error {
 	}
 	// A RUB-invoicing gateway must convert the USD catalog, so the rate is
 	// required rather than silently defaulting to a made-up number.
-	if cfg.PaymentUSDToRUB <= 0 {
-		for _, provider := range paymentProviders {
-			if !strings.EqualFold(provider.Currency(), "USD") {
-				return fmt.Errorf("TELESRV_PAYMENT_USD_RUB_RATE is required to price the %s gateway (invoices in %s)", provider.ID(), provider.Currency())
-			}
+	for _, provider := range paymentProviders {
+		// convertMinorUnits only understands USD and RUB; reject anything else at
+		// startup rather than serving an empty catalog and failing checkout.
+		switch strings.ToUpper(provider.Currency()) {
+		case "USD", "RUB":
+		default:
+			return fmt.Errorf("payment provider %s invoices in unsupported currency %s (only USD and RUB are supported)", provider.ID(), provider.Currency())
+		}
+		if !strings.EqualFold(provider.Currency(), "USD") && cfg.PaymentUSDToRUB <= 0 {
+			return fmt.Errorf("TELESRV_PAYMENT_USD_RUB_RATE is required to price the %s gateway (invoices in %s)", provider.ID(), provider.Currency())
 		}
 	}
 	paymentProviderService := paymentproviders.NewService(paymentproviders.Config{
@@ -1543,6 +1548,7 @@ func run(logger *zap.Logger) error {
 		USDToRUB:          cfg.PaymentUSDToRUB,
 		IntentTTL:         cfg.PaymentIntentTTL,
 		SettleMaxAttempts: cfg.PaymentReconcileAttempts,
+		Retention:         cfg.PaymentIntentRetention,
 		Logger:            logger.Named("payment-providers"),
 	})
 	paymentProviderService.SetSettler(paymentIntentSettler{stars: starsService, premium: premiumService, now: time.Now})

@@ -66,6 +66,25 @@ func (s *Server) handlePaymentIntents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"intents": out})
 }
 
+func (s *Server) handlePaymentIntentRetry(w http.ResponseWriter, r *http.Request) {
+	if s.payments == nil {
+		writeError(w, http.StatusServiceUnavailable, "payment providers are not configured")
+		return
+	}
+	token := strings.TrimSpace(r.PathValue("token"))
+	if token == "" {
+		writeError(w, http.StatusBadRequest, "missing intent token")
+		return
+	}
+	reset, err := s.payments.Retry(r.Context(), token)
+	if err != nil {
+		s.log.Warn("retry payment intent failed")
+		writeError(w, http.StatusInternalServerError, "retry failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reset": reset})
+}
+
 func (s *Server) handlePaymentReconcile(w http.ResponseWriter, r *http.Request) {
 	if s.payments == nil {
 		writeError(w, http.StatusServiceUnavailable, "payment providers are not configured")
