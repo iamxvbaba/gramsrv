@@ -195,11 +195,13 @@ answer; the rest answer honestly rather than pretending:
   send); movements telesrv did not record are simply absent. An exact answer,
   never a guessed chain match.
 - `wallet.enableBackup` / `disableBackup` / `exportSecretPhrase` /
-  `fetchEncryptedSecretPhrasePart` — refused (`WALLET_UNAVAILABLE`). A
-  server-custodied wallet holds a raw Ed25519 key, not a BIP-39 mnemonic, and
-  the wallet-engine phrase→key derivation is not published; a synthesized phrase
-  would not restore the same address, so exporting one is a fund-loss hazard.
-- `wallet.getBackupHolderDcs` — empty list.
+  `fetchEncryptedSecretPhrasePart` / `getBackupHolderDcs` — **implemented** as an
+  opaque encrypted-shard relay: the client encrypts and shards its own mnemonic
+  and telesrv stores and returns the bytes (sealed at rest, bound to the wallet).
+  It needs no key derivation, so it works for imported wallets whose owner holds
+  the phrase; `wallet.getState` reports the backup capability flags. A deployment
+  is a single DC, so the returned holder DC is the server's own; refused only when
+  the wallet is unbound or no backup exists.
 - `wallet.setCardStickers` — acknowledges and returns the current card
   (address/balance); no sticker store.
 - `payments.getOnramp*` / `payments.createOnrampSession` — providers/base

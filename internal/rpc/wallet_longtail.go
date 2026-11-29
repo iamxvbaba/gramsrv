@@ -1,14 +1,40 @@
 package rpc
 
 import (
+	"bytes"
 	"context"
 	"strconv"
 
 	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tgerr"
 	"github.com/iamxvbaba/td/tlprofile"
 
 	"telesrv/internal/domain"
 )
+
+// WalletBackupService is implemented by app/wallet to store and relay the
+// client's encrypted secret-phrase backup.
+type WalletBackupService interface {
+	EnableBackup(ctx context.Context, userID int64, parts [][]byte, newPublicKey []byte) (domain.WalletLink, int64, error)
+	DisableBackup(ctx context.Context, userID int64) (domain.WalletLink, int64, error)
+	Backup(ctx context.Context, userID int64) (domain.WalletBackup, bool, error)
+	BackupDC() int
+}
+
+// walletStateWithCapabilities renders the wallet state including the backup
+// capability flags, so the client shows (or hides) the backup/export actions
+// based on what the deployment actually stored.
+func (r *Router) walletStateWithCapabilities(ctx context.Context, uid int64, link domain.WalletLink, balance int64) *tg.WalletState {
+	state := &tg.WalletState{Address: link.Address, PublicKey: link.PublicKey, Balance: balance}
+	if backup, ok := r.deps.Wallet.(WalletBackupService); ok {
+		state.SetCanEnableBackup(true)
+		if stored, found, err := backup.Backup(ctx, uid); err == nil && found && stored.Enabled {
+			state.SetBackupEnabled(true)
+			state.SetCanExportPhrase(true)
+		}
+	}
+	return state
+}
 
 // registerWalletLongtail registers the remaining wallet.* and onramp methods the
 // client knows about. Leaving them unregistered makes every poll log an
@@ -23,25 +49,100 @@ func (r *Router) registerWalletLongtail(d *tlprofile.Dispatcher) {
 		return r.onWalletTransactionsLookup(ctx, nil, req.MsgHash)
 	})
 
-	// A server-custodied wallet holds no exportable mnemonic, so backup and
-	// phrase export are unavailable capabilities, not silent successes.
-	registerRPC[*tg.WalletEnableBackupRequest](d, tlprofile.SemanticMethodWalletEnableBackup, func(ctx context.Context, _ *tg.WalletEnableBackupRequest) (any, error) {
-		return nil, r.walletCapabilityUnsupported(ctx, "backup-enable", 5)
-	})
-	registerRPC[*tg.WalletDisableBackupRequest](d, tlprofile.SemanticMethodWalletDisableBackup, func(ctx context.Context, _ *tg.WalletDisableBackupRequest) (any, error) {
-		return nil, r.walletCapabilityUnsupported(ctx, "backup-disable", 5)
-	})
-	registerRPC[*tg.WalletExportSecretPhraseRequest](d, tlprofile.SemanticMethodWalletExportSecretPhrase, func(ctx context.Context, _ *tg.WalletExportSecretPhraseRequest) (any, error) {
-		return nil, r.walletCapabilityUnsupported(ctx, "phrase-export", 5)
-	})
-	registerRPC[*tg.WalletFetchEncryptedSecretPhrasePartRequest](d, tlprofile.SemanticMethodWalletFetchEncryptedSecretPhrasePart, func(ctx context.Context, _ *tg.WalletFetchEncryptedSecretPhrasePartRequest) (any, error) {
-		return nil, r.walletCapabilityUnsupported(ctx, "phrase-fetch", 5)
-	})
-	registerRPC[*tg.WalletGetBackupHolderDCsRequest](d, tlprofile.SemanticMethodWalletGetBackupHolderDCs, func(ctx context.Context, _ *tg.WalletGetBackupHolderDCsRequest) (any, error) {
-		if _, _, err := r.walletCaller(ctx, "backup-holders", 30); err != nil {
+	// Encrypted-phrase backup: telesrv stores the client's opaque shards and
+	// relays them back. It needs no key derivation, so it works for imported
+	// wallets whose owner holds the phrase. Refused when no backup store is
+	// configured.
+	registerRPC[*tg.WalletEnableBackupRequest](d, tlprofile.SemanticMethodWalletEnableBackup, func(ctx context.Context, req *tg.WalletEnableBackupRequest) (any, error) {
+		uid, _, err := r.walletCaller(ctx, "backup-enable", 5)
+		if err != nil {
 			return nil, err
 		}
-		return []tg.WalletHolderDC{}, nil
+		backup, ok := r.deps.Wallet.(WalletBackupService)
+		if !ok {
+			return nil, r.walletCapabilityUnsupported(ctx, "backup-enable", 1)
+		}
+		var newPublicKey []byte
+		if v, ok := req.GetNewPublicKey(); ok {
+			newPublicKey = v
+		}
+		link, balance, err := backup.EnableBackup(ctx, uid, req.Parts, newPublicKey)
+		if err != nil {
+			return nil, walletRPCError(err)
+		}
+		return r.walletStateWithCapabilities(ctx, uid, link, balance), nil
+	})
+	registerRPC[*tg.WalletDisableBackupRequest](d, tlprofile.SemanticMethodWalletDisableBackup, func(ctx context.Context, _ *tg.WalletDisableBackupRequest) (any, error) {
+		uid, _, err := r.walletCaller(ctx, "backup-disable", 5)
+		if err != nil {
+			return nil, err
+		}
+		backup, ok := r.deps.Wallet.(WalletBackupService)
+		if !ok {
+			return nil, r.walletCapabilityUnsupported(ctx, "backup-disable", 1)
+		}
+		link, balance, err := backup.DisableBackup(ctx, uid)
+		if err != nil {
+			return nil, walletRPCError(err)
+		}
+		return r.walletStateWithCapabilities(ctx, uid, link, balance), nil
+	})
+	registerRPC[*tg.WalletExportSecretPhraseRequest](d, tlprofile.SemanticMethodWalletExportSecretPhrase, func(ctx context.Context, _ *tg.WalletExportSecretPhraseRequest) (any, error) {
+		uid, _, err := r.walletCaller(ctx, "phrase-export", 5)
+		if err != nil {
+			return nil, err
+		}
+		backup, ok := r.deps.Wallet.(WalletBackupService)
+		if !ok {
+			return nil, r.walletCapabilityUnsupported(ctx, "phrase-export", 1)
+		}
+		stored, found, err := backup.Backup(ctx, uid)
+		if err != nil {
+			return nil, internalErr()
+		}
+		if !found || !stored.Enabled {
+			return nil, tgerr.New(400, "WALLET_UNAVAILABLE")
+		}
+		return &tg.WalletSecretPhraseParts{Token: stored.Token, DCs: []int{backup.BackupDC()}}, nil
+	})
+	registerRPC[*tg.WalletFetchEncryptedSecretPhrasePartRequest](d, tlprofile.SemanticMethodWalletFetchEncryptedSecretPhrasePart, func(ctx context.Context, req *tg.WalletFetchEncryptedSecretPhrasePartRequest) (any, error) {
+		uid, _, err := r.walletCaller(ctx, "phrase-fetch", 5)
+		if err != nil {
+			return nil, err
+		}
+		backup, ok := r.deps.Wallet.(WalletBackupService)
+		if !ok {
+			return nil, r.walletCapabilityUnsupported(ctx, "phrase-fetch", 1)
+		}
+		stored, found, err := backup.Backup(ctx, uid)
+		if err != nil {
+			return nil, internalErr()
+		}
+		if !found || !stored.Enabled || stored.Token != req.Token {
+			return nil, tgerr.New(400, "WALLET_UNAVAILABLE")
+		}
+		if len(req.PublicKey) != 0 && !bytes.Equal(req.PublicKey, stored.PublicKey) {
+			return nil, tgerr.New(400, "WALLET_UNAVAILABLE")
+		}
+		return &tg.WalletEncryptedSecretPhrasePart{Data: bytes.Join(stored.Parts, nil)}, nil
+	})
+	registerRPC[*tg.WalletGetBackupHolderDCsRequest](d, tlprofile.SemanticMethodWalletGetBackupHolderDCs, func(ctx context.Context, _ *tg.WalletGetBackupHolderDCsRequest) (any, error) {
+		uid, _, err := r.walletCaller(ctx, "backup-holders", 30)
+		if err != nil {
+			return nil, err
+		}
+		backup, ok := r.deps.Wallet.(WalletBackupService)
+		if !ok {
+			return []tg.WalletHolderDC{}, nil
+		}
+		stored, found, err := backup.Backup(ctx, uid)
+		if err != nil {
+			return nil, internalErr()
+		}
+		if !found || !stored.Enabled {
+			return []tg.WalletHolderDC{}, nil
+		}
+		return []tg.WalletHolderDC{{DC: backup.BackupDC(), PublicKey: stored.PublicKey}}, nil
 	})
 
 	registerRPC[*tg.WalletSetCardStickersRequest](d, tlprofile.SemanticMethodWalletSetCardStickers, func(ctx context.Context, req *tg.WalletSetCardStickersRequest) (any, error) {

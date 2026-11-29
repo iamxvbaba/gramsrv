@@ -236,9 +236,7 @@ func (r *Router) onWalletReplace(ctx context.Context, req *tg.WalletReplaceWalle
 	if err != nil {
 		return nil, walletRPCError(err)
 	}
-	// Backup, phrase export and gasless are server capabilities telesrv does not
-	// implement yet. Advertising them would make clients offer flows that fail.
-	return &tg.WalletState{Address: link.Address, PublicKey: link.PublicKey, Balance: balance}, nil
+	return r.walletStateWithCapabilities(ctx, uid, link, balance), nil
 }
 
 // onWalletState answers wallet.getState. An account without a wallet gets
@@ -263,7 +261,7 @@ func (r *Router) onWalletState(ctx context.Context) (any, error) {
 	if !ok {
 		return &tg.WalletStateEmpty{}, nil
 	}
-	return &tg.WalletState{Address: link.Address, PublicKey: link.PublicKey, Balance: balance}, nil
+	return r.walletStateWithCapabilities(ctx, uid, link, balance), nil
 }
 
 // onWalletTransactions answers wallet.getTransactions from telesrv's own

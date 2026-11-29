@@ -1984,6 +1984,7 @@ func run(logger *zap.Logger) error {
 		walletOpts := []walletapp.ServiceOption{
 			walletapp.WithTransactionSource(walletapp.TONLedgerTransactionSource(starGiftLifecycleStore.TonTransactions)),
 			walletapp.WithKeyCipher(walletKeys),
+			walletapp.WithBackupDC(cfg.DC),
 			walletapp.WithInternalTransfers(cfg.WalletInternalTransfers, postgres.NewWalletTransferStore(pool, messageStore, cfg.StarGiftTONStartingGrant)),
 		}
 		if cfg.TONEnabled {

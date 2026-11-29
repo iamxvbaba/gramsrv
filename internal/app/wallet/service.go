@@ -32,6 +32,12 @@ type Store interface {
 	// is absent for imported wallets, which never have key material here, so
 	// only server-custodied wallets can sign an on-chain transfer.
 	WalletKey(context.Context, int64) (*StoredWalletKey, bool, error)
+	// WalletBackup returns the client's stored encrypted phrase backup.
+	WalletBackup(context.Context, int64) (domain.WalletBackup, bool, error)
+	// CommitWalletBackup stores the client's encrypted phrase backup.
+	CommitWalletBackup(context.Context, int64, domain.WalletBackup) error
+	// ClearWalletBackup removes a stored phrase backup.
+	ClearWalletBackup(context.Context, int64) error
 }
 
 type Provider interface {
@@ -123,6 +129,95 @@ func WithChain(chain *ChainService) ServiceOption {
 	}
 }
 
+// WithBackupDC sets the DC id reported as holding the encrypted phrase backup.
+func WithBackupDC(dc int) ServiceOption {
+	return func(s *Service) {
+		s.backupDC = dc
+	}
+}
+
+// EnableBackup stores the client's encrypted secret-phrase backup for a bound
+// wallet. The parts are opaque; telesrv never sees the phrase or its derivation.
+func (s *Service) EnableBackup(ctx context.Context, userID int64, parts [][]byte, newPublicKey []byte) (domain.WalletLink, int64, error) {
+	if s == nil || s.store == nil || userID <= 0 || len(parts) == 0 || len(parts) > 8 {
+		return domain.WalletLink{}, 0, domain.ErrWalletProofInvalid
+	}
+	total := 0
+	for _, part := range parts {
+		if len(part) == 0 || len(part) > 4096 {
+			return domain.WalletLink{}, 0, domain.ErrWalletProofInvalid
+		}
+		total += len(part)
+	}
+	if total > 16384 {
+		return domain.WalletLink{}, 0, domain.ErrWalletProofInvalid
+	}
+	links, err := s.store.WalletLinks(ctx, []int64{userID})
+	if err != nil {
+		return domain.WalletLink{}, 0, err
+	}
+	if len(links) == 0 {
+		return domain.WalletLink{}, 0, domain.ErrWalletProofInvalid
+	}
+	token := make([]byte, 24)
+	if _, err := rand.Read(token); err != nil {
+		return domain.WalletLink{}, 0, err
+	}
+	backup := domain.WalletBackup{
+		Enabled: true, Token: base64.RawURLEncoding.EncodeToString(token),
+		PublicKey: bytes.Clone(newPublicKey), Parts: parts, CreatedAt: s.now().UTC(),
+	}
+	if err := s.store.CommitWalletBackup(ctx, userID, backup); err != nil {
+		return domain.WalletLink{}, 0, err
+	}
+	balance, err := s.accountBalance(ctx, userID, links[0].Address)
+	if err != nil {
+		return links[0], 0, err
+	}
+	return links[0], balance, nil
+}
+
+// DisableBackup removes the stored phrase backup.
+func (s *Service) DisableBackup(ctx context.Context, userID int64) (domain.WalletLink, int64, error) {
+	if s == nil || s.store == nil || userID <= 0 {
+		return domain.WalletLink{}, 0, domain.ErrWalletProofInvalid
+	}
+	if err := s.store.ClearWalletBackup(ctx, userID); err != nil {
+		return domain.WalletLink{}, 0, err
+	}
+	links, err := s.store.WalletLinks(ctx, []int64{userID})
+	if err != nil || len(links) == 0 {
+		return domain.WalletLink{}, 0, domain.ErrWalletProofInvalid
+	}
+	balance, err := s.accountBalance(ctx, userID, links[0].Address)
+	if err != nil {
+		return links[0], 0, err
+	}
+	return links[0], balance, nil
+}
+
+// Backup returns the stored phrase backup.
+func (s *Service) Backup(ctx context.Context, userID int64) (domain.WalletBackup, bool, error) {
+	if s == nil || s.store == nil || userID <= 0 {
+		return domain.WalletBackup{}, false, domain.ErrWalletProofInvalid
+	}
+	return s.store.WalletBackup(ctx, userID)
+}
+
+// BackupDC is the DC id reported as holding the backup.
+func (s *Service) BackupDC() int {
+	if s == nil {
+		return 0
+	}
+	if s.backupDC <= 0 {
+		return DefaultBackupDC
+	}
+	return s.backupDC
+}
+
+// DefaultBackupDC is used when the deployment does not set one.
+const DefaultBackupDC = 2
+
 // WithNFTChain attaches the NFT inventory source (wallet.getNfts).
 func WithNFTChain(chain ton.NFTChain) ServiceOption {
 	return func(s *Service) {
@@ -177,6 +272,7 @@ type Service struct {
 	keys         *KeyCipher
 	chain        *ChainService
 	nfts         ton.NFTChain
+	backupDC     int
 	domain       string
 	now          func() time.Time
 }

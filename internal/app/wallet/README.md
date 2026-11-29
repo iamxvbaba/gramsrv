@@ -26,9 +26,11 @@ execute `wallet.sendTransfer` as a signed on-chain transfer from the sender's
 server-custodied wallet (`chain.go`; see [docs/ton-network.md](../../docs/ton-network.md)).
 Custody is unchanged: only wallets telesrv generated itself can send, because an
 imported wallet has no server-held key. TON Connect sessions are implemented in
-`internal/app/tonconnect`, and `wallet.getNfts` reads the on-chain inventory when
-an NFT chain is wired. Gasless relay, backup/export and onramp remain
-unimplemented. Capability metadata must not advertise those paths. Read-only empty session/NFT/provider
+`internal/app/tonconnect`, `wallet.getNfts` reads the on-chain inventory when an
+NFT chain is wired, gasless transfers are sponsored by the custodial wallet, and
+the encrypted-phrase backup is stored/relayed (`enableBackup` /
+`exportSecretPhrase` / `fetchEncryptedSecretPhrasePart`). Onramp remains
+unimplemented; capability metadata must not advertise it. Read-only empty session/NFT/provider
 lists are stubs; mutating unsupported methods refuse or retain compatibility
 tracing. No wallet RPC allocates PTS or emits wallet updates.
 

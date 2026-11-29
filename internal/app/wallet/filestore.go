@@ -47,6 +47,7 @@ type walletRecord struct {
 	Version    int                        `json:"version"`
 	Link       *domain.WalletLink         `json:"link,omitempty"`
 	Key        *StoredWalletKey           `json:"key,omitempty"`
+	Backup     *domain.WalletBackup       `json:"backup,omitempty"`
 	Challenges map[string]storedChallenge `json:"challenges"`
 }
 
@@ -118,6 +119,22 @@ func (s *FileStore) read(userID int64) (walletRecord, error) {
 	}
 	if record.Link != nil && (record.Link.UserID != userID || len(record.Link.PublicKey) != 32 || record.Link.Address == "") {
 		return empty, ErrWalletStore
+	}
+	if record.Backup != nil {
+		if !record.Backup.Enabled || record.Backup.Token == "" || len(record.Backup.Token) > 128 ||
+			len(record.Backup.Parts) == 0 || len(record.Backup.Parts) > 8 || len(record.Backup.PublicKey) > 64 {
+			return empty, ErrWalletStore
+		}
+		total := 0
+		for _, part := range record.Backup.Parts {
+			if len(part) == 0 || len(part) > 4096 {
+				return empty, ErrWalletStore
+			}
+			total += len(part)
+		}
+		if total > 16384 {
+			return empty, ErrWalletStore
+		}
 	}
 	for key, c := range record.Challenges {
 		if c.Challenge.UserID != userID || key != hex.EncodeToString(c.Challenge.AuthKeyID[:]) {
@@ -336,6 +353,69 @@ func (s *FileStore) WalletKey(ctx context.Context, userID int64) (*StoredWalletK
 	}
 	key := *record.Key
 	return &key, true, nil
+}
+
+// WalletBackup returns the stored encrypted phrase backup, if any.
+func (s *FileStore) WalletBackup(ctx context.Context, userID int64) (domain.WalletBackup, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return domain.WalletBackup{}, false, err
+	}
+	record, err := s.read(userID)
+	if err != nil {
+		return domain.WalletBackup{}, false, err
+	}
+	if record.Backup == nil {
+		return domain.WalletBackup{}, false, nil
+	}
+	return *record.Backup, true, nil
+}
+
+// CommitWalletBackup stores the client's encrypted phrase backup. A wallet must
+// be bound first.
+func (s *FileStore) CommitWalletBackup(ctx context.Context, userID int64, backup domain.WalletBackup) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if userID <= 0 || !backup.Enabled || backup.Token == "" || len(backup.Parts) == 0 {
+		return ErrWalletStore
+	}
+	record, err := s.read(userID)
+	if err != nil {
+		return err
+	}
+	if record.Link == nil {
+		return domain.ErrWalletProofInvalid
+	}
+	stored := backup
+	stored.PublicKey = append([]byte(nil), backup.PublicKey...)
+	stored.Parts = make([][]byte, len(backup.Parts))
+	for i, part := range backup.Parts {
+		stored.Parts[i] = append([]byte(nil), part...)
+	}
+	record.Backup = &stored
+	return s.write(userID, record)
+}
+
+// ClearWalletBackup removes a stored phrase backup.
+func (s *FileStore) ClearWalletBackup(ctx context.Context, userID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	record, err := s.read(userID)
+	if err != nil {
+		return err
+	}
+	if record.Backup == nil {
+		return nil
+	}
+	record.Backup = nil
+	return s.write(userID, record)
 }
 
 // ValidateKeyCipher fails startup if persisted custody keys cannot be opened by

@@ -123,6 +123,77 @@ func TestWalletLongtailMethodsAreHandled(t *testing.T) {
 	}
 }
 
+type walletBackupFixture struct {
+	*walletRPCFixture
+	backup domain.WalletBackup
+	found  bool
+}
+
+func (f *walletBackupFixture) EnableBackup(_ context.Context, uid int64, parts [][]byte, newPublicKey []byte) (domain.WalletLink, int64, error) {
+	f.backup = domain.WalletBackup{Enabled: true, Token: "tok-1", PublicKey: newPublicKey, Parts: parts}
+	f.found = true
+	return f.links[0], f.balance, nil
+}
+func (f *walletBackupFixture) DisableBackup(context.Context, int64) (domain.WalletLink, int64, error) {
+	f.found = false
+	return f.links[0], f.balance, nil
+}
+func (f *walletBackupFixture) Backup(context.Context, int64) (domain.WalletBackup, bool, error) {
+	return f.backup, f.found, nil
+}
+func (f *walletBackupFixture) BackupDC() int { return 2 }
+
+func TestWalletBackupFlow(t *testing.T) {
+	f := &walletBackupFixture{walletRPCFixture: &walletRPCFixture{
+		links:   []domain.WalletLink{{UserID: 42, Address: "EQ-sender", PublicKey: make([]byte, 32)}},
+		balance: 1000,
+	}}
+	r := New(Config{}, Deps{Wallet: f}, zaptest.NewLogger(t), clock.System)
+
+	enable := &tg.WalletEnableBackupRequest{Parts: [][]byte{[]byte("shard-1"), []byte("shard-2")}}
+	enable.SetNewPublicKey([]byte("pubkey"))
+	out, err := dispatchWalletCanonical(t, r, enable)
+	if err != nil {
+		t.Fatalf("enableBackup: %v", err)
+	}
+	if state, ok := out.(*tg.WalletState); !ok || !state.BackupEnabled || !state.CanExportPhrase {
+		t.Fatalf("enableBackup state = %#v", out)
+	}
+
+	exported, err := dispatchWalletCanonical(t, r, &tg.WalletExportSecretPhraseRequest{})
+	if err != nil {
+		t.Fatalf("exportSecretPhrase: %v", err)
+	}
+	parts, ok := exported.(*tg.WalletSecretPhraseParts)
+	if !ok || parts.Token != "tok-1" || len(parts.DCs) != 1 || parts.DCs[0] != 2 {
+		t.Fatalf("exportSecretPhrase = %#v", exported)
+	}
+
+	fetched, err := dispatchWalletCanonical(t, r, &tg.WalletFetchEncryptedSecretPhrasePartRequest{Token: "tok-1", PublicKey: []byte("pubkey")})
+	if err != nil {
+		t.Fatalf("fetchEncryptedSecretPhrasePart: %v", err)
+	}
+	if part, ok := fetched.(*tg.WalletEncryptedSecretPhrasePart); !ok || string(part.Data) != "shard-1shard-2" {
+		t.Fatalf("fetch = %#v", fetched)
+	}
+	// A wrong token is refused.
+	if _, err := dispatchWalletCanonical(t, r, &tg.WalletFetchEncryptedSecretPhrasePartRequest{Token: "wrong", PublicKey: []byte("pubkey")}); err == nil {
+		t.Fatal("wrong token accepted")
+	}
+
+	if _, err := dispatchWalletCanonicalRaw(t, r, &tg.WalletGetBackupHolderDCsRequest{}); err != nil {
+		t.Fatalf("getBackupHolderDcs: %v", err)
+	}
+
+	disabled, err := dispatchWalletCanonical(t, r, &tg.WalletDisableBackupRequest{})
+	if err != nil {
+		t.Fatalf("disableBackup: %v", err)
+	}
+	if state, ok := disabled.(*tg.WalletState); !ok || state.BackupEnabled {
+		t.Fatalf("disableBackup state = %#v", disabled)
+	}
+}
+
 func TestWalletLongtailUnavailableCapabilitiesRefuse(t *testing.T) {
 	r := newWalletLongtailRouter(t)
 	for name, req := range map[string]bin.Object{
