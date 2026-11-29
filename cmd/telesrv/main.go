@@ -2031,7 +2031,7 @@ func run(logger *zap.Logger) error {
 		walletOpts = append([]walletapp.ServiceOption{walletapp.WithBalanceSource(walletBalance)}, walletOpts...)
 		walletService = walletapp.NewService(walletStore, walletProvider, cfg.AdvertiseIP, walletOpts...)
 		tonConnectSvc := tonconnectapp.NewService(
-			tonconnectapp.WithStore(memory.NewTonConnectStore()),
+			tonconnectapp.WithStore(postgres.NewTonConnectStore(pool)),
 			tonconnectapp.WithManifestFetcher(tonconnectapp.NewHTTPManifestFetcher()),
 			tonconnectapp.WithLogger(logger.Named("tonconnect")),
 		)

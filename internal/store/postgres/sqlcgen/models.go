@@ -3224,6 +3224,41 @@ type TonBalance struct {
 	UpdatedAt      pgtype.Timestamptz
 }
 
+type TonConnectRequest struct {
+	SessionID       int64
+	MsgID           int32
+	AppRequestID    string
+	Body            []byte
+	ExpiresAt       pgtype.Timestamptz
+	Topic           string
+	TraceID         string
+	State           string
+	ChallengeAnswer []byte
+	Response        []byte
+	CreatedAt       pgtype.Timestamptz
+}
+
+type TonConnectSession struct {
+	ID              int64
+	UserID          int64
+	DappClientID    string
+	ClientID        string
+	Nonce           []byte
+	ManifestUrl     string
+	ManifestName    string
+	ManifestIconUrl string
+	ManifestError   int32
+	Pending         bool
+	Closing         bool
+	Closed          bool
+	EventID         int64
+	Challenge       []byte
+	PublicKey       []byte
+	Address         string
+	CreatedAt       pgtype.Timestamptz
+	Date            pgtype.Timestamptz
+}
+
 type TonTransaction struct {
 	ID            int64
 	UserID        int64
