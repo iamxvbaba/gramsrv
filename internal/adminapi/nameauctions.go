@@ -9,7 +9,19 @@ import (
 
 	nameauctionapp "telesrv/internal/app/nameauction"
 	"telesrv/internal/domain"
+	"telesrv/internal/ton"
 )
+
+// validAuctionAddress accepts a non-empty, parseable TON address. Auctions are
+// admin bookkeeping, so a malformed address must not be stored as-is.
+func validAuctionAddress(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
+	}
+	_, err := ton.ParseAddress(raw)
+	return err == nil
+}
 
 // nameAuctionService is the optional admin surface for name auctions. It is
 // type-asserted off Service so a deployment without the auction engine keeps
@@ -51,6 +63,10 @@ func (s *Server) handleOpenNameAuction(w http.ResponseWriter, r *http.Request) {
 		s.nameAuctionsUnavailable(w)
 		return
 	}
+	if owner := strings.TrimSpace(req.OwnerAddress); owner != "" && !validAuctionAddress(owner) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid owner address"})
+		return
+	}
 	auction, err := svc.OpenNameAuction(r.Context(), nameauctionapp.OpenRequest{
 		Kind:          domain.NameAuctionKind(strings.TrimSpace(req.Kind)),
 		Name:          req.Name,
@@ -80,6 +96,10 @@ func (s *Server) handleBidNameAuction(w http.ResponseWriter, r *http.Request) {
 	svc, ok := s.nameAuctions()
 	if !ok {
 		s.nameAuctionsUnavailable(w)
+		return
+	}
+	if !validAuctionAddress(req.BidderAddress) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid bidder address"})
 		return
 	}
 	auction, err := svc.BidNameAuction(r.Context(), req.AuctionID, req.BidderAddress, req.AmountNanoton)

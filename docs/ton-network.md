@@ -85,11 +85,11 @@ and how the message behaves:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `TELESRV_TON_GAS_FORWARD_NANOTON` | `0` | Extra TON attached so an undeployed recipient can process the message. |
+| `TELESRV_TON_GAS_FORWARD_NANOTON` | `0` | Extra TON attached to the message and delivered with the transfer (not a separate processing fee). Zero sends exactly the amount. |
 | `TELESRV_TON_GAS_SEND_MODE` | `3` | Pay fees separately and ignore action-phase errors. Bit `128` (carry all balance) is refused. |
 | `TELESRV_TON_GAS_BOUNCE` | `true` | Return an undeliverable transfer. |
 | `TELESRV_TON_GAS_EXPIRY` | `60s` | Validity of the signed external message (5s..10m). |
-| `TELESRV_TON_GAS_MAX_FEE_NANOTON` | `50000000` | Ceiling for the estimated network fee (max 1 TON). A per-transfer override can only lower it. |
+| `TELESRV_TON_GAS_MAX_FEE_NANOTON` | `50000000` | Fee ceiling reserved from the sender's balance on top of the amount (max 1 TON). A per-transfer override can only lower it. |
 
 ## Transfers
 
@@ -132,14 +132,16 @@ events) and the rest refuse `WALLET_UNAVAILABLE`, so an unconfigured deployment
 is unchanged.
 
 Dapps talk to a session through the minimal HTTP relay mounted on the public
-web listener:
+web listener. The capability is the session's **unguessable 256-bit token**
+(never the sequential row id) plus the session's dapp client id; the relay is
+also per-IP rate-limited. A closed or aged-out (24h) session is refused:
 
-- `POST /tonconnect/bridge/message` `{session_id, app_request_id, body(base64), topic?, ttl_seconds?}` → `{msg_id}`
-- `GET /tonconnect/bridge/message?session_id=&from=` → `{messages:[{msg_id, state, body, response, trace_id}], next}`
+- `POST /tonconnect/bridge/message` `{token, dapp_client_id, app_request_id, body(base64), topic?, ttl_seconds?}` → `{msg_id}`
+- `GET /tonconnect/bridge/message` with query parameters `token`, `dapp_client_id` and `from` → `{messages:[{msg_id, state, body, response, trace_id}], next}`
 
-The session id is the capability. This is a simplified relay (JSON polling, no
-client-scoped topic or string encryption); it is for deployments that do not run
-the public TON Connect bridge.
+This is a simplified relay (JSON polling, no client-scoped topic or string
+encryption); it is for deployments that do not run the public TON Connect
+bridge. The token is the capability, so it must be treated as a secret.
 
 ## NFT gifts, usernames and +888 numbers
 
@@ -168,8 +170,10 @@ On the gift side, `CompleteStarGiftWithdrawalOnChain` writes the mainnet
 owner/gift addresses that CustomFragment verified, completing the
 mint-on-chain → confirm → bind flow with real addresses.
 
-`wallet.getNfts` is served from `NFTsByOwner` when an NFT chain is wired, so a
-deployment on the offline simulator sees its inventory end to end.
+`wallet.getNfts` is served from `NFTsByOwner` when an NFT chain is wired. The
+offline simulator enumerates an account's inventory; the live lite-server client
+has no owner index and reports an **empty collection** (not a provider error) for
+`wallet.getNfts`.
 
 `ChainService.TransferNFT` sends a TEP-62 transfer (`0x5fcc3d14`) from the
 sender's custodial wallet to the new owner's address; the offline chain applies
@@ -177,16 +181,20 @@ it to the registry, so "send this NFT gift to a user" is exercised end to end
 without a network. The same path serves collectible gifts, usernames and +888
 numbers.
 
-Name auctions are driven through the admin API (`/v1/name-auctions`: open, bid,
-settle, plus list/detail/bids) and the admin panel's Name auctions page, not
-MTProto — the client uses Fragment. Settlement binds the winner to the
-username/phone registry rows through the `Assigner`, once.
+Name auctions are **admin bookkeeping**: the admin API drives open/bid/settle and
+stores them in `name_auctions` / `name_auction_bids`; there is no on-chain escrow,
+no payment and no balance movement (the client uses Fragment for a real auction).
+Bids are validated TON addresses; `owner_address` is optional and validated too.
+Settlement marks the auction settled and hands the name to the winner through the
+`Assigner` when one is wired (the production wiring currently has none, so it is
+bookkeeping-only); the `ton.AuctionChain` contract remains for a future on-chain
+escrow.
 
-Gasless is not a relay. The custodial server wallet already sponsors the
-transfer fee, so `wallet.getGaslessInfo` reports the account's own address as
-the relayer and `wallet.sendTransfer` accepts a `dataGasless` payload as the
-same transfer. Both require a wired chain; without one they answer
-`NOT_IMPLEMENTED` rather than guessing a relayer.
+Gasless is **not available**: telesrv runs no fee relayer, and an on-chain
+transfer's fee is paid from the sender's own custodial wallet. `wallet.getGaslessInfo`
+reports it unavailable rather than showing the client "free transfers" while the
+balance drops by amount plus fee. `wallet.sendTransfer` still accepts a
+`dataGasless` payload as the same ordinary transfer.
 
 ## Method surface
 
@@ -218,9 +226,10 @@ answer; the rest answer honestly rather than pretending:
   probe the client makes on the Money screen. Any other endpoint falls through to
   `TELESRV_WALLET_TONCENTER_API_KEY`; with neither source it still reports the
   provider as unavailable rather than fabricating a result.
-- `wallet.getGaslessInfo` — **available** when a chain is wired: the custodial
-  server wallet sponsors the fee and the account's own address is the relayer.
-  `wallet.sendTransfer` accepts a `dataGasless` payload as the same transfer.
+- `wallet.getGaslessInfo` — **unavailable**: telesrv runs no fee relayer, so it
+  reports the capability off rather than advertising free transfers the user
+  pays for. `wallet.sendTransfer` still accepts a `dataGasless` payload as the
+  same ordinary transfer.
 - `messages.acceptUrlAuth` TON Connect OAuth — **accepted** when the session is
   owned by the user, connected, its proof re-verifies over the session challenge
   within a freshness window, and its dapp-origin matches the login request;
@@ -229,8 +238,14 @@ answer; the rest answer honestly rather than pretending:
 TON Connect **OAuth** (`messages.acceptUrlAuth` with an
 `inputTonConnectOauthSession`) is a separate web-login flow. It is accepted only
 under the conditions above and refused outright when the TON Connect backend is
-absent (`METHOD_INVALID`); the refusal path is pinned by tests, so a wallet
-session can never be treated as a plain login.
+absent (`METHOD_INVALID`); the refusal path is pinned by tests. The proof is the
+wallet's Ed25519 signature over the session challenge with a freshness window —
+not the domain-separated `ton_proof` digest (see *Not yet implemented*).
+
+The manifest fetcher used to resolve a dapp's identity is HTTPS-only, rejects
+private/loopback/link-local addresses (including via a dial-time control hook, so
+a redirect or DNS rebind cannot reach them) and refuses a manifest whose declared
+`url` host differs from the host it was fetched from.
 
 ## Testing
 
@@ -241,11 +256,26 @@ touches the real network and it is opt-in.
 
 ## Not yet implemented
 
-Real-chain NFT writes: the network client reads live ownership through the
-collection/item contracts, but `MintNFT` and `TransferNFT` need a collection
-signer and the item contract, so the real client returns `ErrUnavailable`; the
-offline chain implements both. On-chain auction escrow: name auctions run
-server-side through `store.NameAuctionStore`, and `ton.AuctionChain` is kept for
-a future on-chain escrow contract. Onramp: `payments.getOnramp*` /
-`payments.createOnrampSession` refuse because no fiat provider is configured.
+- **Real-chain NFT writes**: the network client reads live ownership through the
+  collection/item contracts, but `MintNFT` and `TransferNFT` need a collection
+  signer and the item contract, so the real client returns `ErrUnavailable`; the
+  offline chain implements both.
+- **NFT owner indexer**: the lite-server API cannot list NFTs by owner, so the
+  live client's `wallet.getNfts` reports an empty collection.
+- **On-chain auction escrow** and a registry `Assigner`: name auctions are
+  server-side bookkeeping today, and `ton.AuctionChain` is kept for a future
+  escrow contract.
+- **TON Connect `ton_proof`**: `wallet.tonconnect*` OAuth verifies the wallet's
+  Ed25519 signature over the session challenge, not the domain-separated
+  `ton-proof-item-v2` digest a stock TON wallet emits.
+- **Onramp**: `payments.getOnramp*` / `payments.createOnrampSession` refuse
+  because no fiat provider is configured.
+
 Capability metadata must not advertise any of these until they exist.
+
+## Ops note: enabling the chain changes the balance source
+
+`TELESRV_TON_ENABLE` swaps `wallet.getState`'s balance to the on-chain account.
+Any local-ledger balance (starting grants, internal-ledger transfers) stops being
+visible in the wallet while remaining in the database; reconcile before enabling
+it on an existing deployment.

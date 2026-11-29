@@ -11,13 +11,16 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"go.uber.org/zap"
@@ -83,9 +86,14 @@ func (s *Service) CreateSession(ctx context.Context, userID int64, dappClientID,
 	if _, err := rand.Read(nonce); err != nil {
 		return domain.TonConnectSession{}, err
 	}
+	token := make([]byte, domain.TonConnectTokenBytes)
+	if _, err := rand.Read(token); err != nil {
+		return domain.TonConnectSession{}, err
+	}
 	session := domain.TonConnectSession{
 		UserID:       userID,
 		DappClientID: dappClientID,
+		Token:        base64.RawURLEncoding.EncodeToString(token),
 		Nonce:        nonce,
 		Pending:      true,
 		Date:         s.now().UTC(),
@@ -188,6 +196,11 @@ func (s *Service) RegisterKey(ctx context.Context, userID, sessionID int64, clie
 	if session.Closed {
 		return domain.TonConnectSession{}, domain.ErrTonConnectClosed
 	}
+	// A connected session must not silently re-key: that would let a second key
+	// take over a session the user already approved.
+	if !session.Pending || len(session.PublicKey) > 0 {
+		return domain.TonConnectSession{}, domain.ErrTonConnectInputInvalid
+	}
 	challenge := make([]byte, domain.TonConnectChallengeBytes)
 	if _, err := rand.Read(challenge); err != nil {
 		return domain.TonConnectSession{}, err
@@ -242,7 +255,7 @@ func (s *Service) SubmitConnectResult(ctx context.Context, userID, sessionID int
 
 // ClaimRequest marks one dapp request claimed by the wallet (or declined).
 func (s *Service) ClaimRequest(ctx context.Context, userID, sessionID int64, msgID int, appRequestID string, answer []byte, declined bool) (domain.TonConnectRequest, error) {
-	if msgID <= 0 {
+	if msgID <= 0 || len(answer) > domain.MaxTonConnectBodyBytes {
 		return domain.TonConnectRequest{}, domain.ErrTonConnectInputInvalid
 	}
 	session, found, err := s.store.Session(ctx, userID, sessionID)
@@ -296,13 +309,18 @@ func (s *Service) CloseSession(ctx context.Context, userID, sessionID int64, bod
 
 // EnqueueRequest is the dapp-facing entry point: it appends a request to a
 // session. It is not user-authenticated because the dapp, not the user, calls
-// it; the session id is the capability.
-func (s *Service) EnqueueRequest(ctx context.Context, sessionID int64, appRequestID string, body []byte, expires time.Time, topic string) (domain.TonConnectRequest, error) {
-	if sessionID <= 0 || len(body) == 0 || len(body) > domain.MaxTonConnectBodyBytes {
+// it; the unguessable session token is the capability, and the caller must also
+// name the session's dapp client id. Closed or aged-out sessions are refused.
+func (s *Service) EnqueueRequest(ctx context.Context, token, dappClientID, appRequestID string, body []byte, expires time.Time, topic string) (domain.TonConnectRequest, error) {
+	if token == "" || len(body) == 0 || len(body) > domain.MaxTonConnectBodyBytes {
 		return domain.TonConnectRequest{}, domain.ErrTonConnectInputInvalid
 	}
+	session, err := s.bridgeSession(ctx, token, dappClientID)
+	if err != nil {
+		return domain.TonConnectRequest{}, err
+	}
 	return s.store.EnqueueRequest(ctx, domain.TonConnectRequest{
-		SessionID:    sessionID,
+		SessionID:    session.ID,
 		AppRequestID: appRequestID,
 		Body:         body,
 		Expires:      expires,
@@ -311,9 +329,49 @@ func (s *Service) EnqueueRequest(ctx context.Context, sessionID int64, appReques
 	})
 }
 
-// Requests returns a session's requests (used by the bridge to poll answers).
-func (s *Service) Requests(ctx context.Context, sessionID int64) ([]domain.TonConnectRequest, error) {
-	return s.store.RequestsBySession(ctx, sessionID)
+// Requests returns a session's live requests (used by the bridge to poll
+// answers). Expired requests are omitted.
+func (s *Service) Requests(ctx context.Context, token, dappClientID string) ([]domain.TonConnectRequest, error) {
+	session, err := s.bridgeSession(ctx, token, dappClientID)
+	if err != nil {
+		return nil, err
+	}
+	requests, err := s.store.RequestsBySession(ctx, session.ID)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	out := make([]domain.TonConnectRequest, 0, len(requests))
+	for _, request := range requests {
+		if request.Pending() && request.Expired(now) {
+			continue
+		}
+		out = append(out, request)
+	}
+	return out, nil
+}
+
+// bridgeSession resolves a bridge capability and enforces the session's liveness
+// and dapp binding. The token is unguessable, so it is the capability; the
+// dapp_client_id check keeps a leaked token from being replayed by another app.
+func (s *Service) bridgeSession(ctx context.Context, token, dappClientID string) (domain.TonConnectSession, error) {
+	if token == "" || dappClientID == "" {
+		return domain.TonConnectSession{}, domain.ErrTonConnectSessionNotFound
+	}
+	session, found, err := s.store.SessionByToken(ctx, token)
+	if err != nil {
+		return domain.TonConnectSession{}, err
+	}
+	if !found || session.DappClientID != dappClientID {
+		return domain.TonConnectSession{}, domain.ErrTonConnectSessionNotFound
+	}
+	if session.Closed {
+		return domain.TonConnectSession{}, domain.ErrTonConnectClosed
+	}
+	if !session.Date.IsZero() && !s.now().Before(session.Date.Add(domain.TonConnectSessionTTL)) {
+		return domain.TonConnectSession{}, domain.ErrTonConnectSessionNotFound
+	}
+	return session, nil
 }
 
 func (s *Service) resolveSession(ctx context.Context, userID, sessionID int64, dappClientID string) (domain.TonConnectSession, bool, error) {
@@ -343,7 +401,50 @@ func validManifestURL(raw string) bool {
 	if err != nil {
 		return false
 	}
-	return (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
+	// Only HTTPS: the manifest is server-fetched from user input, so a plaintext
+	// URL would let an on-path attacker substitute the dapp's identity.
+	if u.Scheme != "https" || u.Host == "" {
+		return false
+	}
+	return hostIsPublic(u.Hostname())
+}
+
+// hostIsPublic rejects manifest hosts that point at the deployment itself or its
+// private network. A literal address is checked directly; a hostname is resolved
+// again at dial time by the fetcher's Control hook (DNS rebinding).
+func hostIsPublic(host string) bool {
+	if host == "" || strings.EqualFold(host, "localhost") {
+		return false
+	}
+	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
+		return isPublicIP(ip)
+	}
+	return true
+}
+
+func isPublicIP(ip net.IP) bool {
+	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsMulticast() ||
+		ip.IsPrivate() {
+		return false
+	}
+	return true
+}
+
+// sameManifestHost reports whether the URL declared in a manifest body is served
+// by the same host it was fetched from. TON Connect expects manifest.url to be
+// the document's own origin; without this a manifest could claim another dapp's
+// URL, which is exactly what messages.acceptUrlAuth binds the login to.
+func sameManifestHost(fetchURL, declaredURL string) bool {
+	fetch, err := url.Parse(fetchURL)
+	if err != nil || fetch.Hostname() == "" {
+		return false
+	}
+	declared, err := url.Parse(declaredURL)
+	if err != nil || declared.Hostname() == "" {
+		return false
+	}
+	return strings.EqualFold(fetch.Hostname(), declared.Hostname())
 }
 
 // connectItem is the ton_addr entry of a TON Connect connect event.
@@ -370,6 +471,9 @@ func parseConnectItem(body []byte) (connectItem, error) {
 	if err := json.Unmarshal(body, &event); err != nil {
 		return connectItem{}, domain.ErrTonConnectChallengeInvalid
 	}
+	if event.Event != "connect" {
+		return connectItem{}, domain.ErrTonConnectChallengeInvalid
+	}
 	for _, item := range event.Payload.Items {
 		if item.Name != "ton_addr" {
 			continue
@@ -392,12 +496,34 @@ type HTTPManifestFetcher struct {
 	client *http.Client
 }
 
-// NewHTTPManifestFetcher returns the default fetcher.
+// NewHTTPManifestFetcher returns the default fetcher. It never follows a
+// redirect and rejects a connection whose resolved address is private, loopback
+// or link-local, so a manifest URL cannot be used as an SSRF probe.
 func NewHTTPManifestFetcher() *HTTPManifestFetcher {
-	return &HTTPManifestFetcher{client: &http.Client{Timeout: 10 * time.Second}}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DialContext = (&net.Dialer{
+		Timeout: 10 * time.Second,
+		Control: func(_, address string, _ syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return err
+			}
+			if ip := net.ParseIP(host); ip == nil || !isPublicIP(ip) {
+				return fmt.Errorf("manifest host %s is not public", host)
+			}
+			return nil
+		},
+	}).DialContext
+	return &HTTPManifestFetcher{client: &http.Client{
+		Timeout:       10 * time.Second,
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
 }
 
-// FetchManifest reads {url,name,iconUrl} from a dapp manifest.
+// FetchManifest reads {url,name,iconUrl} from a dapp manifest. The declared URL
+// must be served by the same host the manifest was fetched from.
 func (f *HTTPManifestFetcher) FetchManifest(ctx context.Context, manifestURL string) (domain.TonConnectManifest, error) {
 	if f == nil || f.client == nil || !validManifestURL(manifestURL) {
 		return domain.TonConnectManifest{}, domain.ErrTonConnectManifestInvalid
@@ -426,7 +552,7 @@ func (f *HTTPManifestFetcher) FetchManifest(ctx context.Context, manifestURL str
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return domain.TonConnectManifest{}, domain.ErrTonConnectManifestInvalid
 	}
-	if raw.Name == "" || !validManifestURL(raw.URL) {
+	if raw.Name == "" || !validManifestURL(raw.URL) || !sameManifestHost(manifestURL, raw.URL) {
 		return domain.TonConnectManifest{}, domain.ErrTonConnectManifestInvalid
 	}
 	manifest := domain.TonConnectManifest{URL: raw.URL, Name: raw.Name, IconURL: raw.IconURL}

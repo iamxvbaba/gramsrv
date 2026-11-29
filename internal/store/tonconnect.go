@@ -14,6 +14,9 @@ type TonConnectStore interface {
 	CreateSession(ctx context.Context, session domain.TonConnectSession) (domain.TonConnectSession, error)
 	// Session returns one of the user's sessions by ID.
 	Session(ctx context.Context, userID, sessionID int64) (domain.TonConnectSession, bool, error)
+	// SessionByToken returns a session by its unguessable bridge capability. It
+	// has no user check: the token is the capability the dapp presents.
+	SessionByToken(ctx context.Context, token string) (domain.TonConnectSession, bool, error)
 	// Sessions returns the user's sessions, newest first.
 	Sessions(ctx context.Context, userID int64) ([]domain.TonConnectSession, error)
 	// UpdateSession stores a mutated session.
@@ -26,7 +29,8 @@ type TonConnectStore interface {
 	// Requests returns a session's requests in arrival order.
 	Requests(ctx context.Context, userID, sessionID int64) ([]domain.TonConnectRequest, error)
 	// RequestsBySession returns a session's requests without a user check. It is
-	// the dapp-facing bridge read; the session id is the capability.
+	// the dapp-facing bridge read; the caller must have resolved the session from
+	// its unguessable token first.
 	RequestsBySession(ctx context.Context, sessionID int64) ([]domain.TonConnectRequest, error)
 	// ClaimRequest marks one request claimed (or declined) and returns it.
 	ClaimRequest(ctx context.Context, userID, sessionID int64, msgID int, answer []byte, declined bool) (domain.TonConnectRequest, error)

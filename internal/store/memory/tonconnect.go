@@ -43,19 +43,44 @@ func cloneRequest(r domain.TonConnectRequest) domain.TonConnectRequest {
 func (s *TonConnectStore) CreateSession(_ context.Context, session domain.TonConnectSession) (domain.TonConnectSession, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	count := 0
-	for _, existing := range s.sessions {
-		if existing.UserID == session.UserID {
-			count++
+	// Drop the user's closed or aged-out sessions first, so they do not keep
+	// counting toward the quota forever, then count only the ones still live.
+	open := 0
+	for id, existing := range s.sessions {
+		if existing.UserID != session.UserID {
+			continue
 		}
+		if existing.Closed || (!existing.Date.IsZero() && !session.Date.Before(existing.Date.Add(domain.TonConnectSessionTTL))) {
+			delete(s.sessions, id)
+			delete(s.requests, id)
+			continue
+		}
+		open++
 	}
-	if count >= domain.MaxTonConnectSessions {
+	if open >= domain.MaxTonConnectSessions {
+		return domain.TonConnectSession{}, domain.ErrTonConnectInputInvalid
+	}
+	if session.Token == "" {
 		return domain.TonConnectSession{}, domain.ErrTonConnectInputInvalid
 	}
 	s.nextSessionID++
 	session.ID = s.nextSessionID
 	s.sessions[session.ID] = &session
 	return cloneSession(session), nil
+}
+
+func (s *TonConnectStore) SessionByToken(_ context.Context, token string) (domain.TonConnectSession, bool, error) {
+	if token == "" {
+		return domain.TonConnectSession{}, false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, session := range s.sessions {
+		if session.Token == token {
+			return cloneSession(*session), true, nil
+		}
+	}
+	return domain.TonConnectSession{}, false, nil
 }
 
 func (s *TonConnectStore) Session(_ context.Context, userID, sessionID int64) (domain.TonConnectSession, bool, error) {
@@ -107,19 +132,55 @@ func (s *TonConnectStore) NextEventID(_ context.Context, userID, sessionID int64
 func (s *TonConnectStore) EnqueueRequest(_ context.Context, request domain.TonConnectRequest) (domain.TonConnectRequest, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.sessions[request.SessionID]; !ok {
+	session, ok := s.sessions[request.SessionID]
+	if !ok {
 		return domain.TonConnectRequest{}, domain.ErrTonConnectSessionNotFound
 	}
-	list := s.requests[request.SessionID]
-	if len(list) >= domain.MaxTonConnectRequests {
+	if session.Closed {
+		return domain.TonConnectRequest{}, domain.ErrTonConnectClosed
+	}
+	list := pruneTonConnectRequests(s.requests[request.SessionID])
+	pending := 0
+	for _, existing := range list {
+		if existing.Pending() {
+			pending++
+		}
+	}
+	if pending >= domain.MaxTonConnectRequests {
 		return domain.TonConnectRequest{}, domain.ErrTonConnectInputInvalid
 	}
-	request.MsgID = len(list) + 1
+	msgID := 1
+	for _, existing := range list {
+		if existing.MsgID >= msgID {
+			msgID = existing.MsgID + 1
+		}
+	}
+	request.MsgID = msgID
 	request.State = domain.TonConnectRequestPending
 	stored := request
 	list = append(list, &stored)
 	s.requests[request.SessionID] = list
 	return cloneRequest(stored), nil
+}
+
+// pruneTonConnectRequests keeps every pending request and at most
+// MaxTonConnectRequests answered ones, so a session's queue is bounded without
+// ever dropping a request the wallet still has to answer.
+func pruneTonConnectRequests(list []*domain.TonConnectRequest) []*domain.TonConnectRequest {
+	kept := make([]*domain.TonConnectRequest, 0, len(list)+1)
+	done := make([]*domain.TonConnectRequest, 0, len(list))
+	for _, request := range list {
+		if request.Pending() {
+			kept = append(kept, request)
+		} else {
+			done = append(done, request)
+		}
+	}
+	if len(done) > domain.MaxTonConnectRequests {
+		done = done[len(done)-domain.MaxTonConnectRequests:]
+	}
+	kept = append(kept, done...)
+	return kept
 }
 
 func (s *TonConnectStore) Requests(_ context.Context, userID, sessionID int64) ([]domain.TonConnectRequest, error) {

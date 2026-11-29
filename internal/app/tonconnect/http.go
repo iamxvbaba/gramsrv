@@ -4,9 +4,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -17,14 +19,16 @@ import (
 // Bridge is the minimal HTTP relay a dapp uses to talk to a wallet session:
 // it enqueues requests and polls the wallet's answers. It is deliberately
 // simple (JSON, no long-polling or SSE); a dapp that can reach this origin can
-// run a TON Connect flow. The session id is the capability.
+// run a TON Connect flow.
 //
-// It is not a full TON Connect bridge (no client-scoped topic, no string
-// encryption); it is the telesrv-hosted relay for deployments that do not run
-// the public bridge.
+// The capability is the session's unguessable token, never the sequential row
+// id, and the caller must also present the session's dapp client id. It is not a
+// full TON Connect bridge (no client-scoped topic, no string encryption); it is
+// the telesrv-hosted relay for deployments that do not run the public bridge.
 type Bridge struct {
 	service *Service
 	log     *zap.Logger
+	limiter *bridgeLimiter
 }
 
 // NewBridge returns the bridge handler.
@@ -32,7 +36,7 @@ func NewBridge(service *Service, log *zap.Logger) *Bridge {
 	if log == nil {
 		log = zap.NewNop()
 	}
-	return &Bridge{service: service, log: log}
+	return &Bridge{service: service, log: log, limiter: newBridgeLimiter(240, time.Minute)}
 }
 
 const maxBridgeBody = domain.MaxTonConnectBodyBytes + 8<<10
@@ -40,6 +44,10 @@ const maxBridgeBody = domain.MaxTonConnectBodyBytes + 8<<10
 func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if b == nil || b.service == nil {
 		http.NotFound(w, r)
+		return
+	}
+	if b.limiter != nil && !b.limiter.allow(clientIP(r)) {
+		http.Error(w, http.StatusText(http.StatusTooManyRequests), http.StatusTooManyRequests)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -54,7 +62,8 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type bridgeEnqueueRequest struct {
-	SessionID    int64  `json:"session_id"`
+	Token        string `json:"token"`
+	DappClientID string `json:"dapp_client_id"`
 	AppRequestID string `json:"app_request_id"`
 	Body         string `json:"body"` // base64
 	Topic        string `json:"topic"`
@@ -82,7 +91,7 @@ func (b *Bridge) enqueue(w http.ResponseWriter, r *http.Request) {
 		ttl = 300
 	}
 	expires := time.Now().Add(time.Duration(ttl) * time.Second)
-	request, err := b.service.EnqueueRequest(r.Context(), req.SessionID, req.AppRequestID, body, expires, req.Topic)
+	request, err := b.service.EnqueueRequest(r.Context(), req.Token, req.DappClientID, req.AppRequestID, body, expires, req.Topic)
 	if err != nil {
 		b.writeError(w, err)
 		return
@@ -104,13 +113,15 @@ type bridgePollResponse struct {
 }
 
 func (b *Bridge) poll(w http.ResponseWriter, r *http.Request) {
-	sessionID, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("session_id")), 10, 64)
-	if err != nil || sessionID <= 0 {
-		http.Error(w, "invalid session_id", http.StatusBadRequest)
+	query := r.URL.Query()
+	token := strings.TrimSpace(query.Get("token"))
+	dappClientID := strings.TrimSpace(query.Get("dapp_client_id"))
+	if token == "" || dappClientID == "" {
+		http.Error(w, "invalid token", http.StatusBadRequest)
 		return
 	}
-	from, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("from")))
-	requests, err := b.service.Requests(r.Context(), sessionID)
+	from, _ := strconv.Atoi(strings.TrimSpace(query.Get("from")))
+	requests, err := b.service.Requests(r.Context(), token, dappClientID)
 	if err != nil {
 		b.writeError(w, err)
 		return
@@ -137,10 +148,47 @@ func (b *Bridge) writeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, domain.ErrTonConnectSessionNotFound):
 		status = http.StatusNotFound
+	case errors.Is(err, domain.ErrTonConnectClosed):
+		status = http.StatusGone
 	case errors.Is(err, domain.ErrTonConnectInputInvalid):
 		status = http.StatusBadRequest
 	}
 	http.Error(w, http.StatusText(status), status)
+}
+
+// clientIP is the bridge's rate-limit key: the remote host, without the port.
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// bridgeLimiter is a small fixed-window per-IP limiter. It bounds how fast a
+// single host can drive the unauthenticated bridge.
+type bridgeLimiter struct {
+	mu     sync.Mutex
+	limit  int
+	window time.Duration
+	reset  time.Time
+	hits   map[string]int
+}
+
+func newBridgeLimiter(limit int, window time.Duration) *bridgeLimiter {
+	return &bridgeLimiter{limit: limit, window: window, hits: map[string]int{}}
+}
+
+func (l *bridgeLimiter) allow(key string) bool {
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if now.After(l.reset) {
+		l.hits = map[string]int{}
+		l.reset = now.Add(l.window)
+	}
+	l.hits[key]++
+	return l.hits[key] <= l.limit
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

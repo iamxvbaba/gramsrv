@@ -29,8 +29,10 @@ const (
 // the ceiling telesrv accepts for the estimated fee.
 type GasPolicy struct {
 	// ForwardNanoton is extra TON attached to the internal message on top of the
-	// transferred amount, so a recipient that is not yet deployed can process the
-	// incoming message. Zero sends exactly the transferred amount.
+	// transferred amount. For a plain value transfer it is delivered to the
+	// recipient with the amount (it is not a separate processing budget); it
+	// lets a recipient that is not yet deployed process the incoming message.
+	// Zero sends exactly the transferred amount.
 	ForwardNanoton int64
 	// SendMode is the TON message send mode. The default 3 pays the fee
 	// separately and ignores action-phase errors. Bit 128 (carry all balance) is
@@ -41,8 +43,10 @@ type GasPolicy struct {
 	Bounce bool
 	// Expiry bounds the validity of the signed external message.
 	Expiry time.Duration
-	// MaxFeeNanoton is the ceiling for the estimated network fee. A transfer whose
-	// preflight estimate exceeds it is refused instead of submitted.
+	// MaxFeeNanoton is the ceiling for the network fee. Because send mode 3 pays
+	// the fee from the same balance, a transfer is refused unless the account also
+	// covers this ceiling on top of the amount (a preflight reserve; the actual
+	// validator-set fee is normally far lower).
 	MaxFeeNanoton int64
 }
 

@@ -53,8 +53,10 @@ func (c *Client) NFT(ctx context.Context, collection string, index int64) (NFTIt
 }
 
 // NFTsByOwner needs an indexer; the lite server API has no owner enumeration.
+// It reports ErrNFTEnumerationUnsupported (not ErrUnavailable) so the wallet
+// answers an empty inventory rather than a provider outage.
 func (c *Client) NFTsByOwner(context.Context, string, int, string) ([]NFTItem, string, error) {
-	return nil, "", fmt.Errorf("%w: nft owner enumeration requires an indexer", ErrUnavailable)
+	return nil, "", fmt.Errorf("%w: nft owner enumeration requires an indexer", ErrNFTEnumerationUnsupported)
 }
 
 // MintNFT is unavailable on the generic client.

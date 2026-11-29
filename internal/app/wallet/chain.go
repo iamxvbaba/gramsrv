@@ -177,8 +177,20 @@ func (s *ChainService) Transfer(ctx context.Context, req ChainTransferRequest) (
 	if err != nil {
 		return ChainTransferResult{}, err
 	}
+	// totalDebit is what leaves the sender: the transferred amount plus any
+	// attached forward value (delivered with the transfer, not a separate fee).
 	totalDebit := req.AmountNanoton + gas.ForwardNanoton
-	if account.BalanceNanoton < totalDebit {
+	// Send mode 3 pays the network fee from the same balance. Reserve the policy's
+	// fee ceiling so the account can always cover it; the real fee is set by
+	// validators and is normally far below the ceiling.
+	required := totalDebit
+	if gas.MaxFeeNanoton > 0 {
+		if totalDebit > math.MaxInt64-gas.MaxFeeNanoton {
+			return ChainTransferResult{}, ErrChainInsufficient
+		}
+		required += gas.MaxFeeNanoton
+	}
+	if account.BalanceNanoton < required {
 		return ChainTransferResult{}, ErrChainInsufficient
 	}
 

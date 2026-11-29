@@ -25,7 +25,7 @@ func NewTonConnectStore(db sqlcgen.DBTX) *TonConnectStore {
 	return &TonConnectStore{db: db}
 }
 
-const tonConnectSessionColumns = `id,user_id,dapp_client_id,client_id,nonce,manifest_url,manifest_name,manifest_icon_url,manifest_error,pending,closing,closed,event_id,challenge,public_key,address,date`
+const tonConnectSessionColumns = `id,user_id,dapp_client_id,token,client_id,nonce,manifest_url,manifest_name,manifest_icon_url,manifest_error,pending,closing,closed,event_id,challenge,public_key,address,date`
 
 // nonNil keeps an absent byte slice as an empty value rather than SQL NULL, so
 // the NOT NULL columns never reject a session that has no nonce yet.
@@ -43,7 +43,7 @@ type tonConnectSessionScanner interface {
 func scanTonConnectSession(row tonConnectSessionScanner) (domain.TonConnectSession, error) {
 	var session domain.TonConnectSession
 	var challenge, publicKey []byte
-	if err := row.Scan(&session.ID, &session.UserID, &session.DappClientID, &session.ClientID, &session.Nonce,
+	if err := row.Scan(&session.ID, &session.UserID, &session.DappClientID, &session.Token, &session.ClientID, &session.Nonce,
 		&session.Manifest.URL, &session.Manifest.Name, &session.Manifest.IconURL, &session.ManifestError,
 		&session.Pending, &session.Closing, &session.Closed, &session.EventID, &challenge, &publicKey, &session.Address,
 		&session.Date); err != nil {
@@ -55,22 +55,29 @@ func scanTonConnectSession(row tonConnectSessionScanner) (domain.TonConnectSessi
 }
 
 func (s *TonConnectStore) CreateSession(ctx context.Context, session domain.TonConnectSession) (domain.TonConnectSession, error) {
-	if s == nil || s.db == nil || session.UserID <= 0 || !domain.ValidTonConnectClientID(session.DappClientID) {
+	if s == nil || s.db == nil || session.UserID <= 0 || !domain.ValidTonConnectClientID(session.DappClientID) || session.Token == "" {
 		return domain.TonConnectSession{}, domain.ErrTonConnectInputInvalid
 	}
 	var id int64
+	ttlSeconds := int64(domain.TonConnectSessionTTL / time.Second)
 	err := withTx(ctx, s.db, "create ton connect session", func(tx pgx.Tx) error {
+		// Prune the user's closed and aged-out sessions so they stop counting
+		// toward the quota (a closed session must not lock the user out forever).
+		if _, err := tx.Exec(ctx, `DELETE FROM ton_connect_sessions
+ WHERE user_id=$1 AND (closed OR date < now() - ($2 * interval '1 second'))`, session.UserID, ttlSeconds); err != nil {
+			return err
+		}
 		var count int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM ton_connect_sessions WHERE user_id=$1`, session.UserID).Scan(&count); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM ton_connect_sessions WHERE user_id=$1 AND NOT closed`, session.UserID).Scan(&count); err != nil {
 			return err
 		}
 		if count >= domain.MaxTonConnectSessions {
 			return domain.ErrTonConnectInputInvalid
 		}
 		return tx.QueryRow(ctx, `INSERT INTO ton_connect_sessions
-(user_id,dapp_client_id,client_id,nonce,manifest_url,manifest_name,manifest_icon_url,manifest_error,pending,closing,closed,event_id,challenge,public_key,address,date)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id`,
-			session.UserID, session.DappClientID, session.ClientID, nonNil(session.Nonce),
+(user_id,dapp_client_id,token,client_id,nonce,manifest_url,manifest_name,manifest_icon_url,manifest_error,pending,closing,closed,event_id,challenge,public_key,address,date)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
+			session.UserID, session.DappClientID, session.Token, session.ClientID, nonNil(session.Nonce),
 			session.Manifest.URL, session.Manifest.Name, session.Manifest.IconURL, session.ManifestError,
 			session.Pending, session.Closing, session.Closed, session.EventID,
 			nonNil(session.Challenge), nonNil(session.PublicKey), session.Address, session.Date).Scan(&id)
@@ -80,6 +87,23 @@ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id`,
 	}
 	session.ID = id
 	return session, nil
+}
+
+// SessionByToken resolves the unguessable bridge capability. There is no user
+// check: the token itself is the capability the dapp presents.
+func (s *TonConnectStore) SessionByToken(ctx context.Context, token string) (domain.TonConnectSession, bool, error) {
+	if s == nil || s.db == nil || token == "" {
+		return domain.TonConnectSession{}, false, nil
+	}
+	session, err := scanTonConnectSession(s.db.QueryRow(ctx,
+		`SELECT `+tonConnectSessionColumns+` FROM ton_connect_sessions WHERE token=$1`, token))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.TonConnectSession{}, false, nil
+	}
+	if err != nil {
+		return domain.TonConnectSession{}, false, fmt.Errorf("load ton connect session by token: %w", err)
+	}
+	return session, true, nil
 }
 
 func (s *TonConnectStore) Session(ctx context.Context, userID, sessionID int64) (domain.TonConnectSession, bool, error) {
@@ -172,15 +196,25 @@ func (s *TonConnectStore) EnqueueRequest(ctx context.Context, request domain.Ton
 		return domain.TonConnectRequest{}, domain.ErrTonConnectSessionNotFound
 	}
 	err := withTx(ctx, s.db, "enqueue ton connect request", func(tx pgx.Tx) error {
-		var exists int64
-		if err := tx.QueryRow(ctx, `SELECT id FROM ton_connect_sessions WHERE id=$1 FOR UPDATE`, request.SessionID).Scan(&exists); err != nil {
+		var closed bool
+		if err := tx.QueryRow(ctx, `SELECT closed FROM ton_connect_sessions WHERE id=$1 FOR UPDATE`, request.SessionID).Scan(&closed); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return domain.ErrTonConnectSessionNotFound
 			}
 			return err
 		}
+		if closed {
+			return domain.ErrTonConnectClosed
+		}
+		// Bound the stored queue: keep every pending request, at most
+		// MaxTonConnectRequests answered ones.
+		if _, err := tx.Exec(ctx, `DELETE FROM ton_connect_requests WHERE session_id=$1 AND state<>'pending' AND msg_id IN (
+    SELECT msg_id FROM ton_connect_requests WHERE session_id=$1 AND state<>'pending' ORDER BY msg_id DESC OFFSET $2)`,
+			request.SessionID, domain.MaxTonConnectRequests); err != nil {
+			return err
+		}
 		var count int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM ton_connect_requests WHERE session_id=$1`, request.SessionID).Scan(&count); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM ton_connect_requests WHERE session_id=$1 AND state='pending'`, request.SessionID).Scan(&count); err != nil {
 			return err
 		}
 		if count >= domain.MaxTonConnectRequests {

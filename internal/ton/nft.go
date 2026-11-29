@@ -14,6 +14,11 @@ var (
 	ErrNFTNotFound     = errors.New("ton nft not found")
 	ErrNFTNotOwned     = errors.New("ton nft not owned by sender")
 	ErrNFTInputInvalid = errors.New("ton nft input invalid")
+	// ErrNFTEnumerationUnsupported reports that this backend cannot list NFTs by
+	// owner at all (the lite-server API has no owner index). It is distinct from
+	// ErrUnavailable, which means a real query failed, so callers can answer an
+	// empty inventory instead of a provider outage.
+	ErrNFTEnumerationUnsupported = errors.New("ton nft owner enumeration unsupported")
 )
 
 // NFT opcodes used by the standard TEP-62 NFT contracts. They are declared here

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -56,6 +57,23 @@ ON CONFLICT (auth_key_id) DO UPDATE SET
 		return store.ErrAuthorizationStateChanged
 	}
 	return nil
+}
+
+// DeleteTmpPassword consumes the grant in one conditional statement, so two
+// concurrent proofs cannot both succeed: only the first DELETE matches a row.
+// The expiry is compared against the database clock, not the caller's.
+func (s *TmpPasswordStore) DeleteTmpPassword(ctx context.Context, authKeyID [8]byte, userID int64, secretHash [32]byte, _ time.Time) (bool, error) {
+	if s == nil || s.db == nil || authKeyID == ([8]byte{}) || userID == 0 {
+		return false, nil
+	}
+	tag, err := s.db.Exec(ctx, `
+DELETE FROM account_tmp_passwords
+ WHERE auth_key_id = $1 AND user_id = $2 AND secret_hash = $3 AND valid_until > clock_timestamp()`,
+		authKeyIDToInt64(authKeyID), userID, secretHash[:])
+	if err != nil {
+		return false, fmt.Errorf("delete tmp password: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 func (s *TmpPasswordStore) TmpPasswordByAuthKey(ctx context.Context, authKeyID [8]byte) (domain.TmpPasswordGrant, bool, error) {

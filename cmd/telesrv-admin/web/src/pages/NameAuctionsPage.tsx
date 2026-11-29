@@ -6,8 +6,10 @@ import { useI18n } from "../i18n";
 import { formatUnix } from "../lib/format";
 import type { NameAuctionRow } from "../types";
 
-// Name auctions bind collectible usernames and +888 numbers. The engine runs on
-// chain; this page only drives it through the admin API.
+// Name auctions bind collectible usernames and +888 numbers. They are admin
+// bookkeeping today: opening, bidding and settling are driven through the admin
+// API, with no on-chain escrow or payment. The name is handed to the winner's
+// registry only when an assigner is wired.
 export function NameAuctionsPage() {
   const { t } = useI18n();
   const [rows, setRows] = useState<NameAuctionRow[]>([]);

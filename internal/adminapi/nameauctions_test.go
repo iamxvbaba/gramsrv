@@ -60,7 +60,7 @@ func TestAdminAPIOpenNameAuctionForwards(t *testing.T) {
 	svc := &nameAuctionFakeService{auction: domain.NameAuction{ID: 5, Kind: domain.NameAuctionKindUsername, Name: "durov", MinBidNanoton: 1000}}
 	srv := &Server{token: "secret", svc: svc}
 	req := httptest.NewRequest(http.MethodPost, "/v1/name-auctions/open", strings.NewReader(`{
-		"kind":"username","name":"Durov","min_bid_nanoton":1000,"owner_address":"EQ-x","duration_seconds":3600,"command_key":"c1"
+		"kind":"username","name":"Durov","min_bid_nanoton":1000,"owner_address":"0:0000000000000000000000000000000000000000000000000000000000000000","duration_seconds":3600,"command_key":"c1"
 	}`))
 	req.Header.Set("Authorization", "Bearer secret")
 	rec := httptest.NewRecorder()

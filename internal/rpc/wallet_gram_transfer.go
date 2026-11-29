@@ -131,22 +131,16 @@ func (r *Router) onWalletSendTransfer(ctx context.Context, req *tg.WalletSendTra
 	return updates, nil
 }
 
-// onWalletGaslessInfo reports the gasless capability. With a real chain the
-// custodial server wallet pays the transfer fee, so gasless is available and the
-// account's own wallet address is the relayer; without a chain it is unavailable.
+// onWalletGaslessInfo reports the gasless capability. telesrv does not run a
+// relayer: an on-chain transfer's fee is paid from the sender's own custodial
+// wallet, so there is no free rail to advertise. Reporting it unavailable is the
+// honest answer; claiming it available made the client show "free transfers"
+// while the wallet's balance dropped by amount plus fee.
 func (r *Router) onWalletGaslessInfo(ctx context.Context) (any, error) {
-	uid, _, err := r.walletCaller(ctx, "gasless-info", 30)
-	if err != nil {
+	if _, _, err := r.walletCaller(ctx, "gasless-info", 30); err != nil {
 		return nil, err
 	}
 	info := &tg.UpdateWalletGaslessInfo{}
-	if chain, ok := r.deps.Wallet.(WalletOnChainService); ok && chain.OnChainEnabled() {
-		if link, _, exists, stateErr := r.deps.Wallet.State(ctx, uid); stateErr == nil && exists {
-			info.Available = true
-			info.Left = -1 // unlimited
-			info.RelayerAddress = link.Address
-		}
-	}
 	return &tg.Updates{Updates: []tg.UpdateClass{info}, Date: int(r.clock.Now().Unix())}, nil
 }
 
@@ -189,23 +183,45 @@ func (r *Router) onWalletSendTransferOnChain(ctx context.Context, uid int64, key
 		return nil, internalErr()
 	}
 	now := r.clock.Now()
-	if err := r.deps.Account.CheckTmpPassword(ctx, uid, key, intent.TmpPassword, now); err != nil {
+	// A retry of a movement this server already submitted returns the stored
+	// receipt instead of signing a second transfer. The record is keyed by
+	// (user, random_id), so the same client request is answered once.
+	if r.deps.ChainTransactions != nil {
+		if stored, err := r.deps.ChainTransactions.WalletChainTransactionsByIDs(ctx, uid, []string{strconv.FormatInt(intent.RandomID, 10)}); err == nil {
+			for _, tx := range stored {
+				if tx.RandomID == intent.RandomID && !tx.Incoming && tx.MsgHash != "" {
+					return r.chainTransferUpdates(ctx, uid, recipientID, tx.RandomID, tx.MsgHash, tx.PeerAddress, tx.Comment, -tx.AmountNanoton, tx.Date), nil
+				}
+			}
+		}
+	}
+	// The tmp password is one-use. Consuming it here is what makes the request
+	// non-replayable: a second attempt with the same proof finds no grant. The
+	// ledger path consumes it inside the debit transaction; the chain path has no
+	// such transaction, so it consumes the grant explicitly before signing.
+	if err := r.deps.Account.ConsumeTmpPassword(ctx, uid, key, intent.TmpPassword, now); err != nil {
 		return nil, walletTransferErr(err)
 	}
 	if peerAddress == "" {
 		// Nowhere to send: the recipient has no wallet binding.
 		return nil, inputRequestInvalidErr()
 	}
-	if _, err := chain.TransferOnChain(ctx, walletapp.ChainTransferRequest{
+	result, err := chain.TransferOnChain(ctx, walletapp.ChainTransferRequest{
 		FromUserID:    uid,
 		ToAddress:     peerAddress,
 		AmountNanoton: intent.AmountNanoton,
 		Comment:       intent.Comment,
 		RandomID:      intent.RandomID,
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, walletChainTransferErr(err)
 	}
+	debit := result.TotalDebitNanoton
+	if debit <= 0 {
+		debit = intent.AmountNanoton
+	}
 	hash := sha256.Sum256(data)
+	msgHash := base64.StdEncoding.EncodeToString(hash[:])
 	date := int(now.Unix())
 	// Record the movement so getTransactionsByIDs / ByMsgHash can resolve it by
 	// the identifiers the client already holds. The transfer is already
@@ -213,25 +229,33 @@ func (r *Router) onWalletSendTransferOnChain(ctx context.Context, uid int64, key
 	if r.deps.ChainTransactions != nil {
 		_ = r.deps.ChainTransactions.RecordWalletChainTransaction(ctx, domain.WalletChainTransaction{
 			UserID: uid, RandomID: intent.RandomID,
-			MsgHash:    base64.StdEncoding.EncodeToString(hash[:]),
-			PeerUserID: recipientID, PeerAddress: peerAddress,
+			MsgHash:       msgHash,
+			PeerUserID:    recipientID,
+			PeerAddress:   peerAddress,
 			Comment:       intent.Comment,
-			AmountNanoton: -intent.AmountNanoton,
+			AmountNanoton: -debit,
 			Incoming:      false,
 			Date:          date,
 		})
 	}
+	return r.chainTransferUpdates(ctx, uid, recipientID, intent.RandomID, msgHash, peerAddress, intent.Comment, debit, date), nil
+}
+
+// chainTransferUpdates builds the sent-transaction receipt and the sender's
+// balance push for one on-chain movement. amountNanoton is the positive amount
+// the sender's wallet debited (amount plus any attached forward value).
+func (r *Router) chainTransferUpdates(ctx context.Context, uid, recipientID, randomID int64, msgHash, peerAddress, comment string, amountNanoton int64, date int) *tg.Updates {
 	txn := tg.WalletTransaction{
-		ID:       strconv.FormatInt(intent.RandomID, 10),
-		Amount:   -intent.AmountNanoton,
+		ID:       strconv.FormatInt(randomID, 10),
+		Amount:   -amountNanoton,
 		Date:     date,
 		Incoming: false,
 		Peer:     &tg.WalletTransactionPeerUser{UserID: recipientID, Address: peerAddress},
 	}
-	if intent.Comment != "" {
-		txn.SetComment(intent.Comment)
+	if comment != "" {
+		txn.SetComment(comment)
 	}
-	receipt := &tg.UpdateSentWalletTransaction{MsgHash: base64.StdEncoding.EncodeToString(hash[:])}
+	receipt := &tg.UpdateSentWalletTransaction{MsgHash: msgHash}
 	receipt.SetTransaction(txn)
 	updates := &tg.Updates{Updates: []tg.UpdateClass{receipt}, Date: date}
 	for _, userID := range []int64{uid, recipientID} {
@@ -247,7 +271,7 @@ func (r *Router) onWalletSendTransferOnChain(ctx context.Context, uid int64, key
 			_, _ = hub.PushToUserTransientCompatible(ctx, userID, tlprofile.SemanticTypeUpdateWalletState, proto.MessageFromServer, &tg.Updates{Updates: []tg.UpdateClass{state}, Date: date}, time.Second)
 		}
 	}
-	return updates, nil
+	return updates
 }
 
 func walletChainTransferErr(err error) error {

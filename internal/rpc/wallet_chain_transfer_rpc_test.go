@@ -29,6 +29,10 @@ func (a walletChainAccount) CheckTmpPassword(context.Context, int64, [8]byte, []
 	return a.err
 }
 
+func (a walletChainAccount) ConsumeTmpPassword(context.Context, int64, [8]byte, []byte, time.Time) error {
+	return a.err
+}
+
 // walletChainFixture is a wallet that advertises a real chain and records the
 // transfer it is asked to submit, while still carrying the ledger fixture so the
 // disabled path stays exercisable.
@@ -58,6 +62,53 @@ func newWalletChainRouter(t *testing.T, f *walletChainFixture, err error) *Route
 		Users:   walletTransferUsers{},
 		Account: walletChainAccount{err: err},
 	}, zaptest.NewLogger(t), clock.System)
+}
+
+// consumingChainAccount models the one-use tmp password: the first consume
+// succeeds, every later consume of the same authorization fails.
+type consumingChainAccount struct {
+	AccountService
+	consumed map[[8]byte]bool
+}
+
+func (a *consumingChainAccount) ConsumeTmpPassword(_ context.Context, _ int64, key [8]byte, _ []byte, _ time.Time) error {
+	if a.consumed == nil {
+		a.consumed = map[[8]byte]bool{}
+	}
+	if a.consumed[key] {
+		return domain.ErrTmpPasswordInvalid
+	}
+	a.consumed[key] = true
+	return nil
+}
+
+// A repeated on-chain send with the same tmp password must not sign a second
+// transfer: the grant is consumed by the first attempt.
+func TestWalletSendTransferOnChainIsNotReplayable(t *testing.T) {
+	gifts := &walletTransferGifts{}
+	f := &walletChainFixture{
+		walletTransferServiceFixture: &walletTransferServiceFixture{
+			walletRPCFixture:    &walletRPCFixture{links: []domain.WalletLink{{UserID: 42, Address: "EQ-sender", PublicKey: make([]byte, 32)}}},
+			walletTransferGifts: gifts,
+		},
+		enabled: true,
+	}
+	r := New(Config{}, Deps{Wallet: f, Users: walletTransferUsers{}, Account: &consumingChainAccount{}}, zaptest.NewLogger(t), clock.System)
+	request := func() *tg.WalletSendTransferRequest {
+		return &tg.WalletSendTransferRequest{
+			UserID: &tg.InputUser{UserID: 7}, RandomID: 99, DataNormal: chainTransferBody(t, 7, 99, 1_000_000_000),
+		}
+	}
+	if _, err := dispatchWallet230Err(t, r, request()); err != nil {
+		t.Fatalf("first on-chain send: %v", err)
+	}
+	_, err := dispatchWallet230Err(t, r, request())
+	if err == nil || !strings.Contains(err.Error(), "TMP_PASSWORD_INVALID") {
+		t.Fatalf("replay err = %v, want TMP_PASSWORD_INVALID", err)
+	}
+	if f.chainCalls != 1 {
+		t.Fatalf("chain calls = %d, want 1 (no second signature)", f.chainCalls)
+	}
 }
 
 func chainTransferBody(t *testing.T, recipient int64, randomID, amount int64) []byte {

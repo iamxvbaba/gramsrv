@@ -110,8 +110,8 @@ func (r *Router) registerWallet(d *tlprofile.Dispatcher) {
 		return r.onToncenterStreamingURL(ctx)
 	})
 
-	// Gasless is available whenever a real chain is wired: the custodial server
-	// wallet sponsors the fee, so the user's own address acts as the relayer.
+	// Gasless is reported unavailable (telesrv runs no fee relayer); the method is
+	// still registered so polling never logs an unhandled-method trace.
 	registerRPC[*tg.WalletGetGaslessInfoRequest](d, tlprofile.SemanticMethodWalletGetGaslessInfo, func(ctx context.Context, _ *tg.WalletGetGaslessInfoRequest) (any, error) {
 		return r.onWalletGaslessInfo(ctx)
 	})

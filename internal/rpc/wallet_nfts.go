@@ -33,7 +33,9 @@ func (r *Router) onWalletGetNfts(ctx context.Context, req *tg.WalletGetNftsReque
 	items, next, err := nftService.NFTs(ctx, uid, req.Limit, req.Offset)
 	if err != nil {
 		switch {
-		case errors.Is(err, walletapp.ErrChainDisabled):
+		case errors.Is(err, walletapp.ErrChainDisabled), errors.Is(err, ton.ErrNFTEnumerationUnsupported):
+			// No inventory source, or one that cannot enumerate by owner: report an
+			// empty collection rather than claiming the provider is down.
 			return &tg.WalletNftItems{Items: []tg.WalletNftItem{}, NextOffset: ""}, nil
 		case errors.Is(err, ton.ErrUnavailable):
 			return nil, tgerr.New(503, "WALLET_PROVIDER_UNAVAILABLE")

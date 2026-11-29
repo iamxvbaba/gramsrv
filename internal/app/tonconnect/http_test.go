@@ -24,7 +24,8 @@ func TestBridgeRelaysRequestsAndResponses(t *testing.T) {
 
 	// Enqueue a dapp request through the bridge.
 	payload, _ := json.Marshal(map[string]any{
-		"session_id":     session.ID,
+		"token":          session.Token,
+		"dapp_client_id": session.DappClientID,
 		"app_request_id": "req-1",
 		"body":           base64.StdEncoding.EncodeToString([]byte("send 5 ton")),
 	})
@@ -47,7 +48,7 @@ func TestBridgeRelaysRequestsAndResponses(t *testing.T) {
 	}
 
 	rr = httptest.NewRecorder()
-	bridge.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/tonconnect/bridge/message?session_id="+strconv.FormatInt(session.ID, 10), nil))
+	bridge.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/tonconnect/bridge/message?token="+session.Token+"&dapp_client_id="+session.DappClientID, nil))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("poll status = %d", rr.Code)
 	}
@@ -66,10 +67,27 @@ func TestBridgeRelaysRequestsAndResponses(t *testing.T) {
 func TestBridgeRejectsUnknownSession(t *testing.T) {
 	svc := newTestService()
 	bridge := NewBridge(svc, nil)
-	payload, _ := json.Marshal(map[string]any{"session_id": 999, "body": base64.StdEncoding.EncodeToString([]byte("x"))})
+	payload, _ := json.Marshal(map[string]any{"token": "deadbeef", "dapp_client_id": "dapp", "body": base64.StdEncoding.EncodeToString([]byte("x"))})
 	rr := httptest.NewRecorder()
 	bridge.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/tonconnect/bridge/message", bytes.NewReader(payload)))
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rr.Code)
+	}
+}
+
+// A sequential session id must not work as a capability.
+func TestBridgeRejectsNumericSessionID(t *testing.T) {
+	svc := newTestService()
+	ctx := context.Background()
+	session, err := svc.CreateSession(ctx, 1, "dapp-1", "https://dapp.test/manifest.json")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	bridge := NewBridge(svc, nil)
+	payload, _ := json.Marshal(map[string]any{"token": strconv.FormatInt(session.ID, 10), "dapp_client_id": session.DappClientID, "body": base64.StdEncoding.EncodeToString([]byte("x"))})
+	rr := httptest.NewRecorder()
+	bridge.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/tonconnect/bridge/message", bytes.NewReader(payload)))
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("numeric session id status = %d, want 404", rr.Code)
 	}
 }

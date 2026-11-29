@@ -20,7 +20,7 @@ func TestTonConnectStorePostgres(t *testing.T) {
 	})
 
 	created, err := store.CreateSession(ctx, domain.TonConnectSession{
-		UserID: userID, DappClientID: "dapp-1", Nonce: []byte("nonce"), Pending: true,
+		UserID: userID, DappClientID: "dapp-1", Token: "bridge-token-1", Nonce: []byte("nonce"), Pending: true,
 		Manifest: domain.TonConnectManifest{URL: "https://dapp.test/m.json", Name: "Dapp"}, Date: time.Now().UTC(),
 	})
 	if err != nil {
@@ -28,6 +28,15 @@ func TestTonConnectStorePostgres(t *testing.T) {
 	}
 	if created.ID == 0 {
 		t.Fatal("session id not assigned")
+	}
+
+	// The bridge capability resolves by token, with no user check.
+	byToken, found, err := store.SessionByToken(ctx, "bridge-token-1")
+	if err != nil || !found || byToken.ID != created.ID {
+		t.Fatalf("SessionByToken = %+v found=%v err=%v", byToken, found, err)
+	}
+	if _, found, _ := store.SessionByToken(ctx, "missing-token"); found {
+		t.Fatal("unknown token resolved")
 	}
 
 	// Ownership is enforced: another user cannot see the session.

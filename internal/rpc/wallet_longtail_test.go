@@ -143,6 +143,12 @@ func (f *walletBackupFixture) Backup(context.Context, int64) (domain.WalletBacku
 }
 func (f *walletBackupFixture) BackupDC() int { return 2 }
 
+// VerifyOwnership accepts any proof in the stub: the real check lives in
+// app/wallet.Service.VerifyOwnership.
+func (f *walletBackupFixture) VerifyOwnership(context.Context, int64, [8]byte, int, []byte) error {
+	return nil
+}
+
 func TestWalletBackupFlow(t *testing.T) {
 	f := &walletBackupFixture{walletRPCFixture: &walletRPCFixture{
 		links:   []domain.WalletLink{{UserID: 42, Address: "EQ-sender", PublicKey: make([]byte, 32)}},

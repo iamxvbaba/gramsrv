@@ -205,6 +205,37 @@ func (s *Service) Backup(ctx context.Context, userID int64) (domain.WalletBackup
 	return s.store.WalletBackup(ctx, userID)
 }
 
+// VerifyOwnership re-verifies an ownership proof against the challenge this
+// authorization most recently requested, without consuming it. It gates wallet
+// management actions (backup enable/disable) on possession of the wallet key, the
+// same proof wallet.replaceWallet uses to import a wallet.
+func (s *Service) VerifyOwnership(ctx context.Context, userID int64, key [8]byte, timestamp int, signature []byte) error {
+	if s == nil || s.store == nil || userID <= 0 || key == ([8]byte{}) || timestamp <= 0 {
+		return domain.ErrWalletProofInvalid
+	}
+	c, found, err := s.store.WalletChallenge(ctx, userID, key)
+	if err != nil {
+		return err
+	}
+	now := s.now().UTC()
+	if !found || !now.Before(c.ExpiresAt) || int64(timestamp) < c.IssuedAt.Unix()-30 || int64(timestamp) > now.Unix()+30 {
+		return domain.ErrWalletProofInvalid
+	}
+	links, err := s.store.WalletLinks(ctx, []int64{userID})
+	if err != nil || len(links) == 0 {
+		return domain.ErrWalletProofInvalid
+	}
+	publicKey := links[0].PublicKey
+	addr, err := InitialAddress(publicKey, false)
+	if err != nil {
+		return domain.ErrWalletProofInvalid
+	}
+	if err := VerifyProof(0, addr.Data(), publicKey, c.Domain, uint64(timestamp), c.Payload, signature); err != nil {
+		return domain.ErrWalletProofInvalid
+	}
+	return nil
+}
+
 // BackupDC is the DC id reported as holding the backup.
 func (s *Service) BackupDC() int {
 	if s == nil {

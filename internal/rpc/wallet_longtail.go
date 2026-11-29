@@ -50,6 +50,33 @@ type WalletBackupService interface {
 	DisableBackup(ctx context.Context, userID int64) (domain.WalletLink, int64, error)
 	Backup(ctx context.Context, userID int64) (domain.WalletBackup, bool, error)
 	BackupDC() int
+	// VerifyOwnership re-verifies an ownership proof without consuming it, so a
+	// management action can require key possession.
+	VerifyOwnership(ctx context.Context, userID int64, key [8]byte, timestamp int, signature []byte) error
+}
+
+// requireWalletManagementAuth gates a destructive wallet action on either a
+// verified 2FA password or a fresh ownership proof, matching wallet.replaceWallet.
+// Buying one's way past the wallet key is not enough to destroy or replace the
+// recovery material.
+func (r *Router) requireWalletManagementAuth(ctx context.Context, uid int64, key [8]byte, password tg.InputCheckPasswordSRPClass, passwordProvided bool, proof tg.WalletOwnershipProof) error {
+	if passwordProvided {
+		if r.deps.Account == nil {
+			return internalErr()
+		}
+		if err := r.deps.Account.CheckPassword(ctx, uid, domainPasswordCheck(password)); err != nil {
+			return passwordErr(err)
+		}
+		return nil
+	}
+	svc, ok := r.deps.Wallet.(WalletBackupService)
+	if !ok {
+		return r.walletCapabilityUnsupported(ctx, "backup-auth", 1)
+	}
+	if err := svc.VerifyOwnership(ctx, uid, key, proof.Timestamp, proof.Signature); err != nil {
+		return walletRPCError(err)
+	}
+	return nil
 }
 
 // walletStateWithCapabilities renders the wallet state including the backup
@@ -85,13 +112,17 @@ func (r *Router) registerWalletLongtail(d *tlprofile.Dispatcher) {
 	// wallets whose owner holds the phrase. Refused when no backup store is
 	// configured.
 	registerRPC[*tg.WalletEnableBackupRequest](d, tlprofile.SemanticMethodWalletEnableBackup, func(ctx context.Context, req *tg.WalletEnableBackupRequest) (any, error) {
-		uid, _, err := r.walletCaller(ctx, "backup-enable", 5)
+		uid, key, err := r.walletCaller(ctx, "backup-enable", 5)
 		if err != nil {
 			return nil, err
 		}
 		backup, ok := r.deps.Wallet.(WalletBackupService)
 		if !ok {
 			return nil, r.walletCapabilityUnsupported(ctx, "backup-enable", 1)
+		}
+		// Replacing the recovery material needs proof of key possession.
+		if err := r.requireWalletManagementAuth(ctx, uid, key, nil, false, req.Proof); err != nil {
+			return nil, err
 		}
 		var newPublicKey []byte
 		if v, ok := req.GetNewPublicKey(); ok {
@@ -103,14 +134,19 @@ func (r *Router) registerWalletLongtail(d *tlprofile.Dispatcher) {
 		}
 		return r.walletStateWithCapabilities(ctx, uid, link, balance), nil
 	})
-	registerRPC[*tg.WalletDisableBackupRequest](d, tlprofile.SemanticMethodWalletDisableBackup, func(ctx context.Context, _ *tg.WalletDisableBackupRequest) (any, error) {
-		uid, _, err := r.walletCaller(ctx, "backup-disable", 5)
+	registerRPC[*tg.WalletDisableBackupRequest](d, tlprofile.SemanticMethodWalletDisableBackup, func(ctx context.Context, req *tg.WalletDisableBackupRequest) (any, error) {
+		uid, key, err := r.walletCaller(ctx, "backup-disable", 5)
 		if err != nil {
 			return nil, err
 		}
 		backup, ok := r.deps.Wallet.(WalletBackupService)
 		if !ok {
 			return nil, r.walletCapabilityUnsupported(ctx, "backup-disable", 1)
+		}
+		// Destroying the recovery material needs a 2FA password or a proof.
+		password, passwordProvided := req.GetPassword()
+		if err := r.requireWalletManagementAuth(ctx, uid, key, password, passwordProvided, req.Proof); err != nil {
+			return nil, err
 		}
 		link, balance, err := backup.DisableBackup(ctx, uid)
 		if err != nil {
