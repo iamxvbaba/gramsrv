@@ -587,6 +587,20 @@ func (s *UserStore) Create(ctx context.Context, u domain.User) (domain.User, err
 	return userFromModel(row), nil
 }
 
+// SetSignupFingerprint records the account's signup device fingerprint used to
+// lock one-time starting grants to one account per device.
+func (s *UserStore) SetSignupFingerprint(ctx context.Context, userID int64, fingerprint string) error {
+	if userID == 0 || fingerprint == "" {
+		return nil
+	}
+	if _, err := s.db.Exec(ctx, `
+INSERT INTO user_signup_fingerprints (user_id, fingerprint) VALUES ($1, $2)
+ON CONFLICT (user_id) DO UPDATE SET fingerprint = EXCLUDED.fingerprint`, userID, fingerprint); err != nil {
+		return fmt.Errorf("set signup fingerprint: %w", err)
+	}
+	return nil
+}
+
 // SetPremiumUntil sets the Premium expiry to an absolute Unix second (0 = clear Premium).
 func (s *UserStore) SetPremiumUntil(ctx context.Context, userID int64, until int) (domain.User, error) {
 	row, err := s.q.SetUserPremiumUntil(ctx, sqlcgen.SetUserPremiumUntilParams{

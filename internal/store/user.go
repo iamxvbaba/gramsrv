@@ -43,6 +43,16 @@ type UserStore interface {
 	UpdatePersonalChannel(ctx context.Context, userID int64, channelID int64) (domain.User, error)
 }
 
+// SignupFingerprintRecorder is the optional production capability that persists
+// the client fingerprint observed at signup (see domain.StartingGrantFingerprint)
+// so a one-time starting grant can be locked to a single account per device.
+// The in-memory test store deliberately omits it and grants as before.
+type SignupFingerprintRecorder interface {
+	// SetSignupFingerprint records (or replaces) the account's signup fingerprint.
+	// An empty fingerprint is a no-op.
+	SetSignupFingerprint(ctx context.Context, userID int64, fingerprint string) error
+}
+
 // UserLastSeenUpdate is one monotonic durable presence watermark. Writers must
 // apply the maximum timestamp for duplicate user IDs and must never move the
 // stored value backwards.

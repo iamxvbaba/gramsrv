@@ -429,17 +429,32 @@ ORDER BY channel_id FOR SHARE`, req.UserID, lockIDs)
 		}
 		// Materialize the lazy grant with a unique-row upsert before locking it.
 		// Concurrent distinct commands from a fresh payer then serialize on the
-		// same row and exactly one transaction records the starting grant.
+		// same row and exactly one transaction records the starting grant. The
+		// signup device fingerprint locks the grant to one account per device,
+		// sharing the claim with the regular stars EnsureGrant path. A disabled
+		// grant (amount <= 0) claims nothing.
+		allowed := true
+		if s.paidReactionStartingGrant > 0 {
+			var err error
+			allowed, err = startingGrantAllowedTx(ctx, tx, domain.StartingGrantKindStars, req.UserID)
+			if err != nil {
+				return domain.ChannelMessagePaidReactionResult{}, err
+			}
+		}
+		grantAmount := s.paidReactionStartingGrant
+		if !allowed {
+			grantAmount = 0
+		}
 		insertedGrant := false
 		err := tx.QueryRow(ctx, `
 INSERT INTO stars_balances(user_id,balance,granted,updated_at)
 VALUES($1,$2,true,now())
 ON CONFLICT(user_id) DO NOTHING
-RETURNING true`, req.UserID, s.paidReactionStartingGrant).Scan(&insertedGrant)
+RETURNING true`, req.UserID, grantAmount).Scan(&insertedGrant)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return domain.ChannelMessagePaidReactionResult{}, fmt.Errorf("materialize paid reaction payer balance: %w", err)
 		}
-		if insertedGrant && s.paidReactionStartingGrant > 0 {
+		if insertedGrant && allowed && s.paidReactionStartingGrant > 0 {
 			if err := insertStarsTxn(ctx, tx, req.UserID, s.paidReactionStartingGrant, domain.StarsReasonGrant, domain.Peer{}, req.Date, "", ""); err != nil {
 				return domain.ChannelMessagePaidReactionResult{}, fmt.Errorf("insert paid reaction payer grant: %w", err)
 			}
@@ -449,12 +464,18 @@ RETURNING true`, req.UserID, s.paidReactionStartingGrant).Scan(&insertedGrant)
 		case err != nil:
 			return domain.ChannelMessagePaidReactionResult{}, fmt.Errorf("lock paid reaction payer balance: %w", err)
 		case !granted && s.paidReactionStartingGrant > 0:
-			if err := tx.QueryRow(ctx, `UPDATE stars_balances SET balance=balance+$2,granted=true,updated_at=now() WHERE user_id=$1 RETURNING balance`, req.UserID, s.paidReactionStartingGrant).Scan(&balance); err != nil {
+			credited := s.paidReactionStartingGrant
+			if !allowed {
+				credited = 0
+			}
+			if err := tx.QueryRow(ctx, `UPDATE stars_balances SET balance=balance+$2,granted=true,updated_at=now() WHERE user_id=$1 RETURNING balance`, req.UserID, credited).Scan(&balance); err != nil {
 				return domain.ChannelMessagePaidReactionResult{}, fmt.Errorf("apply paid reaction payer grant: %w", err)
 			}
 			granted = true
-			if err := insertStarsTxn(ctx, tx, req.UserID, s.paidReactionStartingGrant, domain.StarsReasonGrant, domain.Peer{}, req.Date, "", ""); err != nil {
-				return domain.ChannelMessagePaidReactionResult{}, fmt.Errorf("insert paid reaction payer grant: %w", err)
+			if allowed {
+				if err := insertStarsTxn(ctx, tx, req.UserID, s.paidReactionStartingGrant, domain.StarsReasonGrant, domain.Peer{}, req.Date, "", ""); err != nil {
+					return domain.ChannelMessagePaidReactionResult{}, fmt.Errorf("insert paid reaction payer grant: %w", err)
+				}
 			}
 		}
 		if balance < req.Stars {

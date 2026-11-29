@@ -1290,6 +1290,15 @@ func (s *Service) SignUp(ctx context.Context, auth domain.Authorization, phone, 
 			return domain.User{}, domain.Message{}, err
 		}
 	}
+	// Record the signup client fingerprint so the lazy starting grants can be
+	// locked to one account per device, blocking account-recreation farming.
+	if recorder, ok := s.users.(store.SignupFingerprintRecorder); ok {
+		if fingerprint := domain.StartingGrantFingerprint(auth); fingerprint != "" {
+			if err := recorder.SetSignupFingerprint(ctx, u.ID, fingerprint); err != nil {
+				return domain.User{}, domain.Message{}, err
+			}
+		}
+	}
 	if err := s.bind(ctx, auth, u.ID); err != nil {
 		return domain.User{}, domain.Message{}, err
 	}

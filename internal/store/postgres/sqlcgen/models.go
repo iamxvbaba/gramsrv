@@ -3001,6 +3001,13 @@ type StarsTransaction struct {
 	PremiumMonths          *int32
 }
 
+type StartingGrantClaim struct {
+	Kind        string
+	Fingerprint string
+	UserID      int64
+	ClaimedAt   pgtype.Timestamptz
+}
+
 type StickerSet struct {
 	ID              int64
 	AccessHash      int64
@@ -3456,6 +3463,12 @@ type UserSavedReactionTag struct {
 	ReactionCount int32
 	CreatedAt     pgtype.Timestamptz
 	UpdatedAt     pgtype.Timestamptz
+}
+
+type UserSignupFingerprint struct {
+	UserID      int64
+	Fingerprint string
+	CreatedAt   pgtype.Timestamptz
 }
 
 type UserStickerCollection struct {
