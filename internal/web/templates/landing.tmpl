@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="{{.Lang}}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -32,9 +32,9 @@
     <p class="meta">{{.KindLabel}}</p>
     <h1>{{.Title}}</h1>
     <p class="meta">{{.Subtitle}}</p>
-    <p><a class="button" href="{{.AppURL}}">Open in {{.AppName}}</a></p>
+    <p><a class="button" href="{{.AppURL}}">{{.Tr "openInApp" .AppName}}</a></p>
     <p>{{.Description}}</p>
-    <p class="meta">Old test clients only: <a class="raw" href="{{.LegacyTgURL}}">open with tg://</a></p>
+    <p class="meta">{{.Tr "legacyPrefix"}} <a class="raw" href="{{.LegacyTgURL}}">{{.Tr "legacyLink"}}</a></p>
     <p class="meta"><a class="raw" href="{{.CanonicalURL}}">{{.CanonicalURL}}</a></p>
   </main>
   <script>

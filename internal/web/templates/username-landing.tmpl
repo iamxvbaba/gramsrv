@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="{{.Lang}}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -65,22 +65,22 @@
 </head>
 <body>
   <div class="shell">
-    <a class="brand" href="{{.HomeURL}}" aria-label="{{.AppName}} home"><span class="brand-mark">{{.AppInitial}}</span><span>{{.AppName}}</span></a>
+    <a class="brand" href="{{.HomeURL}}" aria-label="{{.Tr "home" .AppName}}"><span class="brand-mark">{{.AppInitial}}</span><span>{{.AppName}}</span></a>
     <main>
       <article class="card">
-        <div class="avatar">{{if .PhotoURL}}<img src="{{.PhotoURL}}" alt="{{.Title}} profile photo" width="112" height="112">{{else}}<span class="initials" aria-hidden="true">{{.Initials}}</span>{{end}}</div>
-        <h1><span>{{.Title}}</span>{{if .Verified}}<span class="verified" title="Verified" aria-label="Verified">✓</span>{{end}}</h1>
+        <div class="avatar">{{if .PhotoURL}}<img src="{{.PhotoURL}}" alt="{{.Tr "profilePhotoAlt" .Title}}" width="112" height="112">{{else}}<span class="initials" aria-hidden="true">{{.Initials}}</span>{{end}}</div>
+        <h1><span>{{.Title}}</span>{{if .Verified}}<span class="verified" title="{{.Tr "verified"}}" aria-label="{{.Tr "verified"}}">✓</span>{{end}}</h1>
         <p class="username">@{{.Username}}</p>
         {{if .Extra}}<p class="extra">{{.Extra}}</p>{{end}}
         <p class="description">{{.Description}}</p>
         <div class="actions">
           <a class="button primary" href="{{.AppURL}}">{{.ButtonLabel}}</a>
-          <a class="button secondary" href="{{.WebURL}}">Open in Web</a>
+          <a class="button secondary" href="{{.WebURL}}">{{.Tr "openInWeb"}}</a>
         </div>
-        <p class="legacy">Old test clients only: <a href="{{.LegacyTgURL}}">open with tg://</a></p>
+        <p class="legacy">{{.Tr "legacyPrefix"}} <a href="{{.LegacyTgURL}}">{{.Tr "legacyLink"}}</a></p>
       </article>
     </main>
-    <footer>If you have {{.AppName}}, this page can open the chat directly.</footer>
+    <footer>{{.Tr "footer" .AppName}}</footer>
   </div>
   <script>window.setTimeout(function () { window.location.href = {{.AppURLJS}}; }, 250);</script>
 </body>

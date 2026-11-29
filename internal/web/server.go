@@ -28,6 +28,9 @@ type Config struct {
 	AppLinkBase   string
 	WebBaseURL    string
 	AppName       string
+	// DefaultLanguage is the fallback for the public pages when the visitor's
+	// Accept-Language names no supported language. Empty means "en".
+	DefaultLanguage string
 	// CustomTemplatesDir, when set, points at a directory whose templates/
 	// subdirectory may override the embedded public pages file-by-file. An
 	// override that fails to parse or execute falls back to the embedded default.
@@ -208,6 +211,7 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 		appLinks:           appLinks,
 		webBaseURL:         cfg.WebBaseURL,
 		appName:            cfg.AppName,
+		defaultLanguage:    normalizeLanguage(cfg.DefaultLanguage),
 		allowDevPayments:   cfg.AllowDevPayments,
 		payments:           cfg.Payments,
 		logger:             logger,
@@ -374,10 +378,16 @@ type handler struct {
 	appLinks           links.AppLinkBuilder
 	webBaseURL         string
 	appName            string
+	defaultLanguage    string
 	allowDevPayments   bool
 	payments           PaymentProviderHandler
 	templates          *templateSet
 	logger             *zap.Logger
+}
+
+// translatorFor resolves the visitor's language for one request.
+func (h *handler) translatorFor(r *http.Request) Translator {
+	return newTranslator(resolveLanguage(r.Header.Get("Accept-Language"), h.defaultLanguage))
 }
 
 type moderationAppealPage struct {
@@ -643,12 +653,14 @@ func (h *handler) addList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	app := h.appURL("addlist", "slug", slug)
+	lang := h.translatorFor(r)
 	data := pageData{
 		AppName:      h.appName,
+		Translator:   lang,
 		Title:        "Shared Folder",
-		KindLabel:    "shared folder",
+		KindLabel:    lang.Tr("kindSharedFolder"),
 		Subtitle:     slug,
-		Description:  "This page opens the app so you can preview and add this shared folder.",
+		Description:  lang.Tr("descSharedFolder"),
 		CanonicalURL: h.publicURL("addlist", slug),
 		AppURL:       template.URL(app),
 		LegacyTgURL:  template.URL(legacyTgURL("addlist", "slug", slug)),
@@ -662,24 +674,26 @@ func (h *handler) addList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) joinChatLink(w http.ResponseWriter, r *http.Request) {
-	h.inviteLink(w, strings.TrimSpace(r.PathValue("hash")))
+	h.inviteLink(w, r, strings.TrimSpace(r.PathValue("hash")))
 }
 
 // inviteLink renders a landing page for /+HASH and /joinchat/HASH that opens
 // the invite in the app. It does not resolve the chat: the app shows the
 // preview (messages.checkChatInvite) once it opens the link.
-func (h *handler) inviteLink(w http.ResponseWriter, hash string) {
+func (h *handler) inviteLink(w http.ResponseWriter, r *http.Request, hash string) {
 	if !links.ValidInviteHash(hash) {
-		h.serveUsernameNotFound(w, "+"+hash)
+		h.serveUsernameNotFound(w, r, "+"+hash)
 		return
 	}
 	app := h.appLinks.BuildInvite(hash)
+	lang := h.translatorFor(r)
 	data := pageData{
 		AppName:      h.appName,
+		Translator:   lang,
 		Title:        "Group Invite",
-		KindLabel:    "invite link",
+		KindLabel:    lang.Tr("kindInviteLink"),
 		Subtitle:     "+" + hash,
-		Description:  "This page opens the app so you can preview and join this chat.",
+		Description:  lang.Tr("descInviteLink"),
 		CanonicalURL: h.publicBaseURL + "/+" + hash,
 		AppURL:       template.URL(app),
 		LegacyTgURL:  template.URL(legacyTgURL("join", "invite", hash)),
@@ -731,12 +745,14 @@ func (h *handler) uniqueGift(w http.ResponseWriter, r *http.Request) {
 		subtitle += fmt.Sprintf(" · %s/%s issued", groupedDecimal(unique.AvailabilityIssued), groupedDecimal(unique.AvailabilityTotal))
 	}
 	app := h.appURL("nft", "slug", canonicalSlug)
+	lang := h.translatorFor(r)
 	data := pageData{
 		AppName:      h.appName,
+		Translator:   lang,
 		Title:        title,
-		KindLabel:    "collectible gift",
+		KindLabel:    lang.Tr("kindGift"),
 		Subtitle:     subtitle,
-		Description:  "This collectible was created from a gift on " + h.appName + ". Open it in the app to view its current details.",
+		Description:  lang.Tr("descGift", h.appName),
 		CanonicalURL: h.publicURL("nft", canonicalSlug),
 		AppURL:       template.URL(app),
 		LegacyTgURL:  template.URL(legacyTgURL("nft", "slug", canonicalSlug)),
@@ -753,11 +769,11 @@ func (h *handler) usernameLink(w http.ResponseWriter, r *http.Request) {
 	username := strings.TrimSpace(r.PathValue("username"))
 	// /+HASH is an invite link (the t.me form), not a username.
 	if hash, ok := strings.CutPrefix(username, "+"); ok {
-		h.inviteLink(w, hash)
+		h.inviteLink(w, r, hash)
 		return
 	}
 	if !validUsernamePath(username) {
-		h.serveUsernameNotFound(w, username)
+		h.serveUsernameNotFound(w, r, username)
 		return
 	}
 	params, ok := publicResolveQuery(r.URL.RawQuery)
@@ -772,30 +788,32 @@ func (h *handler) usernameLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !found {
-		h.serveUsernameNotFound(w, username)
+		h.serveUsernameNotFound(w, r, username)
 		return
 	}
 	app := h.appLinks.BuildUsername(peer.username, params)
 	params.Set("domain", peer.username)
 	legacy := schemeURLValues("tg", "resolve", params)
+	lang := h.translatorFor(r)
 	description := peer.about
 	if description == "" {
-		description = peer.fallbackDescription(h.appName)
+		description = peer.fallbackDescription(lang, h.appName)
 	}
 	data := usernamePageData{
 		AppName:      h.appName,
+		Translator:   lang,
 		AppInitial:   appInitial(h.appName),
 		Title:        peer.title,
 		Username:     peer.username,
 		Verified:     peer.verified,
-		Extra:        peer.extra(),
+		Extra:        peer.extra(lang),
 		Description:  description,
 		CanonicalURL: h.publicUsernameURL(peer.username),
 		HomeURL:      h.publicBaseURL + "/",
 		AppURL:       template.URL(app),
 		LegacyTgURL:  template.URL(legacy),
 		WebURL:       template.URL(publicWebAppURL(h.webBaseURL, legacy)),
-		ButtonLabel:  peer.buttonLabel(),
+		ButtonLabel:  peer.buttonLabel(lang),
 		Initials:     peer.initials(),
 	}
 	if peer.hasPhoto {
@@ -907,12 +925,14 @@ func (h *handler) serveSet(w http.ResponseWriter, r *http.Request, pathKind stri
 		count = len(docs)
 	}
 	app := h.appURL(canonicalKind, "set", set.ShortName)
+	lang := h.translatorFor(r)
 	data := pageData{
 		AppName:      h.appName,
+		Translator:   lang,
 		Title:        fallbackTitle(set),
-		KindLabel:    kindLabel(set),
-		Subtitle:     fmt.Sprintf("@%s · %d %s", set.ShortName, count, itemNoun(set, count)),
-		Description:  "This page opens the app so you can preview and install the set. Files are still fetched by the app through MTProto.",
+		KindLabel:    kindLabel(lang, set),
+		Subtitle:     fmt.Sprintf("@%s · %d %s", set.ShortName, count, itemNoun(lang, set, count)),
+		Description:  lang.Tr("descSet"),
 		CanonicalURL: h.publicURL(canonicalKind, set.ShortName),
 		AppURL:       template.URL(app),
 		LegacyTgURL:  template.URL(legacyTgURL(canonicalKind, "set", set.ShortName)),
@@ -1099,42 +1119,50 @@ func validatePublicPeerText(title, about string) error {
 	return nil
 }
 
-func (p publicPeer) buttonLabel() string {
+func (p publicPeer) buttonLabel(lang Translator) string {
 	switch p.kind {
 	case publicPeerBot:
-		return "Start Bot"
+		return lang.Tr("startBot")
 	case publicPeerChannel:
-		return "View Channel"
+		return lang.Tr("viewChannel")
 	case publicPeerSupergroup:
-		return "View Group"
+		return lang.Tr("viewGroup")
 	default:
-		return "Send Message"
+		return lang.Tr("sendMessage")
 	}
 }
 
-func (p publicPeer) extra() string {
+func (p publicPeer) extra(lang Translator) string {
 	switch p.kind {
 	case publicPeerBot:
-		return "bot"
+		return lang.Tr("extraBot")
 	case publicPeerChannel:
-		return groupedDecimal(p.memberCount) + " " + plural(p.memberCount, "subscriber", "subscribers")
+		noun := lang.Tr("extraSubscribers")
+		if p.memberCount == 1 {
+			noun = lang.Tr("extraSubscriber")
+		}
+		return groupedDecimal(p.memberCount) + " " + noun
 	case publicPeerSupergroup:
-		return groupedDecimal(p.memberCount) + " " + plural(p.memberCount, "member", "members")
+		noun := lang.Tr("extraMembers")
+		if p.memberCount == 1 {
+			noun = lang.Tr("extraMember")
+		}
+		return groupedDecimal(p.memberCount) + " " + noun
 	default:
 		return ""
 	}
 }
 
-func (p publicPeer) fallbackDescription(appName string) string {
+func (p publicPeer) fallbackDescription(lang Translator, appName string) string {
 	switch p.kind {
 	case publicPeerBot:
-		return "Open " + appName + " to start a chat with this bot."
+		return lang.Tr("descBotOpen", appName)
 	case publicPeerChannel:
-		return "Open " + appName + " to view and join this channel."
+		return lang.Tr("descChannelOpen", appName)
 	case publicPeerSupergroup:
-		return "Open " + appName + " to view and join this group."
+		return lang.Tr("descSupergroupOpen", appName)
 	default:
-		return "Open " + appName + " to send a message to @" + p.username + "."
+		return lang.Tr("descUserOpen", appName, p.username)
 	}
 }
 
@@ -1367,28 +1395,25 @@ func fallbackTitle(set domain.StickerSet) string {
 	return set.ShortName
 }
 
-func kindLabel(set domain.StickerSet) string {
+func kindLabel(lang Translator, set domain.StickerSet) string {
 	switch {
 	case set.Kind == domain.StickerSetKindEmoji || set.Emojis:
-		return "custom emoji set"
+		return lang.Tr("kindEmojiSet")
 	case set.Kind == domain.StickerSetKindMasks || set.Masks:
-		return "mask set"
+		return lang.Tr("kindMaskSet")
 	default:
-		return "sticker set"
+		return lang.Tr("kindStickerSet")
 	}
 }
 
-func itemNoun(set domain.StickerSet, count int) string {
+func itemNoun(lang Translator, set domain.StickerSet, count int) string {
 	if set.Kind == domain.StickerSetKindEmoji || set.Emojis {
-		if count == 1 {
-			return "custom emoji"
-		}
-		return "custom emoji"
+		return lang.Tr("nounCustomEmoji")
 	}
 	if count == 1 {
-		return "sticker"
+		return lang.Tr("nounSticker")
 	}
-	return "stickers"
+	return lang.Tr("nounStickers")
 }
 
 func (h *handler) appURL(kind, key, value string) string {
@@ -1404,6 +1429,7 @@ func schemeURL(scheme, kind, key, value string) string {
 }
 
 type pageData struct {
+	Translator
 	AppName      string
 	Title        string
 	KindLabel    string
@@ -1416,6 +1442,7 @@ type pageData struct {
 }
 
 type usernamePageData struct {
+	Translator
 	AppName      string
 	AppInitial   string
 	Title        string
@@ -1434,15 +1461,22 @@ type usernamePageData struct {
 	AppURLJS     template.JS
 }
 
-func (h *handler) serveUsernameNotFound(w http.ResponseWriter, username string) {
+type usernameNotFoundPage struct {
+	Translator
+	AppName  string
+	Username string
+	HomeURL  string
+}
+
+func (h *handler) serveUsernameNotFound(w http.ResponseWriter, r *http.Request, username string) {
+	lang := h.translatorFor(r)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=30, must-revalidate")
 	w.WriteHeader(http.StatusNotFound)
-	if err := h.templates.execute(w, "username-not-found", struct {
-		Username string
-		HomeURL  string
-		AppName  string
-	}{Username: username, HomeURL: h.publicBaseURL + "/", AppName: h.appName}); err != nil {
+	if err := h.templates.execute(w, "username-not-found", usernameNotFoundPage{
+		Translator: lang,
+		Username:   username, HomeURL: h.publicBaseURL + "/", AppName: h.appName,
+	}); err != nil {
 		h.logger.Error("Render public username not-found page failed", zap.String("username", username), zap.Error(err))
 	}
 }

@@ -2595,6 +2595,7 @@ func run(logger *zap.Logger, opts runOptions) error {
 		AppLinkBase:        cfg.PublicAppLinkBase,
 		WebBaseURL:         cfg.PublicWebBaseURL,
 		AppName:            cfg.PublicAppName,
+		DefaultLanguage:    cfg.PublicWebLanguage,
 		CustomTemplatesDir: cfg.CustomDir,
 		AllowDevPayments:   cfg.AllowDevPayments,
 		Payments:           paymentProviderService,

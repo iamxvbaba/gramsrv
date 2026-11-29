@@ -135,6 +135,10 @@ type Config struct {
 	PublicWebBaseURL string
 	// PublicAppName is the product name shown on the public landing page; it does not participate in protocol routing.
 	PublicAppName string
+	// PublicWebLanguage is the fallback language for the public pages when the
+	// visitor's Accept-Language names no supported language. Supported: en, ru,
+	// zh. Empty means "en".
+	PublicWebLanguage string
 	// PublicLinkWebAddr is the listen address of the public-link landing page; empty disables it.
 	// Production should listen only on loopback, with nginx reverse-proxying /<username>, /addstickers/, /addemoji/,
 	// /addlist/ and the hash-only /appeal/ route to this address.
@@ -1148,6 +1152,7 @@ func Load() (Config, error) {
 		PublicAppLinkBase:                     publicAppLinkBase,
 		PublicWebBaseURL:                      publicWebBaseURL,
 		PublicAppName:                         publicAppName,
+		PublicWebLanguage:                     envOr("TELESRV_PUBLIC_WEB_LANGUAGE", "en"),
 		PublicLinkWebAddr:                     envAllowEmptyOr("TELESRV_PUBLIC_LINK_WEB_ADDR", ""),
 		CustomDir:                             envAllowEmptyOr("TELESRV_CUSTOM", ""),
 		CustomFragmentEnabled:                 envBoolOr("TELESRV_CUSTOM_FRAGMENT_ENABLE", false),

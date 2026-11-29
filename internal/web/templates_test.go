@@ -11,6 +11,7 @@ import (
 )
 
 type notFoundData struct {
+	Translator
 	Username string
 	HomeURL  string
 	AppName  string
