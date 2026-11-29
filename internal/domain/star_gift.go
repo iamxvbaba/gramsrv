@@ -898,6 +898,17 @@ type ChannelRevenueWithdrawalRequest struct {
 	ExpiresAt              int
 }
 
+// ChannelRevenueWalletWithdrawalRequest is the wallet-direct channel revenue
+// withdrawal (payments.withdrawStarsRevenueToWallet): the store atomically
+// debits the channel's revenue and credits the creator, with no claim URL.
+type ChannelRevenueWalletWithdrawalRequest struct {
+	ChannelID     int64
+	CreatorUserID int64
+	Currency      ChannelRevenueCurrency
+	Amount        int64 // zero withdraws the whole balance
+	Date          int
+}
+
 // ChannelRevenuePasswordStateChangedError means payout admission observed a
 // different password state than the one whose SRP proof was checked. It carries
 // no password material; callers use it only to return the official freshness

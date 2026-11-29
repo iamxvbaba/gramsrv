@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/iamxvbaba/td/tg"
@@ -327,27 +328,73 @@ func (r *Router) onPaymentsDeclineStarGiftOnchainOffer(ctx context.Context, req 
 	}, nil
 }
 
-// onPaymentsWithdrawStarsRevenueToWallet is the wallet-direct counterpart of
-// payments.getStarsRevenueWithdrawalUrl. It validates the same eligibility
-// boundary, then reports the withdrawal as unavailable: this deployment issues
-// the URL-based channel revenue withdrawal only and has no TON bridge that pays
-// Stars revenue straight into the user's wallet.
+// onPaymentsWithdrawStarsRevenueToWallet withdraws a channel's Stars (or TON)
+// revenue straight into the creator's wallet. It is the wallet-direct
+// counterpart of payments.getStarsRevenueWithdrawalUrl: instead of issuing a
+// bearer URL it debits the channel and credits the creator in one transaction,
+// authenticated with a one-use account.getTmpPassword proof.
 func (r *Router) onPaymentsWithdrawStarsRevenueToWallet(ctx context.Context, req *tg.PaymentsWithdrawStarsRevenueToWalletRequest) (any, error) {
-	userID, err := r.onchainRequester(ctx)
-	if err != nil {
-		return nil, err
-	}
 	if req == nil || req.Peer == nil {
 		return nil, peerIDInvalidErr()
 	}
-	if _, err := r.checkedDomainPeerFromInputPeer(ctx, userID, req.Peer); err != nil {
-		return nil, err
+	userID, authorized, err := r.currentUserID(ctx)
+	if err != nil {
+		return nil, internalErr()
 	}
-	if amount, hasAmount := req.GetAmount(); hasAmount && amount <= 0 {
-		return nil, starsAmountInvalidErr()
+	if !authorized || userID == 0 {
+		return nil, authKeyUnregisteredErr()
 	}
-	if issuer, ok := r.deps.Gifts.(channelRevenueWithdrawalIssuer); !ok || !issuer.ChannelRevenueWithdrawalAvailable() {
+	withdrawer, ok := r.deps.Gifts.(channelRevenueWalletWithdrawer)
+	if !ok {
 		return nil, tgerr.New(400, "STARS_REVENUE_WITHDRAWAL_UNAVAILABLE")
 	}
-	return nil, tgerr.New(400, "STARS_REVENUE_WITHDRAWAL_UNAVAILABLE")
+	if r.deps.Account == nil {
+		return nil, tgerr.New(400, "TMP_PASSWORD_INVALID")
+	}
+	authKeyID, ok := AuthKeyIDFrom(ctx)
+	if !ok || authKeyID == ([8]byte{}) {
+		return nil, authKeyUnregisteredErr()
+	}
+	if len(req.TmpPassword) == 0 || r.deps.Account.CheckTmpPassword(ctx, userID, authKeyID, req.TmpPassword, r.clock.Now()) != nil {
+		return nil, tgerr.New(400, "TMP_PASSWORD_INVALID")
+	}
+	owner, err := r.checkedDomainPeerFromInputPeer(ctx, userID, req.Peer)
+	if err != nil {
+		return nil, err
+	}
+	if owner.Type != domain.PeerTypeChannel || r.deps.Channels == nil {
+		return nil, peerIDInvalidErr()
+	}
+	view, err := r.deps.Channels.ResolveChannel(ctx, userID, owner.ID)
+	if err != nil {
+		return nil, channelInvalidErr(err)
+	}
+	if view.Self.Role != domain.ChannelRoleCreator || view.Channel.CreatorUserID != userID {
+		return nil, tgerr.New(400, "CHAT_ADMIN_REQUIRED")
+	}
+	currency := domain.ChannelRevenueStars
+	if req.GetTon() {
+		currency = domain.ChannelRevenueTON
+	}
+	amount := int64(0)
+	if value, hasAmount := req.GetAmount(); hasAmount {
+		if value <= 0 {
+			return nil, starsAmountInvalidErr()
+		}
+		amount = value
+	}
+	if _, err := withdrawer.WithdrawChannelRevenueToWallet(ctx, domain.ChannelRevenueWalletWithdrawalRequest{
+		ChannelID: owner.ID, CreatorUserID: userID, Currency: currency, Amount: amount,
+		Date: int(r.clock.Now().Unix()),
+	}); err != nil {
+		switch {
+		case errors.Is(err, domain.ErrChannelRevenueInsufficient):
+			return nil, balanceTooLowErr()
+		case errors.Is(err, domain.ErrChannelRevenueWithdrawalInvalid):
+			return nil, starsAmountInvalidErr()
+		default:
+			return nil, tgerr.New(400, "STARS_REVENUE_WITHDRAWAL_UNAVAILABLE")
+		}
+	}
+	return true, nil
 }

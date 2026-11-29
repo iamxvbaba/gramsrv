@@ -952,6 +952,16 @@ func (s *Service) CompleteRevenueWithdrawal(ctx context.Context, token string, d
 	return s.lifecycle.CompleteChannelRevenueWithdrawal(ctx, digest[:], date)
 }
 
+// WithdrawChannelRevenueToWallet is the wallet-direct payout used by
+// payments.withdrawStarsRevenueToWallet: it debits the channel's revenue and
+// credits the creator immediately, with no claim URL.
+func (s *Service) WithdrawChannelRevenueToWallet(ctx context.Context, req domain.ChannelRevenueWalletWithdrawalRequest) (domain.ChannelRevenueWithdrawal, error) {
+	if s == nil || s.lifecycle == nil {
+		return domain.ChannelRevenueWithdrawal{}, domain.ErrChannelRevenueWithdrawalUnavailable
+	}
+	return s.lifecycle.WithdrawChannelRevenueToWallet(ctx, req)
+}
+
 func (s *Service) ChannelRevenueWithdrawalAvailable() bool {
 	if s == nil || s.lifecycle == nil {
 		return false

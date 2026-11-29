@@ -612,6 +612,12 @@ type channelRevenueWithdrawalIssuer interface {
 	IssueChannelRevenueWithdrawal(ctx context.Context, req domain.ChannelRevenueWithdrawalRequest) (domain.ChannelRevenueWithdrawal, error)
 }
 
+// channelRevenueWalletWithdrawer is the wallet-direct payout
+// (payments.withdrawStarsRevenueToWallet).
+type channelRevenueWalletWithdrawer interface {
+	WithdrawChannelRevenueToWallet(ctx context.Context, req domain.ChannelRevenueWalletWithdrawalRequest) (domain.ChannelRevenueWithdrawal, error)
+}
+
 type channelRevenueOverallReader interface {
 	ChannelStarsOverallRevenue(ctx context.Context, channelID int64) (int64, error)
 	ChannelTonOverallRevenue(ctx context.Context, channelID int64) (int64, error)
