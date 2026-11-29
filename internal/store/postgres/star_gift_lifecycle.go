@@ -1709,7 +1709,29 @@ func (s *StarGiftLifecycleStore) resolveStarGiftWithdrawalByUniqueID(ctx context
 	return out, nil
 }
 
+// CompleteStarGiftWithdrawal completes a legacy local export: the gift leaves
+// the server ledger and is stamped with synthetic telesrv addresses.
 func (s *StarGiftLifecycleStore) CompleteStarGiftWithdrawal(ctx context.Context, providerRequestID string, date int) (domain.StarGiftWithdrawal, error) {
+	return s.completeStarGiftWithdrawal(ctx, providerRequestID, "", "", date)
+}
+
+// CompleteStarGiftWithdrawalOnChain completes a real TON export. The owner and
+// gift addresses were independently verified on mainnet by the caller
+// (CustomFragment) before this is reached, so they are written verbatim; no
+// synthetic address is manufactured.
+func (s *StarGiftLifecycleStore) CompleteStarGiftWithdrawalOnChain(ctx context.Context, providerRequestID, ownerAddress, giftAddress string, date int) (domain.StarGiftWithdrawal, error) {
+	ownerAddress = strings.TrimSpace(ownerAddress)
+	giftAddress = strings.TrimSpace(giftAddress)
+	if ownerAddress == "" || giftAddress == "" || len(ownerAddress) > 256 || len(giftAddress) > 256 {
+		return domain.StarGiftWithdrawal{}, domain.ErrStarGiftWithdrawalUnavailable
+	}
+	return s.completeStarGiftWithdrawal(ctx, providerRequestID, ownerAddress, giftAddress, date)
+}
+
+// completeStarGiftWithdrawal is the shared body of the local and on-chain
+// completions. Empty addresses mean the legacy local export, whose synthetic
+// addresses are derived from the provider request id and the gift slug.
+func (s *StarGiftLifecycleStore) completeStarGiftWithdrawal(ctx context.Context, providerRequestID, ownerAddress, giftAddress string, date int) (domain.StarGiftWithdrawal, error) {
 	providerRequestID = strings.TrimSpace(providerRequestID)
 	if providerRequestID == "" || len(providerRequestID) > 256 || date <= 0 {
 		return domain.StarGiftWithdrawal{}, domain.ErrStarGiftWithdrawalUnavailable
@@ -1751,11 +1773,17 @@ WHERE provider_request_id=$1 FOR UPDATE`, providerRequestID).Scan(&uniqueID, &ow
 		if err := removeSavedGiftFromCollections(ctx, tx, saved.Owner, saved.ID); err != nil {
 			return err
 		}
-		ownerAddress := "telesrv-owner:" + providerRequestID
-		requestHash := sha256.Sum256([]byte(providerRequestID))
-		giftAddress := fmt.Sprintf("telesrv-gift:%s:%x", unique.Slug, requestHash[:8])
+		resolvedOwner := ownerAddress
+		if resolvedOwner == "" {
+			resolvedOwner = "telesrv-owner:" + providerRequestID
+		}
+		resolvedGift := giftAddress
+		if resolvedGift == "" {
+			requestHash := sha256.Sum256([]byte(providerRequestID))
+			resolvedGift = fmt.Sprintf("telesrv-gift:%s:%x", unique.Slug, requestHash[:8])
+		}
 		if _, err := tx.Exec(ctx, `UPDATE unique_star_gifts SET owner_peer_type=NULL,owner_peer_id=NULL,
-owner_address=$2,gift_address=$3,craft_chance_permille=0,updated_at=now() WHERE id=$1`, uniqueID, ownerAddress, giftAddress); err != nil {
+owner_address=$2,gift_address=$3,craft_chance_permille=0,updated_at=now() WHERE id=$1`, uniqueID, resolvedOwner, resolvedGift); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE peer_star_gifts SET lifecycle_status='exported',unsaved=true,pinned_order=0,can_craft_at=0 WHERE id=$1`, saved.ID); err != nil {
@@ -1765,8 +1793,8 @@ owner_address=$2,gift_address=$3,craft_chance_permille=0,updated_at=now() WHERE 
 			return err
 		}
 		unique.Owner = domain.Peer{}
-		unique.OwnerAddress = ownerAddress
-		unique.GiftAddress = giftAddress
+		unique.OwnerAddress = resolvedOwner
+		unique.GiftAddress = resolvedGift
 		unique.CraftChancePermille = 0
 		if _, err := s.retireUserStarGiftMessagesTx(ctx, tx, saved, unique, date); err != nil {
 			return err
