@@ -1954,10 +1954,11 @@ func run(logger *zap.Logger) error {
 	// TON ledger. The provider (toncenter) is unconfigured by default, so neither
 	// toncenter.* nor balance queries contact any external TON node.
 	var (
-		walletService     rpc.WalletService
-		tonConnectService rpc.TonConnectService
-		tonConnectBridge  http.Handler
-		chainTransactions storepkg.WalletChainTransactionStore
+		walletService       rpc.WalletService
+		tonConnectService   rpc.TonConnectService
+		tonConnectBridge    http.Handler
+		walletStreamHandler http.Handler
+		chainTransactions   storepkg.WalletChainTransactionStore
 	)
 	if cfg.WalletStateDir != "" {
 		walletStore, err := walletapp.NewFileStore(cfg.WalletStateDir)
@@ -2032,7 +2033,11 @@ func run(logger *zap.Logger) error {
 				walletapp.WithTransactionSource(walletapp.TONChainTransactionSource(chainHistory, walletStore.WalletLinks, chainAccountBalance)))
 		}
 		walletOpts = append([]walletapp.ServiceOption{walletapp.WithBalanceSource(walletBalance)}, walletOpts...)
-		walletService = walletapp.NewService(walletStore, walletProvider, cfg.AdvertiseIP, walletOpts...)
+		walletSvc := walletapp.NewService(walletStore, walletProvider, cfg.AdvertiseIP, walletOpts...)
+		walletService = walletSvc
+		if cfg.TONEnabled && strings.TrimSpace(cfg.PublicBaseURL) != "" {
+			walletStreamHandler = walletapp.NewStreamHandler(walletSvc, "/wallet/stream")
+		}
 		tonConnectSvc := tonconnectapp.NewService(
 			tonconnectapp.WithStore(postgres.NewTonConnectStore(pool)),
 			tonconnectapp.WithManifestFetcher(tonconnectapp.NewHTTPManifestFetcher()),
@@ -2481,6 +2486,7 @@ func run(logger *zap.Logger) error {
 		ModerationAppeals: moderationService,
 		TelegramLogin:     telegramLoginHTTPHandler,
 		TonConnectBridge:  tonConnectBridge,
+		WalletStream:      walletStreamHandler,
 	}, logger.Named("public-web")); err != nil {
 		return fmt.Errorf("start public Web: %w", err)
 	}

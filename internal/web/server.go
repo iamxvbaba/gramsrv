@@ -41,7 +41,10 @@ type Config struct {
 	GiftClaimTest      http.Handler
 	// TonConnectBridge is the dapp-facing TON Connect relay (enqueue requests,
 	// poll the wallet's answers). Nil leaves the bridge unmounted.
-	TonConnectBridge  http.Handler
+	TonConnectBridge http.Handler
+	// WalletStream is the SSE wallet transaction/account-state stream. Nil leaves
+	// it unmounted.
+	WalletStream      http.Handler
 	MiniApps          http.Handler
 	ModerationAppeals ModerationAppealResolver
 	// AllowDevPayments registers the local dev/fiat Stars/Premium checkout
@@ -264,6 +267,10 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 	if cfg.TonConnectBridge != nil {
 		mux.Handle("POST /tonconnect/bridge/message", cfg.TonConnectBridge)
 		mux.Handle("GET /tonconnect/bridge/message", cfg.TonConnectBridge)
+	}
+	if cfg.WalletStream != nil {
+		mux.Handle("POST /wallet/stream", cfg.WalletStream)
+		mux.Handle("GET /wallet/stream", cfg.WalletStream)
 	}
 	if cfg.MiniApps != nil {
 		mux.Handle("GET /botfather", cfg.MiniApps)

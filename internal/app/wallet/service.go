@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	"telesrv/internal/domain"
@@ -275,6 +276,9 @@ type Service struct {
 	backupDC     int
 	domain       string
 	now          func() time.Time
+
+	streamMu     sync.Mutex
+	streamTokens map[string]streamToken
 }
 
 // NewService wires the wallet identity store. provider may be nil: telesrv does

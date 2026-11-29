@@ -108,7 +108,7 @@ func (r *Router) registerWallet(d *tlprofile.Dispatcher) {
 		return []tg.OnrampProviderInfo{}, nil
 	})
 	registerRPC[*tg.ToncenterGetStreamingURLRequest](d, tlprofile.SemanticMethodToncenterGetStreamingURL, func(ctx context.Context, _ *tg.ToncenterGetStreamingURLRequest) (any, error) {
-		return nil, r.walletCapabilityUnsupported(ctx, "toncenter-stream", 60)
+		return r.onToncenterStreamingURL(ctx)
 	})
 
 	// Gasless is available whenever a real chain is wired: the custodial server

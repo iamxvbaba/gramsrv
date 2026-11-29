@@ -194,6 +194,41 @@ func TestWalletBackupFlow(t *testing.T) {
 	}
 }
 
+type walletStreamFixture struct {
+	*walletRPCFixture
+	baseURL string
+	err     error
+}
+
+func (f *walletStreamFixture) IssueStreamURL(_ context.Context, _ int64, baseURL string) (string, int, error) {
+	if f.err != nil {
+		return "", 0, f.err
+	}
+	f.baseURL = baseURL
+	return baseURL + "/wallet/stream?token=tok", 1700000000, nil
+}
+
+func TestWalletStreamingURL(t *testing.T) {
+	f := &walletStreamFixture{walletRPCFixture: &walletRPCFixture{
+		links: []domain.WalletLink{{UserID: 42, Address: "EQ-sender", PublicKey: make([]byte, 32)}},
+	}}
+	r := New(Config{PublicBaseURL: "https://links.test"}, Deps{Wallet: f}, zaptest.NewLogger(t), clock.System)
+	out, err := dispatchWalletCanonical(t, r, &tg.ToncenterGetStreamingURLRequest{})
+	if err != nil {
+		t.Fatalf("getStreamingUrl: %v", err)
+	}
+	result, ok := out.(*tg.ToncenterStreamingURL)
+	if !ok || result.URL != "https://links.test/wallet/stream?token=tok" || result.Expires != 1700000000 {
+		t.Fatalf("getStreamingUrl = %#v", out)
+	}
+
+	// Without a public base URL the capability is unavailable.
+	noBase := New(Config{}, Deps{Wallet: f}, zaptest.NewLogger(t), clock.System)
+	if _, err := dispatchWalletCanonical(t, noBase, &tg.ToncenterGetStreamingURLRequest{}); err == nil {
+		t.Fatal("streaming URL without a public base URL was accepted")
+	}
+}
+
 func TestWalletLongtailUnavailableCapabilitiesRefuse(t *testing.T) {
 	r := newWalletLongtailRouter(t)
 	for name, req := range map[string]bin.Object{

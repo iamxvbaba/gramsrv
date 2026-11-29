@@ -3,14 +3,45 @@ package rpc
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strconv"
+	"strings"
 
 	"github.com/iamxvbaba/td/tg"
 	"github.com/iamxvbaba/td/tgerr"
 	"github.com/iamxvbaba/td/tlprofile"
 
+	walletapp "telesrv/internal/app/wallet"
 	"telesrv/internal/domain"
 )
+
+// WalletStreamService is implemented by app/wallet to issue the short-lived URL
+// the client opens to receive wallet updates.
+type WalletStreamService interface {
+	IssueStreamURL(ctx context.Context, userID int64, baseURL string) (string, int, error)
+}
+
+func (r *Router) onToncenterStreamingURL(ctx context.Context) (any, error) {
+	uid, _, err := r.walletCaller(ctx, "toncenter-stream", 60)
+	if err != nil {
+		return nil, err
+	}
+	svc, ok := r.deps.Wallet.(WalletStreamService)
+	if !ok || strings.TrimSpace(r.cfg.PublicBaseURL) == "" {
+		return nil, r.walletCapabilityUnsupported(ctx, "toncenter-stream", 1)
+	}
+	url, expires, err := svc.IssueStreamURL(ctx, uid, r.cfg.PublicBaseURL)
+	if err != nil {
+		switch {
+		case errors.Is(err, walletapp.ErrStreamUnavailable), errors.Is(err, walletapp.ErrChainDisabled):
+			return nil, r.walletCapabilityUnsupported(ctx, "toncenter-stream", 1)
+		case errors.Is(err, domain.ErrWalletProofInvalid):
+			return nil, tgerr.New(400, "WALLET_UNAVAILABLE")
+		}
+		return nil, internalErr()
+	}
+	return &tg.ToncenterStreamingURL{URL: url, Expires: expires}, nil
+}
 
 // WalletBackupService is implemented by app/wallet to store and relay the
 // client's encrypted secret-phrase backup.

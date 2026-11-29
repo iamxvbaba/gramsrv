@@ -107,6 +107,15 @@ func NewChainService(chain ton.Chain, keys *KeyCipher, store ChainKeyStore, gas 
 	return &ChainService{chain: chain, keys: keys, store: store, gas: gas, testnet: network == ton.NetworkTestnet, now: time.Now}, nil
 }
 
+// Account reads the on-chain account for an address (used by the transaction
+// stream's balance watcher).
+func (s *ChainService) Account(ctx context.Context, address string) (ton.Account, error) {
+	if s == nil || s.chain == nil {
+		return ton.Account{}, ErrChainDisabled
+	}
+	return s.chain.Account(ctx, address)
+}
+
 // Gas returns the deployment policy, so a caller can render the fee ceiling
 // without re-reading configuration.
 func (s *ChainService) Gas() ton.GasPolicy {
