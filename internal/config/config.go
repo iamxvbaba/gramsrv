@@ -2168,6 +2168,7 @@ func parseTONConfig(env envSource) (ton.Config, bool, error) {
 		Expiry:         env.envDurationOr("TELESRV_TON_GAS_EXPIRY", 60*time.Second),
 		MaxFeeNanoton:  maxFee,
 	}
+	cfg.GiftMarketAddress = strings.TrimSpace(env.envAllowEmptyOr("TELESRV_TON_GIFT_MARKET_ADDRESS", ""))
 	if err := cfg.Validate(); err != nil {
 		return ton.Config{}, false, fmt.Errorf("TELESRV_TON_*: %w", err)
 	}

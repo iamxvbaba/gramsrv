@@ -254,6 +254,15 @@ type UniqueStarGift struct {
 	CreatedAt               time.Time
 }
 
+// ResaleTONAmount is the TON-denominated resale price in nanoton, or 0 when the
+// gift is not listed for TON.
+func (g UniqueStarGift) ResaleTONAmount() int64 {
+	if g.ResellAmount == nil || g.ResellAmount.Currency != StarGiftCurrencyTON {
+		return 0
+	}
+	return g.ResellAmount.Amount
+}
+
 // StarGiftClaimChallenge binds a short-lived, single-use TON Proof payload to
 // one Gramsrv user and one already exported collectible.
 type StarGiftClaimChallenge struct {

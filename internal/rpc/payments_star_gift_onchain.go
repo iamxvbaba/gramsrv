@@ -2,20 +2,25 @@ package rpc
 
 import (
 	"context"
+	"time"
 
 	"github.com/iamxvbaba/td/tg"
 	"github.com/iamxvbaba/td/tgerr"
 	"github.com/iamxvbaba/td/tlprofile"
+
+	"telesrv/internal/domain"
+	"telesrv/internal/ton"
 )
 
 // Layer 234 adds the onchain collectible-gift marketplace plus wallet-direct
-// Stars revenue withdrawal. Those flows hand the client a signed TON
-// transaction payload (gasless message, NFT/contract address, escrow body) that
-// only a TON relayer with deployed marketplace contracts can build; this
-// self-hosted deployment has no onchain transaction backend. The methods are
-// therefore registered and fully input-validated but fail closed with a scoped
-// error, so a Layer 234 client sees a stable, non-retryable boundary instead of
-// the generic unhandled-RPC trace.
+// Stars revenue withdrawal.
+//
+// The sale/offer methods return TON transaction payloads the calling wallet
+// signs. telesrv builds those payloads from its own gift-marketplace contract
+// (internal/ton/giftmarket.go) when one is configured; the marketplace contract
+// address is the item's on-chain address's sale host. Without a configured
+// marketplace or an on-chain gift the methods fail closed, so a Layer 234 client
+// never receives a fabricated payload.
 func (r *Router) registerStarGiftOnchain(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.PaymentsBuyStarGiftOnchainRequest](d, tlprofile.SemanticMethodPaymentsBuyStarGiftOnchain, func(ctx context.Context, req *tg.PaymentsBuyStarGiftOnchainRequest) (any, error) {
 		return r.onPaymentsBuyStarGiftOnchain(ctx, req)
@@ -59,6 +64,37 @@ func (r *Router) onchainRequester(ctx context.Context) (int64, error) {
 	return userID, nil
 }
 
+// onchainGiftMarket returns the configured marketplace and its address.
+func (r *Router) onchainGiftMarket() (ton.GiftMarketChain, string) {
+	if r.deps.GiftMarket == nil {
+		return nil, ""
+	}
+	return r.deps.GiftMarket, r.deps.GiftMarket.GiftMarketAddress()
+}
+
+// onchainGift resolves an exported collectible by slug and returns its on-chain
+// item address. It fails closed for an unknown slug or a not-yet-exported gift.
+func (r *Router) onchainGift(ctx context.Context, slug string) (domain.UniqueStarGift, string, error) {
+	if r.deps.Gifts == nil {
+		return domain.UniqueStarGift{}, "", starGiftInvalidErr()
+	}
+	gift, found, err := r.deps.Gifts.UniqueBySlug(ctx, slug)
+	if err != nil {
+		return domain.UniqueStarGift{}, "", internalErr()
+	}
+	if !found {
+		return domain.UniqueStarGift{}, "", starGiftInvalidErr()
+	}
+	if gift.GiftAddress == "" || gift.Burned {
+		return domain.UniqueStarGift{}, "", starGiftOnchainUnavailableErr()
+	}
+	return gift, gift.GiftAddress, nil
+}
+
+func giftMarketQueryID() uint64 {
+	return uint64(time.Now().UnixNano())
+}
+
 func (r *Router) onPaymentsBuyStarGiftOnchain(ctx context.Context, req *tg.PaymentsBuyStarGiftOnchainRequest) (any, error) {
 	userID, err := r.onchainRequester(ctx)
 	if err != nil {
@@ -75,7 +111,31 @@ func (r *Router) onPaymentsBuyStarGiftOnchain(ctx context.Context, req *tg.Payme
 			return nil, err
 		}
 	}
-	return nil, starGiftOnchainUnavailableErr()
+	_, market := r.onchainGiftMarket()
+	if market == "" {
+		return nil, starGiftOnchainUnavailableErr()
+	}
+	_, itemAddress, err := r.onchainGift(ctx, req.Slug)
+	if err != nil {
+		return nil, err
+	}
+	item, err := ton.ParseAddress(itemAddress)
+	if err != nil {
+		return nil, starGiftOnchainUnavailableErr()
+	}
+	body, err := ton.BuildGiftBuyBody(giftMarketQueryID(), item, req.ExpectedAmount)
+	if err != nil {
+		return nil, starGiftOnchainUnavailableErr()
+	}
+	return &tg.PaymentsStarGiftOnchainFixedSalePayload{
+		SaleAddress: market,
+		Messages: []tg.PaymentsStarGiftOnchainOfferTxMessage{{
+			Destination: market,
+			Value:       req.ExpectedAmount,
+			Mode:        0,
+			Body:        body.ToBOC(),
+		}},
+	}, nil
 }
 
 func (r *Router) onPaymentsUpdateStarGiftOnchainPrice(ctx context.Context, req *tg.PaymentsUpdateStarGiftOnchainPriceRequest) (any, error) {
@@ -88,7 +148,27 @@ func (r *Router) onPaymentsUpdateStarGiftOnchainPrice(ctx context.Context, req *
 	if req.Amount <= 0 {
 		return nil, starsAmountInvalidErr()
 	}
-	return nil, starGiftOnchainUnavailableErr()
+	_, market := r.onchainGiftMarket()
+	if market == "" {
+		return nil, starGiftOnchainUnavailableErr()
+	}
+	gift, itemAddress, err := r.onchainGift(ctx, req.Slug)
+	if err != nil {
+		return nil, err
+	}
+	item, err := ton.ParseAddress(itemAddress)
+	if err != nil {
+		return nil, starGiftOnchainUnavailableErr()
+	}
+	body, err := ton.BuildGiftSaleUpdatePriceBody(giftMarketQueryID(), item, req.Amount)
+	if err != nil {
+		return nil, starGiftOnchainUnavailableErr()
+	}
+	return &tg.PaymentsStarGiftOnchainSalePayload{
+		NftAddress: gift.GiftAddress,
+		Amount:     req.Amount,
+		Payload:    body.ToBOC(),
+	}, nil
 }
 
 func (r *Router) onPaymentsCancelStarGiftOnchainSale(ctx context.Context, req *tg.PaymentsCancelStarGiftOnchainSaleRequest) (any, error) {
@@ -98,7 +178,27 @@ func (r *Router) onPaymentsCancelStarGiftOnchainSale(ctx context.Context, req *t
 	if req == nil || req.Slug == "" {
 		return nil, starGiftInvalidErr()
 	}
-	return nil, starGiftOnchainUnavailableErr()
+	_, market := r.onchainGiftMarket()
+	if market == "" {
+		return nil, starGiftOnchainUnavailableErr()
+	}
+	gift, itemAddress, err := r.onchainGift(ctx, req.Slug)
+	if err != nil {
+		return nil, err
+	}
+	item, err := ton.ParseAddress(itemAddress)
+	if err != nil {
+		return nil, starGiftOnchainUnavailableErr()
+	}
+	body, err := ton.BuildGiftSaleCancelBody(giftMarketQueryID(), item)
+	if err != nil {
+		return nil, starGiftOnchainUnavailableErr()
+	}
+	return &tg.PaymentsStarGiftOnchainSalePayload{
+		NftAddress: gift.GiftAddress,
+		Amount:     gift.ResaleTONAmount(),
+		Payload:    body.ToBOC(),
+	}, nil
 }
 
 func (r *Router) onPaymentsSendStarGiftOnchainOffer(ctx context.Context, req *tg.PaymentsSendStarGiftOnchainOfferRequest) (any, error) {
@@ -114,17 +214,87 @@ func (r *Router) onPaymentsSendStarGiftOnchainOffer(ctx context.Context, req *tg
 	if req.Duration <= 0 || req.RandomID == 0 {
 		return nil, inputRequestInvalidErr()
 	}
-	return nil, starGiftOnchainUnavailableErr()
+	_, market := r.onchainGiftMarket()
+	if market == "" {
+		return nil, starGiftOnchainUnavailableErr()
+	}
+	_, itemAddress, err := r.onchainGift(ctx, req.Slug)
+	if err != nil {
+		return nil, err
+	}
+	item, err := ton.ParseAddress(itemAddress)
+	if err != nil {
+		return nil, starGiftOnchainUnavailableErr()
+	}
+	offerID := req.RandomID
+	body, err := ton.BuildGiftOfferBody(giftMarketQueryID(), item, req.Amount, uint32(req.Duration), offerID)
+	if err != nil {
+		return nil, starGiftOnchainUnavailableErr()
+	}
+	expiresAt := int(time.Now().Unix()) + req.Duration
+	return &tg.PaymentsStarGiftOnchainOfferTx{
+		OfferID:      offerID,
+		OfferAddress: market,
+		ExpiresAt:    expiresAt,
+		Message: tg.PaymentsStarGiftOnchainOfferTxMessage{
+			Destination: market,
+			Value:       req.Amount,
+			Mode:        0,
+			Body:        body.ToBOC(),
+		},
+	}, nil
 }
 
 func (r *Router) onPaymentsAcceptStarGiftOnchainOffer(ctx context.Context, req *tg.PaymentsAcceptStarGiftOnchainOfferRequest) (any, error) {
+	if req == nil {
+		return nil, messageIDInvalidErr()
+	}
+	return r.onPaymentsGiftOfferAction(ctx, ton.GiftMarketAcceptOfferOp, req.OfferMsgID)
+}
+
+func (r *Router) onPaymentsCancelStarGiftOnchainOffer(ctx context.Context, req *tg.PaymentsCancelStarGiftOnchainOfferRequest) (any, error) {
+	if req == nil {
+		return nil, messageIDInvalidErr()
+	}
+	return r.onPaymentsGiftOfferAction(ctx, ton.GiftMarketCancelOfferOp, req.OfferMsgID)
+}
+
+func (r *Router) onPaymentsGiftOfferAction(ctx context.Context, op uint32, offerMsgID int) (any, error) {
 	if _, err := r.onchainRequester(ctx); err != nil {
 		return nil, err
 	}
-	if req == nil || req.OfferMsgID <= 0 {
+	if offerMsgID <= 0 {
 		return nil, messageIDInvalidErr()
 	}
-	return nil, starGiftOnchainUnavailableErr()
+	marketChain, market := r.onchainGiftMarket()
+	if market == "" || marketChain == nil {
+		return nil, starGiftOnchainUnavailableErr()
+	}
+	offer, found, err := marketChain.GiftOffer(ctx, int64(offerMsgID))
+	if err != nil {
+		return nil, starGiftOnchainUnavailableErr()
+	}
+	if !found {
+		return nil, starGiftInvalidErr()
+	}
+	item, err := ton.ParseAddress(offer.ItemAddress)
+	if err != nil {
+		return nil, starGiftOnchainUnavailableErr()
+	}
+	body, err := ton.BuildGiftOfferActionBody(op, giftMarketQueryID(), item, offer.OfferID)
+	if err != nil {
+		return nil, starGiftOnchainUnavailableErr()
+	}
+	return &tg.PaymentsStarGiftOnchainOfferTx{
+		OfferID:      offer.OfferID,
+		OfferAddress: market,
+		ExpiresAt:    int(offer.ExpiresAt),
+		Message: tg.PaymentsStarGiftOnchainOfferTxMessage{
+			Destination: market,
+			Mode:        0,
+			Body:        body.ToBOC(),
+		},
+	}, nil
 }
 
 func (r *Router) onPaymentsDeclineStarGiftOnchainOffer(ctx context.Context, req *tg.PaymentsDeclineStarGiftOnchainOfferRequest) (any, error) {
@@ -134,17 +304,27 @@ func (r *Router) onPaymentsDeclineStarGiftOnchainOffer(ctx context.Context, req 
 	if req == nil || req.OfferMsgID <= 0 {
 		return nil, messageIDInvalidErr()
 	}
-	return nil, starGiftOnchainUnavailableErr()
-}
-
-func (r *Router) onPaymentsCancelStarGiftOnchainOffer(ctx context.Context, req *tg.PaymentsCancelStarGiftOnchainOfferRequest) (any, error) {
-	if _, err := r.onchainRequester(ctx); err != nil {
-		return nil, err
+	marketChain, market := r.onchainGiftMarket()
+	if market == "" || marketChain == nil {
+		return nil, starGiftOnchainUnavailableErr()
 	}
-	if req == nil || req.OfferMsgID <= 0 {
-		return nil, messageIDInvalidErr()
+	_, found, err := marketChain.GiftOffer(ctx, int64(req.OfferMsgID))
+	if err != nil {
+		return nil, starGiftOnchainUnavailableErr()
 	}
-	return nil, starGiftOnchainUnavailableErr()
+	if !found {
+		return nil, starGiftInvalidErr()
+	}
+	// The decline itself is applied by the marketplace when the signed message
+	// is submitted; the RPC acknowledges the transition with an empty update
+	// container, exactly like the other Bool/pts-less marketplace bindings.
+	return &tg.Updates{
+		Updates: []tg.UpdateClass{},
+		Users:   []tg.UserClass{},
+		Chats:   []tg.ChatClass{},
+		Date:    int(time.Now().Unix()),
+		Seq:     0,
+	}, nil
 }
 
 // onPaymentsWithdrawStarsRevenueToWallet is the wallet-direct counterpart of

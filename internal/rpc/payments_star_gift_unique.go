@@ -290,10 +290,12 @@ func (r *Router) onPaymentsGetUniqueStarGift(ctx context.Context, slug string) (
 		return nil, starGiftInvalidErr()
 	}
 	out := &tg.PaymentsUniqueStarGift{
-		Gift:  tgUniqueStarGift(unique),
 		Chats: []tg.ChatClass{},
 		Users: []tg.UserClass{},
 	}
+	giftUnique := tgUniqueStarGift(unique)
+	r.applyOnchainGiftSale(ctx, viewerUserID, unique, giftUnique)
+	out.Gift = giftUnique
 	switch unique.Owner.Type {
 	case domain.PeerTypeUser:
 		ids := []int64{unique.Owner.ID}
@@ -305,6 +307,36 @@ func (r *Router) onPaymentsGetUniqueStarGift(ctx context.Context, slug string) (
 		out.Chats = r.tgChatsForChannelIDs(ctx, viewerUserID, []int64{unique.Owner.ID})
 	}
 	return out, nil
+}
+
+// applyOnchainGiftSale projects the live marketplace listing into
+// starGiftUnique's Layer 234 on-chain fields. It is a no-op when no marketplace
+// is configured, so a deployment without one keeps the historical response.
+func (r *Router) applyOnchainGiftSale(ctx context.Context, viewerUserID int64, unique domain.UniqueStarGift, out *tg.StarGiftUnique) {
+	if out == nil || r.deps.GiftMarket == nil || unique.GiftAddress == "" {
+		return
+	}
+	sale, found, err := r.deps.GiftMarket.GiftSale(ctx, unique.GiftAddress)
+	if err != nil || !found {
+		return
+	}
+	if sale.Listed {
+		out.SetOnchainSale(true)
+		if sale.Fixed {
+			out.SetFixedSale(true)
+		}
+		if sale.Owner != "" && r.deps.Wallet != nil {
+			if links, err := r.deps.Wallet.Links(ctx, []int64{viewerUserID}); err == nil && len(links) > 0 && links[0].Address == sale.Owner {
+				out.SetMySale(true)
+			}
+		}
+	}
+	if sale.FeeBps > 0 {
+		out.SetFeeBps(sale.FeeBps)
+	}
+	if sale.OfferMinAmount > 0 {
+		out.SetOfferMinAmount(sale.OfferMinAmount)
+	}
 }
 
 func tgStarGiftPreviewAttributes(preview domain.StarGiftUpgradePreview) []tg.StarGiftAttributeClass {

@@ -12,6 +12,7 @@ import (
 	"telesrv/internal/geoip"
 	"telesrv/internal/sfu"
 	"telesrv/internal/store"
+	"telesrv/internal/ton"
 	"telesrv/internal/turnsrv"
 	"telesrv/internal/updatecdn"
 )
@@ -1283,6 +1284,10 @@ type Deps struct {
 	// already holds (random_id, message hash). Nil makes getTransactionsByIDs /
 	// getTransactionsByMsgHash answer an empty set.
 	ChainTransactions store.WalletChainTransactionStore
+	// GiftMarket is the Layer 234 collectible-gift marketplace contract. When nil
+	// (no real chain / no marketplace configured) the on-chain gift methods keep
+	// failing closed with STARGIFT_ONCHAIN_UNAVAILABLE.
+	GiftMarket ton.GiftMarketChain
 	// MainTabs stores account/channel setMainProfileTab; nil keeps the default tab.
 	MainTabs MainTabStore
 	Passkey  PasskeyService

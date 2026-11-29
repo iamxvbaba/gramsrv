@@ -98,6 +98,10 @@ type Config struct {
 	RetryTimeout time.Duration
 	// Gas is the default policy every transfer inherits unless overridden.
 	Gas GasPolicy
+	// GiftMarketAddress is telesrv's collectible-gift marketplace contract
+	// (Layer 234 payments.*StarGiftOnchain*). Empty disables the on-chain gift
+	// marketplace: the methods fail closed with STARGIFT_ONCHAIN_UNAVAILABLE.
+	GiftMarketAddress string
 }
 
 // DefaultConfig returns the safe default: mainnet via the official pool, no
@@ -145,6 +149,11 @@ func (c Config) Validate() error {
 		}
 		if strings.TrimSpace(ep.PublicKey) == "" {
 			return fmt.Errorf("%w: lite server %q has an empty public key", ErrConfig, ep.Address)
+		}
+	}
+	if addr := strings.TrimSpace(c.GiftMarketAddress); addr != "" {
+		if _, err := ParseAddress(addr); err != nil {
+			return fmt.Errorf("%w: gift market address %q: %v", ErrConfig, addr, err)
 		}
 	}
 	return c.Gas.Validate()
