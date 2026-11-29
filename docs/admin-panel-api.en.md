@@ -218,6 +218,7 @@ and the old URL still lands there rather than 404ing on a bookmark.
 | NFT items | NFT Usernames | `/collectible-usernames` | `usernames.read` |
 | NFT items | NFT Numbers | `/collectible-phones` | `phones.read` |
 | NFT items | NFT Gifts | `/nft-gifts` | `gifts.read` |
+| NFT items | Name Auctions | `/name-auctions` | `usernames.read` |
 | Server | Server Settings | `/server-settings` | `server.manage` |
 | Server | Storage | `/storage` | `storage.read` |
 | Server | Operators | `/admin-users` | `admins.manage` |

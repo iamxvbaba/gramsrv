@@ -163,7 +163,8 @@ export const navSections: NavSection[] = [
     tabs: [
       { path: "/collectible-usernames", labelKey: "layout.collectibleUsernames", permission: permissionUsernamesRead },
       { path: "/collectible-phones", labelKey: "layout.collectiblePhones", permission: permissionPhonesRead },
-      { path: "/nft-gifts", labelKey: "nft.gifts", permission: permissionGiftsRead }
+      { path: "/nft-gifts", labelKey: "nft.gifts", permission: permissionGiftsRead },
+      { path: "/name-auctions", labelKey: "layout.nameAuctions", permission: permissionUsernamesRead }
     ]
   },
   {
@@ -280,6 +281,7 @@ const routePermissions: { prefix: string; permission: string }[] = [
   { prefix: "/collectible-usernames", permission: permissionUsernamesRead },
   { prefix: "/collectible-phones", permission: permissionPhonesRead },
   { prefix: "/nft-gifts", permission: permissionGiftsRead },
+  { prefix: "/name-auctions", permission: permissionUsernamesRead },
   { prefix: "/statistics", permission: permissionDashboardRead }
 ];
 
