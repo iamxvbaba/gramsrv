@@ -264,6 +264,8 @@ func parserForHost(host string) responseParser {
 		return parseHackMyIP
 	case host == "ipapi.is" || strings.HasSuffix(host, ".ipapi.is"):
 		return parseIPAPIS
+	case host == "internetdata.io" || strings.HasSuffix(host, ".internetdata.io"):
+		return parseInternetData
 	default:
 		return parseGenericJSON
 	}
