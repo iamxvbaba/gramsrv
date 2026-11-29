@@ -115,6 +115,11 @@ func (r *Router) onAccountUploadTheme(ctx context.Context, req *tg.AccountUpload
 	if !ok {
 		return nil, tgerr400("THEME_FILE_INVALID")
 	}
+	// Theme documents bypass resolveInputMedia, so they need the upload tier check here:
+	// otherwise a non-Premium account could materialize a file above its advertised cap.
+	if err := r.checkUploadPartsLimit(ctx, userID, ref); err != nil {
+		return nil, err
+	}
 	spec := domain.DocumentSpec{
 		MimeType:   req.MimeType,
 		Attributes: []domain.DocumentAttribute{{Kind: domain.DocAttrFilename, FileName: req.FileName}},

@@ -274,6 +274,9 @@ func (r *Router) createProfilePhoto(ctx context.Context, userID int64, upload pr
 		if !ok {
 			return domain.Photo{}, fileReferenceInvalidErr()
 		}
+		if err := r.checkUploadPartsLimit(ctx, userID, ref); err != nil {
+			return domain.Photo{}, err
+		}
 		photo, err := r.deps.Files.CreateAvatarFromUpload(ctx, ref)
 		if err != nil {
 			return domain.Photo{}, photoUploadErr(err)
@@ -283,6 +286,9 @@ func (r *Router) createProfilePhoto(ctx context.Context, userID int64, upload pr
 		ref, ok := uploadedFileRef(userID, upload.video)
 		if !ok {
 			return domain.Photo{}, fileReferenceInvalidErr()
+		}
+		if err := r.checkUploadPartsLimit(ctx, userID, ref); err != nil {
+			return domain.Photo{}, err
 		}
 		size, ok := domainPhotoVideoMarkup(upload.markup)
 		if !ok {
@@ -297,6 +303,9 @@ func (r *Router) createProfilePhoto(ctx context.Context, userID int64, upload pr
 		ref, ok := uploadedFileRef(userID, upload.video)
 		if !ok {
 			return domain.Photo{}, fileReferenceInvalidErr()
+		}
+		if err := r.checkUploadPartsLimit(ctx, userID, ref); err != nil {
+			return domain.Photo{}, err
 		}
 		photo, err := r.deps.Files.CreateAvatarVideoFromUpload(ctx, ref, upload.videoStartTs)
 		if err != nil {

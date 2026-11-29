@@ -146,3 +146,91 @@ func TestResolveInputMediaEnforcesUploadPartTier(t *testing.T) {
 		})
 	}
 }
+
+// account.uploadTheme and photos.uploadProfilePhoto materialize uploads without going
+// through resolveInputMedia, so each needs its own tier check. Without it a non-Premium
+// account could still create an above-cap theme document or avatar.
+func TestAccountUploadThemeEnforcesUploadPartTier(t *testing.T) {
+	r, users, files := newUploadLimitRouter(t)
+	ctx := context.Background()
+	nonPremium := uploadLimitUser(t, ctx, users, false, "+79000002001")
+	premium := uploadLimitUser(t, ctx, users, true, "+79000002002")
+
+	theme := func(parts int) *tg.AccountUploadThemeRequest {
+		req := &tg.AccountUploadThemeRequest{FileName: "theme.attheme", MimeType: "application/x-tgtheme-android"}
+		req.File = &tg.InputFileBig{ID: 55, Parts: parts}
+		return req
+	}
+	for _, tc := range []struct {
+		name    string
+		userID  int64
+		parts   int
+		wantErr bool
+	}{
+		{"non_premium_at_limit", nonPremium, domain.UploadMaxFilePartsDefault, false},
+		{"non_premium_over_limit", nonPremium, domain.UploadMaxFilePartsDefault + 1, true},
+		{"premium_over_limit", premium, domain.UploadMaxFilePartsPremium + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := files.createUploadCalls
+			_, err := r.onAccountUploadTheme(WithUserID(ctx, tc.userID), theme(tc.parts))
+			if tc.wantErr {
+				if !tgerr.Is(err, "FILE_PARTS_INVALID") {
+					t.Fatalf("uploadTheme err = %v, want FILE_PARTS_INVALID", err)
+				}
+				if files.createUploadCalls != before {
+					t.Fatal("a theme above the account tier was materialized")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("uploadTheme: %v", err)
+			}
+			if files.createUploadCalls != before+1 {
+				t.Fatal("an upload within the account tier was not materialized")
+			}
+		})
+	}
+}
+
+func TestProfilePhotoUploadEnforcesUploadPartTier(t *testing.T) {
+	r, users, _ := newUploadLimitRouter(t)
+	ctx := context.Background()
+	nonPremium := uploadLimitUser(t, ctx, users, false, "+79000003001")
+	premium := uploadLimitUser(t, ctx, users, true, "+79000003002")
+
+	for _, tc := range []struct {
+		name    string
+		userID  int64
+		upload  profilePhotoUpload
+		wantErr bool
+	}{
+		{"non_premium_static_over", nonPremium,
+			profilePhotoUpload{file: &tg.InputFileBig{ID: 61, Parts: domain.UploadMaxFilePartsDefault + 1}, hasFile: true}, true},
+		{"non_premium_static_at", nonPremium,
+			profilePhotoUpload{file: &tg.InputFileBig{ID: 62, Parts: domain.UploadMaxFilePartsDefault}, hasFile: true}, false},
+		{"premium_video_at", premium,
+			profilePhotoUpload{video: &tg.InputFileBig{ID: 63, Parts: domain.UploadMaxFilePartsPremium}, hasVideo: true}, false},
+		{"premium_video_over", premium,
+			profilePhotoUpload{video: &tg.InputFileBig{ID: 64, Parts: domain.UploadMaxFilePartsPremium + 1}, hasVideo: true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			photo, err := r.createProfilePhoto(ctx, tc.userID, tc.upload)
+			if tc.wantErr {
+				if !tgerr.Is(err, "FILE_PARTS_INVALID") {
+					t.Fatalf("createProfilePhoto err = %v, want FILE_PARTS_INVALID", err)
+				}
+				if photo.ID != 0 {
+					t.Fatalf("rejected avatar returned photo %+v", photo)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("createProfilePhoto: %v", err)
+			}
+			if photo.ID == 0 {
+				t.Fatal("createProfilePhoto returned no photo")
+			}
+		})
+	}
+}
