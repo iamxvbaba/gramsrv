@@ -48,7 +48,7 @@ func (r *Router) registerPayments(d *tlprofile.Dispatcher) {
 		// Premium gift options come from the same versioned XTR catalog used by
 		// payment forms and settlement.
 		error) {
-		return devStarsTopupOptions(), nil
+		return r.starsTopupOptions(), nil
 	})
 	registerRPC[*tg.PaymentsGetPremiumGiftCodeOptionsRequest](d, tlprofile.SemanticMethodPaymentsGetPremiumGiftCodeOptions, func(ctx context.Context, req *tg.PaymentsGetPremiumGiftCodeOptionsRequest) (any, error) {
 		return r.onPaymentsGetPremiumGiftCodeOptions(ctx, req)

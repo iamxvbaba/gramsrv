@@ -81,7 +81,8 @@ func (r *Router) premiumPaymentForm(
 	// IssuePaymentForm — a denied checkout must not leave a durable payment
 	// intent behind, even for a valid invoice.
 	debitStars := invoice.EffectiveDebitStars()
-	if !debitStars {
+	providerReady := r.providerPaymentsAvailable()
+	if !debitStars && !providerReady {
 		if err := r.devPaymentsErr(); err != nil {
 			return nil, err
 		}
@@ -135,6 +136,19 @@ func (r *Router) premiumPaymentForm(
 			Description: invoice.Description, Invoice: wireInvoice,
 			Users: tgUsersForViewer(userID, users),
 		}, nil
+	}
+	if providerReady {
+		product := domain.PaymentProductPremium
+		if invoice.Kind == domain.PremiumPurchaseGift {
+			product = domain.PaymentProductPremiumGift
+		}
+		return r.providerPaymentForm(ctx, providerFormSpec{
+			BuyerUserID: userID, FormID: form.ID, Product: product,
+			Stars:    invoice.AmountStars,
+			Currency: invoice.EffectivePaymentCurrency(), Amount: invoice.EffectivePaymentAmount(),
+			BotID: botID, Title: invoice.Title, Description: invoice.Description,
+			Users: users, Invoice: wireInvoice,
+		})
 	}
 	users = append(users, domain.OfficialSystemUser())
 	wireInvoice.Test = true

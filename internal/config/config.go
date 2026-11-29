@@ -171,6 +171,21 @@ type Config struct {
 	// environments so production never mints Stars or Premium without a real
 	// XTR payment.
 	AllowDevPayments bool
+	// External payment providers for Stars/Premium fiat checkouts. Each is
+	// enabled by its own credentials; PaymentProviderOrder selects which
+	// configured provider serves the displayed Stars catalog first.
+	PaymentProviderOrder     []string
+	PaymentUSDToRUB          float64
+	StarsTopupTiers          []domain.StarsTopupTier
+	PaymentIntentTTL         time.Duration
+	PaymentReconcileInterval time.Duration
+	PaymentReconcileAttempts int
+	PaymentIntentRetention   time.Duration
+	// PaymentProviderConfigs are the external gateways enabled through
+	// TELESRV_PAYMENT_PROVIDERS, each carrying its TELESRV_PAYMENT_<NAME>_*
+	// settings. Using one shape for every gateway keeps the config in step with
+	// the provider registry instead of growing a field per gateway.
+	PaymentProviderConfigs []PaymentProviderConfig
 	// TelegramLoginEnabled mounts the self-hosted Telegram Login/OIDC provider
 	// on PublicLinkWebAddr. Secrets are file-backed so they are not exposed in
 	// process listings or accidentally copied into tracked .env templates.
@@ -920,6 +935,16 @@ type Config struct {
 	SFUAdvertiseIP string
 }
 
+// PaymentProviderConfig is one external payment gateway resolved from
+// TELESRV_PAYMENT_<NAME>_<FIELD> environment variables. Name is the lowercase
+// provider id (for example "yookassa"); Settings maps the lowercased field
+// suffix to its value. Every gateway uses this one shape so the configuration
+// stays in step with the provider registry.
+type PaymentProviderConfig struct {
+	Name     string
+	Settings map[string]string
+}
+
 // AdminScopedToken is one adminapi bearer token restricted to a permission set.
 // Name is the audit identity written next to actions performed with the token;
 // Permissions is the closed list of rights it carries ("*" means all).
@@ -1055,6 +1080,11 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("TELESRV_PREMIUM_PLANS: %w", err)
 	}
+	starsTopupTiers, err := parseStarsTopupTiers(envOr("TELESRV_STARS_TOPUP_TIERS", "1000:99,2500:199,5000:399"))
+	if err != nil {
+		return Config{}, fmt.Errorf("TELESRV_STARS_TOPUP_TIERS: %w", err)
+	}
+	paymentProviderConfigs := loadPaymentProviderConfigs(fileEnv)
 	tonConfig, tonEnabled, err := parseTONConfig(fileEnv)
 	if err != nil {
 		return Config{}, err
@@ -1171,6 +1201,14 @@ func Load() (Config, error) {
 		AdminSessionKey:                       envOr("TELESRV_ADMIN_SESSION_KEY", ""),
 		MTProtoOutboundCriticalGlobalMaxBytes: envInt64Or("TELESRV_MTPROTO_OUTBOUND_CRITICAL_GLOBAL_MAX_BYTES", 64<<20),
 		AllowDevPayments:                      envBoolOr("TELESRV_ALLOW_DEV_PAYMENTS", false),
+		PaymentProviderOrder:                  envListOr("TELESRV_PAYMENT_PROVIDER_ORDER", []string{"cryptobot", "heleket", "platega", "stripe"}),
+		PaymentUSDToRUB:                       fileEnv.envFloatOr("TELESRV_PAYMENT_USD_RUB_RATE", 0),
+		StarsTopupTiers:                       starsTopupTiers,
+		PaymentIntentTTL:                      envDurationOr("TELESRV_PAYMENT_INTENT_TTL", 15*time.Minute),
+		PaymentReconcileInterval:              envDurationOr("TELESRV_PAYMENT_RECONCILE_INTERVAL", time.Minute),
+		PaymentReconcileAttempts:              envIntOr("TELESRV_PAYMENT_RECONCILE_ATTEMPTS", 5),
+		PaymentIntentRetention:                envDurationOr("TELESRV_PAYMENT_INTENT_RETENTION", 90*24*time.Hour),
+		PaymentProviderConfigs:                paymentProviderConfigs,
 
 		// Use 127.0.0.1 rather than localhost: on Windows localhost resolves to IPv6 ::1 first, while Docker
 		// Desktop's port forwarding listens only on IPv4, so an IPv6 connection waits ~1s for the timeout before
@@ -1790,6 +1828,100 @@ func parsePremiumPlans(raw string) ([]domain.PremiumPlan, error) {
 		plans = append(plans, plan)
 	}
 	return plans, nil
+}
+
+// parseStarsTopupTiers parses the Stars catalog in USD minor units, e.g.
+// "1000:99,2500:199". The active provider re-prices it into its own currency.
+func parseStarsTopupTiers(raw string) ([]domain.StarsTopupTier, error) {
+	parts := strings.Split(strings.TrimSpace(raw), ",")
+	if len(parts) == 0 {
+		return nil, fmt.Errorf("at least one tier is required")
+	}
+	tiers := make([]domain.StarsTopupTier, 0, len(parts))
+	seen := make(map[int64]struct{}, len(parts))
+	for _, item := range parts {
+		fields := strings.Split(strings.TrimSpace(item), ":")
+		if len(fields) != 2 {
+			return nil, fmt.Errorf("tier %q must use stars:usd_cents", item)
+		}
+		stars, errStars := strconv.ParseInt(strings.TrimSpace(fields[0]), 10, 64)
+		amount, errAmount := strconv.ParseInt(strings.TrimSpace(fields[1]), 10, 64)
+		if errStars != nil || errAmount != nil || stars <= 0 || amount <= 0 {
+			return nil, fmt.Errorf("tier %q contains a non-positive integer", item)
+		}
+		if _, exists := seen[stars]; exists {
+			return nil, fmt.Errorf("duplicate %d-star tier", stars)
+		}
+		seen[stars] = struct{}{}
+		tiers = append(tiers, domain.StarsTopupTier{Stars: stars, Currency: "USD", Amount: amount})
+	}
+	return tiers, nil
+}
+
+// knownPaymentProviders is the default TELESRV_PAYMENT_PROVIDERS list: every
+// gateway the server can build. A gateway named here but missing its required
+// credentials is skipped by its factory, so the default is safe.
+var knownPaymentProviders = []string{
+	"cryptobot", "heleket", "platega", "stripe",
+	"yookassa", "tribute", "mulenpay", "pal24", "wata",
+	"cloudpayments", "freekassa", "kassa_ai", "riopay", "severpay",
+	"rollypay", "overpay", "aurapay", "etoplatezhi", "antilopay",
+	"jupiter", "cispay", "tabpay", "anore", "payhot",
+	"paritypay", "donut", "lava", "cashera",
+}
+
+// loadPaymentProviderConfigs resolves each enabled provider's settings from the
+// TELESRV_PAYMENT_<NAME>_* environment namespace. Process environment wins over
+// the config file, matching envOr.
+func loadPaymentProviderConfigs(fileEnv envSource) []PaymentProviderConfig {
+	names := fileEnv.envListOr("TELESRV_PAYMENT_PROVIDERS", knownPaymentProviders)
+	out := make([]PaymentProviderConfig, 0, len(names))
+	seen := make(map[string]struct{}, len(names))
+	for _, raw := range names {
+		name := strings.ToLower(strings.TrimSpace(raw))
+		if name == "" {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, PaymentProviderConfig{
+			Name:     name,
+			Settings: collectPaymentSettings(name, fileEnv),
+		})
+	}
+	return out
+}
+
+func collectPaymentSettings(name string, fileEnv envSource) map[string]string {
+	prefix := "TELESRV_PAYMENT_" + providerEnvSuffix(name) + "_"
+	settings := make(map[string]string)
+	add := func(key, value string, overwrite bool) {
+		if !strings.HasPrefix(key, prefix) {
+			return
+		}
+		suffix := strings.ToLower(strings.TrimPrefix(key, prefix))
+		if suffix == "" {
+			return
+		}
+		if _, exists := settings[suffix]; exists && !overwrite {
+			return
+		}
+		settings[suffix] = strings.TrimSpace(value)
+	}
+	// Process environment has the higher precedence.
+	for _, entry := range os.Environ() {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		add(key, value, true)
+	}
+	for key, value := range fileEnv {
+		add(key, value, false)
+	}
+	return settings
 }
 
 func normalizeDefaultCountryCode(raw string) (string, error) {

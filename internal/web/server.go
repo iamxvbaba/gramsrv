@@ -51,6 +51,9 @@ type Config struct {
 	// (/payments/dev-stars). Denied by default; enable only in dev/test. The
 	// companion RPC gate (rpc.Config.AllowDevPayments) must be enabled too.
 	AllowDevPayments bool
+	// Payments registers the hosted external-provider checkout page, its status
+	// endpoint, and the signed provider callbacks. Nil keeps them unmounted.
+	Payments PaymentProviderHandler
 	// TelegramLogin is the optional OIDC/Login HTTP adapter. Public Web owns
 	// the listener so discovery/auth/token and public links share the exact
 	// externally registered origin behind one reverse proxy.
@@ -202,12 +205,18 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 		webBaseURL:         cfg.WebBaseURL,
 		appName:            cfg.AppName,
 		allowDevPayments:   cfg.AllowDevPayments,
+		payments:           cfg.Payments,
 		logger:             logger,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.healthz)
 	if cfg.AllowDevPayments {
 		mux.HandleFunc("GET /payments/dev-stars", h.devStarsCheckout)
+	}
+	if cfg.Payments != nil && len(cfg.Payments.ProviderIDs()) > 0 {
+		mux.HandleFunc("GET /payments/checkout", h.paymentCheckout)
+		mux.HandleFunc("GET /payments/status", h.paymentStatus)
+		mux.HandleFunc("POST /payments/webhook/{provider}", h.paymentWebhook)
 	}
 	mux.HandleFunc("GET /_public/avatar/{username}/{photoID}", h.publicAvatar)
 	mux.HandleFunc("GET /addstickers/{shortName}", h.addStickers)
@@ -357,6 +366,7 @@ type handler struct {
 	webBaseURL         string
 	appName            string
 	allowDevPayments   bool
+	payments           PaymentProviderHandler
 	logger             *zap.Logger
 }
 

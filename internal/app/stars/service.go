@@ -141,6 +141,16 @@ func (s *Service) Purchase(ctx context.Context, req domain.StarsPurchaseRequest)
 	return s.purchaseStore.PurchaseStars(ctx, req)
 }
 
+// PurchaseForm reads a persisted fiat form so the payment reconciler can settle
+// a paid checkout without a client. Unsupported backends report not-found.
+func (s *Service) PurchaseForm(ctx context.Context, formID int64) (domain.StarsPurchaseForm, bool, error) {
+	reader, ok := s.purchaseStore.(store.StarsPurchaseFormStore)
+	if !ok || reader == nil || formID == 0 {
+		return domain.StarsPurchaseForm{}, false, nil
+	}
+	return reader.StarsPurchaseFormByID(ctx, formID)
+}
+
 // GetGiveawayInfo resolves one launch card from the same aggregate that
 // persisted it. date is supplied by the RPC clock for deterministic tests.
 func (s *Service) GetGiveawayInfo(ctx context.Context, viewerUserID, channelID int64, messageID, date int) (domain.StarsGiveawayInfo, error) {

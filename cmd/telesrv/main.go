@@ -52,6 +52,7 @@ import (
 	moderationapp "telesrv/internal/app/moderation"
 	nameauctionapp "telesrv/internal/app/nameauction"
 	passkeyapp "telesrv/internal/app/passkey"
+	paymentproviders "telesrv/internal/app/paymentproviders"
 	phoneapp "telesrv/internal/app/phone"
 	pollsapp "telesrv/internal/app/polls"
 	premiumapp "telesrv/internal/app/premium"
@@ -1506,6 +1507,52 @@ func run(logger *zap.Logger) error {
 		return fmt.Errorf("sync Premium plans: %w", err)
 	}
 	botsService.SetPremium(premiumService)
+	// External payment providers for Stars/Premium fiat checkouts. Only the
+	// providers whose credentials are present are constructed; the registry
+	// orders them by the operator's declared preference.
+	var paymentProviders []paymentproviders.Provider
+	var paymentProvidersSkipped []string
+	for _, providerCfg := range cfg.PaymentProviderConfigs {
+		provider, ok := paymentproviders.Build(providerCfg.Name, providerCfg.Settings)
+		if !ok {
+			if paymentproviders.HasFactory(providerCfg.Name) {
+				paymentProvidersSkipped = append(paymentProvidersSkipped, providerCfg.Name)
+			}
+			continue
+		}
+		paymentProviders = append(paymentProviders, provider)
+	}
+	if len(paymentProvidersSkipped) > 0 {
+		logger.Info("payment providers listed without complete credentials",
+			zap.Strings("providers", paymentProvidersSkipped))
+	}
+	// A RUB-invoicing gateway must convert the USD catalog, so the rate is
+	// required rather than silently defaulting to a made-up number.
+	for _, provider := range paymentProviders {
+		// convertMinorUnits only understands USD and RUB; reject anything else at
+		// startup rather than serving an empty catalog and failing checkout.
+		switch strings.ToUpper(provider.Currency()) {
+		case "USD", "RUB":
+		default:
+			return fmt.Errorf("payment provider %s invoices in unsupported currency %s (only USD and RUB are supported)", provider.ID(), provider.Currency())
+		}
+		if !strings.EqualFold(provider.Currency(), "USD") && cfg.PaymentUSDToRUB <= 0 {
+			return fmt.Errorf("TELESRV_PAYMENT_USD_RUB_RATE is required to price the %s gateway (invoices in %s)", provider.ID(), provider.Currency())
+		}
+	}
+	paymentProviderService := paymentproviders.NewService(paymentproviders.Config{
+		IntentStore:       postgres.NewPaymentIntentStore(pool),
+		Registry:          paymentproviders.NewRegistry(cfg.PaymentProviderOrder, paymentProviders...),
+		PublicBaseURL:     cfg.PublicBaseURL,
+		TopupTiers:        cfg.StarsTopupTiers,
+		USDToRUB:          cfg.PaymentUSDToRUB,
+		IntentTTL:         cfg.PaymentIntentTTL,
+		SettleMaxAttempts: cfg.PaymentReconcileAttempts,
+		Retention:         cfg.PaymentIntentRetention,
+		Logger:            logger.Named("payment-providers"),
+	})
+	paymentProviderService.SetSettler(paymentIntentSettler{stars: starsService, premium: premiumService, now: time.Now})
+	go paymentProviderService.RunReconciler(ctx, cfg.PaymentReconcileInterval)
 	starGiftStore := postgres.NewStarGiftStore(pool)
 	starGiftUpgradeStore := postgres.NewStarGiftUpgradeStore(pool, messageStore, postgres.WithStarGiftLifecyclePolicy(domain.StarGiftLifecyclePolicy{
 		TransferStars: cfg.StarGiftTransferStars, DropOriginalDetailsStars: cfg.StarGiftDropOriginalDetailsStars,
@@ -2161,6 +2208,7 @@ func run(logger *zap.Logger) error {
 		Stars:                        starsService,
 		Premium:                      premiumService,
 		Gifts:                        giftsService,
+		PaymentProviders:             paymentProviderService,
 		Wallet:                       walletService,
 		TonConnect:                   tonConnectService,
 		ChainTransactions:            chainTransactions,
@@ -2456,6 +2504,7 @@ func run(logger *zap.Logger) error {
 		Addr:         cfg.AdminAPIAddr,
 		Token:        cfg.AdminAPIToken,
 		ScopedTokens: adminScopedTokens,
+		Payments:     paymentProviderService,
 	}, adminService, logger.Named("adminapi")); err != nil {
 		return fmt.Errorf("start admin api: %w", err)
 	}
@@ -2467,6 +2516,7 @@ func run(logger *zap.Logger) error {
 		WebBaseURL:         cfg.PublicWebBaseURL,
 		AppName:            cfg.PublicAppName,
 		AllowDevPayments:   cfg.AllowDevPayments,
+		Payments:           paymentProviderService,
 		StickerSets:        filesService,
 		Users:              userStore,
 		Channels:           channelStore,

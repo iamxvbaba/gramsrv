@@ -1399,3 +1399,37 @@ export type LivePeerNames = {
   channels: Record<string, string>;
 };
 
+// Payment providers: the configured external gateways and the checkout intents
+// they front. Amounts are integer minor units of the named currency; int64 ids
+// (form_id, buyer_user_id) stay decimal strings so large values keep precision.
+export type PaymentProviderInfo = {
+  id: string;
+  display_name: string;
+  kind: string;
+  currency: string;
+};
+
+export type PaymentIntentRow = {
+  token: string;
+  form_id: string;
+  buyer_user_id: string;
+  product: string;
+  provider: string;
+  provider_payment_id: string;
+  status: string;
+  display_currency: string;
+  display_amount: number;
+  charge_currency: string;
+  charge_amount: string;
+  created_at: number;
+  expires_at: number;
+  paid_at: number;
+  settled_at: number;
+  settle_attempts: number;
+  needs_attention: boolean;
+};
+
+export type PaymentProvidersResponse = { providers: PaymentProviderInfo[] };
+export type PaymentIntentsResponse = { intents: PaymentIntentRow[] };
+export type PaymentReconcileResponse = { settled: number };
+
