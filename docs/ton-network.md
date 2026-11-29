@@ -184,6 +184,28 @@ registry rows. Gasless relay also remains: the client expects a relayer address
 and a `DataGasless` payload whose format is deployment-specific, so telesrv
 refuses it rather than guessing.
 
+## Method surface
+
+Every `wallet.*` method the client knows about is registered, so polling never
+produces an "Unhandled RPC (compatibility trace)" warning. Implemented ones
+answer; the rest answer honestly rather than pretending:
+
+- `wallet.getTransactionsByIDs` / `getTransactionsByMsgHash` — the live balance
+  and an empty set (there is no by-hash index over the chain history).
+- `wallet.enableBackup` / `disableBackup` / `exportSecretPhrase` /
+  `fetchEncryptedSecretPhrasePart` — refused (`WALLET_UNAVAILABLE`): a
+  server-custodied wallet holds no exportable mnemonic.
+- `wallet.getBackupHolderDcs` — empty list.
+- `wallet.setCardStickers` — acknowledges and returns the current card
+  (address/balance); no sticker store.
+- `payments.getOnramp*` — providers/base currencies empty, availability
+  disallowed, limits/quote refused (no onramp integration).
+- `wallet.getGaslessInfo` — refused (no relayer).
+
+TON Connect **OAuth** (`messages.acceptUrlAuth` with an
+`inputTonConnectOauthSession`) is deliberately refused and pinned by tests; it is
+a separate web-login flow, not the wallet surface.
+
 ## Testing
 
 The chain layer is covered without a network: config/endpoint/gas validation,
