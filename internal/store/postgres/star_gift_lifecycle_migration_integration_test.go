@@ -127,6 +127,8 @@ func TestEmbeddedMigrationsAreContiguousAndReversible(t *testing.T) {
 			20261106030000: 20261106020000,
 			20261117010000: 20261106030000,
 			20261122010000: 20261117010000,
+			20261129010000: 20261122010001,
+			20261129020000: 20261129010000,
 		}
 		if expected, ok := timestampPredecessors[version]; ok {
 			if previous != expected {
