@@ -50,6 +50,7 @@ import (
 	"telesrv/internal/app/maintenance"
 	messageapp "telesrv/internal/app/messages"
 	moderationapp "telesrv/internal/app/moderation"
+	nameauctionapp "telesrv/internal/app/nameauction"
 	passkeyapp "telesrv/internal/app/passkey"
 	phoneapp "telesrv/internal/app/phone"
 	pollsapp "telesrv/internal/app/polls"
@@ -2226,6 +2227,7 @@ func run(logger *zap.Logger) error {
 		GifCatalog:              filesService,
 		Moderation:              moderationService,
 		Usernames:               usernamesService,
+		NameAuctions:            nameauctionapp.NewService(nameauctionapp.WithStore(postgres.NewNameAuctionStore(pool))),
 		CollectiblePhones:       collectiblePhoneStore,
 		Rating:                  ratingService,
 		Verification:            verificationService,
