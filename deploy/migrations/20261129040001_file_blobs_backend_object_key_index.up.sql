@@ -6,5 +6,5 @@
 -- referenced-key set. The table grows with the deployment, so make those
 -- index-backed.
 
-CREATE INDEX idx_file_blobs_backend_object_key
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_file_blobs_backend_object_key
   ON public.file_blobs (backend, object_key);

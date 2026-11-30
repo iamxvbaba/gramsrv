@@ -362,7 +362,7 @@ ORDER BY %s
 LIMIT $4 OFFSET $5`, orderClause)
 	// The key filter is a substring match, so a literal '%' or '_' in the
 	// operator's input must match itself rather than act as a wildcard.
-	rows, err := s.pool.Query(ctx, statement, backend, mimePrefix, escapeLikePattern(query), limit+1, offset)
+	rows, err := s.pool.Query(ctx, statement, backend, escapeLikePattern(mimePrefix), escapeLikePattern(query), limit+1, offset)
 	if err != nil {
 		return nil, false, fmt.Errorf("list storage objects: %w", err)
 	}
