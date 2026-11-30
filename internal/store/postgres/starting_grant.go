@@ -40,15 +40,17 @@ func startingGrantAllowedTx(ctx context.Context, tx pgx.Tx, kind startinggrant.K
 		return true, nil
 	}
 	// Serialize concurrent grants for the same address so the budget check and
-	// the insert cannot interleave past MaxPerAddress.
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, string(kind)+"\x00"+fingerprint); err != nil {
+	// the insert cannot interleave past MaxPerAddress. The key is the XOR of two
+	// 64-bit hashes: Postgres rejects a NUL byte inside a text value, so the kind
+	// and fingerprint must not be concatenated with one.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0) # hashtextextended($2, 0))`, string(kind), fingerprint); err != nil {
 		return false, fmt.Errorf("lock starting grant address: %w", err)
 	}
 	var used int64
 	if err := tx.QueryRow(ctx, `
 SELECT count(*) FROM starting_grant_claims
-WHERE kind = $1 AND fingerprint = $2 AND claimed_at >= $3`,
-		string(kind), fingerprint, time.Now().UTC().Add(-lock.Window)).Scan(&used); err != nil {
+WHERE kind = $1 AND fingerprint = $2 AND claimed_at >= now() - ($3 * interval '1 second')`,
+		string(kind), fingerprint, lock.Window.Seconds()).Scan(&used); err != nil {
 		return false, fmt.Errorf("count starting grant claims: %w", err)
 	}
 	if used >= int64(lock.MaxPerAddress) {
