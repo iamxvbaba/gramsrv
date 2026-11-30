@@ -121,6 +121,13 @@ func mediaEmptyErr() error { return tgerr.New(400, "MEDIA_EMPTY") }
 func frozenMethodInvalidErr() error      { return tgerr.New(420, "FROZEN_METHOD_INVALID") }
 func frozenParticipantMissingErr() error { return tgerr.New(400, "FROZEN_PARTICIPANT_MISSING") }
 
+// userDeactivatedBanErr means the account is frozen under the "ban" policy: the
+// freeze is enforced on every RPC, not just writes.
+func userDeactivatedBanErr() error { return tgerr.New(401, "USER_DEACTIVATED_BAN") }
+
+// messageContentBlockedErr means the chat-text content policy rejected the text.
+func messageContentBlockedErr() error { return tgerr.New(400, "MESSAGE_CONTENT_BLOCKED") }
+
 func photoInvalidErr() error { return tgerr.New(400, "PHOTO_INVALID") }
 
 func stickersetInvalidErr() error { return tgerr.New(406, "STICKERSET_INVALID") }
@@ -139,12 +146,20 @@ func replyMarkupInvalidErr() error { return tgerr.New(400, "REPLY_MARKUP_INVALID
 // validation (including an old token after revoke).
 func accessTokenInvalidErr() error { return tgerr.New(400, "ACCESS_TOKEN_INVALID") }
 
+// botBannedErr refuses the Bot API for a bot whose owner (or the bot itself) is
+// frozen.
+func botBannedErr() error { return tgerr.New(401, "BOT_BANNED") }
+
 // importBotAuthorizationErr maps a bot login business error to an rpc_error.
 func importBotAuthorizationErr(err error) error {
-	if errors.Is(err, domain.ErrBotTokenInvalid) {
+	switch {
+	case errors.Is(err, domain.ErrBotTokenInvalid):
 		return accessTokenInvalidErr()
+	case errors.Is(err, domain.ErrUserFrozen):
+		return phoneNumberBannedErr()
+	default:
+		return internalErr()
 	}
-	return internalErr()
 }
 
 func shortcutInvalidErr() error { return tgerr.New(400, "SHORTCUT_INVALID") }
@@ -366,6 +381,10 @@ func phoneCodeEmptyErr() error      { return tgerr.New(400, "PHONE_CODE_EMPTY") 
 func phoneCodeInvalidErr() error    { return tgerr.New(400, "PHONE_CODE_INVALID") }
 func phoneCodeExpiredErr() error    { return tgerr.New(400, "PHONE_CODE_EXPIRED") }
 
+// phoneNumberBannedErr refuses login for a frozen account under the "ban"
+// policy, on every login path (phone, email, QR).
+func phoneNumberBannedErr() error { return tgerr.New(400, "PHONE_NUMBER_BANNED") }
+
 func phoneChangeErr(err error) error {
 	switch {
 	case errors.Is(err, domain.ErrPhoneNumberInvalid):
@@ -453,6 +472,8 @@ func signInErr(err error) error {
 		return tgerr.New(400, "PHONE_CODE_EXPIRED")
 	case errors.Is(err, auth.ErrAuthKeyPermEmpty):
 		return tgerr.New(401, "AUTH_KEY_PERM_EMPTY")
+	case errors.Is(err, domain.ErrUserFrozen):
+		return phoneNumberBannedErr()
 	case errors.Is(err, domain.ErrFirstNameInvalid):
 		return firstNameInvalidErr()
 	case errors.Is(err, domain.ErrSessionPasswordNeeded):

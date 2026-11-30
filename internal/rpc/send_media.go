@@ -291,6 +291,9 @@ func (r *Router) onMessagesSendMedia(ctx context.Context, req *tg.MessagesSendMe
 	if utf8.RuneCountInString(req.Message) > maxSendMessageTextLength {
 		return nil, mediaCaptionTooLongErr()
 	}
+	if err := r.checkChatTextPolicy(ctx, req.Message); err != nil {
+		return nil, err
+	}
 	if len(req.Entities) > maxMessageEntityCount {
 		return nil, limitInvalidErr()
 	}
@@ -529,6 +532,9 @@ func (r *Router) onMessagesSendMultiMedia(ctx context.Context, req *tg.MessagesS
 		randomIDs[item.RandomID] = struct{}{}
 		if utf8.RuneCountInString(item.Message) > maxSendMessageTextLength {
 			return nil, mediaCaptionTooLongErr()
+		}
+		if err := r.checkChatTextPolicy(ctx, item.Message); err != nil {
+			return nil, err
 		}
 		if len(item.Entities) > maxMessageEntityCount {
 			return nil, limitInvalidErr()
@@ -1225,6 +1231,8 @@ func mediaUploadErr(err error) error {
 	case errors.Is(err, domain.ErrPhotoInvalid):
 		return photoInvalidErr()
 	case errors.Is(err, domain.ErrDocumentInvalid):
+		return mediaInvalidErr()
+	case errors.Is(err, domain.ErrContentBlocked):
 		return mediaInvalidErr()
 	case errors.Is(err, domain.ErrStorageFull):
 		return storageFullErr()

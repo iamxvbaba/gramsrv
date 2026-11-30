@@ -289,6 +289,9 @@ func (r *Router) BotAPISendMessage(ctx context.Context, botID, chatID int64, tex
 	if utf8.RuneCountInString(text) > domain.MaxMessageTextLength {
 		return domain.Message{}, errors.New("MESSAGE_TOO_LONG")
 	}
+	if err := r.rejectBotAPIText(ctx, botID, text); err != nil {
+		return domain.Message{}, err
+	}
 	// Server-side automatic entity augmentation must come before the private-chat/channel split, so both write paths land on the same result.
 	entities = r.augmentBotAPIAutoEntities(text, entities)
 	var reply *domain.MessageReply
@@ -403,6 +406,9 @@ func (r *Router) BotAPISendMedia(ctx context.Context, botID, chatID int64, kind,
 	}
 	if utf8.RuneCountInString(caption) > domain.MaxMessageTextLength {
 		return domain.Message{}, errors.New("MESSAGE_TOO_LONG")
+	}
+	if err := r.rejectBotAPIText(ctx, botID, caption); err != nil {
+		return domain.Message{}, err
 	}
 	// The caption is treated the same way as the body text: commands like /buy, @mentions and bare domains all need a server-side entity to render in blue.
 	entities = r.augmentBotAPIAutoEntities(caption, entities)
@@ -937,6 +943,9 @@ func (r *Router) BotAPIEditMessageText(ctx context.Context, botID, chatID int64,
 	}
 	if text == "" {
 		return domain.Message{}, errors.New("MESSAGE_EMPTY")
+	}
+	if err := r.rejectBotAPIText(ctx, botID, text); err != nil {
+		return domain.Message{}, err
 	}
 	if utf8.RuneCountInString(text) > domain.MaxMessageTextLength {
 		return domain.Message{}, errors.New("MESSAGE_TOO_LONG")

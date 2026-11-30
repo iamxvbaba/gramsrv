@@ -124,6 +124,17 @@ type Config struct {
 	// <base>/<route>.
 	PublicAppScheme   string
 	PublicAppLinkBase string
+	// FrozenAccountPolicy is "ban" (refuse every login path and RPC for a frozen
+	// account) or "readonly" (Telegram-style read-only freeze). The zero value is
+	// treated as read-only.
+	FrozenAccountPolicy string
+	// ChatTextPolicy is block|log|off for plain message text carrying the
+	// encryption-tool markers or bare public keys. The zero value disables the
+	// policy.
+	ChatTextPolicy string
+	// ContentPolicyAutoReport files automatic moderation reports for blocked
+	// content-policy hits.
+	ContentPolicyAutoReport bool
 	// TempKeyResolveCacheTTL is the in-process cache lifetime for PFS temp->perm
 	// auth key resolution. When >0 the same temp key reuses the previous resolution
 	// within the TTL, skipping the per-frame ResolveAuthKey PG query; 0
@@ -250,6 +261,9 @@ type Router struct {
 	accountSettings              *accountSettingsCache
 	accountFreezeWake            chan struct{}
 	accountDeletionWake          chan struct{}
+	// contentAutoReport throttles automatic moderation reports for content-policy
+	// hits (see chat_text_policy.go). Its mutex guards a lazily created map.
+	contentAutoReport autoFlagger
 
 	// frozenPresence records userIDs that must never appear/broadcast as online to
 	// any peer because of an account freeze. freeze/unfreeze is maintained

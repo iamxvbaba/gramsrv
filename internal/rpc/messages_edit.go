@@ -24,6 +24,11 @@ func (r *Router) onMessagesEditMessage(ctx context.Context, req *tg.MessagesEdit
 	if hasMessage && utf8.RuneCountInString(message) > maxSendMessageTextLength {
 		return nil, messageTooLongErr()
 	}
+	if hasMessage {
+		if err := r.checkChatTextPolicy(ctx, message); err != nil {
+			return nil, err
+		}
+	}
 	entities, _ := req.GetEntities()
 	if hasMessage {
 		if len(entities) > maxMessageEntityCount {

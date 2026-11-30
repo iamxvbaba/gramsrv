@@ -407,6 +407,12 @@ type BotService interface {
 	AdminExportBotToken(ctx context.Context, botUserID int64) (string, error)
 }
 
+// BotOwnerLister lists the bots a user owns, so an account freeze can cascade
+// to them (see SetAccountFrozen).
+type BotOwnerLister interface {
+	ListBotsByOwner(ctx context.Context, ownerUserID int64) ([]domain.BotProfile, error)
+}
+
 // EmojiService renders custom-emoji document animations for the admin emoji
 // browser (Lottie JSON, TGS transparently decompressed).
 type EmojiService interface {
@@ -542,6 +548,7 @@ type Dependencies struct {
 	GiftGranter             GiftGranter
 	OfficialGifts           OfficialGiftsSource
 	Bots                    BotService
+	BotsOwned               BotOwnerLister
 	Broadcast               BroadcastService
 	Emoji                   EmojiService
 	StickerSets             StickerSetsService
@@ -590,6 +597,7 @@ type Service struct {
 	giftGranter             GiftGranter
 	officialGifts           OfficialGiftsSource
 	bots                    BotService
+	botsOwned               BotOwnerLister
 	broadcast               BroadcastService
 	emoji                   EmojiService
 	stickerSets             StickerSetsService
@@ -686,6 +694,9 @@ func (s *Service) Configure(deps Dependencies) *Service {
 	}
 	if deps.Bots != nil {
 		s.bots = deps.Bots
+	}
+	if deps.BotsOwned != nil {
+		s.botsOwned = deps.BotsOwned
 	}
 	if deps.Broadcast != nil {
 		s.broadcast = deps.Broadcast
@@ -1742,8 +1753,87 @@ func (s *Service) SetAccountFrozen(ctx context.Context, req SetAccountFrozenRequ
 		if err := s.notifyAccountFreezeChanged(ctx, updated); err != nil {
 			details["notify_error"] = err.Error()
 		}
+		if n, cascadeErr := s.cascadeFreezeToOwnedBots(ctx, req, now); cascadeErr != nil {
+			details["bots_cascaded"] = n
+			details["bots_cascade_error"] = cascadeErr.Error()
+		} else if n > 0 {
+			details["bots_cascaded"] = n
+		}
 		return CommandResult{Message: "account freeze updated", Details: details}, nil
 	})
+}
+
+// cascadeFreezeReasonPrefix marks a freeze applied to a bot because its owner
+// was frozen, so unfreezing the owner lifts only that cascaded subset.
+const cascadeFreezeReasonPrefix = "owner frozen: "
+
+// cascadeFreezeToOwnedBots freezes (or, on unfreeze, releases) every bot owned
+// by req.UserID. It returns how many bot freezes changed, plus the first error
+// encountered so a partial cascade is not mistaken for success.
+func (s *Service) cascadeFreezeToOwnedBots(ctx context.Context, req SetAccountFrozenRequest, now time.Time) (int, error) {
+	if s == nil || s.botsOwned == nil || s.restrictions == nil || req.UserID <= 0 {
+		return 0, nil
+	}
+	bots, err := s.botsOwned.ListBotsByOwner(ctx, req.UserID)
+	if err != nil {
+		return 0, fmt.Errorf("list owned bots: %w", err)
+	}
+	prefix := fmt.Sprintf("%s%d:", cascadeFreezeReasonPrefix, req.UserID)
+	changed := 0
+	var firstErr error
+	recordErr := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	for _, bot := range bots {
+		if bot.BotUserID == 0 || bot.BotUserID == req.UserID {
+			continue
+		}
+		existing, found, err := s.restrictions.GetAccountFreeze(ctx, bot.BotUserID)
+		if err != nil {
+			recordErr(fmt.Errorf("read bot %d freeze: %w", bot.BotUserID, err))
+			continue
+		}
+		if req.Frozen {
+			next := domain.AccountFreeze{
+				UserID:    bot.BotUserID,
+				Frozen:    true,
+				Since:     now,
+				Until:     req.Until.UTC(),
+				AppealURL: strings.TrimSpace(req.AppealURL),
+				Reason:    prefix + " " + req.Reason,
+				Actor:     req.Actor,
+				CommandID: req.CommandID,
+			}
+			if found && existing.Frozen && !existing.Since.IsZero() && existing.Since.Before(now) {
+				next.Since = existing.Since
+			}
+			updated, err := s.restrictions.SetAccountFreeze(ctx, next)
+			if err != nil {
+				recordErr(fmt.Errorf("freeze bot %d: %w", bot.BotUserID, err))
+				continue
+			}
+			_ = s.notifyAccountFreezeChanged(ctx, updated)
+			changed++
+			continue
+		}
+		if found && existing.Frozen && strings.HasPrefix(existing.Reason, prefix) {
+			updated, err := s.restrictions.SetAccountFreeze(ctx, domain.AccountFreeze{
+				UserID:    bot.BotUserID,
+				Frozen:    false,
+				Actor:     req.Actor,
+				CommandID: req.CommandID,
+			})
+			if err != nil {
+				recordErr(fmt.Errorf("unfreeze bot %d: %w", bot.BotUserID, err))
+				continue
+			}
+			_ = s.notifyAccountFreezeChanged(ctx, updated)
+			changed++
+		}
+	}
+	return changed, firstErr
 }
 
 // DeleteAccount tombstones an account from the operator panel. The durable half

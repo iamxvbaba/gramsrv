@@ -78,7 +78,17 @@ func frozenMethodRequiresWriteGate(method string) bool {
 }
 
 func (r *Router) checkFrozenRPC(ctx context.Context, method string) error {
-	if r == nil || r.deps.AccountFreeze == nil || !frozenMethodRequiresWriteGate(method) {
+	if r == nil || r.deps.AccountFreeze == nil {
+		return nil
+	}
+	bans := r.frozenPolicyBans()
+	if bans {
+		// Ban mode refuses every RPC for a frozen account except auth.logOut, so
+		// clients can clean up their authorization state.
+		if method == "auth.logOut" {
+			return nil
+		}
+	} else if !frozenMethodRequiresWriteGate(method) {
 		return nil
 	}
 	userID, authorized := UserIDFrom(ctx)
@@ -90,9 +100,19 @@ func (r *Router) checkFrozenRPC(ctx context.Context, method string) error {
 		return internalErr()
 	}
 	if found && freeze.Frozen {
+		if bans {
+			return userDeactivatedBanErr()
+		}
 		return frozenMethodInvalidErr()
 	}
 	return nil
+}
+
+// frozenPolicyBans reports whether the configured freeze policy is "ban". The
+// zero value (tests and hand-built routers) keeps the historical read-only
+// behaviour; production wiring always sets the policy explicitly.
+func (r *Router) frozenPolicyBans() bool {
+	return r != nil && strings.EqualFold(strings.TrimSpace(r.cfg.FrozenAccountPolicy), "ban")
 }
 
 // checkFrozenChannelParticipants implements Telegram's narrower read rule for

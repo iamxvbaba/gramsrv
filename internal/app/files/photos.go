@@ -198,6 +198,9 @@ func (s *Service) CreateAvatarVideoMarkupFromUpload(ctx context.Context, file do
 }
 
 func (s *Service) createAvatarVideoFromUpload(ctx context.Context, file domain.UploadedFileRef, videoStartTs float64, extraSizes []domain.PhotoSize) (domain.Photo, error) {
+	if err := s.enforceUploadPartsPolicy(ctx, file.OwnerUserID, file.FileID, file.Parts, "video/mp4"); err != nil {
+		return domain.Photo{}, err
+	}
 	body, err := s.assembleUploadBlob(ctx, file.OwnerUserID, file.FileID, file.Parts)
 	if err != nil {
 		return domain.Photo{}, err
@@ -303,6 +306,9 @@ func (s *Service) CreateDocumentFromUpload(ctx context.Context, file domain.Uplo
 	}
 	if doc, found, err := s.replayUploadedDocument(ctx, file, intentHash); err != nil || found {
 		return doc, err
+	}
+	if err := s.enforceUploadPartsPolicy(ctx, file.OwnerUserID, file.FileID, file.Parts, spec.MimeType); err != nil {
+		return domain.Document{}, err
 	}
 	body, err := s.assembleUploadBlob(ctx, file.OwnerUserID, file.FileID, file.Parts)
 	if err != nil {
@@ -648,6 +654,9 @@ func (s *Service) CreateDocumentFromBytes(ctx context.Context, data []byte, spec
 			}
 		}
 	}
+	if err := s.enforceContentBytes(data, spec.MimeType); err != nil {
+		return domain.Document{}, err
+	}
 	objectKey, size, sum, err := s.blobs.PutReader(ctx, bytes.NewReader(data))
 	if err != nil {
 		return domain.Document{}, err
@@ -745,6 +754,9 @@ func (s *Service) DeleteProfilePhotosKind(ctx context.Context, ownerType domain.
 
 // createPhoto writes the bytes to blob (one location_key per size, all pointing to the same content) and writes the photos table.
 func (s *Service) createPhoto(ctx context.Context, data []byte, specs []photoSizeSpec) (domain.Photo, error) {
+	if err := s.enforceContentBytes(data, ""); err != nil {
+		return domain.Photo{}, err
+	}
 	photoID := randomID()
 	sizes, err := s.putPhotoStaticSizes(ctx, photoID, data, specs)
 	if err != nil {
@@ -765,6 +777,9 @@ func (s *Service) createPhoto(ctx context.Context, data []byte, specs []photoSiz
 }
 
 func (s *Service) createAvatarPhoto(ctx context.Context, data []byte) (domain.Photo, error) {
+	if err := s.enforceContentBytes(data, ""); err != nil {
+		return domain.Photo{}, err
+	}
 	photoID := randomID()
 	sizes, err := s.putAvatarStaticSizes(ctx, photoID, data, photoSizeSpecsForAvatar(data))
 	if err != nil {
@@ -973,6 +988,12 @@ func centerCropRect(bounds image.Rectangle, targetW, targetH int) image.Rectangl
 func (s *Service) putDocumentThumb(ctx context.Context, docID int64, thumbData []byte) (domain.PhotoSize, error) {
 	if len(thumbData) == 0 {
 		return domain.PhotoSize{}, fmt.Errorf("empty document thumbnail")
+	}
+	thumbData = stripImageTrailer(thumbData)
+	if _, _, err := image.DecodeConfig(bytes.NewReader(thumbData)); err != nil && !isWebPData(thumbData) {
+		// Go's standard library has no WebP decoder, so a WebP thumbnail is
+		// accepted on its magic bytes; every other format must decode.
+		return domain.PhotoSize{}, fmt.Errorf("document thumbnail is not a decodable image: %w", err)
 	}
 	thumbKey, err := s.blobs.Put(ctx, thumbData)
 	if err != nil {
