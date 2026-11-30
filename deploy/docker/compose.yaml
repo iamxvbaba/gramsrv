@@ -131,6 +131,8 @@ services:
       # Opt in with /var/lib/telesrv/wallet; the state must remain on this volume.
       TELESRV_WALLET_STATE_DIR: ${TELESRV_WALLET_STATE_DIR-}
       TELESRV_WALLET_KEY_FILE: ${TELESRV_WALLET_KEY_FILE:-/var/lib/telesrv/wallet/keys.key}
+      # HMAC pepper for the per-IP starting-grant lock; must live on the state volume.
+      TELESRV_STARS_STARTING_GRANT_PEPPER_FILE: ${TELESRV_STARS_STARTING_GRANT_PEPPER_FILE:-/var/lib/telesrv/starting-grant/pepper}
       TELESRV_RSA_IDENTITY_MODE: ${TELESRV_RSA_IDENTITY_MODE:-test}
       TELESRV_SFU_ENABLE: ${TELESRV_SFU_ENABLE:-true}
       TELESRV_SFU_UDP_PORT: ${TELESRV_SFU_UDP_PORT:-12399}
