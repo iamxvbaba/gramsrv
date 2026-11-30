@@ -6,6 +6,7 @@ import (
 
 	"github.com/iamxvbaba/td/clock"
 	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tgerr"
 	"go.uber.org/zap/zaptest"
 
 	"telesrv/internal/domain"
@@ -83,7 +84,9 @@ func TestLayer234OnchainOfferServiceMessage(t *testing.T) {
 
 	// Accept resolves by the offer's message id through the store (the marketplace
 	// has no offer 42, so success proves the store path was used).
-	svc.resolveResult = domain.StarGiftOfferResult{Offer: domain.StarGiftOffer{Gift: gift, OfferID: 42, RandomID: 42}}
+	svc.resolveResult = domain.StarGiftOfferResult{Offer: domain.StarGiftOffer{
+		Gift: gift, OfferID: 42, RandomID: 42, Owner: domain.Peer{Type: domain.PeerTypeUser, ID: 8002},
+	}}
 	svc.resolveFound = true
 	accepted, err := r.onPaymentsGiftOfferAction(WithUserID(context.Background(), 8002), ton.GiftMarketAcceptOfferOp, 42)
 	if err != nil {
@@ -92,6 +95,17 @@ func TestLayer234OnchainOfferServiceMessage(t *testing.T) {
 	tx, ok := accepted.(*tg.PaymentsStarGiftOnchainOfferTx)
 	if !ok || tx.OfferID != 42 || len(tx.Message.Body) == 0 {
 		t.Fatalf("accept tx = %#v", accepted)
+	}
+
+	// Only the seller may accept or decline; only the buyer may cancel.
+	if _, err := r.onPaymentsGiftOfferAction(WithUserID(context.Background(), 8001), ton.GiftMarketAcceptOfferOp, 42); !tgerr.Is(err, "STARGIFT_OWNER_INVALID") {
+		t.Fatalf("buyer accept err = %v, want STARGIFT_OWNER_INVALID", err)
+	}
+	if _, err := r.onPaymentsDeclineStarGiftOnchainOffer(WithUserID(context.Background(), 8001), &tg.PaymentsDeclineStarGiftOnchainOfferRequest{OfferMsgID: 42}); !tgerr.Is(err, "STARGIFT_OWNER_INVALID") {
+		t.Fatalf("buyer decline err = %v, want STARGIFT_OWNER_INVALID", err)
+	}
+	if _, err := r.onPaymentsGiftOfferAction(WithUserID(context.Background(), 8002), ton.GiftMarketCancelOfferOp, 42); !tgerr.Is(err, "STARGIFT_OWNER_INVALID") {
+		t.Fatalf("seller cancel err = %v, want STARGIFT_OWNER_INVALID", err)
 	}
 }
 

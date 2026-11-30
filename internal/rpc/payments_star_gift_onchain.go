@@ -54,6 +54,10 @@ func starGiftOnchainUnavailableErr() error {
 	return tgerr.New(400, "STARGIFT_ONCHAIN_UNAVAILABLE")
 }
 
+func starGiftOwnerInvalidErr() error {
+	return tgerr.New(400, "STARGIFT_OWNER_INVALID")
+}
+
 // onchainGiftOfferStore persists and resolves on-chain gift offers as service
 // messages, so offer_msg_id is a real message id (app/stargifts + postgres).
 type onchainGiftOfferStore interface {
@@ -400,6 +404,19 @@ func (r *Router) onPaymentsGiftOfferAction(ctx context.Context, op uint32, offer
 	if !found {
 		return nil, starGiftInvalidErr()
 	}
+	// The store lookup matches either participant; each action belongs to one
+	// side, so a buyer cannot ask for the seller's accept payload (and pay gas
+	// to have it rejected) or vice versa.
+	switch op {
+	case ton.GiftMarketAcceptOfferOp:
+		if !(offer.Owner.Type == domain.PeerTypeUser && offer.Owner.ID == userID) {
+			return nil, starGiftOwnerInvalidErr()
+		}
+	case ton.GiftMarketCancelOfferOp:
+		if offer.BuyerUserID != userID {
+			return nil, starGiftOwnerInvalidErr()
+		}
+	}
 	item, err := ton.ParseAddress(offer.Gift.GiftAddress)
 	if err != nil {
 		return nil, starGiftOnchainUnavailableErr()
@@ -452,7 +469,15 @@ func (r *Router) onPaymentsDeclineStarGiftOnchainOffer(ctx context.Context, req 
 	}
 	// A decline has no signed transaction, so the store advances the offer to
 	// declined for the seller. The marketplace is not notified: the service
-	// message is the seller's decision record.
+	// message is the seller's decision record. The role is checked before the
+	// mutation so a buyer cannot hide a live offer from the seller.
+	offer, found := r.onchainOfferByMessage(ctx, userID, req.OfferMsgID, false)
+	if !found {
+		return nil, starGiftInvalidErr()
+	}
+	if !(offer.Owner.Type == domain.PeerTypeUser && offer.Owner.ID == userID) {
+		return nil, starGiftOwnerInvalidErr()
+	}
 	if _, found := r.onchainOfferByMessage(ctx, userID, req.OfferMsgID, true); !found {
 		return nil, starGiftInvalidErr()
 	}
