@@ -2037,10 +2037,12 @@ VALUES($1,$2,$3,$4)`, userID, s.tonStartingGrant, string(domain.StarsReasonGrant
 }
 
 // CreditWalletTon credits a user's internal TON wallet balance from a settled
-// external top-up (e.g. an on-ramp gateway). The store does not dedupe: the
-// caller's payment reconciler settles each gateway payment exactly once.
-func (s *StarGiftLifecycleStore) CreditWalletTon(ctx context.Context, userID, amountNanoton int64, date int) (int64, error) {
-	if s == nil || s.db == nil || userID <= 0 || amountNanoton <= 0 || date <= 0 {
+// external top-up (e.g. an on-ramp gateway). commandKey makes it idempotent: the
+// same key is credited at most once, so a reconciler retry after a lost settled
+// mark cannot double-credit. The caller passes a stable key (the payment intent
+// token).
+func (s *StarGiftLifecycleStore) CreditWalletTon(ctx context.Context, userID, amountNanoton int64, commandKey string, date int) (int64, error) {
+	if s == nil || s.db == nil || userID <= 0 || amountNanoton <= 0 || strings.TrimSpace(commandKey) == "" || date <= 0 {
 		return 0, domain.ErrStarsInvalidAmount
 	}
 	var balance int64
@@ -2049,13 +2051,23 @@ func (s *StarGiftLifecycleStore) CreditWalletTon(ctx context.Context, userID, am
 ON CONFLICT(user_id) DO NOTHING`, userID); err != nil {
 			return err
 		}
+		// Dedupe on (user, reason, command_key): a retry with the same key is a
+		// no-op that reports the current balance.
+		tag, err := tx.Exec(ctx, `INSERT INTO ton_transactions(user_id,amount_nanoton,reason,command_key,date)
+VALUES($1,$2,$3,$4,$5)
+ON CONFLICT (user_id, reason, command_key) WHERE command_key <> '' DO NOTHING`,
+			userID, amountNanoton, string(domain.StarsReasonTopup), commandKey, date)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return tx.QueryRow(ctx, `SELECT balance_nanoton FROM ton_balances WHERE user_id=$1`, userID).Scan(&balance)
+		}
 		if err := tx.QueryRow(ctx, `UPDATE ton_balances SET balance_nanoton=balance_nanoton+$2,updated_at=now()
 WHERE user_id=$1 RETURNING balance_nanoton`, userID, amountNanoton).Scan(&balance); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO ton_transactions(user_id,amount_nanoton,reason,date) VALUES($1,$2,$3,$4)`,
-			userID, amountNanoton, string(domain.StarsReasonTopup), date)
-		return err
+		return nil
 	})
 	if err != nil {
 		return 0, err

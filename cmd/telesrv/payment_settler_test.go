@@ -11,15 +11,16 @@ import (
 type fakeWalletCreditor struct {
 	userID int64
 	amount int64
+	key    string
 }
 
-func (f *fakeWalletCreditor) CreditWalletTon(_ context.Context, userID, amountNanoton int64, _ int) (int64, error) {
-	f.userID, f.amount = userID, amountNanoton
+func (f *fakeWalletCreditor) CreditWalletTon(_ context.Context, userID, amountNanoton int64, commandKey string, _ int) (int64, error) {
+	f.userID, f.amount, f.key = userID, amountNanoton, commandKey
 	return amountNanoton, nil
 }
 
 // A paid wallet_topup intent credits the buyer's internal TON wallet through the
-// Creditor seam.
+// Creditor seam, keyed by the intent token so a retry cannot double-credit.
 func TestPaymentIntentSettlerWalletTopupCreditsWallet(t *testing.T) {
 	creditor := &fakeWalletCreditor{}
 	s := paymentIntentSettler{wallet: creditor, now: func() time.Time { return time.Unix(1_700_000_000, 0) }}
@@ -29,8 +30,8 @@ func TestPaymentIntentSettlerWalletTopupCreditsWallet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("settle wallet topup: %v", err)
 	}
-	if creditor.userID != 42 || creditor.amount != 700 {
-		t.Fatalf("credit = user %d amount %d, want 42/700", creditor.userID, creditor.amount)
+	if creditor.userID != 42 || creditor.amount != 700 || creditor.key != "t" {
+		t.Fatalf("credit = user %d amount %d key %q, want 42/700/t", creditor.userID, creditor.amount, creditor.key)
 	}
 }
 

@@ -14,7 +14,6 @@ type OnrampProvider struct {
 	// the matching method when the flag is set.
 	SupportsBaseCurrencies bool
 	SupportsLimits         bool
-	SupportsQuote          bool
 }
 
 // OnrampMethodAvailability is one payment method's availability.

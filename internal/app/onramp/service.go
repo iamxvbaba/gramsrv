@@ -22,9 +22,6 @@ var (
 	ErrOnrampUnavailable = errors.New("onramp unavailable")
 	// ErrOnrampInvalid reports a malformed request or unknown provider.
 	ErrOnrampInvalid = errors.New("onramp request invalid")
-	// ErrOnrampUnsupported reports a method the selected provider does not
-	// support (the matching capability flag is false).
-	ErrOnrampUnsupported = errors.New("onramp capability unsupported")
 )
 
 // Provider is one configured on-ramp provider.
@@ -206,19 +203,24 @@ func (s *Service) Quote(req domain.OnrampQuoteRequest) (domain.OnrampQuote, bool
 	return domain.OnrampQuote{}, false, nil
 }
 
-// WalletTopupRate returns the nanoton-per-whole-base-unit rate that sizes a
-// wallet top-up through provider. ok=false when the provider is unknown or has
-// no rate configured, so the caller fails closed instead of trusting a
-// client-supplied crypto amount.
-func (s *Service) WalletTopupRate(provider string) (int64, bool) {
+// WalletTopupPrice returns the nanoton-per-whole-unit rate and the base currency
+// it is priced in for a wallet top-up through provider. ok=false when the
+// provider is unknown or has no rate configured, so the caller fails closed
+// instead of trusting a client-supplied crypto amount. The currency is returned
+// so the caller can reject a base currency the rate was not priced for.
+func (s *Service) WalletTopupPrice(provider string) (rate int64, currency string, ok bool) {
 	if s == nil || !s.Available() {
-		return 0, false
+		return 0, "", false
 	}
 	p, ok := s.provider(provider)
 	if !ok || p.NanotonPerUnit <= 0 {
-		return 0, false
+		return 0, "", false
 	}
-	return p.NanotonPerUnit, true
+	currency = strings.ToUpper(strings.TrimSpace(p.Currency))
+	if currency == "" {
+		return 0, "", false
+	}
+	return p.NanotonPerUnit, currency, true
 }
 
 func containsFold(list []string, want string) bool {

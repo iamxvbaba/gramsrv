@@ -27,8 +27,6 @@ func onrampErr(err error) error {
 	switch {
 	case errors.Is(err, onrampapp.ErrOnrampUnavailable):
 		return tgerr.New(400, "WALLET_UNAVAILABLE")
-	case errors.Is(err, onrampapp.ErrOnrampUnsupported):
-		return tgerr.New(400, "METHOD_INVALID")
 	default:
 		return inputRequestInvalidErr()
 	}
@@ -51,9 +49,6 @@ func (r *Router) tgOnrampProviders() []tg.OnrampProviderInfo {
 		}
 		if p.SupportsLimits {
 			info.SetSupportsLimits(true)
-		}
-		if p.SupportsQuote {
-			info.SetSupportsQuote(true)
 		}
 		out = append(out, info)
 	}
@@ -176,14 +171,19 @@ func (r *Router) onPaymentsCreateOnrampSession(ctx context.Context, req *tg.Paym
 	if address == "" {
 		return nil, peerIDInvalidErr()
 	}
+	// The top-up credits the caller's internal TON wallet; `address` is the
+	// client's declared on-chain destination (required by the TL method) and is
+	// intentionally not the credit target — the internal ledger is keyed by the
+	// authenticated user.
 	// The internal wallet holds TON, so the credit asset must be TON. The
 	// client's crypto_amount is deliberately ignored: the credit is priced
 	// server-side from the amount actually charged.
 	if !strings.EqualFold(strings.TrimSpace(req.CryptoCurrency), "TON") {
 		return nil, tgerr.New(400, "METHOD_INVALID")
 	}
-	baseCurrency, _ := req.GetBaseCurrency()
-	if strings.TrimSpace(baseCurrency) == "" {
+	baseCurrencyRaw, _ := req.GetBaseCurrency()
+	baseCurrency := strings.ToUpper(strings.TrimSpace(baseCurrencyRaw))
+	if baseCurrency == "" {
 		return nil, inputRequestInvalidErr()
 	}
 	baseAmount, _ := req.GetBaseAmount()
@@ -191,12 +191,25 @@ func (r *Router) onPaymentsCreateOnrampSession(ctx context.Context, req *tg.Paym
 	if !ok {
 		return nil, inputRequestInvalidErr()
 	}
-	rate, ok := r.deps.Onramp.WalletTopupRate(req.Provider)
+	// The price is scoped to the provider's invoicing currency; a base currency
+	// the rate was not priced for is rejected rather than mispriced.
+	rate, priceCurrency, ok := r.deps.Onramp.WalletTopupPrice(req.Provider)
 	if !ok {
 		// No server-side price means we cannot size the credit safely; fail
 		// closed rather than open an invoice the wallet can never be credited
 		// for.
 		return nil, tgerr.New(400, "WALLET_UNAVAILABLE")
+	}
+	if baseCurrency != priceCurrency {
+		return nil, tgerr.New(400, "METHOD_INVALID")
+	}
+	// Enforce the provider's declared amount limits when it advertises them.
+	limits, limited, err := r.deps.Onramp.Limits(req.Provider, "TON", baseCurrency, onrampRequestPaymentMethod(req.GetPaymentMethod()))
+	if err != nil {
+		return nil, onrampErr(err)
+	}
+	if limited && !onrampAmountWithinLimits(amountMinor, limits) {
+		return nil, inputRequestInvalidErr()
 	}
 	if r.deps.PaymentProviders == nil || !r.deps.PaymentProviders.Available() {
 		return nil, tgerr.New(400, "WALLET_UNAVAILABLE")
@@ -226,6 +239,22 @@ func (r *Router) onPaymentsCreateOnrampSession(ctx context.Context, req *tg.Paym
 		SessionID: res.Token,
 		URL:       res.PayURL,
 	}, nil
+}
+
+// onrampAmountWithinLimits reports whether amountMinor (hundredths) is within the
+// provider's declared decimal min/max, treating an empty bound as open.
+func onrampAmountWithinLimits(amountMinor int64, limits domain.OnrampLimits) bool {
+	if min := strings.TrimSpace(limits.BaseMinAmount); min != "" {
+		if minMinor, ok := onrampBaseMinorUnits(min); !ok || amountMinor < minMinor {
+			return false
+		}
+	}
+	if max := strings.TrimSpace(limits.BaseMaxAmount); max != "" {
+		if maxMinor, ok := onrampBaseMinorUnits(max); !ok || amountMinor > maxMinor {
+			return false
+		}
+	}
+	return true
 }
 
 // onrampBaseMinorUnits parses a non-negative decimal fiat amount into minor

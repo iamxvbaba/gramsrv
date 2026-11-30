@@ -19,7 +19,7 @@ func TestOnrampServiceMetadata(t *testing.T) {
 		t.Fatal("Available() = false")
 	}
 	providers := svc.Providers()
-	if len(providers) != 1 || providers[0].ID != "cryptobot" || !providers[0].SupportsLimits || !providers[0].SupportsBaseCurrencies || providers[0].SupportsQuote {
+	if len(providers) != 1 || providers[0].ID != "cryptobot" || !providers[0].SupportsLimits || !providers[0].SupportsBaseCurrencies {
 		t.Fatalf("providers = %+v", providers)
 	}
 	availability := svc.Availability()
@@ -39,22 +39,22 @@ func TestOnrampServiceMetadata(t *testing.T) {
 	}
 }
 
-// WalletTopupRate returns the server-side price, and reports not-ok when the
-// provider is unknown or has no price, so the caller can fail closed.
-func TestOnrampWalletTopupRate(t *testing.T) {
+// WalletTopupPrice returns the server-side price and its currency, and reports
+// not-ok when the provider is unknown or has no price.
+func TestOnrampWalletTopupPrice(t *testing.T) {
 	svc := testService()
-	if rate, ok := svc.WalletTopupRate("CryptoBot"); !ok || rate != 250_000_000 {
-		t.Fatalf("WalletTopupRate = %d ok=%v", rate, ok)
+	if rate, currency, ok := svc.WalletTopupPrice("CryptoBot"); !ok || rate != 250_000_000 || currency != "USD" {
+		t.Fatalf("WalletTopupPrice = %d %q ok=%v", rate, currency, ok)
 	}
-	if _, ok := svc.WalletTopupRate("nope"); ok {
-		t.Fatal("unknown provider reported a rate")
+	if _, _, ok := svc.WalletTopupPrice("nope"); ok {
+		t.Fatal("unknown provider reported a price")
 	}
 	unpriced := New([]Provider{{ID: "cryptobot", Currency: "USD", Crypto: []string{"TON"}}})
-	if _, ok := unpriced.WalletTopupRate("cryptobot"); ok {
-		t.Fatal("unpriced provider reported a rate")
+	if _, _, ok := unpriced.WalletTopupPrice("cryptobot"); ok {
+		t.Fatal("unpriced provider reported a price")
 	}
-	if _, ok := New(nil).WalletTopupRate("cryptobot"); ok {
-		t.Fatal("service without providers reported a rate")
+	if _, _, ok := New(nil).WalletTopupPrice("cryptobot"); ok {
+		t.Fatal("service without providers reported a price")
 	}
 }
 

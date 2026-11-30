@@ -36,7 +36,7 @@ func onrampTopupRouter(t *testing.T) (*Router, *paymentProvidersRecorder) {
 		Wallet: onrampTestWallet{},
 		Onramp: onrampapp.New([]onrampapp.Provider{{
 			ID: "cryptobot", Name: "CryptoBot", Currency: "USD", Crypto: []string{"TON"},
-			Base: []string{"USD"}, NanotonPerUnit: 250_000_000,
+			Base: []string{"USD"}, MinAmount: "1", MaxAmount: "5000", NanotonPerUnit: 250_000_000,
 		}}),
 		PaymentProviders: providers,
 	}, zaptest.NewLogger(t), clock.System)
@@ -67,6 +67,32 @@ func TestOnrampCreateSessionOpensWalletTopupIntent(t *testing.T) {
 	if providers.got.Product != domain.PaymentProductWalletTopup || providers.got.Provider != "cryptobot" ||
 		providers.got.Amount != 2000 || providers.got.CryptoAmountNanoton != 5_000_000_000 || providers.got.BuyerUserID != 42 {
 		t.Fatalf("wallet topup checkout = %#v", providers.got)
+	}
+}
+
+// The session is rejected for a base currency the price was not scoped to, and
+// for an amount outside the provider's declared limits.
+func TestOnrampCreateSessionEnforcesCurrencyAndLimits(t *testing.T) {
+	r, _ := onrampTopupRouter(t)
+	ctx := WithAuthKeyID(WithUserID(context.Background(), 42), [8]byte{1})
+	send := func(currency, amount string) error {
+		req := &tg.PaymentsCreateOnrampSessionRequest{Provider: "cryptobot", CryptoCurrency: "TON", Address: "EQabc"}
+		req.SetBaseCurrency(currency)
+		req.SetBaseAmount(amount)
+		_, err := r.onPaymentsCreateOnrampSession(ctx, req)
+		return err
+	}
+	if err := send("EUR", "20"); !tgerr.Is(err, "METHOD_INVALID") {
+		t.Fatalf("unpriced currency err = %v, want METHOD_INVALID", err)
+	}
+	if err := send("USD", "0.5"); !tgerr.Is(err, "INPUT_REQUEST_INVALID") {
+		t.Fatalf("below-minimum err = %v, want INPUT_REQUEST_INVALID", err)
+	}
+	if err := send("USD", "6000"); !tgerr.Is(err, "INPUT_REQUEST_INVALID") {
+		t.Fatalf("above-maximum err = %v, want INPUT_REQUEST_INVALID", err)
+	}
+	if err := send("USD", "20"); err != nil {
+		t.Fatalf("in-range err = %v", err)
 	}
 }
 

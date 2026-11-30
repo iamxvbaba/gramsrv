@@ -1425,7 +1425,7 @@ type OnrampService interface {
 	BaseCurrencies(provider, cryptoCurrency string) ([]string, error)
 	Limits(provider, cryptoCurrency, baseCurrency, paymentMethod string) (domain.OnrampLimits, bool, error)
 	Quote(req domain.OnrampQuoteRequest) (domain.OnrampQuote, bool, error)
-	WalletTopupRate(provider string) (int64, bool)
+	WalletTopupPrice(provider string) (rate int64, currency string, ok bool)
 }
 
 // WalletService abstracts the Layer 230 in-app TON wallet (app/wallet): ownership

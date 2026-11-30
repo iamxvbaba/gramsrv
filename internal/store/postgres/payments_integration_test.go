@@ -100,20 +100,28 @@ func TestCreditWalletTonPostgres(t *testing.T) {
 	})
 
 	lifecycle := NewStarGiftLifecycleStore(pool, nil, 0)
-	balance, err := lifecycle.CreditWalletTon(ctx, user.ID, 5_000_000_000, int(time.Now().Unix()))
+	now := int(time.Now().Unix())
+	balance, err := lifecycle.CreditWalletTon(ctx, user.ID, 5_000_000_000, "intent-a", now)
 	if err != nil || balance != 5_000_000_000 {
 		t.Fatalf("CreditWalletTon = %d err=%v", balance, err)
 	}
-	again, err := lifecycle.CreditWalletTon(ctx, user.ID, 1_000_000_000, int(time.Now().Unix()))
+	// Replaying the same command key (a reconciler retry) is a no-op.
+	if replay, err := lifecycle.CreditWalletTon(ctx, user.ID, 5_000_000_000, "intent-a", now+1); err != nil || replay != 5_000_000_000 {
+		t.Fatalf("replayed CreditWalletTon = %d err=%v, want 5000000000", replay, err)
+	}
+	again, err := lifecycle.CreditWalletTon(ctx, user.ID, 1_000_000_000, "intent-b", now+2)
 	if err != nil || again != 6_000_000_000 {
 		t.Fatalf("second CreditWalletTon = %d err=%v", again, err)
 	}
-	var recorded int64
-	if err := pool.QueryRow(ctx, `SELECT COALESCE(SUM(amount_nanoton),0) FROM ton_transactions WHERE user_id=$1 AND reason=$2`,
-		user.ID, string(domain.StarsReasonTopup)).Scan(&recorded); err != nil || recorded != 6_000_000_000 {
-		t.Fatalf("ton_transactions topup sum = %d err=%v", recorded, err)
+	var rows int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM ton_transactions WHERE user_id=$1 AND reason=$2`,
+		user.ID, string(domain.StarsReasonTopup)).Scan(&rows); err != nil || rows != 2 {
+		t.Fatalf("ton_transactions topup rows = %d err=%v, want 2", rows, err)
 	}
-	if _, err := lifecycle.CreditWalletTon(ctx, user.ID, 0, int(time.Now().Unix())); err == nil {
+	if _, err := lifecycle.CreditWalletTon(ctx, user.ID, 0, "intent-c", now+3); err == nil {
 		t.Fatal("CreditWalletTon accepted a zero amount")
+	}
+	if _, err := lifecycle.CreditWalletTon(ctx, user.ID, 1, "", now+3); err == nil {
+		t.Fatal("CreditWalletTon accepted an empty command key")
 	}
 }

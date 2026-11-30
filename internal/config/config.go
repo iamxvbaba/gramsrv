@@ -28,8 +28,10 @@ const (
 )
 
 // OnrampProviderConfig declares one wallet on-ramp gateway. It is parsed from
-// the TELESRV_ONRAMP_PROVIDERS JSON array; the concrete payment Gateway is
-// attached by the wiring (cmd/telesrv) once a gateway implementation is present.
+// the TELESRV_ONRAMP_PROVIDERS JSON array. It carries only gateway metadata plus
+// the server-side TON price; createOnrampSession opens a wallet_topup payment
+// intent through the paymentproviders stack, so no invoice gateway is attached
+// here.
 type OnrampProviderConfig struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`

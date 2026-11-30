@@ -22,9 +22,10 @@ type paymentIntentSettler struct {
 }
 
 // walletCreditor credits a settled wallet_topup into the buyer's internal TON
-// wallet (the on-ramp settlement seam).
+// wallet (the on-ramp settlement seam). It is idempotent on commandKey, so the
+// reconciler can retry a credit whose settled mark was lost.
 type walletCreditor interface {
-	CreditWalletTon(ctx context.Context, userID, amountNanoton int64, date int) (int64, error)
+	CreditWalletTon(ctx context.Context, userID, amountNanoton int64, commandKey string, date int) (int64, error)
 }
 
 func (s paymentIntentSettler) SettlePaidIntent(ctx context.Context, intent domain.PaymentIntent) error {
@@ -68,7 +69,7 @@ func (s paymentIntentSettler) SettlePaidIntent(ctx context.Context, intent domai
 		if intent.CryptoAmountNanoton <= 0 {
 			return fmt.Errorf("wallet topup intent %q has no crypto amount", intent.Token)
 		}
-		_, err := s.wallet.CreditWalletTon(ctx, intent.BuyerUserID, intent.CryptoAmountNanoton, now)
+		_, err := s.wallet.CreditWalletTon(ctx, intent.BuyerUserID, intent.CryptoAmountNanoton, intent.Token, now)
 		return err
 	default:
 		return fmt.Errorf("unknown payment product %q", intent.Product)
