@@ -1,7 +1,11 @@
 package files
 
 import (
+	"context"
 	"errors"
+	"io/fs"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"telesrv/internal/domain"
@@ -41,6 +45,53 @@ func TestApplyContentPolicyDisabledByDefault(t *testing.T) {
 	var s Service
 	if err := s.enforceContentBytes(randomBytes(16<<10), "application/octet-stream"); err != nil {
 		t.Fatalf("disabled err = %v, want nil", err)
+	}
+}
+
+func TestCreateDocumentFromUploadBlocksOpaqueBeforeStoring(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	media := newFakeMediaStore()
+	blobs, err := NewLocalFS(root)
+	if err != nil {
+		t.Fatalf("NewLocalFS: %v", err)
+	}
+	svc := NewService(media, blobs, 2, WithContentInspection("block", "log"), WithVideoThumbnailer(nil))
+	junk := randomBytes(16 << 10)
+	if _, err := svc.SaveFilePart(ctx, 10, 91, 0, junk); err != nil {
+		t.Fatalf("SaveFilePart: %v", err)
+	}
+	_, err = svc.CreateDocumentFromUpload(ctx,
+		domain.UploadedFileRef{OwnerUserID: 10, FileID: 91, Parts: 1},
+		domain.DocumentSpec{MimeType: "application/octet-stream"})
+	if !errors.Is(err, domain.ErrContentBlocked) {
+		t.Fatalf("err = %v, want ErrContentBlocked", err)
+	}
+	// The ciphertext must not have reached the permanent blob store: only the
+	// temporary upload_parts tree may exist.
+	permanent := 0
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			return relErr
+		}
+		if strings.HasPrefix(filepath.ToSlash(rel), "upload_parts/") {
+			return nil
+		}
+		permanent++
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk: %v", err)
+	}
+	if permanent != 0 {
+		t.Fatalf("permanent blob files written for a blocked upload: %d", permanent)
 	}
 }
 

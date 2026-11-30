@@ -156,18 +156,51 @@ func WithContentInspection(opaquePolicy, encryptedPolicy string) Option {
 	}
 }
 
-// enforceContentPolicy samples and classifies an assembled blob object and
-// applies the configured policy. It returns domain.ErrContentBlocked when the
-// bytes must be refused.
-func (s *Service) enforceContentPolicy(ctx context.Context, objectKey, claimedMIME string, size int64) error {
-	if s == nil || s.blobs == nil || !s.contentInspectSet || objectKey == "" {
+// sampleUploadPartsPrefix reads the leading bytes of an uploaded file without
+// assembling it, so the content policy can reject ciphertext before it reaches
+// the permanent blob store. It returns the sample, whether it is a truncated
+// prefix, and the file's total size.
+func (s *Service) sampleUploadPartsPrefix(ctx context.Context, ownerUserID, fileID int64, expectedParts, limit int) ([]byte, bool, int64, error) {
+	parts, total, err := s.loadAndValidateUploadParts(ctx, ownerUserID, fileID, expectedParts)
+	if err != nil {
+		return nil, false, 0, err
+	}
+	if s.uploadParts == nil {
+		return nil, false, 0, fmt.Errorf("upload part backend not configured")
+	}
+	sample := make([]byte, 0, limit)
+	for _, p := range parts {
+		if len(sample) >= limit {
+			break
+		}
+		data, err := s.uploadParts.GetUploadPart(ctx, p.ObjectKey)
+		if err != nil {
+			return nil, false, 0, fmt.Errorf("read upload part %d: %w", p.Part, err)
+		}
+		if err := validateUploadPartBytes(p, data); err != nil {
+			return nil, false, 0, err
+		}
+		remaining := limit - len(sample)
+		if len(data) <= remaining {
+			sample = append(sample, data...)
+		} else {
+			sample = append(sample, data[:remaining]...)
+		}
+	}
+	return sample, total > int64(len(sample)), total, nil
+}
+
+// enforceUploadPartsPolicy classifies the leading bytes of an uploaded file and
+// applies the configured policy before the bytes are committed to permanent
+// storage. It returns domain.ErrContentBlocked when the upload must be refused.
+func (s *Service) enforceUploadPartsPolicy(ctx context.Context, ownerUserID, fileID int64, expectedParts int, claimedMIME string) error {
+	if s == nil || !s.contentInspectSet {
 		return nil
 	}
-	sample, total, err := s.blobs.GetRange(ctx, objectKey, 0, inspectSampleBytes)
+	sample, truncated, _, err := s.sampleUploadPartsPrefix(ctx, ownerUserID, fileID, expectedParts, inspectSampleBytes)
 	if err != nil {
 		return err
 	}
-	truncated := total > int64(len(sample))
 	return s.applyContentPolicy(InspectBlobPrefix(sample, truncated, claimedMIME, ""), claimedMIME)
 }
 

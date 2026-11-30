@@ -49,3 +49,9 @@ func TestBotBannedFreezeCheck(t *testing.T) {
 		t.Fatalf("unconfigured: banned=%v err=%v, want false/nil", banned, err)
 	}
 }
+
+func TestAPIErrorDescriptionContentBlocked(t *testing.T) {
+	if got := apiErrorDescription(errors.New("MESSAGE_CONTENT_BLOCKED")); got != "MESSAGE_CONTENT_BLOCKED" {
+		t.Fatalf("description = %q, want MESSAGE_CONTENT_BLOCKED", got)
+	}
+}

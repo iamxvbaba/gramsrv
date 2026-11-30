@@ -1274,7 +1274,7 @@ func Load() (Config, error) {
 		BlobDir:                           envOr("TELESRV_BLOB_DIR", "data/blobs"),
 		BlobStagingDir:                    envOr("TELESRV_BLOB_STAGING_DIR", "data/blob-staging"),
 		FrozenAccountPolicy:               strings.ToLower(strings.TrimSpace(envOr("TELESRV_FROZEN_ACCOUNT_POLICY", "ban"))),
-		StorageOpaqueUploadPolicy:         strings.ToLower(strings.TrimSpace(envOr("TELESRV_STORAGE_OPAQUE_UPLOAD_POLICY", "block"))),
+		StorageOpaqueUploadPolicy:         strings.ToLower(strings.TrimSpace(envOr("TELESRV_STORAGE_OPAQUE_UPLOAD_POLICY", "log"))),
 		StorageEncryptedContainerPolicy:   strings.ToLower(strings.TrimSpace(envOr("TELESRV_STORAGE_ENCRYPTED_CONTAINER_POLICY", "log"))),
 		ChatTextPolicy:                    strings.ToLower(strings.TrimSpace(envOr("TELESRV_CHAT_TEXT_POLICY", "block"))),
 		ContentPolicyAutoReport:           envBoolOr("TELESRV_CONTENT_POLICY_AUTO_REPORT", true),

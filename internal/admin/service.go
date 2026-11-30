@@ -1668,7 +1668,10 @@ func (s *Service) SetAccountFrozen(ctx context.Context, req SetAccountFrozenRequ
 		if err := s.notifyAccountFreezeChanged(ctx, updated); err != nil {
 			details["notify_error"] = err.Error()
 		}
-		if n := s.cascadeFreezeToOwnedBots(ctx, req, now); n > 0 {
+		if n, cascadeErr := s.cascadeFreezeToOwnedBots(ctx, req, now); cascadeErr != nil {
+			details["bots_cascaded"] = n
+			details["bots_cascade_error"] = cascadeErr.Error()
+		} else if n > 0 {
 			details["bots_cascaded"] = n
 		}
 		return CommandResult{Message: "account freeze updated", Details: details}, nil
@@ -1680,23 +1683,31 @@ func (s *Service) SetAccountFrozen(ctx context.Context, req SetAccountFrozenRequ
 const cascadeFreezeReasonPrefix = "owner frozen: "
 
 // cascadeFreezeToOwnedBots freezes (or, on unfreeze, releases) every bot owned
-// by req.UserID and returns how many bot freezes changed.
-func (s *Service) cascadeFreezeToOwnedBots(ctx context.Context, req SetAccountFrozenRequest, now time.Time) int {
+// by req.UserID. It returns how many bot freezes changed, plus the first error
+// encountered so a partial cascade is not mistaken for success.
+func (s *Service) cascadeFreezeToOwnedBots(ctx context.Context, req SetAccountFrozenRequest, now time.Time) (int, error) {
 	if s == nil || s.botsOwned == nil || s.restrictions == nil || req.UserID <= 0 {
-		return 0
+		return 0, nil
 	}
 	bots, err := s.botsOwned.ListBotsByOwner(ctx, req.UserID)
 	if err != nil {
-		return 0
+		return 0, fmt.Errorf("list owned bots: %w", err)
 	}
 	prefix := fmt.Sprintf("%s%d:", cascadeFreezeReasonPrefix, req.UserID)
 	changed := 0
+	var firstErr error
+	recordErr := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
 	for _, bot := range bots {
 		if bot.BotUserID == 0 || bot.BotUserID == req.UserID {
 			continue
 		}
 		existing, found, err := s.restrictions.GetAccountFreeze(ctx, bot.BotUserID)
 		if err != nil {
+			recordErr(fmt.Errorf("read bot %d freeze: %w", bot.BotUserID, err))
 			continue
 		}
 		if req.Frozen {
@@ -1715,6 +1726,7 @@ func (s *Service) cascadeFreezeToOwnedBots(ctx context.Context, req SetAccountFr
 			}
 			updated, err := s.restrictions.SetAccountFreeze(ctx, next)
 			if err != nil {
+				recordErr(fmt.Errorf("freeze bot %d: %w", bot.BotUserID, err))
 				continue
 			}
 			_ = s.notifyAccountFreezeChanged(ctx, updated)
@@ -1729,13 +1741,14 @@ func (s *Service) cascadeFreezeToOwnedBots(ctx context.Context, req SetAccountFr
 				CommandID: req.CommandID,
 			})
 			if err != nil {
+				recordErr(fmt.Errorf("unfreeze bot %d: %w", bot.BotUserID, err))
 				continue
 			}
 			_ = s.notifyAccountFreezeChanged(ctx, updated)
 			changed++
 		}
 	}
-	return changed
+	return changed, firstErr
 }
 
 // DeleteAccount tombstones an account from the operator panel. The durable half

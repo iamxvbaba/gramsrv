@@ -22,7 +22,7 @@ content structure, not client identity.
 | Variable | Values | Default | Meaning |
 | --- | --- | --- | --- |
 | `TELESRV_FROZEN_ACCOUNT_POLICY` | `ban` \| `readonly` | `ban` | `ban` refuses every login path and every RPC for a frozen account; `readonly` keeps the Telegram-style read-only freeze. |
-| `TELESRV_STORAGE_OPAQUE_UPLOAD_POLICY` | `block` \| `log` \| `off` | `block` | Uploads with no recognized structure that look random (client-side ciphertext). `block` returns `MEDIA_INVALID`. |
+| `TELESRV_STORAGE_OPAQUE_UPLOAD_POLICY` | `block` \| `log` \| `off` | `log` | Uploads with no recognized structure that look random (client-side ciphertext). `block` returns `MEDIA_INVALID`. |
 | `TELESRV_STORAGE_ENCRYPTED_CONTAINER_POLICY` | `block` \| `log` \| `off` | `log` | Recognized encrypted containers (password-protected archives, openssl/age/PGP/KeePass). Flagged by default, not blocked. |
 | `TELESRV_CHAT_TEXT_POLICY` | `block` \| `log` \| `off` | `block` | Plain message text carrying encryption-tool markers or bare public keys. |
 | `TELESRV_CONTENT_POLICY_AUTO_REPORT` | bool | `true` | File automatic moderation reports for blocked content-policy hits. |
@@ -75,7 +75,8 @@ renditions, so their trailers are removed as a side effect.
 
 ## Chat text
 
-Plain message bodies (MTProto `messages.sendMessage`/`messages.editMessage` and
+Plain message bodies and media captions (MTProto `messages.sendMessage`,
+`messages.editMessage`, `messages.sendMedia`, `messages.sendMultiMedia`, and
 the Bot API equivalents) are classified:
 
 - **Blocked** (`MESSAGE_CONTENT_BLOCKED`): the encryption-tool markers and bare
@@ -110,6 +111,8 @@ from `log` to `block`.
   reports and behavioural signals apply.
 - Keys exchanged out of band, steganography inside valid media, and links to
   external file hosts can only be flagged, not stopped.
+- Forwards are not re-inspected: a forwarded message references an
+  already-stored message and the policy ran when it was first sent.
 - Files under 4 KB are not checked statistically.
 - Hash matching of unencrypted media against known-CSAM databases requires each
   operator to apply to the provider.

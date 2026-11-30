@@ -198,15 +198,15 @@ func (s *Service) CreateAvatarVideoMarkupFromUpload(ctx context.Context, file do
 }
 
 func (s *Service) createAvatarVideoFromUpload(ctx context.Context, file domain.UploadedFileRef, videoStartTs float64, extraSizes []domain.PhotoSize) (domain.Photo, error) {
+	if err := s.enforceUploadPartsPolicy(ctx, file.OwnerUserID, file.FileID, file.Parts, "video/mp4"); err != nil {
+		return domain.Photo{}, err
+	}
 	body, err := s.assembleUploadBlob(ctx, file.OwnerUserID, file.FileID, file.Parts)
 	if err != nil {
 		return domain.Photo{}, err
 	}
 	if body.Size == 0 {
 		return domain.Photo{}, domain.ErrPhotoInvalid
-	}
-	if err := s.enforceContentPolicy(ctx, body.ObjectKey, "video/mp4", body.Size); err != nil {
-		return domain.Photo{}, err
 	}
 	photoID := randomID()
 	blob := domain.FileBlob{
@@ -307,15 +307,15 @@ func (s *Service) CreateDocumentFromUpload(ctx context.Context, file domain.Uplo
 	if doc, found, err := s.replayUploadedDocument(ctx, file, intentHash); err != nil || found {
 		return doc, err
 	}
+	if err := s.enforceUploadPartsPolicy(ctx, file.OwnerUserID, file.FileID, file.Parts, spec.MimeType); err != nil {
+		return domain.Document{}, err
+	}
 	body, err := s.assembleUploadBlob(ctx, file.OwnerUserID, file.FileID, file.Parts)
 	if err != nil {
 		return domain.Document{}, err
 	}
 	if body.Size == 0 {
 		return domain.Document{}, domain.ErrDocumentInvalid
-	}
-	if err := s.enforceContentPolicy(ctx, body.ObjectKey, spec.MimeType, body.Size); err != nil {
-		return domain.Document{}, err
 	}
 	body, spec, err = s.normalizeUploadedGIF(ctx, body, spec)
 	if err != nil {
@@ -990,7 +990,9 @@ func (s *Service) putDocumentThumb(ctx context.Context, docID int64, thumbData [
 		return domain.PhotoSize{}, fmt.Errorf("empty document thumbnail")
 	}
 	thumbData = stripImageTrailer(thumbData)
-	if _, _, err := image.DecodeConfig(bytes.NewReader(thumbData)); err != nil {
+	if _, _, err := image.DecodeConfig(bytes.NewReader(thumbData)); err != nil && !isWebPData(thumbData) {
+		// Go's standard library has no WebP decoder, so a WebP thumbnail is
+		// accepted on its magic bytes; every other format must decode.
 		return domain.PhotoSize{}, fmt.Errorf("document thumbnail is not a decodable image: %w", err)
 	}
 	thumbKey, err := s.blobs.Put(ctx, thumbData)

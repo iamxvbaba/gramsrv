@@ -33,8 +33,8 @@ func TestCascadeFreezeToOwnedBots(t *testing.T) {
 	req.Reason = "abuse"
 	req.Actor = "op"
 
-	if n := svc.cascadeFreezeToOwnedBots(context.Background(), req, now); n != 2 {
-		t.Fatalf("cascaded = %d, want 2", n)
+	if n, err := svc.cascadeFreezeToOwnedBots(context.Background(), req, now); err != nil || n != 2 {
+		t.Fatalf("cascaded = %d err = %v, want 2/nil", n, err)
 	}
 	for _, id := range []int64{500, 501} {
 		freeze, ok := restrictions.items[id]
@@ -45,8 +45,8 @@ func TestCascadeFreezeToOwnedBots(t *testing.T) {
 
 	req.Frozen = false
 	req.Until = time.Time{}
-	if n := svc.cascadeFreezeToOwnedBots(context.Background(), req, now.Add(time.Hour)); n != 2 {
-		t.Fatalf("unfreeze cascaded = %d, want 2", n)
+	if n, err := svc.cascadeFreezeToOwnedBots(context.Background(), req, now.Add(time.Hour)); err != nil || n != 2 {
+		t.Fatalf("unfreeze cascaded = %d err = %v, want 2/nil", n, err)
 	}
 	for _, id := range []int64{500, 501} {
 		if freeze := restrictions.items[id]; freeze.Frozen {
@@ -64,8 +64,8 @@ func TestCascadeFreezeDoesNotLiftDirectBotFreeze(t *testing.T) {
 		BotsOwned:    fakeBotOwnerLister{bots: []domain.BotProfile{{BotUserID: 500, OwnerUserID: 100}}},
 	})
 	req := SetAccountFrozenRequest{UserID: 100, Frozen: false}
-	if n := svc.cascadeFreezeToOwnedBots(context.Background(), req, time.Unix(1_700_000_000, 0).UTC()); n != 0 {
-		t.Fatalf("cascaded = %d, want 0", n)
+	if n, err := svc.cascadeFreezeToOwnedBots(context.Background(), req, time.Unix(1_700_000_000, 0).UTC()); err != nil || n != 0 {
+		t.Fatalf("cascaded = %d err = %v, want 0/nil", n, err)
 	}
 	if freeze := restrictions.items[500]; !freeze.Frozen {
 		t.Fatal("a directly-frozen bot must not be lifted by owner unfreeze")

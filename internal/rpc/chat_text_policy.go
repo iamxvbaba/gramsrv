@@ -21,6 +21,9 @@ import (
 // keys are blocked too. Armored keys and opaque-token-dominated messages are
 // only logged.
 
+// chatTextBlockedMarkers are best-effort indicators of one specific
+// client-side encryption tool. The list is expected to rotate; the structural
+// checks (bare public keys, opaque tokens) are the durable part.
 var chatTextBlockedMarkers = []string{
 	"AliceAvatarHello1:",
 	"AliceJoinProof2:",
@@ -202,10 +205,16 @@ type autoFlagger struct {
 
 type autoFlaggerState struct {
 	hits       int
+	lastSeen   time.Time
 	lastReport time.Time
 }
 
-const autoFlaggerWindow = 24 * time.Hour
+const (
+	autoFlaggerWindow = 24 * time.Hour
+	// autoFlaggerMaxUsers bounds the per-user throttle map: an arbitrarily long
+	// stream of distinct flagged senders must not grow it without limit.
+	autoFlaggerMaxUsers = 100_000
+)
 
 func (r *Router) chatTextPolicy() string {
 	if r == nil {
@@ -241,11 +250,19 @@ func (r *Router) checkChatTextPolicy(ctx context.Context, text string) error {
 
 // rejectBotAPIText applies the chat-text policy to a Bot API message body. The
 // gateway reports rejection through its string error convention.
-func (r *Router) rejectBotAPIText(text string) error {
-	if r == nil || r.chatTextPolicy() != "block" {
+func (r *Router) rejectBotAPIText(ctx context.Context, botID int64, text string) error {
+	policy := r.chatTextPolicy()
+	if policy == "" || policy == "off" {
 		return nil
 	}
-	if verdict, _ := classifyChatText(text); verdict == chatTextBlocked {
+	verdict, reason := classifyChatText(text)
+	if verdict == chatTextOK {
+		return nil
+	}
+	blocked := verdict == chatTextBlocked && policy == "block"
+	r.logContentPolicyHit(ctx, botID, "chat_text", reason, blocked)
+	r.noteContentPolicyHit(ctx, botID, "chat_text", reason, verdict == chatTextBlocked)
+	if blocked {
 		return errors.New("MESSAGE_CONTENT_BLOCKED")
 	}
 	return nil
@@ -273,11 +290,15 @@ func (r *Router) noteContentPolicyHit(ctx context.Context, userID int64, categor
 	if r.contentAutoReport.state == nil {
 		r.contentAutoReport.state = make(map[int64]*autoFlaggerState)
 	}
+	if len(r.contentAutoReport.state) >= autoFlaggerMaxUsers {
+		r.pruneAutoFlaggerLocked(now)
+	}
 	st := r.contentAutoReport.state[userID]
 	if st == nil {
 		st = &autoFlaggerState{}
 		r.contentAutoReport.state[userID] = st
 	}
+	st.lastSeen = now
 	st.hits++
 	shouldReport := immediate || st.hits >= 3
 	if shouldReport && !st.lastReport.IsZero() && now.Sub(st.lastReport) < autoFlaggerWindow {
@@ -296,5 +317,18 @@ func (r *Router) noteContentPolicyHit(ctx context.Context, userID int64, categor
 		domain.ModerationReasonOther, "auto_content_policy", category+": "+reason, now)
 	if err != nil && r.log != nil {
 		r.log.Warn("auto content-policy report failed", append(r.contextLogFields(ctx), zap.Error(err))...)
+	}
+}
+
+// pruneAutoFlaggerLocked drops idle entries; if the map is still at capacity it
+// is reset rather than grown without bound.
+func (r *Router) pruneAutoFlaggerLocked(now time.Time) {
+	for id, st := range r.contentAutoReport.state {
+		if now.Sub(st.lastSeen) >= autoFlaggerWindow {
+			delete(r.contentAutoReport.state, id)
+		}
+	}
+	if len(r.contentAutoReport.state) >= autoFlaggerMaxUsers {
+		r.contentAutoReport.state = make(map[int64]*autoFlaggerState)
 	}
 }

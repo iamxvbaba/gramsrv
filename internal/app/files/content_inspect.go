@@ -84,6 +84,8 @@ type ContentInspection struct {
 }
 
 // blockingIndicatorHeaders are content prefixes that have no legitimate use.
+// The list is best-effort and specific to one tool; it is expected to rotate,
+// which is why the structural checks matter more.
 var blockingIndicatorHeaders = [][]byte{
 	[]byte("ALICEU01"),
 }
