@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/ton"
 )
 
 // payments.sendStarGiftOnchainOffer records an on-chain offer as a service
@@ -23,6 +24,7 @@ func TestStarGiftOnchainOfferPostgres(t *testing.T) {
 	ownerPeer := domain.Peer{Type: domain.PeerTypeUser, ID: owner.ID}
 	t.Cleanup(func() {
 		_, _ = pool.Exec(ctx, `DELETE FROM star_gift_offers WHERE buyer_user_id=$1`, buyer.ID)
+		_, _ = pool.Exec(ctx, `DELETE FROM ton_balances WHERE user_id=$1`, buyer.ID)
 		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id=ANY($1::bigint[])`, []int64{owner.ID, buyer.ID})
 	})
 
@@ -55,6 +57,10 @@ func TestStarGiftOnchainOfferPostgres(t *testing.T) {
 		Backdrops: []domain.StarGiftCollectibleAttribute{{
 			Kind: domain.StarGiftCollectibleBackdrop, Name: "Backdrop", BackdropID: 1,
 			CenterColor: 0x112233, EdgeColor: 0x223344, PatternColor: 0x334455, TextColor: 0xffffff,
+			RarityKind: domain.StarGiftRarityPermille, RarityPermille: 500,
+		}, {
+			Kind: domain.StarGiftCollectibleBackdrop, Name: "Backdrop Two", BackdropID: 2,
+			CenterColor: 0x445566, EdgeColor: 0x556677, PatternColor: 0x667788, TextColor: 0xffffff,
 			RarityKind: domain.StarGiftRarityPermille, RarityPermille: 500,
 		}},
 		Actor: "integration", CommandID: "offer-pool-" + suffix,
@@ -104,7 +110,59 @@ func TestStarGiftOnchainOfferPostgres(t *testing.T) {
 	resolved, err := lifecycle.ResolveStarGiftOnchainOffer(ctx, domain.StarGiftResolveOfferRequest{
 		OwnerUserID: owner.ID, OfferMsgID: placed.Offer.OfferMsgID, Date: now + 4,
 	})
-	if err != nil || resolved.Offer.Status != "accepted" || resolved.Offer.Gift.GiftAddress != itemAddress {
-		t.Fatalf("resolve on-chain offer = %+v err=%v", resolved.Offer, err)
+	if err != nil {
+		t.Fatalf("resolve on-chain offer: %v", err)
 	}
+	// Accept is read-only (the client still signs); the offer row stays pending
+	// until chain reconciliation, so a lost transaction is retryable.
+	if resolved.Offer.Status != "pending" || resolved.Offer.OfferID != 4242 {
+		t.Fatalf("resolve on-chain offer = %+v, want pending offer 4242", resolved.Offer)
+	}
+	if resolved.Offer.Gift.GiftAddress == "" || !sameTonAddress(t, resolved.Offer.Gift.GiftAddress, itemAddress) {
+		t.Fatalf("resolved gift address = %q, want %q", resolved.Offer.Gift.GiftAddress, itemAddress)
+	}
+	// A decline is terminal server-side and advances the row.
+	declined, err := lifecycle.ResolveStarGiftOnchainOffer(ctx, domain.StarGiftResolveOfferRequest{
+		OwnerUserID: owner.ID, OfferMsgID: placed.Offer.OfferMsgID, Decline: true, Date: now + 5,
+	})
+	if err != nil || declined.Offer.Status != "declined" {
+		t.Fatalf("decline on-chain offer = %+v err=%v", declined.Offer, err)
+	}
+
+	// Regression (P0): expiry must never refund an on-chain offer, which never
+	// debited an internal balance in the first place.
+	expiring, err := lifecycle.SendStarGiftOnchainOffer(ctx, domain.StarGiftOfferRequest{
+		BuyerUserID: buyer.ID, Owner: ownerPeer, Slug: granted.Unique.Slug,
+		Price:    domain.StarGiftAmount{Currency: domain.StarGiftCurrencyTON, Amount: 1_000_000_000},
+		Duration: 120, RandomID: 4343, OfferID: 4343, OfferAddress: "0:" + strings.Repeat("ef", 32),
+		Date: now + 6,
+	})
+	if err != nil {
+		t.Fatalf("send expiring on-chain offer: %v", err)
+	}
+	if _, err := lifecycle.expireStarGiftOffersBatch(ctx, expiring.Offer.ExpiresAt+1, 100); err != nil {
+		t.Fatalf("expire on-chain offers: %v", err)
+	}
+	var balance int64
+	if err := pool.QueryRow(ctx, `SELECT COALESCE((SELECT balance_nanoton FROM ton_balances WHERE user_id=$1),0)`, buyer.ID).Scan(&balance); err != nil {
+		t.Fatalf("read buyer ton balance: %v", err)
+	}
+	if balance != 0 {
+		t.Fatalf("expiring an on-chain offer minted %d nanoton, want 0", balance)
+	}
+}
+
+// sameTonAddress compares two TON addresses by their canonical form, since the
+// store keeps the friendly (bounceable) form and the fixture uses raw form.
+func sameTonAddress(t *testing.T, a, b string) bool {
+	t.Helper()
+	pa, err := ton.ParseAddress(a)
+	if err != nil {
+		t.Fatalf("parse %q: %v", a, err)
+	}
+	pb, err := ton.ParseAddress(b)
+	if err != nil {
+		t.Fatalf("parse %q: %v", b, err)
+	}
+	return pa.String() == pb.String()
 }

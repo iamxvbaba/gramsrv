@@ -743,8 +743,17 @@ type StarGiftOfferResult struct {
 }
 
 type StarGiftResolveOfferRequest struct {
-	OwnerUserID     int64
-	OfferMsgID      int
+	OwnerUserID int64
+	// ActorUserID is the on-chain offer participant resolving the offer: the
+	// seller for accept/decline, the buyer for cancel. Zero falls back to
+	// OwnerUserID. The lookup accepts either participant, so a buyer can cancel
+	// its own offer.
+	ActorUserID int64
+	OfferMsgID  int
+	// Decline marks a seller-side decline. Accept and cancel return a payload the
+	// client still has to sign, so they are read-only lookups: the row advances
+	// only once the (reconciled) chain state says so, and a lost or abandoned
+	// transaction can be retried.
 	Decline         bool
 	Date            int
 	OriginAuthKeyID [8]byte

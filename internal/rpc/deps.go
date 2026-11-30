@@ -1424,6 +1424,9 @@ type WalletService interface {
 	GetProofChallenge(ctx context.Context, userID int64, authKeyID [8]byte) (domain.WalletChallenge, error)
 	// Links returns the given accounts' verified TON address bindings (read-only, does not create).
 	Links(ctx context.Context, userIDs []int64) ([]domain.WalletLink, error)
+	// UserByAddress maps a verified TON address back to its account, so the server
+	// can address an on-chain counterparty (a collectible gift's seller).
+	UserByAddress(ctx context.Context, address string) (int64, bool, error)
 	// State returns the account's current wallet binding and local ledger balance;
 	// ok=false when no wallet is bound, and the caller should return walletStateEmpty
 	// rather than fabricating an address.

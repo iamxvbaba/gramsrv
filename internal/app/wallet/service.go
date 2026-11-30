@@ -29,6 +29,10 @@ type Store interface {
 	// the stored link with reused=true so a retry cannot mint a second wallet.
 	CommitWalletCreated(context.Context, domain.WalletChallenge, domain.WalletLink, *StoredWalletKey, bool, time.Time) (domain.WalletLink, bool, error)
 	WalletLinks(context.Context, []int64) ([]domain.WalletLink, error)
+	// WalletUserByAddress is the reverse of WalletLinks: it maps a verified TON
+	// address back to the account bound to it, so the server can address an
+	// on-chain counterparty (for example a collectible gift's seller).
+	WalletUserByAddress(context.Context, string) (int64, bool, error)
 	// WalletKey returns the sealed custody key of a server-generated wallet. It
 	// is absent for imported wallets, which never have key material here, so
 	// only server-custodied wallets can sign an on-chain transfer.
@@ -360,6 +364,12 @@ func (s *Service) Links(ctx context.Context, ids []int64) ([]domain.WalletLink, 
 		return nil, ErrProviderRequest
 	}
 	return s.store.WalletLinks(ctx, ids)
+}
+
+// UserByAddress maps a verified TON address back to its account, so the server
+// can address an on-chain counterparty (a collectible gift's seller).
+func (s *Service) UserByAddress(ctx context.Context, address string) (int64, bool, error) {
+	return s.store.WalletUserByAddress(ctx, address)
 }
 
 // State reports the account's current wallet plus its balance from whichever

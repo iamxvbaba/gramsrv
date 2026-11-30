@@ -127,6 +127,9 @@ func (c *Chain) applyGiftMarketFromLocked(senderKey string, body *cell.Cell) err
 	item := msg.Item.String()
 	switch msg.Op {
 	case ton.GiftMarketListOp:
+		if owner := c.giftItemOwnerLocked(item); owner != "" && owner != senderKey {
+			return nil
+		}
 		c.giftSales[item] = &ton.GiftSale{
 			ItemAddress: item, SaleAddress: c.giftMarketAddr, Owner: senderKey,
 			Price: msg.Price, Fixed: msg.Fixed, Listed: true,
@@ -142,12 +145,16 @@ func (c *Chain) applyGiftMarketFromLocked(senderKey string, body *cell.Cell) err
 			c.setNFTGiftOwnerLocked(item, senderKey)
 		}
 	case ton.GiftMarketBuyOp:
-		if sale, ok := c.giftSales[item]; ok && sale.Listed {
+		if sale, ok := c.giftSales[item]; ok && sale.Listed && sale.Owner != senderKey {
 			sale.Listed = false
 			c.setNFTGiftOwnerLocked(item, senderKey)
 		}
 	case ton.GiftMarketOfferOp:
 		if msg.OfferID <= 0 {
+			return nil
+		}
+		// An owner cannot bid on its own item.
+		if owner := c.giftItemOwnerLocked(item); owner == senderKey {
 			return nil
 		}
 		if _, exists := c.giftOffers[msg.OfferID]; exists {
@@ -161,7 +168,8 @@ func (c *Chain) applyGiftMarketFromLocked(senderKey string, body *cell.Cell) err
 		c.giftOffers[msg.OfferID] = offer
 		c.giftItemOffers[item] = append(c.giftItemOffers[item], msg.OfferID)
 	case ton.GiftMarketAcceptOfferOp:
-		if offer, ok := c.giftOffers[msg.OfferID]; ok && offer.State == ton.GiftOfferPending {
+		// Only the seller accepts, and the sold item leaves the marketplace.
+		if offer, ok := c.giftOffers[msg.OfferID]; ok && offer.State == ton.GiftOfferPending && c.giftOfferSellerLocked(item) == senderKey {
 			offer.State = ton.GiftOfferAccepted
 			if sale, ok := c.giftSales[item]; ok {
 				sale.Listed = false
@@ -169,15 +177,35 @@ func (c *Chain) applyGiftMarketFromLocked(senderKey string, body *cell.Cell) err
 			c.setNFTGiftOwnerLocked(item, offer.Buyer)
 		}
 	case ton.GiftMarketDeclineOfferOp:
-		if offer, ok := c.giftOffers[msg.OfferID]; ok && offer.State == ton.GiftOfferPending {
+		if offer, ok := c.giftOffers[msg.OfferID]; ok && offer.State == ton.GiftOfferPending && c.giftOfferSellerLocked(item) == senderKey {
 			offer.State = ton.GiftOfferDeclined
 		}
 	case ton.GiftMarketCancelOfferOp:
-		if offer, ok := c.giftOffers[msg.OfferID]; ok && offer.State == ton.GiftOfferPending {
+		// Only the buyer withdraws its own offer.
+		if offer, ok := c.giftOffers[msg.OfferID]; ok && offer.State == ton.GiftOfferPending && offer.Buyer == senderKey {
 			offer.State = ton.GiftOfferCancelled
 		}
 	}
 	return nil
+}
+
+// giftItemOwnerLocked is the item's current owner as the simulator tracks it, or
+// "" when the item is unknown.
+func (c *Chain) giftItemOwnerLocked(item string) string {
+	key, ok := c.nftByAddress[item]
+	if !ok {
+		return ""
+	}
+	return c.nfts[key].Owner
+}
+
+// giftOfferSellerLocked is the seller who may accept/decline an offer: the live
+// listing's owner, falling back to the item owner when there is no listing.
+func (c *Chain) giftOfferSellerLocked(item string) string {
+	if sale, ok := c.giftSales[item]; ok {
+		return sale.Owner
+	}
+	return c.giftItemOwnerLocked(item)
 }
 
 func (c *Chain) setNFTGiftOwnerLocked(item, owner string) {

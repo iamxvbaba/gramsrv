@@ -42,6 +42,15 @@ func (f *walletRPCFixture) Links(context.Context, []int64) ([]domain.WalletLink,
 	return f.links, nil
 }
 
+func (f *walletRPCFixture) UserByAddress(_ context.Context, address string) (int64, bool, error) {
+	for _, link := range f.links {
+		if link.Address == address {
+			return link.UserID, true, nil
+		}
+	}
+	return 0, false, nil
+}
+
 func (f *walletRPCFixture) State(context.Context, int64) (domain.WalletLink, int64, bool, error) {
 	if len(f.links) == 0 {
 		return domain.WalletLink{}, 0, false, nil

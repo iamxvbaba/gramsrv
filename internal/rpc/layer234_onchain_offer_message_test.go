@@ -62,7 +62,11 @@ func TestLayer234OnchainOfferServiceMessage(t *testing.T) {
 		Owner: domain.Peer{Type: domain.PeerTypeUser, ID: 8002},
 	}
 	svc := &onchainOfferService{unique: gift}
-	r := New(Config{}, Deps{Gifts: svc, GiftMarket: chain}, zaptest.NewLogger(t), clock.System)
+	r := New(Config{}, Deps{
+		Gifts:      svc,
+		GiftMarket: chain,
+		Wallet:     &onchainWallet{links: []domain.WalletLink{{UserID: 8002, Address: seller}}},
+	}, zaptest.NewLogger(t), clock.System)
 
 	result, err := r.onPaymentsSendStarGiftOnchainOffer(ctx, &tg.PaymentsSendStarGiftOnchainOfferRequest{
 		Slug: gift.Slug, Amount: 400, Duration: 3600, RandomID: 909,

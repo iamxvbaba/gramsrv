@@ -16,8 +16,21 @@ import (
 
 type withdrawTestAccount struct{ AccountService }
 
-func (withdrawTestAccount) CheckTmpPassword(context.Context, int64, [8]byte, []byte, time.Time) error {
+func (withdrawTestAccount) ConsumeTmpPassword(_ context.Context, _ int64, _ [8]byte, tmp []byte, _ time.Time) error {
+	if len(tmp) == 0 {
+		return domain.ErrTmpPasswordInvalid
+	}
 	return nil
+}
+
+func (withdrawTestAccount) RevenueWithdrawalPasswordState(context.Context, int64) (domain.RevenueWithdrawalPasswordState, error) {
+	return domain.RevenueWithdrawalPasswordState{HasPassword: true, PasswordChangedAt: time.Now().Add(-48 * time.Hour)}, nil
+}
+
+type withdrawTestAuth struct{ AuthService }
+
+func (withdrawTestAuth) Authorization(context.Context, [8]byte) (domain.Authorization, bool, error) {
+	return domain.Authorization{AuthKeyID: [8]byte{1}, UserID: 7001, CreatedAt: time.Now().Add(-48 * time.Hour)}, true, nil
 }
 
 type withdrawTestChannels struct{ ChannelsService }
@@ -45,6 +58,7 @@ func withdrawTestRouter(t *testing.T, gifts *withdrawTestGifts) *Router {
 	t.Helper()
 	return New(Config{}, Deps{
 		Account:  withdrawTestAccount{},
+		Auth:     withdrawTestAuth{},
 		Channels: withdrawTestChannels{},
 		Gifts:    gifts,
 	}, zaptest.NewLogger(t), clock.System)

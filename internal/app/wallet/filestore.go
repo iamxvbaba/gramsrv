@@ -19,6 +19,7 @@ import (
 
 	"github.com/gofrs/flock"
 	"telesrv/internal/domain"
+	"telesrv/internal/ton"
 )
 
 var ErrWalletStore = errors.New("wallet state storage unavailable")
@@ -334,6 +335,60 @@ func (s *FileStore) WalletLinks(ctx context.Context, ids []int64) ([]domain.Wall
 		}
 	}
 	return result, nil
+}
+
+// WalletUserByAddress maps a verified TON address back to the account bound to
+// it. The wallet state directory is small (one file per bound account), so a
+// directory scan is the honest implementation; it is only used to address an
+// on-chain counterparty, not on any hot path.
+func (s *FileStore) WalletUserByAddress(ctx context.Context, address string) (int64, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, false, err
+	}
+	want := canonicalWalletAddress(address)
+	if want == "" {
+		return 0, false, nil
+	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return 0, false, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".") {
+			continue
+		}
+		userID, err := strconv.ParseInt(strings.TrimSuffix(name, ".json"), 10, 64)
+		if err != nil || userID <= 0 {
+			continue
+		}
+		record, err := s.read(userID)
+		if err != nil {
+			return 0, false, err
+		}
+		if record.Link != nil && canonicalWalletAddress(record.Link.Address) == want {
+			return userID, true, nil
+		}
+	}
+	return 0, false, nil
+}
+
+// canonicalWalletAddress normalizes a TON address for comparison, falling back
+// to the trimmed raw string when it is not parseable.
+func canonicalWalletAddress(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if addr, err := ton.ParseAddress(trimmed); err == nil {
+		return addr.String()
+	}
+	return trimmed
 }
 
 // WalletKey returns the sealed custody key for a server-generated wallet. An
