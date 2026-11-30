@@ -309,11 +309,13 @@ limits/quote/session). Providers are declared through `TELESRV_ONRAMP_PROVIDERS`
 
 Once a settled gateway payment is verified, `onramp.Service.Settle` credits the
 user's internal TON wallet through the `Creditor` seam
-(`app/stargifts.CreditWalletTon`); the payment reconciler owns idempotency. The
-one remaining wiring step is attaching a concrete `Gateway` — the
-Stars/Premium gateway stack (`internal/app/paymentproviders`) already exposes the
-matching `Create` contract, so `cmd/telesrv`'s `onrampProvidersFromConfig` only
-needs the adapter.
+(`app/stargifts.CreditWalletTon`); the payment reconciler owns idempotency. Each
+on-ramp gateway's payment rail is taken from the configured payment providers by
+id (`cmd/telesrv.onrampProvidersFromConfig` adapts a `paymentproviders.Provider`
+to the `onramp.Gateway` seam), so `createOnrampSession` opens a real invoice.
+
+Still to add: a wallet top-up product kind in the payment reconciler, so a paid
+top-up intent calls `onramp.Service.Settle` instead of the Stars/Premium settler.
 
 
 ## Not yet implemented

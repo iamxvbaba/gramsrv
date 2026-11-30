@@ -2117,7 +2117,7 @@ func run(logger *zap.Logger, opts runOptions) error {
 	// fail closed. The wallet-credit seam settles verified top-ups.
 	if len(cfg.OnrampProviders) > 0 {
 		onrampService = onrampapp.New(
-			onrampProvidersFromConfig(cfg.OnrampProviders),
+			onrampProvidersFromConfig(cfg.OnrampProviders, paymentProviders),
 			onrampapp.WithCreditor(onrampWalletCreditor{gifts: giftsService}),
 		)
 		logger.Info("wallet onramp enabled", zap.Int("providers", len(cfg.OnrampProviders)))
