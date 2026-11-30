@@ -49,9 +49,11 @@ type blobReferenceChecker interface {
 }
 
 // StorageOrphanReport reconciles the on-disk blob tree against the file_blobs
-// reference set and returns the objects with no reference. Read-only: it never
-// deletes or writes anything. maxObjects bounds the returned list (0 uses a
-// default); the counts always describe the full scan.
+// reference set and returns the objects with no reference. Objects younger than
+// orphanPurgeMinAge are excluded so the report matches what the purge can
+// actually reclaim. Read-only: it never deletes or writes anything. maxObjects
+// bounds the returned list (0 uses a default); the counts always describe the
+// full scan.
 func (s *Service) StorageOrphanReport(ctx context.Context, maxObjects int) (domain.StorageOrphanReport, error) {
 	backend := domain.MediaBackend(s.blobs.Name())
 	report := domain.StorageOrphanReport{Backend: string(backend)}
@@ -92,8 +94,14 @@ func (s *Service) StorageOrphanReport(ctx context.Context, maxObjects int) (doma
 		if _, ok := known[key]; ok {
 			continue
 		}
-		size, _, statErr := maintenance.StatObject(ctx, key)
+		size, modTime, statErr := maintenance.StatObject(ctx, key)
 		if statErr != nil {
+			continue
+		}
+		// An object younger than the purge floor may still be mid-upload (the
+		// bytes are written before the file_blobs row), so it is not reclaimable
+		// yet and must not be advertised as an orphan the operator can delete.
+		if !modTime.IsZero() && time.Since(modTime) < orphanPurgeMinAge {
 			continue
 		}
 		report.OrphanCount++

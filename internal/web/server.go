@@ -668,6 +668,9 @@ func (h *handler) addList(w http.ResponseWriter, r *http.Request) {
 	data.AppURLJS = template.JS(strconv.Quote(app))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=60")
+	// The body depends on Accept-Language, and the page is publicly
+	// cacheable, so a shared cache must key on it.
+	w.Header().Add("Vary", "Accept-Language")
 	if err := h.templates.execute(w, "landing", data); err != nil {
 		http.Error(w, "render shared folder page failed", http.StatusInternalServerError)
 	}
@@ -701,6 +704,9 @@ func (h *handler) inviteLink(w http.ResponseWriter, r *http.Request, hash string
 	data.AppURLJS = template.JS(strconv.Quote(app))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=60")
+	// The body depends on Accept-Language, and the page is publicly
+	// cacheable, so a shared cache must key on it.
+	w.Header().Add("Vary", "Accept-Language")
 	if err := h.templates.execute(w, "landing", data); err != nil {
 		http.Error(w, "render invite page failed", http.StatusInternalServerError)
 	}
@@ -760,6 +766,9 @@ func (h *handler) uniqueGift(w http.ResponseWriter, r *http.Request) {
 	data.AppURLJS = template.JS(strconv.Quote(app))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=60, must-revalidate")
+	// The body depends on Accept-Language, and the page is publicly
+	// cacheable, so a shared cache must key on it.
+	w.Header().Add("Vary", "Accept-Language")
 	if err := h.templates.execute(w, "landing", data); err != nil {
 		h.logger.Error("Render public unique star gift page failed", zap.String("slug", canonicalSlug), zap.Error(err))
 	}
@@ -822,6 +831,9 @@ func (h *handler) usernameLink(w http.ResponseWriter, r *http.Request) {
 	data.AppURLJS = template.JS(strconv.Quote(app))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=60, must-revalidate")
+	// The body depends on Accept-Language, and the page is publicly
+	// cacheable, so a shared cache must key on it.
+	w.Header().Add("Vary", "Accept-Language")
 	if err := h.templates.execute(w, "username-landing", data); err != nil {
 		h.logger.Error("Render public username page failed", zap.String("username", peer.username), zap.Error(err))
 	}
@@ -940,6 +952,9 @@ func (h *handler) serveSet(w http.ResponseWriter, r *http.Request, pathKind stri
 	data.AppURLJS = template.JS(strconv.Quote(app))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=60")
+	// The body depends on Accept-Language, and the page is publicly
+	// cacheable, so a shared cache must key on it.
+	w.Header().Add("Vary", "Accept-Language")
 	if err := h.templates.execute(w, "landing", data); err != nil {
 		http.Error(w, "render sticker set page failed", http.StatusInternalServerError)
 	}
@@ -1335,9 +1350,6 @@ func publicSecurityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
-		// The public pages render in the visitor's language and are cached
-		// publicly, so a shared cache must key on Accept-Language.
-		w.Header().Add("Vary", "Accept-Language")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -1475,6 +1487,9 @@ func (h *handler) serveUsernameNotFound(w http.ResponseWriter, r *http.Request, 
 	lang := h.translatorFor(r)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=30, must-revalidate")
+	// The body depends on Accept-Language, and the page is publicly cacheable,
+	// so a shared cache must key on it (set before WriteHeader).
+	w.Header().Add("Vary", "Accept-Language")
 	w.WriteHeader(http.StatusNotFound)
 	if err := h.templates.execute(w, "username-not-found", usernameNotFoundPage{
 		Translator: lang,

@@ -3,9 +3,9 @@
 //
 // The lock keys on the client address the server observed at signup -- never on
 // the client-declared initConnection device tuple, which any client can vary per
-// signup. IPv4 is keyed on the host address; IPv6 is reduced to its /64, because
-// a subscriber controls the whole /64 and could otherwise mint a fresh host per
-// signup for free. The address is recorded per account and hashed with a
+// signup. IPv4 is keyed on the host address; IPv6 is reduced to its /56, because
+// a subscriber controls every /64 inside the delegated prefix and could
+// otherwise mint a fresh /64 per signup for free. The address is recorded per account and hashed with a
 // server-side pepper to form the claim key, so a database dump cannot enumerate
 // the (low-entropy) address space offline.
 package startinggrant
@@ -66,11 +66,17 @@ func (l *Lock) Fingerprint(kind Kind, ip string) string {
 	return Fingerprint(l.Pepper, kind, ip)
 }
 
+// ipv6PrefixBytes is how much of an IPv6 address keys the lock. An ISP delegates
+// a /56 to one subscriber and the subscriber controls every /64 inside it, so
+// reducing to a single /64 would still let one subscriber mint 256 distinct keys
+// (and a /48 delegate 65 536). Key on the /56 instead: one subscription, one key.
+const ipv6PrefixBytes = 7 // /56
+
 // NormalizeIP returns the comparable lock key for a client address: the host
-// address for IPv4, the /64 network for IPv6, or "" when there is no usable,
-// parseable address. The /64 reduction is deliberately coarse -- a subscriber
-// controls the whole prefix -- and canonical output keeps different textual
-// spellings of the same network from producing different keys.
+// address for IPv4, the /56 network for IPv6, or "" when there is no usable,
+// parseable address. The /56 reduction is deliberately coarse -- a subscriber
+// controls every /64 inside the delegated prefix -- and canonical output keeps
+// different textual spellings of the same network from producing different keys.
 func NormalizeIP(ip string) string {
 	ip = strings.TrimSpace(ip)
 	if ip == "" {
@@ -88,7 +94,7 @@ func NormalizeIP(ip string) string {
 		return ""
 	}
 	var masked [net.IPv6len]byte
-	copy(masked[:8], v6[:8]) // keep the /64 prefix, zero the host part
+	copy(masked[:ipv6PrefixBytes], v6[:ipv6PrefixBytes]) // keep the prefix, zero the host part
 	return net.IP(masked[:]).String()
 }
 

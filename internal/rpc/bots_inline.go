@@ -166,6 +166,13 @@ func (r *Router) onMessagesSetInlineBotResults(ctx context.Context, req *tg.Mess
 	if err != nil {
 		return false, err
 	}
+	// Inline results are delivered to users verbatim when they pick one, so the
+	// chat-text policy applies to the bot's result bodies as well.
+	for _, result := range results.Results {
+		if err := r.checkChatTextPolicy(ctx, result.Message); err != nil {
+			return false, err
+		}
+	}
 	if !r.inlines.resolveContext(ctx, r.clock.Now(), botID, req.QueryID, results) {
 		return false, queryIDInvalidErr()
 	}

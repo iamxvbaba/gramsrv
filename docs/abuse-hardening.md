@@ -75,9 +75,10 @@ renditions, so their trailers are removed as a side effect.
 
 ## Chat text
 
-Plain message bodies and media captions (MTProto `messages.sendMessage`,
-`messages.editMessage`, `messages.sendMedia`, `messages.sendMultiMedia`, and
-the Bot API equivalents) are classified:
+Plain message bodies, media captions, forwarded bodies and inline bot results
+(MTProto `messages.sendMessage`, `messages.editMessage`, `messages.sendMedia`,
+`messages.sendMultiMedia`, `messages.forwardMessages` and
+`messages.setInlineBotResults`, plus the Bot API equivalents) are classified:
 
 - **Blocked** (`MESSAGE_CONTENT_BLOCKED`): the encryption-tool markers and bare
   base64 SubjectPublicKeyInfo keys (P-256/384/521, secp256k1, X25519, Ed25519,
@@ -111,6 +112,9 @@ from `log` to `block`.
   reports and behavioural signals apply.
 - Keys exchanged out of band, steganography inside valid media, and links to
   external file hosts can only be flagged, not stopped.
+- A forward (or an inline result) is classified when it is sent, so a body that
+  was stored before the policy was enabled is only caught when it is forwarded
+  again, not retroactively.
 - Forwards are not re-inspected: a forwarded message references an
   already-stored message and the policy ran when it was first sent.
 - Files under 4 KB are not checked statistically.

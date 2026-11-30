@@ -320,15 +320,26 @@ func (r *Router) noteContentPolicyHit(ctx context.Context, userID int64, categor
 	}
 }
 
-// pruneAutoFlaggerLocked drops idle entries; if the map is still at capacity it
-// is reset rather than grown without bound.
+// pruneAutoFlaggerLocked drops idle entries. If the map is still at capacity it
+// evicts the single least-recently-seen sender rather than clearing every entry,
+// so a flood of new senders cannot wipe the throttle state of everyone else.
 func (r *Router) pruneAutoFlaggerLocked(now time.Time) {
 	for id, st := range r.contentAutoReport.state {
 		if now.Sub(st.lastSeen) >= autoFlaggerWindow {
 			delete(r.contentAutoReport.state, id)
 		}
 	}
-	if len(r.contentAutoReport.state) >= autoFlaggerMaxUsers {
-		r.contentAutoReport.state = make(map[int64]*autoFlaggerState)
+	if len(r.contentAutoReport.state) < autoFlaggerMaxUsers {
+		return
+	}
+	var oldestID int64
+	var oldestSeen time.Time
+	for id, st := range r.contentAutoReport.state {
+		if oldestID == 0 || st.lastSeen.Before(oldestSeen) {
+			oldestID, oldestSeen = id, st.lastSeen
+		}
+	}
+	if oldestID != 0 {
+		delete(r.contentAutoReport.state, oldestID)
 	}
 }
