@@ -43,6 +43,16 @@ type UserStore interface {
 	UpdatePersonalChannel(ctx context.Context, userID int64, channelID int64) (domain.User, error)
 }
 
+// SignupIPRecorder is the optional production capability that persists the
+// client IP observed at signup so a one-time starting grant can be locked to a
+// single account per address (see package internal/startinggrant). The
+// in-memory test store deliberately omits it and grants as before.
+type SignupIPRecorder interface {
+	// SetSignupIP records (or replaces) the account's signup IP. An empty IP is
+	// a no-op.
+	SetSignupIP(ctx context.Context, userID int64, ip string) error
+}
+
 // UserLastSeenUpdate is one monotonic durable presence watermark. Writers must
 // apply the maximum timestamp for duplicate user IDs and must never move the
 // stored value backwards.

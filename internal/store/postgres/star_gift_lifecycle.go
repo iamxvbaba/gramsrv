@@ -14,21 +14,23 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/startinggrant"
 	"telesrv/internal/store"
 	"telesrv/internal/store/postgres/sqlcgen"
 	"telesrv/internal/ton"
 )
 
 type StarGiftLifecycleStore struct {
-	db               sqlcgen.DBTX
-	messages         *MessageStore
-	tonStartingGrant int64
-	market           domain.StarGiftMarketPolicy
-	craftDraw        func(int) (int, error)
-	crossCraft       StarGiftCrossCraftGenerator
-	crossCraftUsers  map[int64]bool
-	crossCraftChance int
-	crossCraftBlobs  StarGiftCrossCraftBlobReader
+	db                sqlcgen.DBTX
+	messages          *MessageStore
+	tonStartingGrant  int64
+	startingGrantLock *startinggrant.Lock
+	market            domain.StarGiftMarketPolicy
+	craftDraw         func(int) (int, error)
+	crossCraft        StarGiftCrossCraftGenerator
+	crossCraftUsers   map[int64]bool
+	crossCraftChance  int
+	crossCraftBlobs   StarGiftCrossCraftBlobReader
 }
 
 type StarGiftLifecycleOption func(*StarGiftLifecycleStore)
@@ -75,6 +77,13 @@ func WithStarGiftCraftDraw(draw func(int) (int, error)) StarGiftLifecycleOption 
 			s.craftDraw = draw
 		}
 	}
+}
+
+// WithStarGiftStartingGrantLock supplies the per-address lock (pepper + rolling
+// budget) for the internal-TON one-time starting grant. A nil or disabled lock
+// imposes no restriction (used by narrow tests).
+func WithStarGiftStartingGrantLock(lock *startinggrant.Lock) StarGiftLifecycleOption {
+	return func(s *StarGiftLifecycleStore) { s.startingGrantLock = lock }
 }
 
 func NewStarGiftLifecycleStore(db sqlcgen.DBTX, messages *MessageStore, tonStartingGrant int64, opts ...StarGiftLifecycleOption) *StarGiftLifecycleStore {
@@ -1839,6 +1848,16 @@ func (s *StarGiftLifecycleStore) TonBalance(ctx context.Context, userID int64) (
 }
 
 func (s *StarGiftLifecycleStore) ensureTonGrantTx(ctx context.Context, tx pgx.Tx, userID int64, date int) (int64, error) {
+	// Claim before touching ton_balances, mirroring the Stars path. Only a
+	// positive grant consumes the claim, so a disabled grant claims nothing.
+	allowed := true
+	if s.tonStartingGrant > 0 {
+		var err error
+		allowed, err = startingGrantAllowedTx(ctx, tx, startinggrant.KindTON, userID, s.startingGrantLock)
+		if err != nil {
+			return 0, err
+		}
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO ton_balances(user_id,balance_nanoton,granted) VALUES($1,0,false)
 ON CONFLICT(user_id) DO NOTHING`, userID); err != nil {
 		return 0, err
@@ -1852,11 +1871,17 @@ ON CONFLICT(user_id) DO NOTHING`, userID); err != nil {
 	if granted {
 		return balance, nil
 	}
+	// One-time per signup IP: a second account from the same address is marked
+	// granted without credit.
+	credited := int64(0)
+	if allowed {
+		credited = s.tonStartingGrant
+	}
 	if err := tx.QueryRow(ctx, `UPDATE ton_balances SET balance_nanoton=balance_nanoton+$2,granted=true,updated_at=now()
-WHERE user_id=$1 RETURNING balance_nanoton`, userID, s.tonStartingGrant).Scan(&balance); err != nil {
+WHERE user_id=$1 RETURNING balance_nanoton`, userID, credited).Scan(&balance); err != nil {
 		return 0, err
 	}
-	if s.tonStartingGrant > 0 {
+	if allowed && s.tonStartingGrant > 0 {
 		if _, err := tx.Exec(ctx, `INSERT INTO ton_transactions(user_id,amount_nanoton,reason,date)
 VALUES($1,$2,$3,$4)`, userID, s.tonStartingGrant, string(domain.StarsReasonGrant), date); err != nil {
 			return 0, err

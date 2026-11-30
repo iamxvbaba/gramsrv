@@ -587,6 +587,20 @@ func (s *UserStore) Create(ctx context.Context, u domain.User) (domain.User, err
 	return userFromModel(row), nil
 }
 
+// SetSignupIP records the account's signup client IP used to lock one-time
+// starting grants to one account per address.
+func (s *UserStore) SetSignupIP(ctx context.Context, userID int64, ip string) error {
+	if userID == 0 || ip == "" {
+		return nil
+	}
+	if _, err := s.db.Exec(ctx, `
+INSERT INTO user_signup_ips (user_id, ip) VALUES ($1, $2)
+ON CONFLICT (user_id) DO UPDATE SET ip = EXCLUDED.ip`, userID, ip); err != nil {
+		return fmt.Errorf("set signup ip: %w", err)
+	}
+	return nil
+}
+
 // SetPremiumUntil sets the Premium expiry to an absolute Unix second (0 = clear Premium).
 func (s *UserStore) SetPremiumUntil(ctx context.Context, userID int64, until int) (domain.User, error) {
 	row, err := s.q.SetUserPremiumUntil(ctx, sqlcgen.SetUserPremiumUntilParams{

@@ -9,18 +9,34 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/startinggrant"
 	"telesrv/internal/store/postgres/sqlcgen"
 )
 
 // StarsStore implements store.StarsStore with PostgreSQL (the local Stars ledger).
 // Debit/credit/grant each complete in a single transaction: the balance and the ledger never drift.
 type StarsStore struct {
-	db sqlcgen.DBTX
+	db                sqlcgen.DBTX
+	startingGrantLock *startinggrant.Lock
+}
+
+// StarsStoreOption configures StarsStore.
+type StarsStoreOption func(*StarsStore)
+
+// WithStarsStartingGrantLock supplies the per-address lock (pepper + rolling
+// budget) for the one-time starting grant. A nil or disabled lock imposes no
+// restriction (used by narrow tests).
+func WithStarsStartingGrantLock(lock *startinggrant.Lock) StarsStoreOption {
+	return func(s *StarsStore) { s.startingGrantLock = lock }
 }
 
 // NewStarsStore creates a StarsStore on top of a pgx pool (or transaction).
-func NewStarsStore(db sqlcgen.DBTX) *StarsStore {
-	return &StarsStore{db: db}
+func NewStarsStore(db sqlcgen.DBTX, opts ...StarsStoreOption) *StarsStore {
+	s := &StarsStore{db: db}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 func (s *StarsStore) GetBalance(ctx context.Context, userID int64) (domain.StarsBalance, error) {
@@ -51,29 +67,47 @@ func (s *StarsStore) EnsureGrant(ctx context.Context, userID, amount int64, date
 	out := domain.StarsBalance{UserID: userID}
 	applied := false
 	err := withTx(ctx, s.db, "ensure stars grant", func(tx pgx.Tx) error {
+		// Claim before locking any balance row (same order as the paid-reaction
+		// path) so the two grant paths can never deadlock.
+		allowed, err := startingGrantAllowedTx(ctx, tx, startinggrant.KindStars, userID, s.startingGrantLock)
+		if err != nil {
+			return err
+		}
 		var balance int64
 		var granted bool
-		err := tx.QueryRow(ctx, `SELECT balance, granted FROM stars_balances WHERE user_id = $1 FOR UPDATE`, userID).
+		selErr := tx.QueryRow(ctx, `SELECT balance, granted FROM stars_balances WHERE user_id = $1 FOR UPDATE`, userID).
 			Scan(&balance, &granted)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			if _, err := tx.Exec(ctx, `INSERT INTO stars_balances (user_id, balance, granted, updated_at) VALUES ($1, $2, true, now())`,
-				userID, amount); err != nil {
-				return fmt.Errorf("insert stars balance grant: %w", err)
-			}
-			out.Balance, out.Granted, applied = amount, true, true
-		case err != nil:
-			return fmt.Errorf("select stars balance for grant: %w", err)
-		case granted:
+		if selErr != nil && !errors.Is(selErr, pgx.ErrNoRows) {
+			return fmt.Errorf("select stars balance for grant: %w", selErr)
+		}
+		if selErr == nil && granted {
 			out.Balance, out.Granted = balance, true
 			return nil
+		}
+		// One-time per signup IP: a second account from the same address is
+		// marked granted without credit and without a ledger row.
+		credited := int64(0)
+		if allowed {
+			credited = amount
+		}
+		switch {
+		case errors.Is(selErr, pgx.ErrNoRows):
+			if _, err := tx.Exec(ctx, `INSERT INTO stars_balances (user_id, balance, granted, updated_at) VALUES ($1, $2, true, now())`,
+				userID, credited); err != nil {
+				return fmt.Errorf("insert stars balance grant: %w", err)
+			}
+			out.Balance, out.Granted = credited, true
 		default:
 			if err := tx.QueryRow(ctx, `UPDATE stars_balances SET balance = balance + $2, granted = true, updated_at = now() WHERE user_id = $1 RETURNING balance`,
-				userID, amount).Scan(&out.Balance); err != nil {
+				userID, credited).Scan(&out.Balance); err != nil {
 				return fmt.Errorf("update stars balance grant: %w", err)
 			}
-			out.Granted, applied = true, true
+			out.Granted = true
 		}
+		if !allowed {
+			return nil
+		}
+		applied = true
 		return insertStarsTxn(ctx, tx, userID, amount, domain.StarsReasonGrant, domain.Peer{}, date, "", "")
 	})
 	if err != nil {
