@@ -31,6 +31,9 @@ type ChannelStore struct {
 	// paidReactionStartingGrant mirrors app/stars lazy grant policy inside the
 	// paid reaction settlement transaction.
 	paidReactionStartingGrant int64
+	// startingGrantPepper locks the paid-reaction starting grant to one account
+	// per signup IP, shared with the regular stars grant path.
+	startingGrantPepper []byte
 }
 
 // ChannelStoreOption adjusts a PostgreSQL ChannelStore dependency.
@@ -113,6 +116,13 @@ func WithChannelStarsStartingGrant(amount int64) ChannelStoreOption {
 			s.paidReactionStartingGrant = 0
 		}
 	}
+}
+
+// WithChannelStartingGrantPepper supplies the server-side HMAC pepper that
+// locks the paid-reaction starting grant to one account per signup IP. Without
+// it the lock is disabled (used by narrow tests).
+func WithChannelStartingGrantPepper(pepper []byte) ChannelStoreOption {
+	return func(s *ChannelStore) { s.startingGrantPepper = pepper }
 }
 
 // cacheActive reports whether the channel row cache is usable for the current handle: only when

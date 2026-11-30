@@ -587,16 +587,16 @@ func (s *UserStore) Create(ctx context.Context, u domain.User) (domain.User, err
 	return userFromModel(row), nil
 }
 
-// SetSignupFingerprint records the account's signup device fingerprint used to
-// lock one-time starting grants to one account per device.
-func (s *UserStore) SetSignupFingerprint(ctx context.Context, userID int64, fingerprint string) error {
-	if userID == 0 || fingerprint == "" {
+// SetSignupIP records the account's signup client IP used to lock one-time
+// starting grants to one account per address.
+func (s *UserStore) SetSignupIP(ctx context.Context, userID int64, ip string) error {
+	if userID == 0 || ip == "" {
 		return nil
 	}
 	if _, err := s.db.Exec(ctx, `
-INSERT INTO user_signup_fingerprints (user_id, fingerprint) VALUES ($1, $2)
-ON CONFLICT (user_id) DO UPDATE SET fingerprint = EXCLUDED.fingerprint`, userID, fingerprint); err != nil {
-		return fmt.Errorf("set signup fingerprint: %w", err)
+INSERT INTO user_signup_ips (user_id, ip) VALUES ($1, $2)
+ON CONFLICT (user_id) DO UPDATE SET ip = EXCLUDED.ip`, userID, ip); err != nil {
+		return fmt.Errorf("set signup ip: %w", err)
 	}
 	return nil
 }

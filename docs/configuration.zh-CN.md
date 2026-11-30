@@ -622,12 +622,13 @@ active key。不要手工编辑 manifest 或 PEM，不要在各实例上分别�
 | `TELESRV_PREMIUM_BOT_USER_ID` | int64 / `1250000015` | 内置 Premium bot 的稳定用户 ID；必须为正且不能与其他系统账号冲突。 |
 | `TELESRV_PREMIUM_PLANS` | `months:days:stars` CSV / `3:90:750,6:180:1300,12:365:2400` | 初始化并同步由配置管理的 Premium 套餐；月份不得重复，所有值必须为正且在边界内。在管理界面保存后，该行转为管理员管理，后续重启不会覆盖它。目录变更会提升持久化版本，使旧价格 form 失效。 |
 | `TELESRV_PREMIUM_GRANT_MONTHS` | int / `3` | 新注册账号默认 Premium 月数；`0` 关闭新赠送，不影响已有迁移 backfill。 |
-| `TELESRV_STARS_STARTING_GRANT` | int64 / `1000` | 对所有账号幂等惰性授予的 Stars 起始余额；`0` 关闭自动赠送。按注册设备（IP 与设备指纹的哈希）锁定为每设备仅一个账号可领取，防止靠重建账号刷取。 |
+| `TELESRV_STARS_STARTING_GRANT` | int64 / `1000` | 对所有账号幂等惰性授予的 Stars 起始余额；`0` 关闭自动赠送。按注册 IP（服务器观测到的地址）锁定为每 IP 仅一个账号可领取，防止靠重建账号刷取。 |
+| `TELESRV_STARS_STARTING_GRANT_PEPPER_FILE` | path / `data/starting-grant/pepper` | 为每 IP 起始赠送锁生成 HMAC 密钥的原始 32 字节 pepper（Stars 与内部 TON 账本共用）。缺失时首次启动自动生成；丢失只会重置已领取过赠送的地址。 |
 | `TELESRV_PREMIUM_SWEEP_INTERVAL` | duration / `1m` | 过期 Premium 清理/推送周期；读取路径独立即时派生到期状态。 |
 | `TELESRV_PREMIUM_SWEEP_BATCH` | int / `500` | 单次 sweep 最大处理行数。 |
 | `TELESRV_STARGIFT_SWEEP_INTERVAL` | duration / `15s` | Star Gift 报价/竞拍本地生命周期清扫周期；不会连接区块链。 |
 | `TELESRV_STARGIFT_SWEEP_BATCH` | int / `1000` | 单次礼物生命周期清扫最多处理的报价、竞拍与 outbox 工作量。 |
-| `TELESRV_STARGIFT_TON_STARTING_GRANT` | int64 / `10000000000` | 每个用户首次访问 telesrv 内部 TON 账本时幂等授予的 nanoton；`0` 关闭赠送。它不是链上资产。与 Stars 起始余额一样，按注册设备锁定为每设备仅一个账号可领取。 |
+| `TELESRV_STARGIFT_TON_STARTING_GRANT` | int64 / `10000000000` | 每个用户首次访问 telesrv 内部 TON 账本时幂等授予的 nanoton；`0` 关闭赠送。它不是链上资产。与 Stars 起始余额一样，按注册 IP 锁定为每 IP 仅一个账号可领取。 |
 | `TELESRV_STARGIFT_TRANSFER_STARS` | int64 / `25` | collectible 转赠费用；设为 `0` 时使用免费转赠 RPC。 |
 | `TELESRV_STARGIFT_DROP_DETAILS_STARS` | int64 / `25` | 移除 collectible 原始发送者/附言信息所需 Stars。 |
 | `TELESRV_STARGIFT_OFFER_MIN_STARS` | int / `1` | collectible 签发时固化的用户持有礼物最低 Stars 报价；`0` 不开放报价入口。 |

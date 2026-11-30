@@ -3465,10 +3465,10 @@ type UserSavedReactionTag struct {
 	UpdatedAt     pgtype.Timestamptz
 }
 
-type UserSignupFingerprint struct {
-	UserID      int64
-	Fingerprint string
-	CreatedAt   pgtype.Timestamptz
+type UserSignupIp struct {
+	UserID    int64
+	Ip        string
+	CreatedAt pgtype.Timestamptz
 }
 
 type UserStickerCollection struct {

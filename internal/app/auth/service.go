@@ -20,6 +20,7 @@ import (
 	"telesrv/internal/domain"
 	"telesrv/internal/identity"
 	"telesrv/internal/otpdelivery"
+	"telesrv/internal/startinggrant"
 	"telesrv/internal/store"
 )
 
@@ -1290,13 +1291,13 @@ func (s *Service) SignUp(ctx context.Context, auth domain.Authorization, phone, 
 			return domain.User{}, domain.Message{}, err
 		}
 	}
-	// Record the signup client fingerprint so the lazy starting grants can be
-	// locked to one account per device, blocking account-recreation farming.
-	if recorder, ok := s.users.(store.SignupFingerprintRecorder); ok {
-		if fingerprint := domain.StartingGrantFingerprint(auth); fingerprint != "" {
-			if err := recorder.SetSignupFingerprint(ctx, u.ID, fingerprint); err != nil {
-				return domain.User{}, domain.Message{}, err
-			}
+	// Record the signup client IP so the lazy starting grants can be locked to
+	// one account per address, blocking account-recreation farming. Best-effort:
+	// the account is already committed, so a failure here must not fail the
+	// signup the client would otherwise be able to complete only once.
+	if recorder, ok := s.users.(store.SignupIPRecorder); ok {
+		if ip := startinggrant.NormalizeIP(auth.IP); ip != "" {
+			_ = recorder.SetSignupIP(ctx, u.ID, ip)
 		}
 	}
 	if err := s.bind(ctx, auth, u.ID); err != nil {

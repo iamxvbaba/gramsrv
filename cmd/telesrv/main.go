@@ -95,6 +95,7 @@ import (
 	freezeseed "telesrv/internal/seed/freeze"
 	"telesrv/internal/serverinfo"
 	"telesrv/internal/sfu"
+	"telesrv/internal/startinggrant"
 	storepkg "telesrv/internal/store"
 	"telesrv/internal/store/memory"
 	"telesrv/internal/store/postgres"
@@ -976,9 +977,17 @@ func run(logger *zap.Logger) error {
 		cfg.ChannelDifferenceCacheTTL,
 	)
 	channelBoostCache := postgres.NewChannelBoostCache(cfg.ChannelBoostCacheMaxEntries, cfg.ChannelBoostCacheTTL)
+	// Server-side pepper for the one-time starting-grant lock. Generated on
+	// first boot when missing; it is not a mounted secret, so a backup that
+	// restores data/ keeps the existing claims valid.
+	startingGrantPepper, err := startinggrant.LoadOrGeneratePepper(cfg.StartingGrantPepperFile)
+	if err != nil {
+		return fmt.Errorf("load starting grant pepper: %w", err)
+	}
 	channelStore := postgres.NewChannelStore(pool,
 		postgres.WithChannelAllocators(channelIDAllocator, channelMessageIDAllocator),
 		postgres.WithChannelStarsStartingGrant(cfg.StarsStartingGrant),
+		postgres.WithChannelStartingGrantPepper(startingGrantPepper),
 		postgres.WithChannelLogger(logger.Named("store").Named("channels")),
 		postgres.WithChannelRowCache(channelRowCache),
 		postgres.WithChannelTopMessageCache(channelTopMessageCache),
@@ -1463,7 +1472,7 @@ func run(logger *zap.Logger) error {
 	secretChatStore := postgres.NewSecretChatStore(pool)
 	encryptedQueueStore := postgres.NewEncryptedQueueStore(pool)
 	secretChatService := secretchatapp.NewService(secretChatStore, encryptedQueueStore)
-	starsStore := postgres.NewStarsStore(pool)
+	starsStore := postgres.NewStarsStore(pool, postgres.WithStarsStartingGrantPepper(startingGrantPepper))
 	starsPurchaseStore := postgres.NewStarsPurchaseStore(pool, messageStore, channelStore)
 	starsService := stars.NewService(starsStore,
 		stars.WithStartingGrant(cfg.StarsStartingGrant),
@@ -1562,6 +1571,7 @@ func run(logger *zap.Logger) error {
 		CraftChancePermille: cfg.StarGiftCraftChancePermille,
 	}))
 	starGiftLifecycleStore := postgres.NewStarGiftLifecycleStore(pool, messageStore, cfg.StarGiftTONStartingGrant,
+		postgres.WithStarGiftStartingGrantPepper(startingGrantPepper),
 		postgres.WithStarGiftMarketPolicy(domain.StarGiftMarketPolicy{
 			StarsProceedsPermille: cfg.StarGiftStarsProceedsPermille,
 			TONProceedsPermille:   cfg.StarGiftTONProceedsPermille,
@@ -2422,6 +2432,7 @@ func run(logger *zap.Logger) error {
 	if telegramLoginService != nil {
 		go runTelegramLoginRetention(ctx, telegramLoginService, cfg.TelegramLoginRetention, cfg.TelegramLoginSweepInterval, cfg.TelegramLoginSweepBatch, logger.Named("telegram-login-retention"))
 	}
+	go runStartingGrantClaimRetention(ctx, starsStore, logger.Named("starting-grant-retention"))
 	go func() {
 		interval := cfg.StarGiftSweepInterval
 		if interval <= 0 {
@@ -2636,6 +2647,41 @@ func donationsWalletKey(cfg config.Config) (donationsapp.EncryptionKey, error) {
 		return donationsapp.ParseEncryptionKey(key)
 	}
 	return donationsapp.LoadOrGenerateEncryptionKey(cfg.DonationWalletKeyPath)
+}
+
+// startingGrantClaimRetention bounds how long a one-time starting-grant claim
+// (a keyed signup IP) is remembered. Deleting a claim only means the address may
+// receive a starting grant again after the window; the year-long default keeps
+// the anti-farm lock effective while capping retention.
+const startingGrantClaimRetention = 365 * 24 * time.Hour
+
+// runStartingGrantClaimRetention periodically prunes claims older than the
+// retention window so the lock cannot become a permanent cross-account
+// identifier. It runs once at startup, then daily.
+func runStartingGrantClaimRetention(ctx context.Context, store *postgres.StarsStore, logger *zap.Logger) {
+	run := func() {
+		deleted, err := store.PruneStartingGrantClaims(ctx, time.Now().UTC().Add(-startingGrantClaimRetention))
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Warn("starting_grant_claim_retention_failed", zap.Error(err))
+			}
+			return
+		}
+		if deleted > 0 {
+			logger.Info("starting_grant_claim_retention_completed", zap.Int64("deleted", deleted))
+		}
+	}
+	run()
+	ticker := time.NewTicker(24 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			run()
+		}
+	}
 }
 
 func runTelegramLoginRetention(ctx context.Context, service *telegramloginapp.Service, retention, interval time.Duration, batch int, logger *zap.Logger) {

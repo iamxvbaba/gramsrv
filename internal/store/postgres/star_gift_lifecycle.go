@@ -14,21 +14,23 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/startinggrant"
 	"telesrv/internal/store"
 	"telesrv/internal/store/postgres/sqlcgen"
 	"telesrv/internal/ton"
 )
 
 type StarGiftLifecycleStore struct {
-	db               sqlcgen.DBTX
-	messages         *MessageStore
-	tonStartingGrant int64
-	market           domain.StarGiftMarketPolicy
-	craftDraw        func(int) (int, error)
-	crossCraft       StarGiftCrossCraftGenerator
-	crossCraftUsers  map[int64]bool
-	crossCraftChance int
-	crossCraftBlobs  StarGiftCrossCraftBlobReader
+	db                  sqlcgen.DBTX
+	messages            *MessageStore
+	tonStartingGrant    int64
+	startingGrantPepper []byte
+	market              domain.StarGiftMarketPolicy
+	craftDraw           func(int) (int, error)
+	crossCraft          StarGiftCrossCraftGenerator
+	crossCraftUsers     map[int64]bool
+	crossCraftChance    int
+	crossCraftBlobs     StarGiftCrossCraftBlobReader
 }
 
 type StarGiftLifecycleOption func(*StarGiftLifecycleStore)
@@ -75,6 +77,13 @@ func WithStarGiftCraftDraw(draw func(int) (int, error)) StarGiftLifecycleOption 
 			s.craftDraw = draw
 		}
 	}
+}
+
+// WithStarGiftStartingGrantPepper supplies the server-side HMAC pepper used to
+// lock the internal-TON one-time starting grant to one account per signup IP.
+// Without it the lock is disabled (used by narrow tests).
+func WithStarGiftStartingGrantPepper(pepper []byte) StarGiftLifecycleOption {
+	return func(s *StarGiftLifecycleStore) { s.startingGrantPepper = pepper }
 }
 
 func NewStarGiftLifecycleStore(db sqlcgen.DBTX, messages *MessageStore, tonStartingGrant int64, opts ...StarGiftLifecycleOption) *StarGiftLifecycleStore {
@@ -1839,6 +1848,16 @@ func (s *StarGiftLifecycleStore) TonBalance(ctx context.Context, userID int64) (
 }
 
 func (s *StarGiftLifecycleStore) ensureTonGrantTx(ctx context.Context, tx pgx.Tx, userID int64, date int) (int64, error) {
+	// Claim before touching ton_balances, mirroring the Stars path. Only a
+	// positive grant consumes the claim, so a disabled grant claims nothing.
+	allowed := true
+	if s.tonStartingGrant > 0 {
+		var err error
+		allowed, err = startingGrantAllowedTx(ctx, tx, startinggrant.KindTON, userID, s.startingGrantPepper)
+		if err != nil {
+			return 0, err
+		}
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO ton_balances(user_id,balance_nanoton,granted) VALUES($1,0,false)
 ON CONFLICT(user_id) DO NOTHING`, userID); err != nil {
 		return 0, err
@@ -1852,17 +1871,8 @@ ON CONFLICT(user_id) DO NOTHING`, userID); err != nil {
 	if granted {
 		return balance, nil
 	}
-	// One-time per signup device, mirroring the Stars claim: a second account
-	// from the same IP + device tuple is marked granted without credit. Only a
-	// positive grant consumes the claim, so a disabled grant claims nothing.
-	allowed := true
-	if s.tonStartingGrant > 0 {
-		var err error
-		allowed, err = startingGrantAllowedTx(ctx, tx, domain.StartingGrantKindTON, userID)
-		if err != nil {
-			return 0, err
-		}
-	}
+	// One-time per signup IP: a second account from the same address is marked
+	// granted without credit.
 	credited := int64(0)
 	if allowed {
 		credited = s.tonStartingGrant

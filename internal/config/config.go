@@ -724,6 +724,10 @@ type Config struct {
 	// StarsStartingGrant is the starting balance of the local Stars ledger (granted lazily on first read, the
 	// granted boolean is idempotent, covering new and old accounts with no backfill migration); 0 disables the automatic grant.
 	StarsStartingGrant int64
+	// StartingGrantPepperFile is the raw 32-byte HMAC pepper that locks the
+	// one-time starting grants to one account per signup IP. Generated on first
+	// boot when missing (like the RSA key); losing it only resets the lock.
+	StartingGrantPepperFile string
 	// PremiumSweepInterval is the polling interval of the Premium-expiry sweeper. Premium delivery correctness is
 	// derived live from the read path; the sweeper only cleans up expired rows and pushes updateUser notifications.
 	PremiumSweepInterval time.Duration
@@ -1426,6 +1430,7 @@ func Load() (Config, error) {
 		PasskeyRPID:                      envOr("TELESRV_PASSKEY_RP_ID", "telesrv.net"),
 		PasskeyAllowedOrigins:            envListOr("TELESRV_PASSKEY_ALLOWED_ORIGINS", nil),
 		StarsStartingGrant:               int64(envIntOr("TELESRV_STARS_STARTING_GRANT", 1000)),
+		StartingGrantPepperFile:          envOr("TELESRV_STARS_STARTING_GRANT_PEPPER_FILE", "data/starting-grant/pepper"),
 		PremiumSweepInterval:             envDurationOr("TELESRV_PREMIUM_SWEEP_INTERVAL", time.Minute),
 		PremiumSweepBatch:                envIntOr("TELESRV_PREMIUM_SWEEP_BATCH", 500),
 		StarGiftSweepInterval:            envDurationOr("TELESRV_STARGIFT_SWEEP_INTERVAL", 15*time.Second),
@@ -2175,6 +2180,9 @@ func validateStarGiftConfig(cfg Config) error {
 	}
 	if cfg.StarGiftTONStartingGrant < 0 {
 		return fmt.Errorf("TELESRV_STARGIFT_TON_STARTING_GRANT must be non-negative")
+	}
+	if strings.TrimSpace(cfg.StartingGrantPepperFile) == "" {
+		return fmt.Errorf("TELESRV_STARS_STARTING_GRANT_PEPPER_FILE must not be empty")
 	}
 	if cfg.StarGiftTransferStars < 0 || cfg.StarGiftDropOriginalDetailsStars < 0 || cfg.StarGiftOfferMinStars < 0 {
 		return fmt.Errorf("TELESRV_STARGIFT_TRANSFER_STARS, TELESRV_STARGIFT_DROP_DETAILS_STARS and TELESRV_STARGIFT_OFFER_MIN_STARS must be non-negative")

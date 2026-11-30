@@ -9,18 +9,34 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/startinggrant"
 	"telesrv/internal/store/postgres/sqlcgen"
 )
 
 // StarsStore implements store.StarsStore with PostgreSQL (the local Stars ledger).
 // Debit/credit/grant each complete in a single transaction: the balance and the ledger never drift.
 type StarsStore struct {
-	db sqlcgen.DBTX
+	db                  sqlcgen.DBTX
+	startingGrantPepper []byte
+}
+
+// StarsStoreOption configures StarsStore.
+type StarsStoreOption func(*StarsStore)
+
+// WithStarsStartingGrantPepper supplies the server-side HMAC pepper used to lock
+// the one-time starting grant to one account per signup IP. Without it the lock
+// is disabled (used by narrow tests).
+func WithStarsStartingGrantPepper(pepper []byte) StarsStoreOption {
+	return func(s *StarsStore) { s.startingGrantPepper = pepper }
 }
 
 // NewStarsStore creates a StarsStore on top of a pgx pool (or transaction).
-func NewStarsStore(db sqlcgen.DBTX) *StarsStore {
-	return &StarsStore{db: db}
+func NewStarsStore(db sqlcgen.DBTX, opts ...StarsStoreOption) *StarsStore {
+	s := &StarsStore{db: db}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 func (s *StarsStore) GetBalance(ctx context.Context, userID int64) (domain.StarsBalance, error) {
@@ -51,6 +67,12 @@ func (s *StarsStore) EnsureGrant(ctx context.Context, userID, amount int64, date
 	out := domain.StarsBalance{UserID: userID}
 	applied := false
 	err := withTx(ctx, s.db, "ensure stars grant", func(tx pgx.Tx) error {
+		// Claim before locking any balance row (same order as the paid-reaction
+		// path) so the two grant paths can never deadlock.
+		allowed, err := startingGrantAllowedTx(ctx, tx, startinggrant.KindStars, userID, s.startingGrantPepper)
+		if err != nil {
+			return err
+		}
 		var balance int64
 		var granted bool
 		selErr := tx.QueryRow(ctx, `SELECT balance, granted FROM stars_balances WHERE user_id = $1 FOR UPDATE`, userID).
@@ -62,12 +84,8 @@ func (s *StarsStore) EnsureGrant(ctx context.Context, userID, amount int64, date
 			out.Balance, out.Granted = balance, true
 			return nil
 		}
-		// One-time per signup device: a second account from the same IP + device
-		// tuple is marked granted without credit and without a ledger row.
-		allowed, err := startingGrantAllowedTx(ctx, tx, domain.StartingGrantKindStars, userID)
-		if err != nil {
-			return err
-		}
+		// One-time per signup IP: a second account from the same address is
+		// marked granted without credit and without a ledger row.
 		credited := int64(0)
 		if allowed {
 			credited = amount

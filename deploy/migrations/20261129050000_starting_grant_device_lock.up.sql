@@ -1,23 +1,22 @@
--- Lock the one-time starting grants to a single account per signup device so
+-- Lock the one-time starting grants to a single account per signup client so
 -- recreating accounts cannot farm the Stars or internal-TON starting balance.
 --
--- user_signup_fingerprints stores a hash of the client tuple observed at signup
--- (ip + device_model + system_version + platform), the same tuple the admin
--- "accounts sharing a device" report groups by. Hashing keeps raw client IPs
--- out of this table.
+-- user_signup_ips records the client IP the server observed at signup -- the
+-- only server-verified signal; the client-declared device tuple is intentionally
+-- not trusted. The row cascades with the account.
 --
--- starting_grant_claims is the per-kind one-time claim: the first account that
--- actually receives a grant for a fingerprint wins the row, every other account
--- signed up from the same device is denied. Accounts without a recorded
--- fingerprint (legacy accounts, bots) are unaffected.
-CREATE TABLE user_signup_fingerprints (
-    user_id     BIGINT      PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-    fingerprint TEXT        NOT NULL,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+-- starting_grant_claims is the per-kind one-time claim. fingerprint is
+-- HMAC-SHA256(server pepper, kind || ip), so the (low-entropy) address space
+-- cannot be enumerated offline from a database dump. The first account that
+-- actually receives a grant for an address wins the row; every account signed
+-- up from the same address is denied. Rows are deliberately NOT linked to
+-- users: the dangling user_id keeps the claim after an account is deleted, and
+-- a retention sweep bounds how long an address is remembered.
+CREATE TABLE user_signup_ips (
+    user_id    BIGINT      PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    ip         TEXT        NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
-CREATE INDEX user_signup_fingerprints_fingerprint_idx
-    ON user_signup_fingerprints (fingerprint);
 
 CREATE TABLE starting_grant_claims (
     kind        TEXT        NOT NULL,
@@ -26,3 +25,6 @@ CREATE TABLE starting_grant_claims (
     claimed_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (kind, fingerprint)
 );
+
+CREATE INDEX starting_grant_claims_claimed_at_idx
+    ON starting_grant_claims (claimed_at);

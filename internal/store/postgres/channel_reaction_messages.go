@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/startinggrant"
 	"telesrv/internal/store/postgres/sqlcgen"
 )
 
@@ -430,13 +431,13 @@ ORDER BY channel_id FOR SHARE`, req.UserID, lockIDs)
 		// Materialize the lazy grant with a unique-row upsert before locking it.
 		// Concurrent distinct commands from a fresh payer then serialize on the
 		// same row and exactly one transaction records the starting grant. The
-		// signup device fingerprint locks the grant to one account per device,
-		// sharing the claim with the regular stars EnsureGrant path. A disabled
-		// grant (amount <= 0) claims nothing.
+		// signup IP locks the grant to one account per address, sharing the
+		// claim with the regular stars EnsureGrant path. A disabled grant
+		// (amount <= 0) claims nothing.
 		allowed := true
 		if s.paidReactionStartingGrant > 0 {
 			var err error
-			allowed, err = startingGrantAllowedTx(ctx, tx, domain.StartingGrantKindStars, req.UserID)
+			allowed, err = startingGrantAllowedTx(ctx, tx, startinggrant.KindStars, req.UserID, s.startingGrantPepper)
 			if err != nil {
 				return domain.ChannelMessagePaidReactionResult{}, err
 			}
