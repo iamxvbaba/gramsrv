@@ -3002,6 +3002,7 @@ type StarsTransaction struct {
 }
 
 type StartingGrantClaim struct {
+	ID          int64
 	Kind        string
 	Fingerprint string
 	UserID      int64

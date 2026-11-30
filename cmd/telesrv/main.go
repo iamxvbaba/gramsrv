@@ -984,10 +984,15 @@ func run(logger *zap.Logger) error {
 	if err != nil {
 		return fmt.Errorf("load starting grant pepper: %w", err)
 	}
+	startingGrantLock := &startinggrant.Lock{
+		Pepper:        startingGrantPepper,
+		MaxPerAddress: cfg.StartingGrantMaxPerAddress,
+		Window:        cfg.StartingGrantWindow,
+	}
 	channelStore := postgres.NewChannelStore(pool,
 		postgres.WithChannelAllocators(channelIDAllocator, channelMessageIDAllocator),
 		postgres.WithChannelStarsStartingGrant(cfg.StarsStartingGrant),
-		postgres.WithChannelStartingGrantPepper(startingGrantPepper),
+		postgres.WithChannelStartingGrantLock(startingGrantLock),
 		postgres.WithChannelLogger(logger.Named("store").Named("channels")),
 		postgres.WithChannelRowCache(channelRowCache),
 		postgres.WithChannelTopMessageCache(channelTopMessageCache),
@@ -1472,7 +1477,7 @@ func run(logger *zap.Logger) error {
 	secretChatStore := postgres.NewSecretChatStore(pool)
 	encryptedQueueStore := postgres.NewEncryptedQueueStore(pool)
 	secretChatService := secretchatapp.NewService(secretChatStore, encryptedQueueStore)
-	starsStore := postgres.NewStarsStore(pool, postgres.WithStarsStartingGrantPepper(startingGrantPepper))
+	starsStore := postgres.NewStarsStore(pool, postgres.WithStarsStartingGrantLock(startingGrantLock))
 	starsPurchaseStore := postgres.NewStarsPurchaseStore(pool, messageStore, channelStore)
 	starsService := stars.NewService(starsStore,
 		stars.WithStartingGrant(cfg.StarsStartingGrant),
@@ -1571,7 +1576,7 @@ func run(logger *zap.Logger) error {
 		CraftChancePermille: cfg.StarGiftCraftChancePermille,
 	}))
 	starGiftLifecycleStore := postgres.NewStarGiftLifecycleStore(pool, messageStore, cfg.StarGiftTONStartingGrant,
-		postgres.WithStarGiftStartingGrantPepper(startingGrantPepper),
+		postgres.WithStarGiftStartingGrantLock(startingGrantLock),
 		postgres.WithStarGiftMarketPolicy(domain.StarGiftMarketPolicy{
 			StarsProceedsPermille: cfg.StarGiftStarsProceedsPermille,
 			TONProceedsPermille:   cfg.StarGiftTONProceedsPermille,
@@ -1887,6 +1892,10 @@ func run(logger *zap.Logger) error {
 				zap.String("purpose", string(request.Purpose)),
 				zap.String("channel", string(request.Channel)),
 				zap.Error(err))
+		}),
+		auth.WithSignupIPFailureObserver(func(_ context.Context, userID int64, err error) {
+			logger.Named("auth").Warn("failed to record signup address for the starting-grant lock",
+				zap.Int64("user_id", userID), zap.Error(err))
 		}),
 		auth.WithLoginEmail(auth.LoginEmailOptions{
 			Enabled:      cfg.LoginEmailEnable,
@@ -2432,7 +2441,7 @@ func run(logger *zap.Logger) error {
 	if telegramLoginService != nil {
 		go runTelegramLoginRetention(ctx, telegramLoginService, cfg.TelegramLoginRetention, cfg.TelegramLoginSweepInterval, cfg.TelegramLoginSweepBatch, logger.Named("telegram-login-retention"))
 	}
-	go runStartingGrantClaimRetention(ctx, starsStore, logger.Named("starting-grant-retention"))
+	go runStartingGrantClaimRetention(ctx, starsStore, cfg.StartingGrantWindow, logger.Named("starting-grant-retention"))
 	go func() {
 		interval := cfg.StarGiftSweepInterval
 		if interval <= 0 {
@@ -2649,18 +2658,16 @@ func donationsWalletKey(cfg config.Config) (donationsapp.EncryptionKey, error) {
 	return donationsapp.LoadOrGenerateEncryptionKey(cfg.DonationWalletKeyPath)
 }
 
-// startingGrantClaimRetention bounds how long a one-time starting-grant claim
-// (a keyed signup IP) is remembered. Deleting a claim only means the address may
-// receive a starting grant again after the window; the year-long default keeps
-// the anti-farm lock effective while capping retention.
-const startingGrantClaimRetention = 365 * 24 * time.Hour
-
-// runStartingGrantClaimRetention periodically prunes claims older than the
-// retention window so the lock cannot become a permanent cross-account
-// identifier. It runs once at startup, then daily.
-func runStartingGrantClaimRetention(ctx context.Context, store *postgres.StarsStore, logger *zap.Logger) {
+// runStartingGrantClaimRetention prunes starting-grant claims once they fall
+// out of the rolling window, so the per-address budget is not retained longer
+// than it is enforced and cannot become a permanent cross-account identifier.
+// It runs once at startup, then daily.
+func runStartingGrantClaimRetention(ctx context.Context, store *postgres.StarsStore, window time.Duration, logger *zap.Logger) {
+	if window <= 0 {
+		return
+	}
 	run := func() {
-		deleted, err := store.PruneStartingGrantClaims(ctx, time.Now().UTC().Add(-startingGrantClaimRetention))
+		deleted, err := store.PruneStartingGrantClaims(ctx, time.Now().UTC().Add(-window))
 		if err != nil {
 			if ctx.Err() == nil {
 				logger.Warn("starting_grant_claim_retention_failed", zap.Error(err))

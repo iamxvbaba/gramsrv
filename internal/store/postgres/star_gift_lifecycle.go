@@ -21,16 +21,16 @@ import (
 )
 
 type StarGiftLifecycleStore struct {
-	db                  sqlcgen.DBTX
-	messages            *MessageStore
-	tonStartingGrant    int64
-	startingGrantPepper []byte
-	market              domain.StarGiftMarketPolicy
-	craftDraw           func(int) (int, error)
-	crossCraft          StarGiftCrossCraftGenerator
-	crossCraftUsers     map[int64]bool
-	crossCraftChance    int
-	crossCraftBlobs     StarGiftCrossCraftBlobReader
+	db                sqlcgen.DBTX
+	messages          *MessageStore
+	tonStartingGrant  int64
+	startingGrantLock *startinggrant.Lock
+	market            domain.StarGiftMarketPolicy
+	craftDraw         func(int) (int, error)
+	crossCraft        StarGiftCrossCraftGenerator
+	crossCraftUsers   map[int64]bool
+	crossCraftChance  int
+	crossCraftBlobs   StarGiftCrossCraftBlobReader
 }
 
 type StarGiftLifecycleOption func(*StarGiftLifecycleStore)
@@ -79,11 +79,11 @@ func WithStarGiftCraftDraw(draw func(int) (int, error)) StarGiftLifecycleOption 
 	}
 }
 
-// WithStarGiftStartingGrantPepper supplies the server-side HMAC pepper used to
-// lock the internal-TON one-time starting grant to one account per signup IP.
-// Without it the lock is disabled (used by narrow tests).
-func WithStarGiftStartingGrantPepper(pepper []byte) StarGiftLifecycleOption {
-	return func(s *StarGiftLifecycleStore) { s.startingGrantPepper = pepper }
+// WithStarGiftStartingGrantLock supplies the per-address lock (pepper + rolling
+// budget) for the internal-TON one-time starting grant. A nil or disabled lock
+// imposes no restriction (used by narrow tests).
+func WithStarGiftStartingGrantLock(lock *startinggrant.Lock) StarGiftLifecycleOption {
+	return func(s *StarGiftLifecycleStore) { s.startingGrantLock = lock }
 }
 
 func NewStarGiftLifecycleStore(db sqlcgen.DBTX, messages *MessageStore, tonStartingGrant int64, opts ...StarGiftLifecycleOption) *StarGiftLifecycleStore {
@@ -1853,7 +1853,7 @@ func (s *StarGiftLifecycleStore) ensureTonGrantTx(ctx context.Context, tx pgx.Tx
 	allowed := true
 	if s.tonStartingGrant > 0 {
 		var err error
-		allowed, err = startingGrantAllowedTx(ctx, tx, startinggrant.KindTON, userID, s.startingGrantPepper)
+		allowed, err = startingGrantAllowedTx(ctx, tx, startinggrant.KindTON, userID, s.startingGrantLock)
 		if err != nil {
 			return 0, err
 		}

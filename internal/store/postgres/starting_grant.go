@@ -12,19 +12,19 @@ import (
 )
 
 // startingGrantAllowedTx reports whether userID may receive the one-time
-// starting grant of the given kind, atomically claiming the account's signup IP
-// when it may.
+// starting grant of the given kind, recording one claim against the account's
+// signup address when it may.
 //
-// The claim is always inserted before any balance row is locked, matching the
+// The claim is always written before any balance row is locked, matching the
 // paid-reaction grant path, so two concurrent grant paths cannot deadlock by
 // taking the claim and balance rows in opposite orders.
 //
-// Only the client IP observed by the server at signup is trusted (the
-// client-declared device tuple is not). Accounts with no recorded IP (legacy
-// rows, bots, tests) are always allowed and keep the previous per-account
-// behavior; a missing pepper likewise disables the lock.
-func startingGrantAllowedTx(ctx context.Context, tx pgx.Tx, kind startinggrant.Kind, userID int64, pepper []byte) (bool, error) {
-	if len(pepper) == 0 {
+// Only the client address observed by the server at signup is trusted (the
+// client-declared device tuple is not). Accounts with no recorded address
+// (legacy rows, bots, tests) are always allowed and keep the previous
+// per-account behavior; a disabled lock likewise imposes no restriction.
+func startingGrantAllowedTx(ctx context.Context, tx pgx.Tx, kind startinggrant.Kind, userID int64, lock *startinggrant.Lock) (bool, error) {
+	if !lock.Enabled() {
 		return true, nil
 	}
 	var ip string
@@ -35,22 +35,37 @@ func startingGrantAllowedTx(ctx context.Context, tx pgx.Tx, kind startinggrant.K
 	case err != nil:
 		return false, fmt.Errorf("load signup ip: %w", err)
 	}
-	fingerprint := startinggrant.Fingerprint(pepper, kind, ip)
+	fingerprint := lock.Fingerprint(kind, ip)
 	if fingerprint == "" {
 		return true, nil
 	}
-	tag, err := tx.Exec(ctx, `
-INSERT INTO starting_grant_claims (kind, fingerprint, user_id) VALUES ($1, $2, $3)
-ON CONFLICT (kind, fingerprint) DO NOTHING`, string(kind), fingerprint, userID)
-	if err != nil {
+	// Serialize concurrent grants for the same address so the budget check and
+	// the insert cannot interleave past MaxPerAddress.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, string(kind)+"\x00"+fingerprint); err != nil {
+		return false, fmt.Errorf("lock starting grant address: %w", err)
+	}
+	var used int64
+	if err := tx.QueryRow(ctx, `
+SELECT count(*) FROM starting_grant_claims
+WHERE kind = $1 AND fingerprint = $2 AND claimed_at >= $3`,
+		string(kind), fingerprint, time.Now().UTC().Add(-lock.Window)).Scan(&used); err != nil {
+		return false, fmt.Errorf("count starting grant claims: %w", err)
+	}
+	if used >= int64(lock.MaxPerAddress) {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `
+INSERT INTO starting_grant_claims (kind, fingerprint, user_id) VALUES ($1, $2, $3)`,
+		string(kind), fingerprint, userID); err != nil {
 		return false, fmt.Errorf("claim starting grant: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return true, nil
 }
 
 // PruneStartingGrantClaims deletes starting-grant claims older than the cutoff,
-// bounding the retention of the per-address lock. user_id is intentionally left
-// dangling (no FK) so the claim survives account deletion.
+// bounding the retention of the per-address budget to the rolling window.
+// user_id is intentionally left dangling (no FK) so the budget survives account
+// deletion.
 func (s *StarsStore) PruneStartingGrantClaims(ctx context.Context, olderThan time.Time) (int64, error) {
 	tag, err := s.db.Exec(ctx, `DELETE FROM starting_grant_claims WHERE claimed_at < $1`, olderThan)
 	if err != nil {

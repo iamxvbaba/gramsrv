@@ -4,6 +4,7 @@ import (
 	"go.uber.org/zap"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/startinggrant"
 	"telesrv/internal/store"
 	"telesrv/internal/store/postgres/sqlcgen"
 )
@@ -31,9 +32,9 @@ type ChannelStore struct {
 	// paidReactionStartingGrant mirrors app/stars lazy grant policy inside the
 	// paid reaction settlement transaction.
 	paidReactionStartingGrant int64
-	// startingGrantPepper locks the paid-reaction starting grant to one account
-	// per signup IP, shared with the regular stars grant path.
-	startingGrantPepper []byte
+	// startingGrantLock locks the paid-reaction starting grant to a per-address
+	// budget, shared with the regular stars grant path.
+	startingGrantLock *startinggrant.Lock
 }
 
 // ChannelStoreOption adjusts a PostgreSQL ChannelStore dependency.
@@ -118,11 +119,11 @@ func WithChannelStarsStartingGrant(amount int64) ChannelStoreOption {
 	}
 }
 
-// WithChannelStartingGrantPepper supplies the server-side HMAC pepper that
-// locks the paid-reaction starting grant to one account per signup IP. Without
-// it the lock is disabled (used by narrow tests).
-func WithChannelStartingGrantPepper(pepper []byte) ChannelStoreOption {
-	return func(s *ChannelStore) { s.startingGrantPepper = pepper }
+// WithChannelStartingGrantLock supplies the per-address lock (pepper + rolling
+// budget) that bounds the paid-reaction starting grant. A nil or disabled lock
+// imposes no restriction (used by narrow tests).
+func WithChannelStartingGrantLock(lock *startinggrant.Lock) ChannelStoreOption {
+	return func(s *ChannelStore) { s.startingGrantLock = lock }
 }
 
 // cacheActive reports whether the channel row cache is usable for the current handle: only when

@@ -437,7 +437,7 @@ ORDER BY channel_id FOR SHARE`, req.UserID, lockIDs)
 		allowed := true
 		if s.paidReactionStartingGrant > 0 {
 			var err error
-			allowed, err = startingGrantAllowedTx(ctx, tx, startinggrant.KindStars, req.UserID, s.startingGrantPepper)
+			allowed, err = startingGrantAllowedTx(ctx, tx, startinggrant.KindStars, req.UserID, s.startingGrantLock)
 			if err != nil {
 				return domain.ChannelMessagePaidReactionResult{}, err
 			}

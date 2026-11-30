@@ -101,6 +101,7 @@ type Service struct {
 	loginEmailSender       otpdelivery.Sender
 	phoneCodeSender        otpdelivery.Sender
 	otpDeliveryFailure     func(context.Context, otpdelivery.Request, error)
+	signupIPFailure        func(context.Context, int64, error)
 	phoneCodeLength        int
 	loginEmailEnabled      bool
 	loginEmailRequireSetup bool
@@ -300,6 +301,16 @@ func WithPhoneCodeDelivery(sender otpdelivery.Sender, length int) Option {
 func WithOTPDeliveryFailureObserver(observer func(context.Context, otpdelivery.Request, error)) Option {
 	return func(s *Service) {
 		s.otpDeliveryFailure = observer
+	}
+}
+
+// WithSignupIPFailureObserver observes a best-effort failure to record the
+// signup address used for the one-time starting-grant lock. The signup still
+// succeeds; this only lets an operator notice that the account silently lost
+// the lock. The observer must not log the address.
+func WithSignupIPFailureObserver(observer func(context.Context, int64, error)) Option {
+	return func(s *Service) {
+		s.signupIPFailure = observer
 	}
 }
 
@@ -1297,7 +1308,9 @@ func (s *Service) SignUp(ctx context.Context, auth domain.Authorization, phone, 
 	// signup the client would otherwise be able to complete only once.
 	if recorder, ok := s.users.(store.SignupIPRecorder); ok {
 		if ip := startinggrant.NormalizeIP(auth.IP); ip != "" {
-			_ = recorder.SetSignupIP(ctx, u.ID, ip)
+			if err := recorder.SetSignupIP(ctx, u.ID, ip); err != nil && s.signupIPFailure != nil {
+				s.signupIPFailure(ctx, u.ID, err)
+			}
 		}
 	}
 	if err := s.bind(ctx, auth, u.ID); err != nil {

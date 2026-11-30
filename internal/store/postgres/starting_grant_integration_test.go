@@ -10,36 +10,59 @@ import (
 	"telesrv/internal/startinggrant"
 )
 
-// TestStartingGrantDeviceLockPostgres regresses the account-recreation farm fix:
-// a one-time starting grant is claimable by only one account per signup IP,
-// independently for the Stars and internal-TON ledgers, while an account with no
-// recorded IP keeps the previous per-account behavior.
-func TestStartingGrantDeviceLockPostgres(t *testing.T) {
+// TestStartingGrantAddressBudgetPostgres regresses the account-recreation farm
+// fix: a one-time starting grant is bounded by a rolling per-address budget,
+// independently for the Stars and internal-TON ledgers. IPv4 is host-exact,
+// IPv6 collapses to its /64, and an account with no recorded address keeps the
+// previous per-account behavior.
+func TestStartingGrantAddressBudgetPostgres(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 	users := NewUserStore(pool)
 	suffix := randomSuffix(t)
-	pepper := bytes.Repeat([]byte{0x42}, startinggrant.PepperBytes)
+	lock := &startinggrant.Lock{
+		Pepper:        bytes.Repeat([]byte{0x42}, startinggrant.PepperBytes),
+		MaxPerAddress: 2,
+		Window:        90 * 24 * time.Hour,
+	}
 
 	create := func(tag string) domain.User {
 		t.Helper()
-		u, err := users.Create(ctx, domain.User{AccessHash: 94, Phone: "+1667" + suffix + tag, FirstName: "GrantLock"})
+		u, err := users.Create(ctx, domain.User{AccessHash: 94, Phone: "+1667" + suffix + tag, FirstName: "GrantBudget"})
 		if err != nil {
 			t.Fatalf("create user %s: %v", tag, err)
 		}
 		return u
 	}
+	const (
+		ipv4A = "203.0.113.10"
+		ipv4B = "198.51.100.20"
+		v6a   = "2001:db8:1:2::1"
+		v6b   = "2001:db8:1:2::ffff"
+	)
 	first := create("01")
 	second := create("02")
-	anon := create("03")
-
-	const sharedIP = "203.0.113.77"
-	for _, u := range []domain.User{first, second} {
-		if err := users.SetSignupIP(ctx, u.ID, sharedIP); err != nil {
+	third := create("03")
+	otherV4 := create("04")
+	v6One := create("05")
+	v6Two := create("06")
+	v6Three := create("07")
+	anon := create("08")
+	setIP := func(u domain.User, ip string) {
+		t.Helper()
+		if err := users.SetSignupIP(ctx, u.ID, ip); err != nil {
 			t.Fatalf("set signup ip for %d: %v", u.ID, err)
 		}
 	}
-	ids := []int64{first.ID, second.ID, anon.ID}
+	setIP(first, ipv4A)
+	setIP(second, ipv4A)
+	setIP(third, ipv4A)
+	setIP(otherV4, ipv4B)
+	setIP(v6One, v6a)
+	setIP(v6Two, v6b)
+	setIP(v6Three, "2001:db8:1:2::7")
+
+	ids := []int64{first.ID, second.ID, third.ID, otherV4.ID, v6One.ID, v6Two.ID, v6Three.ID, anon.ID}
 	t.Cleanup(func() {
 		_, _ = pool.Exec(ctx, "DELETE FROM starting_grant_claims WHERE user_id = ANY($1)", ids)
 		_, _ = pool.Exec(ctx, "DELETE FROM user_signup_ips WHERE user_id = ANY($1)", ids)
@@ -50,45 +73,85 @@ func TestStartingGrantDeviceLockPostgres(t *testing.T) {
 		_, _ = pool.Exec(ctx, "DELETE FROM users WHERE id = ANY($1)", ids)
 	})
 
-	stars := NewStarsStore(pool, WithStarsStartingGrantPepper(pepper))
+	stars := NewStarsStore(pool, WithStarsStartingGrantLock(lock))
+	grant := func(u domain.User) (domain.StarsBalance, bool) {
+		t.Helper()
+		bal, applied, err := stars.EnsureGrant(ctx, u.ID, 1000, 1700000000)
+		if err != nil {
+			t.Fatalf("EnsureGrant(%d): %v", u.ID, err)
+		}
+		return bal, applied
+	}
+	// Two grants per IPv4 address; the third is denied with zero credit.
+	if bal, applied := grant(first); !applied || bal.Balance != 1000 {
+		t.Fatalf("first = %+v applied %v, want 1000 applied", bal, applied)
+	}
+	if bal, applied := grant(second); !applied || bal.Balance != 1000 {
+		t.Fatalf("second = %+v applied %v, want 1000 applied", bal, applied)
+	}
+	if bal, applied := grant(third); applied || bal.Balance != 0 || !bal.Granted {
+		t.Fatalf("third = %+v applied %v, want 0 granted not applied", bal, applied)
+	}
+	// A different IPv4 host has its own budget.
+	if bal, applied := grant(otherV4); !applied || bal.Balance != 1000 {
+		t.Fatalf("other IPv4 = %+v applied %v, want 1000 applied", bal, applied)
+	}
+	// IPv6: two distinct hosts in one /64 share a budget, the third is denied.
+	if bal, applied := grant(v6One); !applied || bal.Balance != 1000 {
+		t.Fatalf("v6 one = %+v applied %v, want 1000 applied", bal, applied)
+	}
+	if bal, applied := grant(v6Two); !applied || bal.Balance != 1000 {
+		t.Fatalf("v6 two = %+v applied %v, want 1000 applied", bal, applied)
+	}
+	if bal, applied := grant(v6Three); applied || bal.Balance != 0 {
+		t.Fatalf("v6 three = %+v applied %v, want 0 not applied", bal, applied)
+	}
+	// No recorded address: unchanged per-account behavior.
+	if bal, applied := grant(anon); !applied || bal.Balance != 1000 {
+		t.Fatalf("anonymous = %+v applied %v, want 1000 applied", bal, applied)
+	}
 
-	// The first account from the address wins the Stars grant.
-	bal, applied, err := stars.EnsureGrant(ctx, first.ID, 1000, 1700000000)
-	if err != nil || !applied || bal.Balance != 1000 || !bal.Granted {
-		t.Fatalf("first Stars grant = %+v applied %v err %v, want 1000 granted applied", bal, applied, err)
+	// The internal TON ledger has its own budget (same addresses, own kind).
+	tons := NewStarGiftLifecycleStore(pool, nil, 5_000, WithStarGiftStartingGrantLock(lock))
+	ton := func(u domain.User) int64 {
+		t.Helper()
+		got, err := tons.TonBalance(ctx, u.ID)
+		if err != nil {
+			t.Fatalf("TonBalance(%d): %v", u.ID, err)
+		}
+		return got
 	}
-	// The second account from the same address is locked out: no credit, no
-	// error, marked granted so it never retries.
-	bal, applied, err = stars.EnsureGrant(ctx, second.ID, 1000, 1700000001)
-	if err != nil || applied || bal.Balance != 0 || !bal.Granted {
-		t.Fatalf("second Stars grant = %+v applied %v err %v, want 0 granted not applied", bal, applied, err)
+	if got := ton(first); got != 5_000 {
+		t.Fatalf("TON first = %d, want 5000", got)
 	}
-	// An account with no recorded IP still gets the grant.
-	if bal, applied, err := stars.EnsureGrant(ctx, anon.ID, 1000, 1700000002); err != nil || !applied || bal.Balance != 1000 {
-		t.Fatalf("anonymous Stars grant = %+v applied %v err %v, want 1000 applied", bal, applied, err)
+	if got := ton(second); got != 5_000 {
+		t.Fatalf("TON second = %d, want 5000", got)
+	}
+	if got := ton(third); got != 0 {
+		t.Fatalf("TON third = %d, want 0", got)
+	}
+	if got := ton(v6One); got != 5_000 {
+		t.Fatalf("TON v6 one = %d, want 5000", got)
+	}
+	if got := ton(v6Two); got != 5_000 {
+		t.Fatalf("TON v6 two = %d, want 5000", got)
+	}
+	if got := ton(v6Three); got != 0 {
+		t.Fatalf("TON v6 three = %d, want 0", got)
 	}
 
-	// The internal TON ledger is claimed independently (same address, own kind).
-	tons := NewStarGiftLifecycleStore(pool, nil, 5_000, WithStarGiftStartingGrantPepper(pepper))
-	if got, err := tons.TonBalance(ctx, first.ID); err != nil || got != 5_000 {
-		t.Fatalf("first TON grant = %d err %v, want 5000", got, err)
-	}
-	if got, err := tons.TonBalance(ctx, second.ID); err != nil || got != 0 {
-		t.Fatalf("second TON grant = %d err %v, want 0", got, err)
-	}
-	if got, err := tons.TonBalance(ctx, anon.ID); err != nil || got != 5_000 {
-		t.Fatalf("anonymous TON grant = %d err %v, want 5000", got, err)
-	}
-
-	// Retention prunes claims past the cutoff, leaving fresh ones alone.
+	// Retention prunes claims once they fall out of the window.
 	var before int64
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM starting_grant_claims WHERE user_id = ANY($1)`, ids).Scan(&before); err != nil {
 		t.Fatalf("count claims: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE starting_grant_claims SET claimed_at = now() - interval '10 days' WHERE user_id = ANY($1)`, ids); err != nil {
+	if before == 0 {
+		t.Fatal("expected claims to have been recorded")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE starting_grant_claims SET claimed_at = now() - interval '100 days' WHERE user_id = ANY($1)`, ids); err != nil {
 		t.Fatalf("age claims: %v", err)
 	}
-	pruned, err := stars.PruneStartingGrantClaims(ctx, time.Now().UTC().Add(-24*time.Hour))
+	pruned, err := stars.PruneStartingGrantClaims(ctx, time.Now().UTC().Add(-lock.Window))
 	if err != nil || pruned != before {
 		t.Fatalf("prune = %d err %v, want %d", pruned, err, before)
 	}
