@@ -85,7 +85,8 @@ func TestLayer234OnchainOfferServiceMessage(t *testing.T) {
 	// Accept resolves by the offer's message id through the store (the marketplace
 	// has no offer 42, so success proves the store path was used).
 	svc.resolveResult = domain.StarGiftOfferResult{Offer: domain.StarGiftOffer{
-		Gift: gift, OfferID: 42, RandomID: 42, Owner: domain.Peer{Type: domain.PeerTypeUser, ID: 8002},
+		Gift: gift, OfferID: 42, RandomID: 42, BuyerUserID: 8001,
+		Owner: domain.Peer{Type: domain.PeerTypeUser, ID: 8002},
 	}}
 	svc.resolveFound = true
 	accepted, err := r.onPaymentsGiftOfferAction(WithUserID(context.Background(), 8002), ton.GiftMarketAcceptOfferOp, 42)
@@ -106,6 +107,14 @@ func TestLayer234OnchainOfferServiceMessage(t *testing.T) {
 	}
 	if _, err := r.onPaymentsGiftOfferAction(WithUserID(context.Background(), 8002), ton.GiftMarketCancelOfferOp, 42); !tgerr.Is(err, "STARGIFT_OWNER_INVALID") {
 		t.Fatalf("seller cancel err = %v, want STARGIFT_OWNER_INVALID", err)
+	}
+	// The buyer is the one who cancels its own offer.
+	cancelled, err := r.onPaymentsGiftOfferAction(WithUserID(context.Background(), 8001), ton.GiftMarketCancelOfferOp, 42)
+	if err != nil {
+		t.Fatalf("buyer cancel: %v", err)
+	}
+	if cancelTx, ok := cancelled.(*tg.PaymentsStarGiftOnchainOfferTx); !ok || cancelTx.OfferID != 42 || len(cancelTx.Message.Body) == 0 {
+		t.Fatalf("buyer cancel tx = %#v", cancelled)
 	}
 }
 
