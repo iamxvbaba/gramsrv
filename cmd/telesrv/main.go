@@ -1647,7 +1647,8 @@ func run(logger *zap.Logger, opts runOptions) error {
 		Retention:         cfg.PaymentIntentRetention,
 		Logger:            logger.Named("payment-providers"),
 	})
-	paymentProviderService.SetSettler(paymentIntentSettler{stars: starsService, premium: premiumService, now: time.Now})
+	intentSettler := &paymentIntentSettler{stars: starsService, premium: premiumService, now: time.Now}
+	paymentProviderService.SetSettler(intentSettler)
 	go paymentProviderService.RunReconciler(ctx, cfg.PaymentReconcileInterval)
 	starGiftStore := postgres.NewStarGiftStore(pool)
 	starGiftUpgradeStore := postgres.NewStarGiftUpgradeStore(pool, messageStore, postgres.WithStarGiftLifecyclePolicy(domain.StarGiftLifecyclePolicy{
@@ -1687,6 +1688,9 @@ func run(logger *zap.Logger, opts runOptions) error {
 		starGiftOptions = append(starGiftOptions, starGiftWithdrawalOption)
 	}
 	giftsService := stargifts.NewService(starGiftStore, blobBackend, cfg.DC, starGiftOptions...)
+	// The wallet-topup settler credits the internal TON wallet; the gifts service
+	// is built after the reconciler is wired, so bind it here.
+	intentSettler.wallet = giftsService
 	var customFragmentService *customfragment.Service
 	if cfg.CustomFragmentEnabled {
 		customFragmentService, err = customfragment.New(customfragment.Config{

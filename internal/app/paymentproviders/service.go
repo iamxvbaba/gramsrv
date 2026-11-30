@@ -176,10 +176,18 @@ func (s *Service) CreateCheckout(ctx context.Context, req domain.PaymentCheckout
 	if !s.Available() {
 		return domain.PaymentCheckoutResult{}, ErrNoProvider
 	}
-	// Prefer the gateway that already invoices in the requested currency, so a
-	// USD-priced Premium form does not get converted when a USD gateway exists;
-	// otherwise fall back to the preferred gateway and convert.
-	p, ok := s.providerForCurrency(req.Currency)
+	// Pin the gateway when the caller names one (on-ramp); otherwise pick the
+	// gateway that already invoices in the requested currency so a USD-priced
+	// form is not converted when a USD gateway exists.
+	var (
+		p  Provider
+		ok bool
+	)
+	if id := strings.TrimSpace(req.Provider); id != "" {
+		p, ok = s.registry.ByID(id)
+	} else {
+		p, ok = s.providerForCurrency(req.Currency)
+	}
 	if !ok {
 		return domain.PaymentCheckoutResult{}, ErrNoProvider
 	}
@@ -196,7 +204,8 @@ func (s *Service) CreateCheckout(ctx context.Context, req domain.PaymentCheckout
 		Token: token, FormID: req.FormID, BuyerUserID: req.BuyerUserID, Product: req.Product,
 		Provider: p.ID(), DisplayCurrency: req.Currency, DisplayAmount: req.Amount,
 		ChargeCurrency: p.Currency(), ChargeAmount: formatMinor(p.Currency(), chargeMinor),
-		Status: domain.PaymentIntentPending, CreatedAt: now, ExpiresAt: now + int(s.intentTTL.Seconds()),
+		CryptoAmountNanoton: req.CryptoAmountNanoton,
+		Status:              domain.PaymentIntentPending, CreatedAt: now, ExpiresAt: now + int(s.intentTTL.Seconds()),
 	}
 	if _, err := s.store.CreatePaymentIntent(ctx, intent); err != nil {
 		return domain.PaymentCheckoutResult{}, fmt.Errorf("paymentproviders: persist intent: %w", err)

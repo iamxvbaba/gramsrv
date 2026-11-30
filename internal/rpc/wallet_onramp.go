@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/iamxvbaba/td/tg"
@@ -179,6 +180,26 @@ func (r *Router) onPaymentsCreateOnrampSession(ctx context.Context, req *tg.Paym
 	theme, _ := req.GetTheme()
 	successURL, _ := req.GetSuccessReturnURL()
 	failURL, _ := req.GetFailReturnURL()
+
+	// Preferred: open a wallet_topup intent so the payment reconciler credits the
+	// buyer's wallet once the gateway confirms. Falls back to a direct gateway
+	// session when the payment-provider layer is absent or the amounts cannot be
+	// converted.
+	if r.deps.PaymentProviders != nil && r.deps.PaymentProviders.Available() {
+		if amountMinor, minorOK := onrampBaseMinorUnits(baseCurrency, baseAmount); minorOK {
+			if nanoton, nanoOK := onrampCryptoNanoton(cryptoAmount); nanoOK {
+				res, checkoutErr := r.deps.PaymentProviders.CreateCheckout(ctx, domain.PaymentCheckoutRequest{
+					BuyerUserID: uid, Product: domain.PaymentProductWalletTopup, Provider: req.Provider,
+					Currency: baseCurrency, Amount: amountMinor, CryptoAmountNanoton: nanoton,
+					Title: "Wallet top-up", Description: "Wallet top-up", ReturnURL: successURL,
+				})
+				if checkoutErr == nil {
+					return &tg.OnrampSession{Provider: res.Provider, SessionID: res.Token, URL: res.PayURL}, nil
+				}
+			}
+		}
+	}
+
 	session, err := r.deps.Onramp.CreateSession(ctx, domain.OnrampSessionRequest{
 		UserID:         uid,
 		Provider:       req.Provider,
@@ -202,4 +223,32 @@ func (r *Router) onPaymentsCreateOnrampSession(ctx context.Context, req *tg.Paym
 		URL:         session.URL,
 		ExpiresDate: session.ExpiresDate,
 	}, nil
+}
+
+// onrampBaseMinorUnits converts a decimal fiat base amount to minor units
+// (2 decimals), the form paymentproviders.CreateCheckout expects.
+func onrampBaseMinorUnits(currency, amount string) (int64, bool) {
+	value, err := strconv.ParseFloat(strings.TrimSpace(amount), 64)
+	if err != nil || value <= 0 {
+		return 0, false
+	}
+	minor := int64(value*100 + 0.5)
+	if minor <= 0 {
+		return 0, false
+	}
+	_ = currency
+	return minor, true
+}
+
+// onrampCryptoNanoton converts a decimal TON amount to nanoton.
+func onrampCryptoNanoton(amount string) (int64, bool) {
+	value, err := strconv.ParseFloat(strings.TrimSpace(amount), 64)
+	if err != nil || value <= 0 {
+		return 0, false
+	}
+	nanoton := int64(value*1e9 + 0.5)
+	if nanoton <= 0 {
+		return 0, false
+	}
+	return nanoton, true
 }

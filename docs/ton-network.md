@@ -314,8 +314,10 @@ on-ramp gateway's payment rail is taken from the configured payment providers by
 id (`cmd/telesrv.onrampProvidersFromConfig` adapts a `paymentproviders.Provider`
 to the `onramp.Gateway` seam), so `createOnrampSession` opens a real invoice.
 
-Still to add: a wallet top-up product kind in the payment reconciler, so a paid
-top-up intent calls `onramp.Service.Settle` instead of the Stars/Premium settler.
+`payments.createOnrampSession` opens a `wallet_topup` payment intent through the
+payment-provider layer, so the reconciler credits the buyer's wallet on
+settlement; `paymentIntentSettler` handles the `wallet_topup` product by calling
+`CreditWalletTon` with the intent's crypto amount.
 
 
 ## Not yet implemented

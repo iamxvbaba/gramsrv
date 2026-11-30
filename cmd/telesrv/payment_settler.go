@@ -17,7 +17,14 @@ import (
 type paymentIntentSettler struct {
 	stars   *stars.Service
 	premium *premiumapp.Service
+	wallet  walletCreditor
 	now     func() time.Time
+}
+
+// walletCreditor credits a settled wallet_topup into the buyer's internal TON
+// wallet (the on-ramp settlement seam).
+type walletCreditor interface {
+	CreditWalletTon(ctx context.Context, userID, amountNanoton int64, date int) (int64, error)
 }
 
 func (s paymentIntentSettler) SettlePaidIntent(ctx context.Context, intent domain.PaymentIntent) error {
@@ -53,6 +60,15 @@ func (s paymentIntentSettler) SettlePaidIntent(ctx context.Context, intent domai
 			PlanVersion: form.PlanVersion, Message: form.Message,
 			Date: now, CommandKey: fmt.Sprintf("premium:%d", form.ID),
 		})
+		return err
+	case domain.PaymentProductWalletTopup:
+		if s.wallet == nil {
+			return fmt.Errorf("wallet creditor unavailable")
+		}
+		if intent.CryptoAmountNanoton <= 0 {
+			return fmt.Errorf("wallet topup intent %q has no crypto amount", intent.Token)
+		}
+		_, err := s.wallet.CreditWalletTon(ctx, intent.BuyerUserID, intent.CryptoAmountNanoton, now)
 		return err
 	default:
 		return fmt.Errorf("unknown payment product %q", intent.Product)

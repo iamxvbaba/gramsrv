@@ -28,6 +28,9 @@ const (
 	PaymentProductStarsGiveaway PaymentProductKind = "stars_giveaway"
 	PaymentProductPremium       PaymentProductKind = "premium"
 	PaymentProductPremiumGift   PaymentProductKind = "premium_gift"
+	// PaymentProductWalletTopup buys crypto into the buyer's wallet through an
+	// on-ramp gateway; settlement credits the internal TON wallet.
+	PaymentProductWalletTopup PaymentProductKind = "wallet_topup"
 )
 
 // PaymentIntentStatus is the durable lifecycle of one provider invoice. The
@@ -59,11 +62,14 @@ type PaymentIntent struct {
 	DisplayAmount     int64
 	ChargeCurrency    string
 	ChargeAmount      string
-	Status            PaymentIntentStatus
-	CreatedAt         int
-	ExpiresAt         int
-	PaidAt            int
-	SettledAt         int
+	// CryptoAmountNanoton is what settlement credits to the wallet for a
+	// wallet_topup intent; zero for the Stars/Premium products.
+	CryptoAmountNanoton int64
+	Status              PaymentIntentStatus
+	CreatedAt           int
+	ExpiresAt           int
+	PaidAt              int
+	SettledAt           int
 	// SettleAttempts counts reconciler failures; once it reaches the configured
 	// limit the intent leaves the sweep queue with NeedsAttention set so it does
 	// not block newer intents and an operator is expected to intervene.
@@ -104,6 +110,11 @@ type PaymentCheckoutRequest struct {
 	Title       string
 	Description string
 	ReturnURL   string
+	// Provider optionally pins the gateway id (on-ramp); empty selects by currency.
+	Provider string
+	// CryptoAmountNanoton is credited to the wallet on settlement of a
+	// wallet_topup intent.
+	CryptoAmountNanoton int64
 }
 
 // PaymentCheckoutResult is the created provider checkout: the intent token the
