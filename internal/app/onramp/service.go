@@ -1,17 +1,16 @@
 // Package onramp fronts external fiat/crypto gateways for buying crypto into a
 // user's wallet (payments.getOnramp*/createOnrampSession).
 //
-// A Gateway is one rail; the server already has many for Stars/Premium
-// purchases (internal/app/paymentproviders), and their Provider.Create maps onto
-// this Gateway seam. This package owns only the on-ramp metadata and the session
-// creation; it never credits a wallet itself — the gateway's verified callback
-// does that through the wallet layer.
+// The on-ramp surface is gateway metadata plus the server-side TON price used to
+// size a wallet top-up. It never opens an invoice or credits a wallet itself:
+// the RPC layer opens a wallet_topup payment intent through the payment-provider
+// stack, and the payment reconciler credits the wallet once the gateway
+// confirms. That way the credited amount is derived from what the gateway
+// actually charged, not from a client-supplied crypto amount.
 package onramp
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -27,32 +26,6 @@ var (
 	// support (the matching capability flag is false).
 	ErrOnrampUnsupported = errors.New("onramp capability unsupported")
 )
-
-// ChargeRequest is the provider-agnostic invoice request handed to a Gateway.
-// It mirrors paymentproviders.ChargeRequest so an adapter is trivial.
-type ChargeRequest struct {
-	Token       string
-	OrderID     string
-	Amount      string
-	Currency    string
-	Description string
-	ReturnURL   string
-	CallbackURL string
-	BuyerUserID int64
-	BuyerEmail  string
-}
-
-// Charge is a created gateway invoice.
-type Charge struct {
-	ProviderPaymentID string
-	PayURL            string
-	ExpiresAt         int
-}
-
-// Gateway is one on-ramp rail.
-type Gateway interface {
-	Create(ctx context.Context, req ChargeRequest) (Charge, error)
-}
 
 // Provider is one configured on-ramp provider.
 type Provider struct {
@@ -73,10 +46,11 @@ type Provider struct {
 	CallbackURL string
 	// Token is the per-provider secret passed through to the gateway.
 	Token string
-	// SupportsQuote is false for gateways that price only at session creation.
-	SupportsQuote bool
-	// Gateway performs the actual invoice creation.
-	Gateway Gateway
+	// NanotonPerUnit is the nanoton credited per whole base-currency unit for a
+	// wallet top-up. It is the server-side price that sizes the credit: zero
+	// means the provider cannot size a top-up, so createOnrampSession fails
+	// closed rather than trusting a client-supplied crypto amount.
+	NanotonPerUnit int64
 }
 
 // Option customizes a Service.
@@ -91,62 +65,13 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
-// Creditor credits a settled top-up into the user's wallet. The gateway's
-// verified callback (or its reconciler) calls Service.Settle; the wallet layer
-// owns the actual credit.
-type Creditor interface {
-	CreditWallet(ctx context.Context, userID, amountNanoton int64, date int) (int64, error)
-}
-
-// WithCreditor attaches the wallet-credit seam so settled top-ups can be paid out.
-func WithCreditor(c Creditor) Option {
-	return func(s *Service) {
-		if c != nil {
-			s.creditor = c
-		}
-	}
-}
-
-// SettleRequest is a verified gateway payment to credit.
-type SettleRequest struct {
-	Provider          string
-	ProviderPaymentID string
-	UserID            int64
-	AmountNanoton     int64
-	Date              int
-}
-
-// SettleResult carries the credited wallet balance.
-type SettleResult struct {
-	Balance int64
-}
-
-// Settle credits a verified gateway payment into the user's wallet. It is the
-// seam the payment reconciler calls once per gateway payment; the reconciler
-// owns idempotency.
-func (s *Service) Settle(ctx context.Context, req SettleRequest) (SettleResult, error) {
-	if s == nil || s.creditor == nil {
-		return SettleResult{}, ErrOnrampUnavailable
-	}
-	if req.UserID <= 0 || req.AmountNanoton <= 0 || req.Date <= 0 {
-		return SettleResult{}, ErrOnrampInvalid
-	}
-	balance, err := s.creditor.CreditWallet(ctx, req.UserID, req.AmountNanoton, req.Date)
-	if err != nil {
-		return SettleResult{}, err
-	}
-	return SettleResult{Balance: balance}, nil
-}
-
 // Service answers the on-ramp RPC family from the configured providers.
 type Service struct {
 	providers []Provider
-	creditor  Creditor
 	now       func() time.Time
 }
 
-// New builds a service from the configured providers. A provider without a
-// Gateway is still listed but cannot create sessions.
+// New builds a service from the configured providers.
 func New(providers []Provider, opts ...Option) *Service {
 	s := &Service{providers: append([]Provider(nil), providers...), now: time.Now}
 	for _, opt := range opts {
@@ -201,7 +126,6 @@ func (s *Service) Providers() []domain.OnrampProvider {
 			Base:                   append([]string(nil), providerBase(p)...),
 			SupportsBaseCurrencies: len(providerBase(p)) > 0,
 			SupportsLimits:         p.MinAmount != "" || p.MaxAmount != "",
-			SupportsQuote:          p.SupportsQuote,
 		})
 	}
 	return out
@@ -273,65 +197,28 @@ func (s *Service) Quote(req domain.OnrampQuoteRequest) (domain.OnrampQuote, bool
 	if s == nil || !s.Available() {
 		return domain.OnrampQuote{}, false, ErrOnrampUnavailable
 	}
-	p, ok := s.provider(req.Provider)
-	if !ok {
+	if _, ok := s.provider(req.Provider); !ok {
 		return domain.OnrampQuote{}, false, ErrOnrampInvalid
 	}
-	if !p.SupportsQuote {
-		return domain.OnrampQuote{}, false, nil
-	}
-	// A rate source is deployment-specific; providers that support quote expose
-	// it through their own API, which this generic seam does not model yet.
+	// A rate source is deployment-specific; the generic seam cannot quote yet,
+	// so getOnrampQuote always answers METHOD_INVALID (supported=false) and the
+	// provider advertises no quote capability.
 	return domain.OnrampQuote{}, false, nil
 }
 
-// CreateSession answers createOnrampSession by opening a gateway invoice.
-func (s *Service) CreateSession(ctx context.Context, req domain.OnrampSessionRequest) (domain.OnrampSession, error) {
+// WalletTopupRate returns the nanoton-per-whole-base-unit rate that sizes a
+// wallet top-up through provider. ok=false when the provider is unknown or has
+// no rate configured, so the caller fails closed instead of trusting a
+// client-supplied crypto amount.
+func (s *Service) WalletTopupRate(provider string) (int64, bool) {
 	if s == nil || !s.Available() {
-		return domain.OnrampSession{}, ErrOnrampUnavailable
+		return 0, false
 	}
-	p, ok := s.provider(req.Provider)
-	if !ok {
-		return domain.OnrampSession{}, ErrOnrampInvalid
+	p, ok := s.provider(provider)
+	if !ok || p.NanotonPerUnit <= 0 {
+		return 0, false
 	}
-	if p.Gateway == nil {
-		return domain.OnrampSession{}, ErrOnrampUnavailable
-	}
-	address := strings.TrimSpace(req.Address)
-	if address == "" || req.UserID <= 0 {
-		return domain.OnrampSession{}, ErrOnrampInvalid
-	}
-	amount := strings.TrimSpace(req.BaseAmount)
-	if amount == "" {
-		amount = strings.TrimSpace(req.CryptoAmount)
-	}
-	if amount == "" {
-		return domain.OnrampSession{}, ErrOnrampInvalid
-	}
-	currency := p.Currency
-	if base := strings.ToUpper(strings.TrimSpace(req.BaseCurrency)); base != "" {
-		currency = base
-	}
-	now := s.now()
-	charge, err := p.Gateway.Create(ctx, ChargeRequest{
-		Token:       p.Token,
-		OrderID:     fmt.Sprintf("onramp:%d:%d", req.UserID, now.UnixNano()),
-		Amount:      amount,
-		Currency:    currency,
-		Description: "Wallet top-up",
-		ReturnURL:   req.SuccessURL,
-		CallbackURL: p.CallbackURL,
-		BuyerUserID: req.UserID,
-	})
-	if err != nil {
-		return domain.OnrampSession{}, err
-	}
-	return domain.OnrampSession{
-		Provider:    p.ID,
-		SessionID:   charge.ProviderPaymentID,
-		URL:         charge.PayURL,
-		ExpiresDate: charge.ExpiresAt,
-	}, nil
+	return p.NanotonPerUnit, true
 }
 
 func containsFold(list []string, want string) bool {

@@ -2116,14 +2116,11 @@ func run(logger *zap.Logger, opts runOptions) error {
 		onrampService       rpc.OnrampService
 	)
 	// Wallet on-ramp: the RPC surface is served from the configured gateways.
-	// The payment Gateway is attached where a gateway implementation exists
-	// (the paymentproviders stack); with none, providers are listed and sessions
-	// fail closed. The wallet-credit seam settles verified top-ups.
+	// createOnrampSession opens a wallet_topup payment intent through the
+	// paymentproviders stack, and the payment reconciler credits the wallet, so
+	// the credited amount is always derived from the charge.
 	if len(cfg.OnrampProviders) > 0 {
-		onrampService = onrampapp.New(
-			onrampProvidersFromConfig(cfg.OnrampProviders, paymentProviders),
-			onrampapp.WithCreditor(onrampWalletCreditor{gifts: giftsService}),
-		)
+		onrampService = onrampapp.New(onrampProvidersFromConfig(cfg.OnrampProviders))
 		logger.Info("wallet onramp enabled", zap.Int("providers", len(cfg.OnrampProviders)))
 	}
 	if cfg.WalletStateDir != "" {

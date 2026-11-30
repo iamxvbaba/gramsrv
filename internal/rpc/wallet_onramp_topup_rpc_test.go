@@ -6,6 +6,7 @@ import (
 
 	"github.com/iamxvbaba/td/clock"
 	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tgerr"
 	"go.uber.org/zap/zaptest"
 
 	onrampapp "telesrv/internal/app/onramp"
@@ -26,21 +27,34 @@ func (r *paymentProvidersRecorder) CreateCheckout(_ context.Context, req domain.
 	return domain.PaymentCheckoutResult{Token: "tok-1", Provider: req.Provider, PayURL: "https://pay.example/tok-1"}, nil
 }
 
-// A createOnrampSession with a converged crypto amount opens a wallet_topup
-// payment intent, so the payment reconciler credits the wallet on settlement.
-func TestOnrampCreateSessionOpensWalletTopupIntent(t *testing.T) {
+// onrampTopupRouter wires a provider priced at 0.25 TON per USD (250_000_000
+// nanoton per whole unit) plus the recording payment-provider layer.
+func onrampTopupRouter(t *testing.T) (*Router, *paymentProvidersRecorder) {
+	t.Helper()
 	providers := &paymentProvidersRecorder{}
 	r := New(Config{}, Deps{
-		Wallet:           onrampTestWallet{},
-		Onramp:           onrampapp.New(nil),
+		Wallet: onrampTestWallet{},
+		Onramp: onrampapp.New([]onrampapp.Provider{{
+			ID: "cryptobot", Name: "CryptoBot", Currency: "USD", Crypto: []string{"TON"},
+			Base: []string{"USD"}, NanotonPerUnit: 250_000_000,
+		}}),
 		PaymentProviders: providers,
 	}, zaptest.NewLogger(t), clock.System)
+	return r, providers
+}
+
+// A createOnrampSession opens a wallet_topup intent whose credited amount is
+// derived server-side from the charge, so the payment reconciler credits the
+// wallet on settlement.
+func TestOnrampCreateSessionOpensWalletTopupIntent(t *testing.T) {
+	r, providers := onrampTopupRouter(t)
 	ctx := WithAuthKeyID(WithUserID(context.Background(), 42), [8]byte{1})
 
 	req := &tg.PaymentsCreateOnrampSessionRequest{Provider: "cryptobot", CryptoCurrency: "TON", Address: "EQabc"}
 	req.SetBaseCurrency("USD")
 	req.SetBaseAmount("20")
-	req.SetCryptoAmount("0.5")
+	// A hostile client inflates the crypto amount; it must be ignored.
+	req.SetCryptoAmount("1000000")
 	raw, err := r.onPaymentsCreateOnrampSession(ctx, req)
 	if err != nil {
 		t.Fatalf("createOnrampSession: %v", err)
@@ -49,8 +63,64 @@ func TestOnrampCreateSessionOpensWalletTopupIntent(t *testing.T) {
 	if session.SessionID != "tok-1" || session.URL != "https://pay.example/tok-1" {
 		t.Fatalf("session = %#v", session)
 	}
+	// 20 USD = 2000 minor units; 2000 * 250_000_000 / 100 = 5 TON.
 	if providers.got.Product != domain.PaymentProductWalletTopup || providers.got.Provider != "cryptobot" ||
-		providers.got.Amount != 2000 || providers.got.CryptoAmountNanoton != 500_000_000 || providers.got.BuyerUserID != 42 {
+		providers.got.Amount != 2000 || providers.got.CryptoAmountNanoton != 5_000_000_000 || providers.got.BuyerUserID != 42 {
 		t.Fatalf("wallet topup checkout = %#v", providers.got)
+	}
+}
+
+// The credited asset must be TON (the only asset the internal wallet holds).
+func TestOnrampCreateSessionRequiresTon(t *testing.T) {
+	r, providers := onrampTopupRouter(t)
+	ctx := WithAuthKeyID(WithUserID(context.Background(), 42), [8]byte{1})
+	req := &tg.PaymentsCreateOnrampSessionRequest{Provider: "cryptobot", CryptoCurrency: "USDT", Address: "EQabc"}
+	req.SetBaseCurrency("USD")
+	req.SetBaseAmount("20")
+	if _, err := r.onPaymentsCreateOnrampSession(ctx, req); !tgerr.Is(err, "METHOD_INVALID") {
+		t.Fatalf("non-TON err = %v, want METHOD_INVALID", err)
+	}
+	_ = providers
+}
+
+// Without a server-side price the handler fails closed instead of trusting a
+// client crypto amount or opening an unaccounted invoice.
+func TestOnrampCreateSessionFailsClosedWithoutRate(t *testing.T) {
+	providers := &paymentProvidersRecorder{}
+	r := New(Config{}, Deps{
+		Wallet: onrampTestWallet{},
+		Onramp: onrampapp.New([]onrampapp.Provider{{
+			ID: "cryptobot", Name: "CryptoBot", Currency: "USD", Crypto: []string{"TON"}, Base: []string{"USD"},
+		}}),
+		PaymentProviders: providers,
+	}, zaptest.NewLogger(t), clock.System)
+	ctx := WithAuthKeyID(WithUserID(context.Background(), 42), [8]byte{1})
+	req := &tg.PaymentsCreateOnrampSessionRequest{Provider: "cryptobot", CryptoCurrency: "TON", Address: "EQabc"}
+	req.SetBaseCurrency("USD")
+	req.SetBaseAmount("20")
+	if _, err := r.onPaymentsCreateOnrampSession(ctx, req); !tgerr.Is(err, "WALLET_UNAVAILABLE") {
+		t.Fatalf("no-rate err = %v, want WALLET_UNAVAILABLE", err)
+	}
+	if providers.got.Product != "" {
+		t.Fatalf("checkout opened without a price: %#v", providers.got)
+	}
+}
+
+// Without the payment-provider layer there is no credit path, so the handler
+// fails closed rather than falling back to an unaccounted direct invoice.
+func TestOnrampCreateSessionFailsClosedWithoutPaymentProviders(t *testing.T) {
+	r := New(Config{}, Deps{
+		Wallet: onrampTestWallet{},
+		Onramp: onrampapp.New([]onrampapp.Provider{{
+			ID: "cryptobot", Name: "CryptoBot", Currency: "USD", Crypto: []string{"TON"},
+			Base: []string{"USD"}, NanotonPerUnit: 250_000_000,
+		}}),
+	}, zaptest.NewLogger(t), clock.System)
+	ctx := WithAuthKeyID(WithUserID(context.Background(), 42), [8]byte{1})
+	req := &tg.PaymentsCreateOnrampSessionRequest{Provider: "cryptobot", CryptoCurrency: "TON", Address: "EQabc"}
+	req.SetBaseCurrency("USD")
+	req.SetBaseAmount("20")
+	if _, err := r.onPaymentsCreateOnrampSession(ctx, req); !tgerr.Is(err, "WALLET_UNAVAILABLE") {
+		t.Fatalf("no-provider err = %v, want WALLET_UNAVAILABLE", err)
 	}
 }

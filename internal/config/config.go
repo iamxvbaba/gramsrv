@@ -31,17 +31,20 @@ const (
 // the TELESRV_ONRAMP_PROVIDERS JSON array; the concrete payment Gateway is
 // attached by the wiring (cmd/telesrv) once a gateway implementation is present.
 type OnrampProviderConfig struct {
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	Currency      string   `json:"currency"`
-	Crypto        []string `json:"crypto"`
-	Base          []string `json:"base"`
-	MinAmount     string   `json:"min_amount"`
-	MaxAmount     string   `json:"max_amount"`
-	Methods       []string `json:"methods"`
-	CallbackURL   string   `json:"callback_url"`
-	Token         string   `json:"token"`
-	SupportsQuote bool     `json:"supports_quote"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Currency    string   `json:"currency"`
+	Crypto      []string `json:"crypto"`
+	Base        []string `json:"base"`
+	MinAmount   string   `json:"min_amount"`
+	MaxAmount   string   `json:"max_amount"`
+	Methods     []string `json:"methods"`
+	CallbackURL string   `json:"callback_url"`
+	Token       string   `json:"token"`
+	// NanotonPerUnit is the nanoton credited per whole base-currency unit for a
+	// wallet top-up. It is the server-side price that sizes the credit; zero
+	// leaves wallet top-ups failing closed.
+	NanotonPerUnit int64 `json:"nanoton_per_unit"`
 }
 
 // Config is telesrv's runtime configuration.
@@ -2223,6 +2226,9 @@ func parseOnrampProviders(env envSource) ([]OnrampProviderConfig, error) {
 			if err != nil || u.Scheme != "https" || u.Host == "" {
 				return nil, fmt.Errorf("TELESRV_ONRAMP_PROVIDERS[%d].callback_url must be an https URL", i)
 			}
+		}
+		if p.NanotonPerUnit < 0 {
+			return nil, fmt.Errorf("TELESRV_ONRAMP_PROVIDERS[%d].nanoton_per_unit must not be negative", i)
 		}
 	}
 	return providers, nil

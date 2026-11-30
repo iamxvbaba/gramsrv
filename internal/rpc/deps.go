@@ -1415,8 +1415,9 @@ type StarsService interface {
 }
 
 // OnrampService abstracts the wallet on-ramp (app/onramp): the configured
-// fiat/crypto gateways and the checkout sessions they open to buy crypto into a
-// user's wallet. Only domain DTOs cross this boundary.
+// fiat/crypto gateway metadata and the server-side TON price that sizes a
+// wallet top-up. The wallet_topup payment intent itself is opened through
+// PaymentProvidersService, so the credited amount is derived from the charge.
 type OnrampService interface {
 	Available() bool
 	Providers() []domain.OnrampProvider
@@ -1424,7 +1425,7 @@ type OnrampService interface {
 	BaseCurrencies(provider, cryptoCurrency string) ([]string, error)
 	Limits(provider, cryptoCurrency, baseCurrency, paymentMethod string) (domain.OnrampLimits, bool, error)
 	Quote(req domain.OnrampQuoteRequest) (domain.OnrampQuote, bool, error)
-	CreateSession(ctx context.Context, req domain.OnrampSessionRequest) (domain.OnrampSession, error)
+	WalletTopupRate(provider string) (int64, bool)
 }
 
 // WalletService abstracts the Layer 230 in-app TON wallet (app/wallet): ownership

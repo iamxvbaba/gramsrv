@@ -69,27 +69,3 @@ type OnrampQuote struct {
 	PaymentMethod    string
 	ExpiresDate      int
 }
-
-// OnrampSessionRequest is payments.createOnrampSession.
-type OnrampSessionRequest struct {
-	UserID         int64
-	Provider       string
-	CryptoCurrency string
-	Address        string
-	PaymentMethod  string
-	BaseCurrency   string
-	BaseAmount     string
-	CryptoAmount   string
-	Memo           string
-	Theme          string
-	SuccessURL     string
-	FailURL        string
-}
-
-// OnrampSession is the created checkout.
-type OnrampSession struct {
-	Provider    string
-	SessionID   string
-	URL         string
-	ExpiresDate int
-}

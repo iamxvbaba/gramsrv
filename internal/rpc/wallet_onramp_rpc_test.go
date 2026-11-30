@@ -16,27 +16,21 @@ import (
 // whole wallet; the on-ramp handlers never call a wallet method.
 type onrampTestWallet struct{ WalletService }
 
-type onrampTestGateway struct{ next onrampapp.Charge }
-
-func (g onrampTestGateway) Create(context.Context, onrampapp.ChargeRequest) (onrampapp.Charge, error) {
-	return g.next, nil
-}
-
 func onrampTestRouter(t *testing.T, withProviders bool) *Router {
 	t.Helper()
 	deps := Deps{Wallet: onrampTestWallet{}}
 	if withProviders {
+		deps.PaymentProviders = &paymentProvidersRecorder{}
 		deps.Onramp = onrampapp.New([]onrampapp.Provider{{
 			ID: "cryptobot", Name: "CryptoBot", Currency: "USD", Crypto: []string{"TON", "USDT"},
-			Base: []string{"USD"}, MinAmount: "1", MaxAmount: "5000",
-			Gateway: onrampTestGateway{next: onrampapp.Charge{ProviderPaymentID: "inv-9", PayURL: "https://pay.example/inv-9", ExpiresAt: 999}},
+			Base: []string{"USD"}, MinAmount: "1", MaxAmount: "5000", NanotonPerUnit: 250_000_000,
 		}})
 	}
 	return New(Config{}, deps, zaptest.NewLogger(t), clock.System)
 }
 
-// payments.getOnramp* and createOnrampSession are served from the wired on-ramp
-// gateway; without one they fail closed (availability not allowed, empty lists).
+// payments.getOnramp* are served from the wired on-ramp metadata; without one
+// they fail closed (availability not allowed, empty lists).
 func TestOnrampRPCs(t *testing.T) {
 	ctx := WithAuthKeyID(WithUserID(context.Background(), 42), [8]byte{1})
 
@@ -74,17 +68,6 @@ func TestOnrampRPCs(t *testing.T) {
 		t.Fatalf("limits = %#v", limitsRaw)
 	}
 
-	sessionReq := &tg.PaymentsCreateOnrampSessionRequest{Provider: "cryptobot", CryptoCurrency: "TON", Address: "EQabc"}
-	sessionReq.SetBaseAmount("20")
-	sessionRaw, err := r.onPaymentsCreateOnrampSession(ctx, sessionReq)
-	if err != nil {
-		t.Fatalf("createOnrampSession: %v", err)
-	}
-	session := sessionRaw.(*tg.OnrampSession)
-	if session.Provider != "cryptobot" || session.SessionID != "inv-9" || session.URL != "https://pay.example/inv-9" || session.ExpiresDate != 999 {
-		t.Fatalf("session = %#v", session)
-	}
-
 	// Without a wired on-ramp the same methods fail closed.
 	closed := onrampTestRouter(t, false)
 	if got := closed.tgOnrampProviders(); len(got) != 0 {
@@ -97,6 +80,9 @@ func TestOnrampRPCs(t *testing.T) {
 	if closedAvailability.(*tg.OnrampAvailability).GetAllowed() {
 		t.Fatal("no-gateway availability allowed")
 	}
+	sessionReq := &tg.PaymentsCreateOnrampSessionRequest{Provider: "cryptobot", CryptoCurrency: "TON", Address: "EQabc"}
+	sessionReq.SetBaseCurrency("USD")
+	sessionReq.SetBaseAmount("20")
 	if _, err := closed.onPaymentsCreateOnrampSession(ctx, sessionReq); !tgerr.Is(err, "WALLET_UNAVAILABLE") {
 		t.Fatalf("no-gateway session err = %v, want WALLET_UNAVAILABLE", err)
 	}

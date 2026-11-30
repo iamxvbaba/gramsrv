@@ -173,82 +173,104 @@ func (r *Router) onPaymentsCreateOnrampSession(ctx context.Context, req *tg.Paym
 	if address == "" {
 		return nil, peerIDInvalidErr()
 	}
-	baseCurrency, _ := req.GetBaseCurrency()
-	baseAmount, _ := req.GetBaseAmount()
-	cryptoAmount, _ := req.GetCryptoAmount()
-	memo, _ := req.GetMemo()
-	theme, _ := req.GetTheme()
-	successURL, _ := req.GetSuccessReturnURL()
-	failURL, _ := req.GetFailReturnURL()
-
-	// Preferred: open a wallet_topup intent so the payment reconciler credits the
-	// buyer's wallet once the gateway confirms. Falls back to a direct gateway
-	// session when the payment-provider layer is absent or the amounts cannot be
-	// converted.
-	if r.deps.PaymentProviders != nil && r.deps.PaymentProviders.Available() {
-		if amountMinor, minorOK := onrampBaseMinorUnits(baseCurrency, baseAmount); minorOK {
-			if nanoton, nanoOK := onrampCryptoNanoton(cryptoAmount); nanoOK {
-				res, checkoutErr := r.deps.PaymentProviders.CreateCheckout(ctx, domain.PaymentCheckoutRequest{
-					BuyerUserID: uid, Product: domain.PaymentProductWalletTopup, Provider: req.Provider,
-					Currency: baseCurrency, Amount: amountMinor, CryptoAmountNanoton: nanoton,
-					Title: "Wallet top-up", Description: "Wallet top-up", ReturnURL: successURL,
-				})
-				if checkoutErr == nil {
-					return &tg.OnrampSession{Provider: res.Provider, SessionID: res.Token, URL: res.PayURL}, nil
-				}
-			}
-		}
+	// The internal wallet holds TON, so the credit asset must be TON. The
+	// client's crypto_amount is deliberately ignored: the credit is priced
+	// server-side from the amount actually charged.
+	if !strings.EqualFold(strings.TrimSpace(req.CryptoCurrency), "TON") {
+		return nil, tgerr.New(400, "METHOD_INVALID")
 	}
-
-	session, err := r.deps.Onramp.CreateSession(ctx, domain.OnrampSessionRequest{
-		UserID:         uid,
-		Provider:       req.Provider,
-		CryptoCurrency: req.CryptoCurrency,
-		Address:        address,
-		PaymentMethod:  onrampRequestPaymentMethod(req.GetPaymentMethod()),
-		BaseCurrency:   baseCurrency,
-		BaseAmount:     baseAmount,
-		CryptoAmount:   cryptoAmount,
-		Memo:           memo,
-		Theme:          theme,
-		SuccessURL:     successURL,
-		FailURL:        failURL,
+	baseCurrency, _ := req.GetBaseCurrency()
+	if strings.TrimSpace(baseCurrency) == "" {
+		return nil, inputRequestInvalidErr()
+	}
+	baseAmount, _ := req.GetBaseAmount()
+	amountMinor, ok := onrampBaseMinorUnits(baseAmount)
+	if !ok {
+		return nil, inputRequestInvalidErr()
+	}
+	rate, ok := r.deps.Onramp.WalletTopupRate(req.Provider)
+	if !ok {
+		// No server-side price means we cannot size the credit safely; fail
+		// closed rather than open an invoice the wallet can never be credited
+		// for.
+		return nil, tgerr.New(400, "WALLET_UNAVAILABLE")
+	}
+	if r.deps.PaymentProviders == nil || !r.deps.PaymentProviders.Available() {
+		return nil, tgerr.New(400, "WALLET_UNAVAILABLE")
+	}
+	// rate is nanoton per whole base unit; amountMinor is hundredths (the
+	// codebase's fixed 2-decimal money convention).
+	nanoton := amountMinor * rate / 100
+	if nanoton <= 0 {
+		return nil, tgerr.New(400, "WALLET_UNAVAILABLE")
+	}
+	successURL, _ := req.GetSuccessReturnURL()
+	res, err := r.deps.PaymentProviders.CreateCheckout(ctx, domain.PaymentCheckoutRequest{
+		BuyerUserID: uid, Product: domain.PaymentProductWalletTopup, Provider: req.Provider,
+		Currency: baseCurrency, Amount: amountMinor, CryptoAmountNanoton: nanoton,
+		Title: "Wallet top-up", Description: "Wallet top-up", ReturnURL: successURL,
 	})
 	if err != nil {
-		return nil, onrampErr(err)
+		return nil, tgerr.New(400, "WALLET_UNAVAILABLE")
 	}
 	return &tg.OnrampSession{
-		Provider:    session.Provider,
-		SessionID:   session.SessionID,
-		URL:         session.URL,
-		ExpiresDate: session.ExpiresDate,
+		Provider:  res.Provider,
+		SessionID: res.Token,
+		URL:       res.PayURL,
 	}, nil
 }
 
-// onrampBaseMinorUnits converts a decimal fiat base amount to minor units
-// (2 decimals), the form paymentproviders.CreateCheckout expects.
-func onrampBaseMinorUnits(currency, amount string) (int64, bool) {
-	value, err := strconv.ParseFloat(strings.TrimSpace(amount), 64)
-	if err != nil || value <= 0 {
+// onrampBaseMinorUnits parses a non-negative decimal fiat amount into minor
+// units (hundredths), the form paymentproviders.CreateCheckout expects. It is
+// integer parsing, not float, and rejects more than two fractional digits rather
+// than silently rounding money.
+func onrampBaseMinorUnits(amount string) (int64, bool) {
+	amount = strings.TrimSpace(amount)
+	if amount == "" {
 		return 0, false
 	}
-	minor := int64(value*100 + 0.5)
+	intPart, fracPart, hasFrac := strings.Cut(amount, ".")
+	if intPart == "" {
+		intPart = "0"
+	}
+	if !allDigits(intPart) {
+		return 0, false
+	}
+	if len(fracPart) > 2 {
+		return 0, false
+	}
+	if hasFrac && !allDigits(fracPart) {
+		return 0, false
+	}
+	for len(fracPart) < 2 {
+		fracPart += "0"
+	}
+	whole, err := strconv.ParseInt(intPart, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	frac, err := strconv.ParseInt(fracPart, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	if whole > (1<<62)/100 {
+		return 0, false
+	}
+	minor := whole*100 + frac
 	if minor <= 0 {
 		return 0, false
 	}
-	_ = currency
 	return minor, true
 }
 
-// onrampCryptoNanoton converts a decimal TON amount to nanoton.
-func onrampCryptoNanoton(amount string) (int64, bool) {
-	value, err := strconv.ParseFloat(strings.TrimSpace(amount), 64)
-	if err != nil || value <= 0 {
-		return 0, false
+func allDigits(value string) bool {
+	if value == "" {
+		return false
 	}
-	nanoton := int64(value*1e9 + 0.5)
-	if nanoton <= 0 {
-		return 0, false
+	for _, char := range value {
+		if char < '0' || char > '9' {
+			return false
+		}
 	}
-	return nanoton, true
+	return true
 }
