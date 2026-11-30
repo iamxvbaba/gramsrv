@@ -231,8 +231,14 @@ func (r *Router) onPaymentsUpdateStarGiftOnchainPrice(ctx context.Context, req *
 		return nil, starGiftOnchainUnavailableErr()
 	}
 	// This method is the only listing entry point: with no live listing it
-	// builds a list body (fixed-price), otherwise it changes the price.
-	if sale, found, err := r.onchainGiftMarketSale(ctx, itemAddress); err == nil && found && sale.Listed {
+	// builds a list body (fixed-price), otherwise it changes the price. A
+	// marketplace read error fails closed rather than risking a duplicate
+	// listing.
+	sale, found, err := r.onchainGiftMarketSale(ctx, itemAddress)
+	if err != nil {
+		return nil, starGiftOnchainUnavailableErr()
+	}
+	if found && sale.Listed {
 		body, err := ton.BuildGiftSaleUpdatePriceBody(r.giftMarketQueryID(), item, req.Amount)
 		if err != nil {
 			return nil, starGiftOnchainUnavailableErr()
@@ -370,6 +376,11 @@ func (r *Router) onPaymentsCancelStarGiftOnchainOffer(ctx context.Context, req *
 	return r.onPaymentsGiftOfferAction(ctx, ton.GiftMarketCancelOfferOp, req.OfferMsgID)
 }
 
+// onPaymentsGiftOfferAction builds the accept/cancel transaction for an offered
+// item. Both are read-only lookups: the returned transaction still has to be
+// signed and submitted, so the offer row stays pending and a lost or abandoned
+// transaction can be retried. The row is advanced to a terminal state only by a
+// decline (no signing step) or, eventually, by chain reconciliation.
 func (r *Router) onPaymentsGiftOfferAction(ctx context.Context, op uint32, offerMsgID int) (any, error) {
 	userID, err := r.onchainRequester(ctx)
 	if err != nil {

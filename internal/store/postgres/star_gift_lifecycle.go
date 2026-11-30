@@ -1026,6 +1026,12 @@ func (s *StarGiftLifecycleStore) ResolveStarGiftOnchainOffer(ctx context.Context
 	if err != nil || offer.Status != "pending" {
 		return domain.StarGiftOfferResult{}, domain.ErrStarGiftOfferExpired
 	}
+	// A decline is the seller's decision; the buyer (who only matched via
+	// buyer_user_id) must not be able to put the offer into a terminal state the
+	// chain does not know about.
+	if req.Decline && !(offer.Owner.Type == domain.PeerTypeUser && offer.Owner.ID == actor) {
+		return domain.StarGiftOfferResult{}, domain.ErrStarGiftOfferInvalid
+	}
 	gift, found, err := NewStarGiftStore(s.db).UniqueByID(ctx, offer.UniqueGiftID)
 	if err != nil || !found {
 		return domain.StarGiftOfferResult{}, domain.ErrStarGiftOfferInvalid
