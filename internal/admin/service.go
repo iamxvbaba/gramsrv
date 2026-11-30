@@ -57,6 +57,7 @@ const (
 	ActionRevokeSessions          = "account.revoke_sessions"
 	ActionDeletePrivateMessages   = "messages.delete_private_messages"
 	ActionDeletePrivateHistory    = "messages.delete_private_history"
+	ActionPurgeStorageOrphans     = "storage.purge_orphans"
 	ActionImportStarGift          = "gifts.import"
 	ActionImportGiftPack          = "gifts.pack.import"
 	ActionImportOfficialStarGift  = "gifts.official.import"
@@ -380,6 +381,23 @@ type AvatarResolver interface {
 	SetCurrentProfilePhotoKind(ctx context.Context, ownerType domain.PeerType, ownerID int64, kind domain.ProfilePhotoKind, photoID int64, date int) (domain.Photo, bool, error)
 }
 
+// StorageMaintenance reconciles the on-disk blob tree against file_blobs and
+// reclaims only objects with no reference. StorageOrphanReport is read-only;
+// PurgeStorageOrphans removes local disk bytes and never writes the database.
+type StorageMaintenance interface {
+	StorageOrphanReport(ctx context.Context, maxObjects int) (domain.StorageOrphanReport, error)
+	PurgeStorageOrphans(ctx context.Context, objectKeys []string, dryRun bool, batchSize int) (domain.PurgeStorageOrphansResult, error)
+}
+
+// PurgeStorageOrphansRequest is the storage.manage cleanup request. It embeds
+// CommandMeta so the purge lands in the audit log with an actor, reason and
+// dry-run flag.
+type PurgeStorageOrphansRequest struct {
+	CommandMeta
+	ObjectKeys []string `json:"object_keys"`
+	BatchSize  int      `json:"batch_size"`
+}
+
 // BotService creates bot accounts on behalf of the admin. It mirrors the
 // owner-scoped /newbot flow: a bot is a users row (is_bot=true) plus a bots row
 // owned by ownerUserID, and the returned token is shown once to the operator.
@@ -541,7 +559,10 @@ type Dependencies struct {
 	UniqueGifts     UniqueGiftWalletStore
 	TonDNS          TonDNSResolver
 	UsernameWallets UsernameWalletLookup
-	Now             func() time.Time
+	// StorageMaintenance backs the read-only storage orphan report and the
+	// storage.manage purge. Nil hides both.
+	StorageMaintenance StorageMaintenance
+	Now                func() time.Time
 }
 
 type Service struct {
@@ -584,6 +605,7 @@ type Service struct {
 	uniqueGifts             UniqueGiftWalletStore
 	tonDNS                  TonDNSResolver
 	usernameWallets         UsernameWalletLookup
+	storageMaintenance      StorageMaintenance
 	now                     func() time.Time
 }
 
@@ -710,6 +732,9 @@ func (s *Service) Configure(deps Dependencies) *Service {
 	if deps.UsernameWallets != nil {
 		s.usernameWallets = deps.UsernameWallets
 	}
+	if deps.StorageMaintenance != nil {
+		s.storageMaintenance = deps.StorageMaintenance
+	}
 	if deps.Now != nil {
 		s.now = deps.Now
 	}
@@ -717,6 +742,66 @@ func (s *Service) Configure(deps Dependencies) *Service {
 		s.now = time.Now
 	}
 	return s
+}
+
+// StorageOrphans reports the on-disk blob objects with no file_blobs reference.
+// Read-only. When the media store or blob backend cannot enumerate objects the
+// report comes back with Supported false rather than as an error.
+func (s *Service) StorageOrphans(ctx context.Context) (domain.StorageOrphanReport, error) {
+	if s == nil || s.storageMaintenance == nil {
+		return domain.StorageOrphanReport{}, fmt.Errorf("storage maintenance dependency is not configured")
+	}
+	return s.storageMaintenance.StorageOrphanReport(ctx, storageOrphanListLimit)
+}
+
+// storageOrphanListLimit bounds the on-disk keys returned to the panel; the
+// counts in the report always describe the full scan.
+const storageOrphanListLimit = 500
+
+// PurgeStorageOrphans reclaims on-disk blob objects with no file_blobs
+// reference. It is destructive (disk bytes only; the database is never written)
+// and is recorded through runCommand so every batch lands in the audit log with
+// an actor, reason and dry-run flag.
+func (s *Service) PurgeStorageOrphans(ctx context.Context, req PurgeStorageOrphansRequest) (CommandResult, error) {
+	if s == nil || s.storageMaintenance == nil {
+		return CommandResult{}, fmt.Errorf("storage maintenance dependency is not configured")
+	}
+	if len(req.ObjectKeys) == 0 {
+		return CommandResult{}, fmt.Errorf("no object keys were supplied")
+	}
+	keys := make([]string, 0, len(req.ObjectKeys))
+	for _, key := range req.ObjectKeys {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	if len(keys) == 0 {
+		return CommandResult{}, fmt.Errorf("no object keys were supplied")
+	}
+	req.ObjectKeys = keys
+	return s.runCommand(ctx, req.CommandMeta, ActionPurgeStorageOrphans, 0, domain.Peer{}, req, func() (CommandResult, error) {
+		result, err := s.storageMaintenance.PurgeStorageOrphans(ctx, keys, req.DryRun, req.BatchSize)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		message := fmt.Sprintf("removed %d orphan object(s), freed %d bytes", result.Deleted, result.FreedBytes)
+		if req.DryRun {
+			message = fmt.Sprintf("dry run: would remove %d orphan object(s), freeing %d bytes", result.Deleted, result.FreedBytes)
+		}
+		return CommandResult{
+			Message: message,
+			Details: map[string]any{
+				"requested":    result.Requested,
+				"deleted":      result.Deleted,
+				"skipped":      result.Skipped,
+				"failed":       result.Failed,
+				"freed_bytes":  result.FreedBytes,
+				"deleted_keys": result.DeletedKeys,
+			},
+		}, nil
+	})
 }
 
 func (s *Service) ModerationCases(ctx context.Context, filter domain.ModerationCaseFilter) ([]domain.ModerationCase, error) {

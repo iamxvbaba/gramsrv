@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BotFather · {{.AppName}}</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="format-detection" content="telephone=no">
+<meta name="robots" content="noindex,nofollow">
+<style>
+:root{color-scheme:light dark;--bg:#f1f1f1;--card:#fff;--text:#222;--muted:#8d969f;--line:#dfe3e7;--accent:#248bda;--good:#31b545;--bad:#e53935;font:15px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}*{box-sizing:border-box}body{margin:0;min-height:100vh;background:var(--bg);color:var(--text)}button,input,textarea{font:inherit}.progress-bar{position:fixed;z-index:20;top:0;left:0;width:0;height:3px;background:var(--accent);transition:width .2s}.progress-bar.loading{width:70%}.tm-main{width:min(100%,480px);margin:0 auto;padding:24px 16px 40px}.tm-main-intro{text-align:center;padding:8px 20px 28px}.tm-main-intro-picture{display:block;width:64px;height:64px;margin:0 auto 18px;border:0;border-radius:50%;padding:0;background:#242e38;cursor:pointer;overflow:hidden}.tm-main-intro-picture img{display:block;width:64px;height:64px;object-fit:cover}.tm-main-intro-header{font-size:24px;line-height:1.2;margin:0 0 8px;font-weight:700}.tm-main-intro-text{max-width:312px;margin:0 auto;color:var(--muted)}.tm-main-intro-provider{margin:8px 0 0;color:var(--accent);font-size:12px}.tm-section{margin:0 0 16px}.tm-field{position:relative;display:flex;align-items:center;min-height:52px;background:var(--card);overflow:hidden}.tm-input{display:block;width:100%;height:52px;border:0;outline:0;padding:0 44px 0 16px;color:var(--text);background:transparent}.tm-input::placeholder{color:#9da5ad}.tm-input:focus{box-shadow:inset 3px 0 var(--accent)}textarea.tm-input{height:auto;min-height:52px;padding-top:16px;padding-bottom:14px;resize:none}.tm-field-const-prefix{padding-left:16px;color:var(--text);white-space:nowrap}.tm-field-const-prefix+.tm-input{padding-left:2px}.tm-search-clear{position:absolute;right:14px;display:none;width:20px;height:20px;border:0;background:transparent;cursor:pointer}.tm-search-clear::before,.tm-search-clear::after{content:"";position:absolute;left:9px;top:3px;width:2px;height:14px;background:#a3abb3;transform:rotate(45deg)}.tm-search-clear::after{transform:rotate(-45deg)}.tm-field.has-value .tm-search-clear{display:block}.hint-text,.help-text,.status-text{margin:8px 12px 0;color:var(--muted);font-size:13px}.hint-text{min-height:18px}.hint-text-success,.status-success{color:var(--good)}.hint-text-error,.status-error{color:var(--bad)}.help-text{margin-top:6px}.tm-submit{width:100%;margin-top:18px;border:0;border-radius:10px;padding:13px 18px;background:var(--accent);color:#fff;font-weight:700;cursor:pointer}.tm-submit:disabled{opacity:.5;cursor:default}.tm-result,.tm-bots,.tm-mode{background:var(--card);border-radius:10px;padding:16px;margin-top:16px}.tm-result[hidden]{display:none}.tm-result-token{margin:10px 0;padding:11px;border-radius:8px;background:#fff3cb;color:#45370b;font:13px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:break-all}.tm-result-actions{display:flex;gap:8px}.tm-secondary{border:0;border-radius:8px;padding:9px 13px;background:#e8f3fc;color:#1478bd;cursor:pointer}.tm-section-title{font-size:16px;margin:0 0 10px}.bot-row{display:flex;justify-content:space-between;gap:12px;padding:11px 0;border-top:1px solid var(--line)}.bot-row:first-child{border-top:0}.bot-name{font-weight:600}.bot-meta{color:var(--muted);font-size:13px}.tm-toast{position:fixed;left:50%;bottom:24px;z-index:30;max-width:calc(100% - 32px);transform:translateX(-50%);padding:10px 15px;border-radius:10px;background:#26313b;color:#fff;box-shadow:0 5px 20px #0004}.visually-hidden{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important}@media(prefers-color-scheme:dark){:root{--bg:#18222d;--card:#242e38;--text:#f4f6f8;--muted:#98a6b3;--line:#35414d}.tm-result-token{background:#4a4026;color:#ffe89a}.tm-secondary{background:#293f51;color:#66b7ef}}
+</style>
+</head>
+<body>
+<div id="aj_progress" class="progress-bar"></div>
+<div id="aj_content">
+<main class="tm-main">
+<section class="tm-main-intro">
+<button type="button" class="tm-main-intro-picture" id="avatar_button" aria-label="Choose bot avatar">
+<img id="avatar_preview" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='32' fill='%23242E38'/%3E%3Cpath fill='white' d='M42 37a1 1 0 0 1 1 1v2h2a1 1 0 1 1 0 2h-2v2a1 1 0 1 1-2 0v-2h-2a1 1 0 1 1 0-2h2v-2a1 1 0 0 1 1-1ZM29 22h6l3 3h2a3 3 0 0 1 3 3v6a1 1 0 1 1-2 0v-6a1 1 0 0 0-1-1h-3l-3-3h-4l-3 3h-2a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 1 1 0 2H25a3 3 0 0 1-3-3V28a3 3 0 0 1 3-3h1l3-3Zm3 6a5 5 0 1 1 0 10 5 5 0 0 1 0-10Zm0 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z'/%3E%3C/svg%3E">
+</button>
+<input class="visually-hidden" type="file" id="avatar_input" accept="image/png,image/jpeg,image/webp">
+<h1 class="tm-main-intro-header">New bot</h1>
+<p class="tm-main-intro-text">Enter a name, description and username to&nbsp;create&nbsp;a&nbsp;new&nbsp;bot.</p>
+<p class="tm-main-intro-provider">Gramsrv mini app · {{.AppName}}</p>
+</section>
+<form id="bot_form" class="tm-section" novalidate>
+<div class="tm-field" style="border-radius:6px 6px 0 0;margin-bottom:1px">
+<input type="text" maxlength="64" class="tm-input" name="title" placeholder="Bot Name" autocomplete="off" spellcheck="false" enterkeyhint="next" required>
+<button type="button" class="tm-search-clear js-form-clear" aria-label="Clear bot name"></button>
+</div>
+<div class="tm-field" style="border-radius:0 0 6px 6px">
+<textarea maxlength="120" rows="1" class="tm-input" name="about" placeholder="About (Optional)" autocomplete="off" enterkeyhint="next"></textarea>
+<button type="button" class="tm-search-clear js-form-clear" aria-label="Clear about"></button>
+</div>
+<div class="tm-field" style="margin-top:16px;border-radius:6px">
+<span class="tm-field-const-prefix">t.me/</span>
+<input type="text" maxlength="32" class="tm-input" name="username" placeholder="username_bot" autocomplete="off" spellcheck="false" enterkeyhint="done" required>
+<button type="button" class="tm-search-clear js-form-clear" aria-label="Clear username"></button>
+</div>
+<p class="hint-text" data-for="username" aria-live="polite"></p>
+<p class="help-text">Choose a username for your bot. It must end in <code>bot</code>, for example: TetrisBot or tetris_bot.</p>
+<button class="tm-submit" id="create_button" type="submit">Create Bot</button>
+<p class="status-text" id="form_status" role="status" aria-live="polite"></p>
+</form>
+<section class="tm-result" id="create_result" hidden>
+<h2 class="tm-section-title">Bot created</h2>
+<p>This token is shown only once. Store it securely.</p>
+<div class="tm-result-token" id="created_token"></div>
+<div class="tm-result-actions"><button type="button" class="tm-secondary" id="copy_token">Copy token</button></div>
+</section>
+<div class="tm-mode" id="server_mode">Checking Gramsrv…</div>
+<section class="tm-bots"><h2 class="tm-section-title">Your bots</h2><div id="bots"><span class="help-text">Open this page from a signed Mini App to load your bots.</span></div></section>
+</main>
+</div>
+<script>
+(()=>{
+const $=(s,r=document)=>r.querySelector(s),form=$('#bot_form'),title=$('[name=title]'),about=$('[name=about]'),username=$('[name=username]'),button=$('#create_button'),status=$('#form_status'),hint=$('[data-for=username]'),progress=$('#aj_progress'),result=$('#create_result'),token=$('#created_token'),bots=$('#bots'),mode=$('#server_mode');
+const webApp=window.Telegram&&window.Telegram.WebApp;
+const params=source=>new URLSearchParams(source||'');
+const initData=(webApp&&webApp.initData)||params(location.search).get('tgWebAppData')||params(location.hash.slice(1)).get('tgWebAppData')||'';
+if(webApp&&typeof webApp.ready==='function')webApp.ready();
+const setStatus=(text,bad=false)=>{status.textContent=text;status.className='status-text '+(bad?'status-error':'status-success')};
+const toast=text=>{const old=$('.tm-toast');if(old)old.remove();const el=document.createElement('div');el.className='tm-toast';el.textContent=text;document.body.append(el);setTimeout(()=>el.remove(),2200)};
+const api=async(path,options={})=>{options.headers=Object.assign({'X-Telegram-Init-Data':initData},options.headers||{});options.credentials='same-origin';options.cache='no-store';const response=await fetch(path,options);let data={};try{data=await response.json()}catch(_){}if(!response.ok)throw new Error(data.error||'Gramsrv request failed');return data};
+const usernameOK=value=>/^[A-Za-z][A-Za-z0-9_]{1,28}bot$/i.test(value.trim().replace(/^@/,''));
+const validate=()=>{const value=username.value.trim();if(!value){hint.textContent='';hint.className='hint-text';return false}const ok=usernameOK(value);hint.textContent=ok?'Username format is valid. Availability will be checked by Gramsrv.':'Use 5–32 letters, digits or underscores; start with a letter and end in bot.';hint.className='hint-text '+(ok?'hint-text-success':'hint-text-error');return ok};
+const renderBots=data=>{bots.textContent='';if(!data.bots||!data.bots.length){const empty=document.createElement('span');empty.className='help-text';empty.textContent='No bots yet.';bots.append(empty);return}for(const bot of data.bots){const row=document.createElement('div');row.className='bot-row';const name=document.createElement('div');name.className='bot-name';name.textContent=bot.name||'Unnamed';const meta=document.createElement('div');meta.className='bot-meta';meta.textContent='@'+(bot.username||'')+' · '+bot.id;row.append(name,meta);bots.append(row)}};
+const loadBots=()=>{if(!initData)return;api('/api/miniapps/botfather/bots').then(renderBots).catch(error=>{bots.textContent=error.message})};
+for(const input of form.querySelectorAll('.tm-input')){const field=input.closest('.tm-field');const update=()=>field.classList.toggle('has-value',!!input.value);input.addEventListener('input',update);update()}
+for(const clear of form.querySelectorAll('.js-form-clear'))clear.addEventListener('click',()=>{const input=clear.closest('.tm-field').querySelector('.tm-input');input.value='';input.dispatchEvent(new Event('input'));input.focus()});
+username.addEventListener('input',validate);
+form.addEventListener('keydown',event=>{if(event.key==='Enter'&&event.target.getAttribute('enterkeyhint')==='next'){event.preventDefault();(event.target===title?about:username).focus()}});
+$('#avatar_button').addEventListener('click',()=>$('#avatar_input').click());
+$('#avatar_input').addEventListener('change',event=>{const file=event.target.files&&event.target.files[0];if(!file)return;const reader=new FileReader();reader.addEventListener('load',()=>{$('#avatar_preview').src=reader.result});reader.readAsDataURL(file);toast('Avatar preview selected; set it after bot creation.')});
+form.addEventListener('submit',async event=>{event.preventDefault();if(!initData){setStatus('Open this page inside a signed Mini App.',true);return}if(!title.value.trim()){setStatus('Name is required.',true);title.focus();return}if(!validate()){setStatus('Enter a valid bot username.',true);username.focus();return}button.disabled=true;progress.classList.add('loading');result.hidden=true;setStatus('Creating…');try{const data=await api('/api/miniapps/botfather/bots',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:title.value.trim(),about:about.value.trim(),username:username.value.trim()})});token.textContent=data.token;result.hidden=false;const message=data.warnings&&data.warnings.length?'Bot created. '+data.warnings.join(' '):'Bot created. Token is shown once.';setStatus(message);toast('Bot created by Gramsrv');form.reset();for(const input of form.querySelectorAll('.tm-input'))input.dispatchEvent(new Event('input'));loadBots()}catch(error){setStatus(error.message,true)}finally{button.disabled=false;progress.classList.remove('loading')}});
+$('#copy_token').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(token.textContent);toast('Token copied')}catch(_){toast('Could not copy token')}});
+fetch('/api/miniapps/botfather/status',{cache:'no-store'}).then(response=>response.json()).then(data=>{mode.textContent=data.message}).catch(()=>{mode.textContent='Gramsrv status is unavailable.'});
+loadBots();
+})();
+</script>
+</body>
+</html>

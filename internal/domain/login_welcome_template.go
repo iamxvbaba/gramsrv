@@ -56,6 +56,57 @@ func ResolveWelcomeMessageTemplate(method LoginMethod, panelOverride, envDefault
 // RenderWelcomeMessageTemplate replaces the {{server_name}} placeholder in template with
 // the server's currently effective display name. It is a literal, single-placeholder replacement — no template engine,
 // because this is the only replacement needed.
-func RenderWelcomeMessageTemplate(template string) string {
-	return strings.ReplaceAll(template, "{{server_name}}", officialSystemDisplayName())
+func RenderWelcomeMessageTemplate(template string, values ...WelcomeMessageValues) string {
+	var v WelcomeMessageValues
+	if len(values) > 0 {
+		v = values[0]
+	}
+	if strings.TrimSpace(v.ServerName) == "" {
+		v.ServerName = officialSystemDisplayName()
+	}
+	if v.Location == "" {
+		v.Location = v.IP
+	}
+	replacements := []struct{ key, value string }{
+		{"{{server_name}}", v.ServerName},
+		{"{{name}}", v.Name},
+		{"{{device}}", v.Device},
+		{"{{os}}", v.OS},
+		{"{{app}}", v.App},
+		{"{{ip}}", v.IP},
+		{"{{location}}", v.Location},
+		{"{{time}}", v.Time},
+	}
+	// One replacer pass, not sequential ReplaceAll: a substituted value that
+	// itself contains a {{...}} token (a client-supplied device model, say)
+	// must be emitted verbatim, never re-substituted.
+	pairs := make([]string, 0, len(replacements)*2)
+	for _, r := range replacements {
+		pairs = append(pairs, r.key, r.value)
+	}
+	return strings.NewReplacer(pairs...).Replace(template)
+}
+
+// WelcomeMessageValues are the login-notice placeholders an operator may use in
+// the welcome/login-code templates. Every field is optional; an unknown or
+// unset placeholder is left blank. Location defaults to the client IP unless a
+// caller supplies a resolved country/region.
+type WelcomeMessageValues struct {
+	ServerName string
+	Name       string
+	Device     string
+	OS         string
+	App        string
+	IP         string
+	Location   string
+	Time       string
+}
+
+// LoginClientInfo is the per-login device metadata the auth service threads into
+// the welcome message. It mirrors the wire fields carried by an Authorization.
+type LoginClientInfo struct {
+	Device string
+	OS     string
+	App    string
+	IP     string
 }

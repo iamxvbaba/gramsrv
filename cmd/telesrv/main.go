@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"net"
 	"net/http"
@@ -116,10 +117,85 @@ func main() {
 	}
 	defer func() { _ = logger.Sync() }()
 
-	if err := run(logger); err != nil {
+	// Subcommands (currently only the template extractor) short-circuit the
+	// server. Everything else is a normal run with optional flags.
+	if len(os.Args) > 1 && os.Args[1] == "embedded" {
+		if err := runEmbedded(os.Args[2:]); err != nil {
+			logger.Error("telesrv embedded", zap.Error(err))
+			_ = logger.Sync()
+			os.Exit(1)
+		}
+		return
+	}
+
+	opts, err := parseRunFlags(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if err := run(logger, opts); err != nil {
 		logger.Error("telesrv exiting", zap.Error(err))
 		_ = logger.Sync() // os.Exit skips defers; buffered writes need an explicit flush of the error log
 		os.Exit(1)
+	}
+}
+
+// runOptions carries process-level flags that override loaded config values.
+type runOptions struct {
+	customPath string
+}
+
+func parseRunFlags(args []string) (runOptions, error) {
+	var opts runOptions
+	fs := flag.NewFlagSet("telesrv", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	fs.StringVar(&opts.customPath, "custom-path", "", "directory whose templates/ subdirectory overrides the embedded public web pages")
+	if err := fs.Parse(args); err != nil {
+		return opts, err
+	}
+	if fs.NArg() > 0 {
+		return opts, fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	return opts, nil
+}
+
+// runEmbedded implements `telesrv embedded`, the counterpart of Forgejo's
+// `forgejo embedded`: dump (extract) or list the templates embedded in the
+// binary so an operator can start from the shipped pages.
+func runEmbedded(args []string) error {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return errors.New("usage: telesrv embedded {extract|list} [--out DIR]")
+	}
+	// The subcommand comes first; Go's flag package stops at the first
+	// positional, so peel it off before parsing the flags that follow.
+	sub := args[0]
+	fs := flag.NewFlagSet("telesrv embedded", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	out := fs.String("out", ".", "directory to write the default templates into")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	switch sub {
+	case "extract":
+		if err := web.WriteEmbeddedTemplates(*out); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "extracted embedded templates to %s\n", *out)
+		return nil
+	case "list":
+		names, err := web.EmbeddedTemplateNames()
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			fmt.Fprintln(os.Stdout, name)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown embedded subcommand %q", fs.Arg(0))
 	}
 }
 
@@ -658,10 +734,13 @@ func logConfigDrift(logger *zap.Logger) {
 	}
 }
 
-func run(logger *zap.Logger) error {
+func run(logger *zap.Logger, opts runOptions) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
+	}
+	if opts.customPath != "" {
+		cfg.CustomDir = opts.customPath
 	}
 	logConfigDrift(logger)
 	if err := branding.Configure(cfg.Branding); err != nil {
@@ -2264,6 +2343,7 @@ func run(logger *zap.Logger) error {
 		UserLookup:              userStore,
 		Account:                 accountService,
 		Photos:                  filesService,
+		StorageMaintenance:      filesService,
 		Donations:               donationsDeps,
 		Stars:                   starsService,
 		Premium:                 premiumService,
@@ -2515,6 +2595,8 @@ func run(logger *zap.Logger) error {
 		AppLinkBase:        cfg.PublicAppLinkBase,
 		WebBaseURL:         cfg.PublicWebBaseURL,
 		AppName:            cfg.PublicAppName,
+		DefaultLanguage:    cfg.PublicWebLanguage,
+		CustomTemplatesDir: cfg.CustomDir,
 		AllowDevPayments:   cfg.AllowDevPayments,
 		Payments:           paymentProviderService,
 		StickerSets:        filesService,
@@ -2537,6 +2619,9 @@ func run(logger *zap.Logger) error {
 			// Keep these secrets server-side; the HTML/JS never receives them.
 			BotFatherToken: os.Getenv("TELESRV_MINIAPP_BOTFATHER_TOKEN"),
 			StickersToken:  os.Getenv("TELESRV_MINIAPP_STICKERS_TOKEN"),
+			// The mini app pages share the public web template overrides.
+			CustomTemplatesDir: cfg.CustomDir,
+			Logger:             logger.Named("miniapps"),
 		}),
 		ModerationAppeals: moderationService,
 		TelegramLogin:     telegramLoginHTTPHandler,

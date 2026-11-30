@@ -51,6 +51,8 @@ import type {
   StarGiftCollectiblePreview,
   StarGiftListResponse,
   StickerSetListResponse,
+  StorageObjectsResponse,
+  StorageOrphanReport,
   StorageStatsResponse,
   StatsResponse,
   GiftAttributesResponse,
@@ -234,6 +236,11 @@ export const api = {
   paymentIntentRetry: (token: string) =>
     request<{ reset: boolean }>(`/api/payments/intents/${encodeURIComponent(token)}/retry`, { method: "POST", body: "{}" }),
   storageStats: () => request<StorageStatsResponse>("/api/storage/stats"),
+  storageObjects: (params: URLSearchParams) =>
+    request<StorageObjectsResponse>(`/api/storage/objects?${params.toString()}`),
+  storageOrphans: () => request<StorageOrphanReport>("/api/storage/orphans"),
+  purgeStorageOrphans: (payload: Record<string, unknown>) =>
+    request<CommandResult>("/api/actions/purge-storage-orphans", { method: "POST", body: JSON.stringify(payload) }),
   stats: (days?: number) => {
     const params = days && days > 0 ? `?days=${days}` : "";
     return request<StatsResponse>(`/api/stats${params}`);
@@ -282,6 +289,8 @@ export const api = {
     return request<LivePeerNames>(`/api/live/peers?${params.toString()}`);
   },
   mediaURL: (key: string) => withBase(`/api/live/media?key=${encodeURIComponent(key)}`),
+  // Preview route scoped to storage.read, for the storage page's object list.
+  storageMediaURL: (key: string) => withBase(`/api/storage/media?key=${encodeURIComponent(key)}`),
   message: (ownerUserID: number, msgID: number) => {
     const params = new URLSearchParams({ owner_user_id: String(ownerUserID), msg_id: String(msgID) });
     return request<MessageDetail>(`/api/messages/detail?${params.toString()}`);
