@@ -452,7 +452,11 @@ func (s *Service) CompletePasswordSignIn(ctx context.Context, authKeyID [8]byte,
 	// This is the finishing step that truly completes login for a 2FA account (finishSignIn deliberately
 	// skips the welcome message while password_pending) -- resend the welcome notification.
 	if u, found, err := s.users.ByID(ctx, expectedUserID); err == nil && found {
-		s.recordWelcomeMessage(ctx, u)
+		client := domain.LoginClientInfo{}
+		if info, ok, infoErr := s.AuthKeyClientInfo(ctx, authKeyID); infoErr == nil && ok {
+			client = domain.LoginClientInfo{Device: info.DeviceModel, OS: info.SystemVersion, App: info.AppVersion}
+		}
+		s.recordWelcomeMessage(ctx, u, client)
 	}
 	return nil
 }
@@ -1207,7 +1211,7 @@ func (s *Service) finishSignIn(ctx context.Context, auth domain.Authorization, e
 	}
 	// A 2FA account truly completes at CompletePasswordSignIn (when checkPassword passes); sending the
 	// welcome message here too would also notify attempts that never actually passed the password check.
-	s.recordWelcomeMessage(ctx, existing)
+	s.recordWelcomeMessage(ctx, existing, loginClientInfo(auth))
 	return existing, domain.Message{}, false, nil
 }
 
@@ -1326,7 +1330,7 @@ func (s *Service) SignUp(ctx context.Context, auth domain.Authorization, phone, 
 			return domain.User{}, domain.Message{}, err
 		}
 	}
-	s.recordWelcomeMessage(ctx, u)
+	s.recordWelcomeMessage(ctx, u, loginClientInfo(auth))
 	s.autoSubscribe(ctx, u.ID)
 	return u, loginMessage, nil
 }
@@ -1406,7 +1410,7 @@ func (s *Service) BindVerifiedLogin(ctx context.Context, auth domain.Authorizati
 	if err := s.bind(ctx, auth, userID); err != nil {
 		return domain.User{}, err
 	}
-	s.recordWelcomeMessage(ctx, u)
+	s.recordWelcomeMessage(ctx, u, loginClientInfo(auth))
 	return u, nil
 }
 
@@ -1614,7 +1618,7 @@ func (s *Service) recordLoginMessage(ctx context.Context, userID int64, code str
 // ResolveWelcomeMessageTemplate), so admin panel edits take effect without a restart. The login method is
 // determined by the account's confirmed login email (see SignInMethodLabel): email account -> email
 // template, otherwise -> phone template.
-func (s *Service) recordWelcomeMessage(ctx context.Context, u domain.User) {
+func (s *Service) recordWelcomeMessage(ctx context.Context, u domain.User, client domain.LoginClientInfo) {
 	if s == nil || s.messages == nil || s.dialogs == nil {
 		return
 	}
@@ -1640,7 +1644,14 @@ func (s *Service) recordWelcomeMessage(ctx context.Context, u domain.User) {
 		}
 	}
 	template := domain.ResolveWelcomeMessageTemplate(method, panelOverride, envDefault)
-	body := domain.RenderWelcomeMessageTemplate(template)
+	body := domain.RenderWelcomeMessageTemplate(template, domain.WelcomeMessageValues{
+		Name:   welcomeMessageName(u),
+		Device: client.Device,
+		OS:     client.OS,
+		App:    client.App,
+		IP:     client.IP,
+		Time:   time.Now().UTC().Format("2006-01-02 15:04:05 UTC"),
+	})
 	msg, err := domain.OfficialWelcomeMessage(u.ID, body, int(time.Now().Unix()))
 	if err != nil {
 		return
@@ -1654,6 +1665,24 @@ func (s *Service) recordWelcomeMessage(ctx context.Context, u domain.User) {
 		TopMessage:     created.ID,
 		TopMessageDate: created.Date,
 	})
+}
+
+// welcomeMessageName is the display name interpolated into the {{name}}
+// placeholder of a login notice. It is the account's first + last name, or
+// empty when the account has neither.
+func welcomeMessageName(u domain.User) string {
+	return strings.TrimSpace(strings.TrimSpace(u.FirstName) + " " + strings.TrimSpace(u.LastName))
+}
+
+// loginClientInfo projects the wire authorization onto the subset the welcome
+// message can show.
+func loginClientInfo(auth domain.Authorization) domain.LoginClientInfo {
+	return domain.LoginClientInfo{
+		Device: auth.DeviceModel,
+		OS:     auth.SystemVersion,
+		App:    auth.AppVersion,
+		IP:     auth.IP,
+	}
 }
 
 // autoSubscribe joins a freshly registered account into the configured auto-subscribe channels

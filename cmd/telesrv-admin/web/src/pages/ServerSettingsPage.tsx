@@ -297,6 +297,7 @@ function LoginNotificationsSection() {
             <code>{"{{server_name}}"}</code>
             {t("serverSettings.loginDescAfter")}
           </p>
+          <p className="muted-lead">{t("serverSettings.loginPlaceholders")}</p>
           <label className="form-field">
             <span>
               {t("serverSettings.phoneTemplate")}

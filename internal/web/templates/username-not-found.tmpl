@@ -1,0 +1,5 @@
+<!doctype html>
+<html lang="{{.Lang}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>{{.Tr "notFoundTitle"}} - {{.AppName}}</title>
+<style>:root{color-scheme:dark;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}body{margin:0;min-height:100svh;display:grid;place-items:center;padding:24px;background:#0e1621;color:#f5f8fb}.card{width:min(100%,420px);padding:34px 28px;border:1px solid rgba(255,255,255,.08);border-radius:22px;background:#17212b;text-align:center}h1{margin:0 0 12px;font-size:26px}p{margin:0;color:#9fb0bf;line-height:1.55;overflow-wrap:anywhere}a{display:inline-block;margin-top:24px;color:#67bff9;text-decoration:none}</style>
+</head><body><main class="card"><h1>{{.Tr "notFoundTitle"}}</h1><p>{{if .Username}}{{.Tr "notFoundActive" .Username .AppName}}{{else}}{{.Tr "notFoundInvalid" .AppName}}{{end}}</p><a href="{{.HomeURL}}">{{.Tr "backTo" .AppName}}</a></main></body></html>

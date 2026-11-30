@@ -48,6 +48,11 @@ const (
 	// the panel and the admin API page the verifier tables identically.
 	botVerificationListDefaultLimit = 50
 	botVerificationListMaxLimit     = 200
+	// Storage inventory pages. The object list is offset-paged rather than
+	// keyset-paged because an operator can sort it by size or age, where a
+	// keyset cursor has no stable order to advance from.
+	storageObjectDefaultLimit = 50
+	storageObjectMaxLimit     = 200
 )
 
 type StorageBackendRow struct {
@@ -258,6 +263,127 @@ ORDER BY backend`)
 		return StorageStatsRow{}, fmt.Errorf("count storage photos: %w", err)
 	}
 	return stats, nil
+}
+
+// StorageObjectRow is one content-addressed object in the read-only storage
+// inventory: a distinct (backend, object_key) pair, deduplicated across the
+// logical file_blobs rows that point at it.
+//
+// MimeType is the stored uploader hint, not the trusted type; the preview path
+// sniffs the bytes instead. PreviewLocationKey is one logical location that
+// references the object and that the existing live-media preview accepts, so the
+// panel can render a thumbnail without a second object-key endpoint. It is empty
+// when no such location exists (e.g. an object only referenced by a non-media
+// key).
+type StorageObjectRow struct {
+	Backend            string
+	ObjectKey          string
+	SizeBytes          int64 `json:"SizeBytes,string"`
+	ReferenceCount     int64 `json:"ReferenceCount,string"`
+	SHA256             string
+	MimeType           string
+	CreatedAt          time.Time
+	PreviewLocationKey string
+}
+
+// storageObjectOrderClause maps the API's sort/order tokens to a whitelisted SQL
+// ORDER BY fragment, so no caller-supplied text reaches the query. An empty sort
+// defaults to largest-first, the question the operator is usually asking. The
+// object_key tiebreak keeps the offset page stable when the primary key ties.
+func storageObjectOrderClause(sort, order string) (string, bool) {
+	var column string
+	switch sort {
+	case "", "size":
+		column = "size"
+	case "created":
+		column = "created_at"
+	case "references":
+		column = "reference_count"
+	case "key":
+		column = "object_key"
+	case "type":
+		column = "mime_type"
+	default:
+		return "", false
+	}
+	direction := "DESC"
+	switch order {
+	case "", "desc":
+		direction = "DESC"
+	case "asc":
+		direction = "ASC"
+	default:
+		return "", false
+	}
+	if sort == "key" {
+		return column + " " + direction, true
+	}
+	return column + " " + direction + ", object_key ASC", true
+}
+
+// ListStorageObjects pages the read-only storage inventory, one row per distinct
+// object. Filters: backend, a MIME prefix (e.g. "image/"), and a substring match
+// on the object key. It is deliberately read-only and never claims an
+// unreferenced-looking object is safe to delete -- see StorageStats.
+func (s *readStore) ListStorageObjects(ctx context.Context, backend, mimePrefix, query, sort, order string, offset, limit int) ([]StorageObjectRow, bool, error) {
+	if limit <= 0 {
+		limit = storageObjectDefaultLimit
+	}
+	if limit > storageObjectMaxLimit {
+		limit = storageObjectMaxLimit
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	orderClause, ok := storageObjectOrderClause(sort, order)
+	if !ok {
+		return nil, false, fmt.Errorf("unsupported storage sort %q/%q", sort, order)
+	}
+	statement := fmt.Sprintf(`
+WITH objects AS (
+    SELECT backend, object_key,
+           MIN(size)::bigint AS size,
+           COUNT(*)::bigint AS reference_count,
+           MIN(encode(sha256, 'hex')) AS sha256_hex,
+           MIN(mime_type) AS mime_type,
+           MIN(created_at) AS created_at,
+           COALESCE(MIN(location_key) FILTER (
+               WHERE location_key LIKE 'doc:%%' OR location_key LIKE 'photo:%%' OR location_key LIKE 'blob:%%'
+           ), '') AS preview_location_key
+    FROM file_blobs
+    WHERE ($1 = '' OR backend = $1)
+      AND ($2 = '' OR mime_type LIKE $2 || '%%')
+      AND ($3 = '' OR object_key LIKE '%%' || $3 || '%%')
+    GROUP BY backend, object_key
+)
+SELECT backend, object_key, size, reference_count, sha256_hex, mime_type, created_at, preview_location_key
+FROM objects
+ORDER BY %s
+LIMIT $4 OFFSET $5`, orderClause)
+	// The key filter is a substring match, so a literal '%' or '_' in the
+	// operator's input must match itself rather than act as a wildcard.
+	rows, err := s.pool.Query(ctx, statement, backend, escapeLikePattern(mimePrefix), escapeLikePattern(query), limit+1, offset)
+	if err != nil {
+		return nil, false, fmt.Errorf("list storage objects: %w", err)
+	}
+	defer rows.Close()
+	out := make([]StorageObjectRow, 0, limit+1)
+	for rows.Next() {
+		var item StorageObjectRow
+		if err := rows.Scan(&item.Backend, &item.ObjectKey, &item.SizeBytes, &item.ReferenceCount,
+			&item.SHA256, &item.MimeType, &item.CreatedAt, &item.PreviewLocationKey); err != nil {
+			return nil, false, fmt.Errorf("scan storage object: %w", err)
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, fmt.Errorf("iterate storage objects: %w", err)
+	}
+	hasMore := len(out) > limit
+	if hasMore {
+		out = out[:limit]
+	}
+	return out, hasMore, nil
 }
 
 // errReadNotFound reports a detail row that does not exist, so the API layer can

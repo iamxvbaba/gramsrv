@@ -39,6 +39,33 @@ func (g *GuardedBlobBackend) GetRange(ctx context.Context, key string, offset, l
 	return g.backend.GetRange(ctx, key, offset, limit)
 }
 
+// The maintenance capability passes through to the wrapped backend when it
+// supports it, so the guarded wrapper is transparent to the orphan report and
+// purge instead of hiding them.
+func (g *GuardedBlobBackend) ListObjectKeys(ctx context.Context) ([]string, error) {
+	maintenance, ok := g.backend.(BlobMaintenanceBackend)
+	if !ok {
+		return nil, ErrBlobMaintenanceUnsupported
+	}
+	return maintenance.ListObjectKeys(ctx)
+}
+
+func (g *GuardedBlobBackend) StatObject(ctx context.Context, objectKey string) (int64, time.Time, error) {
+	maintenance, ok := g.backend.(BlobMaintenanceBackend)
+	if !ok {
+		return 0, time.Time{}, ErrBlobMaintenanceUnsupported
+	}
+	return maintenance.StatObject(ctx, objectKey)
+}
+
+func (g *GuardedBlobBackend) DeleteObject(ctx context.Context, objectKey string) error {
+	maintenance, ok := g.backend.(BlobMaintenanceBackend)
+	if !ok {
+		return ErrBlobMaintenanceUnsupported
+	}
+	return maintenance.DeleteObject(ctx, objectKey)
+}
+
 type GuardedUploadPartBackend struct {
 	backend UploadPartBackend
 	guard   SpaceGuard
