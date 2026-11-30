@@ -207,6 +207,14 @@ func (r *Router) onMessagesForwardMessages(ctx context.Context, req *tg.Messages
 	for i, originalIndex := range absentIndexes {
 		sources[originalIndex] = absentSources[i]
 	}
+	// Forwarding copies the original body verbatim, so it is another way to move
+	// a key or an encryption-tool marker into a chat; apply the text policy here
+	// too instead of trusting that the source predates it.
+	for _, source := range sources {
+		if err := r.checkChatTextPolicy(ctx, source.body); err != nil {
+			return nil, err
+		}
+	}
 	if toPeer.Type == domain.PeerTypeChannel {
 		if r.deps.Channels == nil {
 			return nil, peerIDInvalidErr()
@@ -461,6 +469,14 @@ func (r *Router) forwardMessagesToMonoforum(
 	sources := make([]forwardSource, len(req.ID))
 	for i, originalIndex := range absentIndexes {
 		sources[originalIndex] = absentSources[i]
+	}
+	// Forwarding copies the original body verbatim, so it is another way to move
+	// a key or an encryption-tool marker into a chat; apply the text policy here
+	// too instead of trusting that the source predates it.
+	for _, source := range sources {
+		if err := r.checkChatTextPolicy(ctx, source.body); err != nil {
+			return nil, err
+		}
 	}
 
 	results := make([]tg.UpdatesClass, 0, len(req.ID))

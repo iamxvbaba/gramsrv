@@ -5,6 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"telesrv/internal/domain"
 )
 
 func TestObjectKeyFromBlobPath(t *testing.T) {
@@ -140,5 +143,76 @@ func TestLocalFSListObjectKeysIgnoresStaging(t *testing.T) {
 	}
 	if len(keys) != 1 {
 		t.Fatalf("keys=%v, want only the real object", keys)
+	}
+}
+
+// maintenanceMediaStore supplies the file_blobs reference set for the orphan
+// report and purge without PostgreSQL.
+type maintenanceMediaStore struct {
+	*fakeMediaStore
+	referenced map[string]bool
+}
+
+func (m *maintenanceMediaStore) ListFileBlobObjectKeys(context.Context, domain.MediaBackend) ([]string, error) {
+	keys := make([]string, 0, len(m.referenced))
+	for key := range m.referenced {
+		keys = append(keys, key)
+	}
+	return keys, nil
+}
+
+func (m *maintenanceMediaStore) CountFileBlobReferences(_ context.Context, _ domain.MediaBackend, key string) (int64, error) {
+	if m.referenced[key] {
+		return 1, nil
+	}
+	return 0, nil
+}
+
+// Objects younger than the purge floor may still be mid-upload, so neither the
+// report nor the purge may treat them as reclaimable.
+func TestOrphanReportAndPurgeRespectMinAge(t *testing.T) {
+	ctx := context.Background()
+	blobs, err := NewLocalFS(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalFS: %v", err)
+	}
+	oldKey, err := blobs.Put(ctx, []byte("old orphan"))
+	if err != nil {
+		t.Fatalf("put old: %v", err)
+	}
+	youngKey, err := blobs.Put(ctx, []byte("young orphan"))
+	if err != nil {
+		t.Fatalf("put young: %v", err)
+	}
+	oldPath := filepath.Join(blobs.root, oldKey[:2], oldKey[2:4], oldKey)
+	twoHoursAgo := time.Now().Add(-2 * orphanPurgeMinAge)
+	if err := os.Chtimes(oldPath, twoHoursAgo, twoHoursAgo); err != nil {
+		t.Fatalf("backdate: %v", err)
+	}
+
+	media := &maintenanceMediaStore{fakeMediaStore: newFakeMediaStore(), referenced: map[string]bool{}}
+	service := NewService(media, blobs, 2)
+
+	report, err := service.StorageOrphanReport(ctx, 10)
+	if err != nil {
+		t.Fatalf("StorageOrphanReport: %v", err)
+	}
+	if !report.Supported || report.OrphanCount != 1 || len(report.Orphans) != 1 || report.Orphans[0].ObjectKey != oldKey {
+		t.Fatalf("report = %+v, want only the backdated orphan %s", report, oldKey)
+	}
+
+	purged, err := service.PurgeStorageOrphans(ctx, []string{oldKey, youngKey}, false, 10)
+	if err != nil {
+		t.Fatalf("PurgeStorageOrphans: %v", err)
+	}
+	if purged.Deleted != 1 || purged.Skipped != 1 {
+		t.Fatalf("purge = %+v, want 1 deleted and 1 skipped", purged)
+	}
+	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+		t.Fatalf("old orphan still present: %v", err)
+	}
+	youngPath := filepath.Join(blobs.root, youngKey[:2], youngKey[2:4], youngKey)
+	if _, err := os.Stat(youngPath); err != nil {
+		t.Fatalf("young orphan must survive the purge: %v", err)
 	}
 }

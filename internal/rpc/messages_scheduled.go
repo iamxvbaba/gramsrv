@@ -395,6 +395,13 @@ func (r *Router) scheduleForwardMessages(ctx context.Context, userID int64, from
 	if err != nil {
 		return nil, messageForwardErr(err)
 	}
+	// A scheduled forward replays the original body later, so the content policy
+	// must reject it now rather than when the schedule fires.
+	for _, source := range sources {
+		if err := r.checkChatTextPolicy(ctx, source.body); err != nil {
+			return nil, err
+		}
+	}
 	if req.AllowPaidStars < 0 {
 		return nil, starsAmountInvalidErr()
 	}

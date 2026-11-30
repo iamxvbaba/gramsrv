@@ -990,10 +990,15 @@ func (s *Service) putDocumentThumb(ctx context.Context, docID int64, thumbData [
 		return domain.PhotoSize{}, fmt.Errorf("empty document thumbnail")
 	}
 	thumbData = stripImageTrailer(thumbData)
-	if _, _, err := image.DecodeConfig(bytes.NewReader(thumbData)); err != nil && !isWebPData(thumbData) {
+	if _, _, err := image.DecodeConfig(bytes.NewReader(thumbData)); err != nil {
 		// Go's standard library has no WebP decoder, so a WebP thumbnail is
-		// accepted on its magic bytes; every other format must decode.
-		return domain.PhotoSize{}, fmt.Errorf("document thumbnail is not a decodable image: %w", err)
+		// accepted only when the container itself validates. A body that merely
+		// starts with the RIFF/WEBP magic -- but is opaque or not actually a
+		// WebP -- is still refused, so a thumbnail cannot smuggle ciphertext.
+		inspection := InspectBlobPrefix(thumbData, false, "image/webp", "")
+		if inspection.Verdict != ContentOK || inspection.Kind != "webp" {
+			return domain.PhotoSize{}, fmt.Errorf("document thumbnail is not a decodable image: %w", err)
+		}
 	}
 	thumbKey, err := s.blobs.Put(ctx, thumbData)
 	if err != nil {

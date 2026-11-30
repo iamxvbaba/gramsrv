@@ -623,7 +623,7 @@ active key。不要手工编辑 manifest 或 PEM，不要在各实例上分别�
 | `TELESRV_PREMIUM_PLANS` | `months:days:stars` CSV / `3:90:750,6:180:1300,12:365:2400` | 初始化并同步由配置管理的 Premium 套餐；月份不得重复，所有值必须为正且在边界内。在管理界面保存后，该行转为管理员管理，后续重启不会覆盖它。目录变更会提升持久化版本，使旧价格 form 失效。 |
 | `TELESRV_PREMIUM_GRANT_MONTHS` | int / `3` | 新注册账号默认 Premium 月数；`0` 关闭新赠送，不影响已有迁移 backfill。 |
 | `TELESRV_STARS_STARTING_GRANT` | int64 / `1000` | 对所有账号幂等惰性授予的 Stars 起始余额；`0` 关闭自动赠送。受下述按地址的滚动预算限制，防止靠重建账号刷取。 |
-| `TELESRV_STARS_STARTING_GRANT_MAX_PER_ADDRESS` | int / `3` | 同一地址在每个 `TELESRV_STARS_STARTING_GRANT_WINDOW` 内最多可获得的起始赠送次数，Stars 与内部 TON 账本共用。地址为服务器观测到的注册 IPv4 主机或 IPv6 /64；`0` 关闭该限流。 |
+| `TELESRV_STARS_STARTING_GRANT_MAX_PER_ADDRESS` | int / `3` | 同一地址在每个 `TELESRV_STARS_STARTING_GRANT_WINDOW` 内最多可获得的起始赠送次数，Stars 与内部 TON 账本共用。地址为服务器观测到的注册 IPv4 主机或 IPv6 /56；`0` 关闭该限流。 |
 | `TELESRV_STARS_STARTING_GRANT_WINDOW` | duration / `2160h` | 按地址起始赠送预算的滚动周期；超过该周期的记录由每日清扫删除。 |
 | `TELESRV_STARS_STARTING_GRANT_PEPPER_FILE` | path / `data/starting-grant/pepper` | 为按地址起始赠送锁生成 HMAC 密钥的原始 32 字节 pepper。缺失时首次启动自动生成；丢失只会重置已领取过赠送的地址。 |
 | `TELESRV_PREMIUM_SWEEP_INTERVAL` | duration / `1m` | 过期 Premium 清理/推送周期；读取路径独立即时派生到期状态。 |

@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-func TestNormalizeIPReducesIPv6To64AndKeepsIPv4Host(t *testing.T) {
+func TestNormalizeIPReducesIPv6To56AndKeepsIPv4Host(t *testing.T) {
 	cases := map[string]string{
 		"":                "",
 		"   ":             "",
@@ -18,9 +18,11 @@ func TestNormalizeIPReducesIPv6To64AndKeepsIPv4Host(t *testing.T) {
 		"2001:db8::1":     "2001:db8::",
 		"2001:0db8::0001": "2001:db8::",
 		"2001:db8::abcd":  "2001:db8::",
-		"2001:db8:0:1::5": "2001:db8:0:1::",
-		"2001:db8:0:1::6": "2001:db8:0:1::",
-		"2001:db8:0:2::1": "2001:db8:0:2::",
+		"2001:db8:0:1::5": "2001:db8::",
+		"2001:db8:0:1::6": "2001:db8::",
+		"2001:db8:0:2::1": "2001:db8::",
+		"2001:db8:1:2::1": "2001:db8:1::",
+		"2001:db8:2:1::1": "2001:db8:2::",
 		"not-an-ip":       "",
 		"999.999.999.999": "",
 	}
@@ -29,9 +31,13 @@ func TestNormalizeIPReducesIPv6To64AndKeepsIPv4Host(t *testing.T) {
 			t.Errorf("NormalizeIP(%q) = %q, want %q", in, got, want)
 		}
 	}
-	// Every host inside one /64 must collapse to the same key.
-	if NormalizeIP("2001:db8:1:2::1") != NormalizeIP("2001:db8:1:2:ffff::9") {
-		t.Fatal("hosts in the same /64 must share one key")
+	// Every host inside one /56 -- including different /64s -- must collapse to
+	// the same key, while a different /56 stays distinct.
+	if NormalizeIP("2001:db8:1:2::1") != NormalizeIP("2001:db8:1:ff:ffff::9") {
+		t.Fatal("hosts in the same /56 must share one key")
+	}
+	if NormalizeIP("2001:db8:1::") == NormalizeIP("2001:db8:2::") {
+		t.Fatal("different /56 prefixes must produce different keys")
 	}
 }
 
