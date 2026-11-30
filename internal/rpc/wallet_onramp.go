@@ -20,6 +20,9 @@ import (
 // onrampRequestPaymentMethod reads the optional payment method field.
 func onrampRequestPaymentMethod(method string, _ bool) string { return method }
 
+// maxOnrampInt64 bounds the wallet-topup rate multiply.
+const maxOnrampInt64 = int64(1<<63 - 1)
+
 func onrampErr(err error) error {
 	switch {
 	case errors.Is(err, onrampapp.ErrOnrampUnavailable):
@@ -199,7 +202,12 @@ func (r *Router) onPaymentsCreateOnrampSession(ctx context.Context, req *tg.Paym
 		return nil, tgerr.New(400, "WALLET_UNAVAILABLE")
 	}
 	// rate is nanoton per whole base unit; amountMinor is hundredths (the
-	// codebase's fixed 2-decimal money convention).
+	// codebase's fixed 2-decimal money convention). The multiply is checked:
+	// amountMinor is client-controlled and rate is config, so neither is trusted
+	// to fit.
+	if rate <= 0 || amountMinor > maxOnrampInt64/rate {
+		return nil, inputRequestInvalidErr()
+	}
 	nanoton := amountMinor * rate / 100
 	if nanoton <= 0 {
 		return nil, tgerr.New(400, "WALLET_UNAVAILABLE")
