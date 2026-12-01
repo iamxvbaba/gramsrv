@@ -3,6 +3,7 @@ package config
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/netip"
@@ -25,6 +26,26 @@ const (
 	defaultConfigFile  = ".env"
 	defaultCountryCode = "CN"
 )
+
+// OnrampProviderConfig declares one wallet on-ramp gateway. It is parsed from
+// the TELESRV_ONRAMP_PROVIDERS JSON array. It carries only gateway metadata plus
+// the server-side TON price; createOnrampSession opens a wallet_topup payment
+// intent through the paymentproviders stack, so no invoice gateway is attached
+// here.
+type OnrampProviderConfig struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Currency  string   `json:"currency"`
+	Crypto    []string `json:"crypto"`
+	Base      []string `json:"base"`
+	MinAmount string   `json:"min_amount"`
+	MaxAmount string   `json:"max_amount"`
+	Methods   []string `json:"methods"`
+	// NanotonPerUnit is the nanoton credited per whole base-currency unit for a
+	// wallet top-up. It is the server-side price that sizes the credit; zero
+	// leaves wallet top-ups failing closed.
+	NanotonPerUnit int64 `json:"nanoton_per_unit"`
+}
 
 // Config is telesrv's runtime configuration.
 type Config struct {
@@ -226,6 +247,9 @@ type Config struct {
 	// from the chain, and only then does toncenter.performApiRequest fall back to
 	// WALLET_PROVIDER_UNAVAILABLE.
 	WalletToncenterAPIKey string
+	// OnrampProviders are the configured wallet on-ramp gateways. Empty keeps
+	// payments.getOnramp*/createOnrampSession fail-closed.
+	OnrampProviders []OnrampProviderConfig
 	// TONEnabled switches the wallet from telesrv's fictional nanoton ledger to
 	// the real TON blockchain. When false (the default) balances and transfers
 	// stay local and offline, exactly as before.
@@ -1125,6 +1149,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	onrampProviders, err := parseOnrampProviders(fileEnv)
+	if err != nil {
+		return Config{}, err
+	}
 
 	cfg := Config{
 		ListenAddr:      envOr("TELESRV_LISTEN", "0.0.0.0:2398"),
@@ -1218,6 +1246,7 @@ func Load() (Config, error) {
 		WalletStateDir:                        strings.TrimSpace(envAllowEmptyOr("TELESRV_WALLET_STATE_DIR", "")),
 		WalletKeyFile:                         envOr("TELESRV_WALLET_KEY_FILE", "data/wallet/keys.key"),
 		WalletToncenterAPIKey:                 strings.TrimSpace(envAllowEmptyOr("TELESRV_WALLET_TONCENTER_API_KEY", "")),
+		OnrampProviders:                       onrampProviders,
 		TONEnabled:                            tonEnabled,
 		TON:                                   tonConfig,
 		TONOffline:                            tonEnabled && envBoolOr("TELESRV_TON_OFFLINE", false),
@@ -2173,6 +2202,36 @@ func parseTONConfig(env envSource) (ton.Config, bool, error) {
 		return ton.Config{}, false, fmt.Errorf("TELESRV_TON_*: %w", err)
 	}
 	return cfg, enabled, nil
+}
+
+// parseOnrampProviders reads the TELESRV_ONRAMP_PROVIDERS JSON array. An empty
+// value disables the on-ramp surface (the methods fail closed).
+func parseOnrampProviders(env envSource) ([]OnrampProviderConfig, error) {
+	raw := strings.TrimSpace(env.envAllowEmptyOr("TELESRV_ONRAMP_PROVIDERS", ""))
+	if raw == "" {
+		return nil, nil
+	}
+	var providers []OnrampProviderConfig
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&providers); err != nil {
+		return nil, fmt.Errorf("TELESRV_ONRAMP_PROVIDERS: %w", err)
+	}
+	seen := make(map[string]struct{}, len(providers))
+	for i, p := range providers {
+		if strings.TrimSpace(p.ID) == "" || strings.TrimSpace(p.Currency) == "" || len(p.Crypto) == 0 {
+			return nil, fmt.Errorf("TELESRV_ONRAMP_PROVIDERS[%d] needs id, currency and crypto", i)
+		}
+		if p.NanotonPerUnit < 0 {
+			return nil, fmt.Errorf("TELESRV_ONRAMP_PROVIDERS[%d].nanoton_per_unit must not be negative", i)
+		}
+		key := strings.ToLower(strings.TrimSpace(p.ID))
+		if _, dup := seen[key]; dup {
+			return nil, fmt.Errorf("TELESRV_ONRAMP_PROVIDERS[%d] duplicates provider id %q", i, p.ID)
+		}
+		seen[key] = struct{}{}
+	}
+	return providers, nil
 }
 
 func envIntStrict(env envSource, key string, def int) (int, error) {

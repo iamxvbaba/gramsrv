@@ -994,6 +994,16 @@ func (s *Service) TonBalance(ctx context.Context, userID int64) (int64, error) {
 	return s.lifecycle.TonBalance(ctx, userID)
 }
 
+// CreditWalletTon credits a user's internal TON wallet from a settled external
+// top-up (on-ramp gateway). It returns the new balance and is idempotent on
+// commandKey.
+func (s *Service) CreditWalletTon(ctx context.Context, userID, amountNanoton int64, commandKey string, date int) (int64, error) {
+	if s == nil || s.lifecycle == nil {
+		return 0, domain.ErrStarsInvalidAmount
+	}
+	return s.lifecycle.CreditWalletTon(ctx, userID, amountNanoton, commandKey, date)
+}
+
 func (s *Service) TonTransactions(ctx context.Context, userID int64, query domain.StarsTransactionQuery) (domain.TonTransactionPage, error) {
 	if s == nil || s.lifecycle == nil {
 		return domain.TonTransactionPage{}, nil

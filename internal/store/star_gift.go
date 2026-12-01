@@ -129,6 +129,10 @@ type StarGiftLifecycleStore interface {
 	// (payments.withdrawStarsRevenueToWallet).
 	WithdrawChannelRevenueToWallet(ctx context.Context, req domain.ChannelRevenueWalletWithdrawalRequest) (domain.ChannelRevenueWithdrawal, error)
 	TonBalance(ctx context.Context, userID int64) (int64, error)
+	// CreditWalletTon credits a user's internal TON wallet from a settled
+	// external top-up (on-ramp gateway); returns the new balance. It is
+	// idempotent on commandKey.
+	CreditWalletTon(ctx context.Context, userID, amountNanoton int64, commandKey string, date int) (int64, error)
 	TonTransactions(ctx context.Context, userID int64, query domain.StarsTransactionQuery) (domain.TonTransactionPage, error)
 	ChannelStarsBalance(ctx context.Context, channelID int64) (int64, error)
 	ChannelStarsOverallRevenue(ctx context.Context, channelID int64) (int64, error)

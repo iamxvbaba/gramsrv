@@ -2036,6 +2036,54 @@ VALUES($1,$2,$3,$4)`, userID, s.tonStartingGrant, string(domain.StarsReasonGrant
 	return balance, nil
 }
 
+// CreditWalletTon credits a user's internal TON wallet balance from a settled
+// external top-up (e.g. an on-ramp gateway). commandKey makes it idempotent: the
+// same key is credited at most once, so a reconciler retry after a lost settled
+// mark cannot double-credit. The caller passes a stable key (the payment intent
+// token).
+func (s *StarGiftLifecycleStore) CreditWalletTon(ctx context.Context, userID, amountNanoton int64, commandKey string, date int) (int64, error) {
+	if s == nil || s.db == nil || userID <= 0 || amountNanoton <= 0 || strings.TrimSpace(commandKey) == "" || date <= 0 {
+		return 0, domain.ErrStarsInvalidAmount
+	}
+	var balance int64
+	err := withTx(ctx, s.db, "credit wallet ton", func(tx pgx.Tx) error {
+		// The buyer must still be an active account, like every other ledger
+		// write; a deleted account is not credited.
+		var active bool
+		if err := tx.QueryRow(ctx, `SELECT deleted_at IS NULL FROM users WHERE id=$1 FOR SHARE`, userID).Scan(&active); err != nil {
+			return err
+		}
+		if !active {
+			return domain.ErrStarsInvalidAmount
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO ton_balances(user_id,balance_nanoton,granted) VALUES($1,0,false)
+ON CONFLICT(user_id) DO NOTHING`, userID); err != nil {
+			return err
+		}
+		// Dedupe on (user, reason, command_key): a retry with the same key is a
+		// no-op that reports the current balance.
+		tag, err := tx.Exec(ctx, `INSERT INTO ton_transactions(user_id,amount_nanoton,reason,command_key,date)
+VALUES($1,$2,$3,$4,$5)
+ON CONFLICT (user_id, reason, command_key) WHERE command_key <> '' DO NOTHING`,
+			userID, amountNanoton, string(domain.StarsReasonTopup), commandKey, date)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return tx.QueryRow(ctx, `SELECT balance_nanoton FROM ton_balances WHERE user_id=$1`, userID).Scan(&balance)
+		}
+		if err := tx.QueryRow(ctx, `UPDATE ton_balances SET balance_nanoton=balance_nanoton+$2,updated_at=now()
+WHERE user_id=$1 RETURNING balance_nanoton`, userID, amountNanoton).Scan(&balance); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return balance, nil
+}
+
 func (s *StarGiftLifecycleStore) TonTransactions(ctx context.Context, userID int64, query domain.StarsTransactionQuery) (domain.TonTransactionPage, error) {
 	if userID <= 0 {
 		return domain.TonTransactionPage{}, domain.ErrStarGiftOwnerInvalid

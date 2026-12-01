@@ -1,5 +1,7 @@
 package paymentproviders
 
+import "strings"
+
 // Registry holds the configured providers in operator-declared preference
 // order. The first provider serves the displayed catalog; because each provider
 // claims one currency, an operator with both a USD and a RUB gateway exposes
@@ -49,13 +51,16 @@ func (r *Registry) All() []Provider {
 	return r.all
 }
 
-// ByID returns the provider with the given id.
+// ByID returns the provider with the given id. The id is matched
+// case-insensitively and trimmed, so an operator's mixed-case provider id still
+// resolves the same rail.
 func (r *Registry) ByID(id string) (Provider, bool) {
 	if r == nil {
 		return nil, false
 	}
+	id = strings.TrimSpace(id)
 	for _, p := range r.all {
-		if p.ID() == id {
+		if strings.EqualFold(p.ID(), id) {
 			return p, true
 		}
 	}

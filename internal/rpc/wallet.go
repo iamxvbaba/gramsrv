@@ -104,7 +104,7 @@ func (r *Router) registerWallet(d *tlprofile.Dispatcher) {
 		if _, _, err := r.walletCaller(ctx, "onramp", 60); err != nil {
 			return nil, err
 		}
-		return []tg.OnrampProviderInfo{}, nil
+		return r.tgOnrampProviders(), nil
 	})
 	registerRPC[*tg.ToncenterGetStreamingURLRequest](d, tlprofile.SemanticMethodToncenterGetStreamingURL, func(ctx context.Context, _ *tg.ToncenterGetStreamingURLRequest) (any, error) {
 		return r.onToncenterStreamingURL(ctx)

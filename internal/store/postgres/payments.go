@@ -26,7 +26,7 @@ func NewPaymentIntentStore(db sqlcgen.DBTX) *PaymentIntentStore {
 
 const paymentIntentColumns = `token, form_id, buyer_user_id, product, provider, provider_payment_id, pay_url,
 	display_currency, display_amount, charge_currency, charge_amount, status, created_at, expires_at, paid_at, settled_at,
-	settle_attempts, needs_attention`
+	settle_attempts, needs_attention, crypto_amount_nanoton`
 
 func scanPaymentIntent(row pgx.Row) (domain.PaymentIntent, error) {
 	var intent domain.PaymentIntent
@@ -35,6 +35,7 @@ func scanPaymentIntent(row pgx.Row) (domain.PaymentIntent, error) {
 		&intent.ProviderPaymentID, &intent.PayURL, &intent.DisplayCurrency, &intent.DisplayAmount,
 		&intent.ChargeCurrency, &intent.ChargeAmount, &intent.Status, &intent.CreatedAt,
 		&intent.ExpiresAt, &intent.PaidAt, &intent.SettledAt, &intent.SettleAttempts, &intent.NeedsAttention,
+		&intent.CryptoAmountNanoton,
 	)
 	return intent, err
 }
@@ -42,12 +43,13 @@ func scanPaymentIntent(row pgx.Row) (domain.PaymentIntent, error) {
 func (s *PaymentIntentStore) CreatePaymentIntent(ctx context.Context, intent domain.PaymentIntent) (domain.PaymentIntent, error) {
 	row := s.db.QueryRow(ctx, `
 		INSERT INTO payment_intents (`+paymentIntentColumns+`)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
 		RETURNING `+paymentIntentColumns,
 		intent.Token, intent.FormID, intent.BuyerUserID, intent.Product, intent.Provider,
 		intent.ProviderPaymentID, intent.PayURL, intent.DisplayCurrency, intent.DisplayAmount,
 		intent.ChargeCurrency, intent.ChargeAmount, intent.Status, intent.CreatedAt,
-		intent.ExpiresAt, intent.PaidAt, intent.SettledAt, intent.SettleAttempts, intent.NeedsAttention)
+		intent.ExpiresAt, intent.PaidAt, intent.SettledAt, intent.SettleAttempts, intent.NeedsAttention,
+		intent.CryptoAmountNanoton)
 	out, err := scanPaymentIntent(row)
 	if err != nil {
 		if isUniqueViolation(err) {

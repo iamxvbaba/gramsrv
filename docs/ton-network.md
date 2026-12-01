@@ -292,6 +292,42 @@ address parsing, and the exact signed-message layout (signature verification,
 opcode, wallet id, seqno, send mode, internal message). Only `TestOnlineProbe`
 touches the real network and it is opt-in.
 
+## On-ramp (fiat → crypto into the wallet)
+
+The `payments.getOnramp*` / `payments.createOnrampSession` family is wired to
+`internal/app/onramp` through `rpc.Deps.Onramp`. That service holds only provider
+metadata (crypto/base currencies, limits, methods) plus the server-side TON price
+`nanoton_per_unit`; it never opens an invoice or credits a wallet itself.
+
+With no `Onramp` wired the methods keep their historical fail-closed answers
+(`getOnrampAvailability` not allowed, empty lists, `WALLET_UNAVAILABLE` for
+limits/quote/session). Providers are declared through `TELESRV_ONRAMP_PROVIDERS`
+(a JSON array). `getOnrampQuote` always answers `METHOD_INVALID` because the
+generic seam has no rate source yet, so no quote capability is advertised.
+
+`payments.createOnrampSession` requires `crypto_currency == "TON"` (and the
+provider to list TON), ignores the client's `crypto_amount`, and prices the credit
+server-side from `base_amount` and the provider's `nanoton_per_unit` for the
+provider's **own** currency (a `base_currency` the rate was not priced for is
+rejected, and `min_amount`/`max_amount` are enforced). The required `address` must
+be the caller's own bound wallet: the credit is an internal ledger write, not an
+on-chain delivery, so the destination cannot be somebody else's address.
+
+`createOnrampSession` opens a `wallet_topup` payment intent through the
+payment-provider layer; `paymentIntentSettler` credits the buyer's internal TON
+wallet (`app/stargifts.CreditWalletTon`) once the gateway confirms, so the
+credited amount is always derived from what the gateway charged. The credit is
+idempotent on the intent token (a command-key dedupe on `ton_transactions`), so a
+reconciler retry after a lost settled mark cannot double-credit. Without a
+configured price or the payment-provider layer the method fails closed, rather
+than opening an invoice the wallet can never be credited for.
+
+Because the credit is a ledger write, the surface is only enabled while the wallet
+reads its balance from that ledger. With `TELESRV_TON_ENABLED` (chain balance
+source) the wiring logs a warning and leaves the on-ramp disabled, since a ledger
+top-up would be invisible.
+
+
 ## Not yet implemented
 
 - **Real-chain NFT writes**: the network client reads live ownership through the
@@ -306,8 +342,6 @@ touches the real network and it is opt-in.
 - **TON Connect `ton_proof`**: `wallet.tonconnect*` OAuth verifies the wallet's
   Ed25519 signature over the session challenge, not the domain-separated
   `ton-proof-item-v2` digest a stock TON wallet emits.
-- **Onramp**: `payments.getOnramp*` / `payments.createOnrampSession` refuse
-  because no fiat provider is configured.
 
 Capability metadata must not advertise any of these until they exist.
 
