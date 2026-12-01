@@ -1858,7 +1858,13 @@ func tgStarGift(g domain.StarGift, now int64) *tg.StarGift {
 		gift.SetAvailabilityRemains(g.AvailabilityRemains)
 		gift.SetAvailabilityTotal(g.AvailabilityTotal)
 	}
-	if g.AvailabilityResale > 0 {
+	// availability_resale gates the client's "resale from <resell_min_stars>"
+	// picker row, whose price comes from resell_min_stars. The count covers every
+	// resale listing while the floor only covers Stars listings (a TON-only
+	// market, or every Stars listing above the display cap, projects a zero
+	// floor), and the client renders a missing floor as "0 stars". Publish the
+	// Stars resale market only when both halves are present.
+	if g.AvailabilityResale > 0 && g.ResellMinStars > 0 {
 		gift.SetAvailabilityResale(g.AvailabilityResale)
 	}
 	// sold_out, first_sale_date and last_sale_date share TL flags.1. The store

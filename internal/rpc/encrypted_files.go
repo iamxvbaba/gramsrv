@@ -54,6 +54,11 @@ func (r *Router) mintEncryptedFile(ctx context.Context, ownerUserID int64, uploa
 	if r.deps.Files == nil {
 		return nil, notImplementedErr()
 	}
+	// Secret-chat uploads go through the same upload.saveFilePart(Big) staging, so the
+	// account upload tier applies here too; otherwise a secret chat would bypass it.
+	if err := r.checkUploadPartsLimit(ctx, ownerUserID, upload); err != nil {
+		return nil, err
+	}
 	ref, err := r.deps.Files.CreateEncryptedFileFromUpload(ctx, upload, keyFingerprint)
 	if err != nil {
 		return nil, fileEmptyErr()

@@ -715,6 +715,9 @@ func (r *Router) resolveInputMedia(ctx context.Context, userID int64, input tg.I
 		if !ok {
 			return nil, fileReferenceInvalidErr()
 		}
+		if err := r.checkUploadPartsLimit(ctx, userID, ref); err != nil {
+			return nil, err
+		}
 		photo, err := r.deps.Files.CreatePhotoFromUpload(ctx, ref)
 		if err != nil {
 			return nil, mediaUploadErr(err)
@@ -730,6 +733,9 @@ func (r *Router) resolveInputMedia(ctx context.Context, userID int64, input tg.I
 		ref, ok := uploadedFileRef(userID, in.File)
 		if !ok {
 			return nil, fileReferenceInvalidErr()
+		}
+		if err := r.checkUploadPartsLimit(ctx, userID, ref); err != nil {
+			return nil, err
 		}
 		spec := domain.DocumentSpec{
 			MimeType:     in.MimeType,

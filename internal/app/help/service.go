@@ -57,11 +57,13 @@ const tdesktopClient = "tdesktop"
 //     folders); a missing key → a new account sees no folder management and cannot create
 //     folders/adopt getSuggestedDialogFilters templates.
 //   - *_limit_default/_premium dual-tier limits align with the official values; about/
-//     dialogs_pinned/dialogs_folder_pinned have server-side dual-tier enforcement, while the
-//     rest (channels/saved_gifs/stickers_faved/dialog_filters/caption/fileparts, etc.) are
-//     either a loose fallback or not enforced server-side, and the client self-limits by its
-//     self premium flag. bots_create_limit is deliberately not sent (server-wide 20, see
-//     compatibility-matrix todo); chatlist_update_period and the dual-tier chatlist limits
+//     dialogs_pinned/dialogs_folder_pinned and upload_max_fileparts have server-side dual-tier
+//     enforcement, while the rest (channels/saved_gifs/stickers_faved/dialog_filters/caption,
+//     etc.) are either a loose fallback or not enforced server-side, and the client self-limits
+//     by its self premium flag. upload_max_fileparts_default/_premium come from
+//     domain.UploadMaxFileParts* and are enforced in rpc.checkUploadPartsLimit. bots_create_limit
+//     is deliberately not sent (server-wide 20, see compatibility-matrix todo);
+//     chatlist_update_period and the dual-tier chatlist limits
 //     align with the minimal real implementation of shared folders. story quota/commercial
 //     keys are not sent (the whole feature family is unimplemented; sending them would lure
 //     clients into unimplemented paths). stories_stealth_* are time constants used by the

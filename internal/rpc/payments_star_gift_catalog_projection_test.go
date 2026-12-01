@@ -15,9 +15,9 @@ func TestStarGiftProjectionDropsElapsedLockedUntilDate(t *testing.T) {
 		ID: 8201, Stars: 100, ConvertStars: 85, LockedUntilDate: 1750000000,
 	}
 	tests := []struct {
-		name     string
-		now      int64
-		wantSet  bool
+		name    string
+		now     int64
+		wantSet bool
 	}{
 		{name: "future lock date stays advertised", now: 1740000000, wantSet: true},
 		{name: "elapsed lock date is dropped so the client unblocks the gift", now: 1750000001, wantSet: false},
@@ -31,6 +31,90 @@ func TestStarGiftProjectionDropsElapsedLockedUntilDate(t *testing.T) {
 				t.Fatalf("locked_until_date set = %v (value %d), want %v", ok, value, test.wantSet)
 			}
 		})
+	}
+}
+
+func TestStarGiftProjectionPublishesResaleCountOnlyWithFloor(t *testing.T) {
+	// availability_resale gates the client's "resale from <resell_min_stars>"
+	// picker row. The two fields share TL flag 4, so they always travel together:
+	// a count without a Stars floor (a TON-only market, or every Stars listing
+	// above the display cap) used to render as "from 0 stars". Leave the shared
+	// flag unset when there is no Stars floor at all.
+	base := domain.StarGift{ID: 8101, Stars: 100, ConvertStars: 80}
+	tests := []struct {
+		name       string
+		resale     int64
+		minStars   int64
+		wantResale bool
+		wantFloor  bool
+	}{
+		{name: "stars market", resale: 2, minStars: 500, wantResale: true, wantFloor: true},
+		{name: "ton only market", resale: 1, minStars: 0},
+		{name: "floor sets the shared flag", resale: 0, minStars: 500, wantResale: true, wantFloor: true},
+		{name: "no resale", resale: 0, minStars: 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			gift := base
+			gift.AvailabilityResale = test.resale
+			gift.ResellMinStars = test.minStars
+			projected := tgStarGift(gift, 0)
+			resale, hasResale := projected.GetAvailabilityResale()
+			floor, hasFloor := projected.GetResellMinStars()
+			if hasResale != test.wantResale {
+				t.Fatalf("availability_resale set = %v (value %d), want %v", hasResale, resale, test.wantResale)
+			}
+			if hasFloor != test.wantFloor {
+				t.Fatalf("resell_min_stars set = %v (value %d), want %v", hasFloor, floor, test.wantFloor)
+			}
+			if hasResale && resale != test.resale {
+				t.Fatalf("availability_resale = %d, want %d", resale, test.resale)
+			}
+			if hasFloor && floor != test.minStars {
+				t.Fatalf("resell_min_stars = %d, want %d", floor, test.minStars)
+			}
+		})
+	}
+}
+
+func TestStarGiftResalePairOnTheWire(t *testing.T) {
+	// Round-trip the canonical profile: availability_resale and resell_min_stars
+	// share TL flag 4, so the wire either carries both or neither.
+	roundTrip := func(t *testing.T, gift *tg.StarGift) *tg.StarGift {
+		t.Helper()
+		wire := &bin.Buffer{}
+		if err := tlprofile.EncodeObject(tlprofile.ProfileCanonical, gift, wire); err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		decoded, err := tlprofile.DecodeObject(tlprofile.ProfileCanonical, &bin.Buffer{Buf: wire.Buf}, tlprofile.Limits{})
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		out, ok := decoded.(*tg.StarGift)
+		if !ok {
+			t.Fatalf("decoded %T, want *tg.StarGift", decoded)
+		}
+		return out
+	}
+
+	tonOnly := roundTrip(t, tgStarGift(domain.StarGift{
+		ID: 8102, Stars: 100, ConvertStars: 80, AvailabilityResale: 1, ResellMinStars: 0,
+	}, 0))
+	if _, ok := tonOnly.GetAvailabilityResale(); ok {
+		t.Fatal("availability_resale reached the wire without a Stars floor")
+	}
+	if _, ok := tonOnly.GetResellMinStars(); ok {
+		t.Fatal("resell_min_stars reached the wire without a Stars floor")
+	}
+
+	starsMarket := roundTrip(t, tgStarGift(domain.StarGift{
+		ID: 8103, Stars: 100, ConvertStars: 80, AvailabilityResale: 2, ResellMinStars: 500,
+	}, 0))
+	if resale, ok := starsMarket.GetAvailabilityResale(); !ok || resale != 2 {
+		t.Fatalf("availability_resale = %d set=%v, want 2", resale, ok)
+	}
+	if floor, ok := starsMarket.GetResellMinStars(); !ok || floor != 500 {
+		t.Fatalf("resell_min_stars = %d set=%v, want 500", floor, ok)
 	}
 }
 
