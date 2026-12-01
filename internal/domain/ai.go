@@ -57,6 +57,20 @@ func (r AIComposeToneRef) Empty() bool {
 	return r.Kind == "" && r.DefaultTone == "" && r.ID == 0 && r.Slug == ""
 }
 
+// AIComposeStyle is the per-chat AI compose setting set by
+// aicompose.setChatStyle and mirrored by draftMessage.ai_style /
+// draftMessageEmpty.ai_style. An all-zero style means "no style".
+type AIComposeStyle struct {
+	Emojify   bool
+	Proofread bool
+	Tone      AIComposeToneRef
+	ToLang    string
+}
+
+func (s AIComposeStyle) Zero() bool {
+	return !s.Emojify && !s.Proofread && s.Tone.Empty() && s.ToLang == ""
+}
+
 type AIComposeRequest struct {
 	UserID          int64
 	Text            AIComposeText

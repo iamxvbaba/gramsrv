@@ -51,21 +51,23 @@ func TestChannelStoreForumTopicsBatchViewerCounters(t *testing.T) {
 	channelID = created.Channel.ID
 
 	topicA, err := channels.CreateForumTopic(ctx, domain.CreateChannelForumTopicRequest{
-		UserID:    owner.ID,
-		ChannelID: channelID,
-		Title:     "Alpha " + suffix,
-		RandomID:  111001,
-		Date:      1700001101,
+		UserID:      owner.ID,
+		ChannelID:   channelID,
+		Title:       "Alpha " + suffix,
+		IconEmojiID: 555,
+		RandomID:    111001,
+		Date:        1700001101,
 	})
 	if err != nil {
 		t.Fatalf("create topic A: %v", err)
 	}
 	topicB, err := channels.CreateForumTopic(ctx, domain.CreateChannelForumTopicRequest{
-		UserID:    owner.ID,
-		ChannelID: channelID,
-		Title:     "Beta " + suffix,
-		RandomID:  111002,
-		Date:      1700001102,
+		UserID:      owner.ID,
+		ChannelID:   channelID,
+		Title:       "Beta " + suffix,
+		IconEmojiID: 777,
+		RandomID:    111002,
+		Date:        1700001102,
 	})
 	if err != nil {
 		t.Fatalf("create topic B: %v", err)
@@ -160,6 +162,41 @@ func TestChannelStoreForumTopicsBatchViewerCounters(t *testing.T) {
 	}
 	assertForumTopicCounter(t, byID.Topics, topicA.Topic.TopicID, 2, 1, 1)
 	assertForumTopicCounter(t, byID.Topics, topicB.Topic.TopicID, 1, 0, 0)
+
+	// Layer 234 filters: icon_emoji_id and closed narrow the page and its count.
+	closed := true
+	if _, err := channels.EditForumTopic(ctx, domain.EditChannelForumTopicRequest{
+		UserID:    owner.ID,
+		ChannelID: channelID,
+		TopicID:   topicB.Topic.TopicID,
+		Closed:    &closed,
+		Date:      1700001108,
+	}); err != nil {
+		t.Fatalf("close topic B: %v", err)
+	}
+	iconID := int64(555)
+	byIcon, err := channels.ListForumTopics(ctx, member.ID, domain.ChannelForumTopicFilter{
+		ChannelID:   channelID,
+		Limit:       10,
+		IconEmojiID: &iconID,
+	})
+	if err != nil {
+		t.Fatalf("list forum topics by icon: %v", err)
+	}
+	if byIcon.Count != 1 || len(byIcon.Topics) != 1 || byIcon.Topics[0].TopicID != topicA.Topic.TopicID {
+		t.Fatalf("icon filter count=%d topics=%+v, want only topic A", byIcon.Count, byIcon.Topics)
+	}
+	byClosed, err := channels.ListForumTopics(ctx, member.ID, domain.ChannelForumTopicFilter{
+		ChannelID: channelID,
+		Limit:     10,
+		Closed:    &closed,
+	})
+	if err != nil {
+		t.Fatalf("list forum topics by closed: %v", err)
+	}
+	if byClosed.Count != 1 || len(byClosed.Topics) != 1 || byClosed.Topics[0].TopicID != topicB.Topic.TopicID {
+		t.Fatalf("closed filter count=%d topics=%+v, want only topic B", byClosed.Count, byClosed.Topics)
+	}
 }
 
 func assertForumTopicCounter(t *testing.T, topics []domain.ChannelForumTopic, topicID, unread, mentions, reactions int) {

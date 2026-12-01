@@ -54,18 +54,26 @@ type Chain struct {
 	auctions      map[int64]*ton.Auction
 	bids          map[int64][]ton.AuctionBid
 	nextAuctionID int64
+
+	giftMarketAddr string
+	giftSales      map[string]*ton.GiftSale
+	giftOffers     map[int64]*ton.GiftOffer
+	giftItemOffers map[string][]int64
 }
 
 // New returns an empty offline chain for the given network.
 func New(network ton.Network) *Chain {
 	return &Chain{
-		network:      network,
-		accounts:     map[string]*account{},
-		nfts:         map[string]ton.NFTItem{},
-		nftByAddress: map[string]string{},
-		auctions:     map[int64]*ton.Auction{},
-		bids:         map[int64][]ton.AuctionBid{},
-		now:          time.Now,
+		network:        network,
+		accounts:       map[string]*account{},
+		nfts:           map[string]ton.NFTItem{},
+		nftByAddress:   map[string]string{},
+		auctions:       map[int64]*ton.Auction{},
+		bids:           map[int64][]ton.AuctionBid{},
+		giftSales:      map[string]*ton.GiftSale{},
+		giftOffers:     map[int64]*ton.GiftOffer{},
+		giftItemOffers: map[string][]int64{},
+		now:            time.Now,
 	}
 }
 
@@ -211,6 +219,12 @@ func (c *Chain) SendExternal(_ context.Context, msg *tlb.ExternalMessage) error 
 			item.Owner = payload.NewOwner.String()
 			c.nfts[key] = item
 		}
+	}
+
+	// An internal message to the configured gift marketplace carrying a
+	// marketplace body applies the corresponding listing/offer transition.
+	if c.giftMarketAddr != "" && destKey == c.giftMarketAddr && transfer.Body != nil {
+		c.applyGiftMarketLocked(senderKey, transfer.Body)
 	}
 
 	hash := ""

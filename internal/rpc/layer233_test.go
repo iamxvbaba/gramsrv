@@ -16,27 +16,9 @@ import (
 	"telesrv/internal/store/memory"
 )
 
-// Layer 233 is the canonical profile of the published schema. The server must
-// admit it, keep it as the session default and never clamp it to an older
-// profile.
-func TestLayer233IsSupportedCanonicalProfile(t *testing.T) {
-	profile, ok := tlprofile.ResolveProfile(233)
-	if !ok || profile != tlprofile.Profile233 {
-		t.Fatalf("ResolveProfile(233) = %d, %v, want Profile233", profile, ok)
-	}
-	if !isSupportedLayer(233) {
-		t.Fatal("isSupportedLayer(233) = false, want true")
-	}
-	if isSupportedLayer(234) {
-		t.Fatal("isSupportedLayer(234) = true, want false for an ungenerated future layer")
-	}
-	if int(tlprofile.ProfileCanonical) != 233 {
-		t.Fatalf("canonical profile = %d, want 233", tlprofile.ProfileCanonical)
-	}
-	if currentClientLayer != 233 {
-		t.Fatalf("currentClientLayer = %d, want 233", currentClientLayer)
-	}
-}
+// The canonical-profile assertion lives in layer234_test.go: Layer 234 is now
+// the published canonical revision, while this file keeps the Layer 233
+// exact-profile oracles.
 
 func createLayer233Megagroup(t *testing.T, f *rpcChannelFixture, owner domain.User, title string) *tg.Channel {
 	t.Helper()
@@ -68,7 +50,7 @@ func assertLayer233ForumState(t *testing.T, f *rpcChannelFixture, channelID int6
 func TestLayer233ToggleForumAcrossExactProfiles(t *testing.T) {
 	f := newRPCChannelFixture(t)
 	owner := f.user(23301, "15550023301", "Owner")
-	for profile := tlprofile.Profile225; profile <= tlprofile.Profile233; profile++ {
+	for profile := tlprofile.Profile225; profile <= tlprofile.Profile234; profile++ {
 		t.Run(fmt.Sprintf("layer_%d", profile), func(t *testing.T) {
 			channel := createLayer233Megagroup(t, f, owner, fmt.Sprintf("Forum %d", profile))
 			request := &tg.ChannelsToggleForumRequest{Channel: inputChannel(channel), Enabled: true, Tabs: true}

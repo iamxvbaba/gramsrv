@@ -412,6 +412,7 @@ func New(cfg Config, deps Deps, log *zap.Logger, clk clock.Clock) *Router {
 	r.registerEphemeral(d)
 	r.registerWallet(d)
 	r.registerProfileMainTab(d)
+	r.registerLayer234(d)
 
 	r.dispatcher = d
 	return r

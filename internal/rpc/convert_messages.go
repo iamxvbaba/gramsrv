@@ -296,6 +296,8 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
 		}
 		return &tg.MessageActionStarGiftPurchaseOfferDeclined{Expired: action.Expired,
 			Gift: tgUniqueStarGift(action.Gift), Price: tgStarGiftAmount(action.Price)}
+	case domain.MessageServiceActionStarGiftOnchainOffer:
+		return tgMessageActionStarGiftOnchainOffer(m.ServiceAction.StarGiftOnchainOffer)
 	case domain.MessageServiceActionGramTransfer:
 		action := m.ServiceAction.GramTransfer
 		if action == nil || action.Amount <= 0 {
@@ -331,6 +333,28 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
 	default:
 		return &tg.MessageActionEmpty{}
 	}
+}
+
+func tgMessageActionStarGiftOnchainOffer(action *domain.MessageStarGiftOnchainOfferAction) tg.MessageActionClass {
+	if action == nil {
+		return &tg.MessageActionEmpty{}
+	}
+	out := &tg.MessageActionStarGiftOnchainOffer{
+		Accepted:     action.Accepted,
+		Declined:     action.Declined,
+		Cancelled:    action.Cancelled,
+		Expired:      action.Expired,
+		Settled:      action.Settled,
+		Buyer:        action.Buyer,
+		Cancelling:   action.Cancelling,
+		OfferID:      action.OfferID,
+		Gift:         tgUniqueStarGift(action.Gift),
+		Amount:       action.Amount,
+		FeeBps:       action.FeeBps,
+		ExpiresAt:    action.ExpiresAt,
+		OfferAddress: action.OfferAddress,
+	}
+	return out
 }
 
 func tgMessageActionStarGiftUnique(action *domain.MessageStarGiftUniqueAction) tg.MessageActionClass {

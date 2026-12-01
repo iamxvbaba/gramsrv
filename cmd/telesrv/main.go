@@ -2107,6 +2107,7 @@ func run(logger *zap.Logger, opts runOptions) error {
 		tonConnectBridge    http.Handler
 		walletStreamHandler http.Handler
 		chainTransactions   storepkg.WalletChainTransactionStore
+		giftMarket          ton.GiftMarketChain
 	)
 	if cfg.WalletStateDir != "" {
 		walletStore, err := walletapp.NewFileStore(cfg.WalletStateDir)
@@ -2171,6 +2172,15 @@ func run(logger *zap.Logger, opts runOptions) error {
 			chainService, err := walletapp.NewChainService(chain, walletKeys, walletStore, cfg.TON.Gas, cfg.TON.Network)
 			if err != nil {
 				return fmt.Errorf("configure ton chain service: %w", err)
+			}
+			// The Layer 234 on-chain gift marketplace is enabled only when its
+			// contract is configured; otherwise the methods fail closed.
+			if market, ok := chain.(ton.GiftMarketConfigurer); ok && cfg.TON.GiftMarketAddress != "" {
+				market.SetGiftMarketAddress(cfg.TON.GiftMarketAddress)
+				logger.Info("ton gift marketplace enabled", zap.String("address", cfg.TON.GiftMarketAddress))
+			}
+			if gm, ok := chain.(ton.GiftMarketChain); ok {
+				giftMarket = gm
 			}
 			walletBalance = walletapp.TONChainBalanceSource(chain, walletStore.WalletLinks)
 			chainAccountBalance := func(ctx context.Context, address string) (int64, error) {
@@ -2316,6 +2326,7 @@ func run(logger *zap.Logger, opts runOptions) error {
 		Wallet:                       walletService,
 		TonConnect:                   tonConnectService,
 		ChainTransactions:            chainTransactions,
+		GiftMarket:                   giftMarket,
 		MainTabs:                     postgres.NewPeerMainTabStore(pool),
 		Passkey:                      passkeyService,
 		Themes:                       themeService,

@@ -192,6 +192,9 @@ func (r *Router) registerPayments(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.PaymentsGetStarsRevenueWithdrawalURLRequest](d, tlprofile.SemanticMethodPaymentsGetStarsRevenueWithdrawalURL, func(ctx context.Context, req *tg.PaymentsGetStarsRevenueWithdrawalURLRequest) (any, error) {
 		return r.onPaymentsGetStarsRevenueWithdrawalURL(ctx, req)
 	})
+	// Layer 234 onchain collectible-gift marketplace and wallet-direct revenue
+	// withdrawal (validated, fail-closed without a TON transaction backend).
+	r.registerStarGiftOnchain(d)
 
 }
 
@@ -607,6 +610,12 @@ func (r *Router) botStarsWalletOwner(ctx context.Context, viewerID int64, input 
 type channelRevenueWithdrawalIssuer interface {
 	ChannelRevenueWithdrawalAvailable() bool
 	IssueChannelRevenueWithdrawal(ctx context.Context, req domain.ChannelRevenueWithdrawalRequest) (domain.ChannelRevenueWithdrawal, error)
+}
+
+// channelRevenueWalletWithdrawer is the wallet-direct payout
+// (payments.withdrawStarsRevenueToWallet).
+type channelRevenueWalletWithdrawer interface {
+	WithdrawChannelRevenueToWallet(ctx context.Context, req domain.ChannelRevenueWalletWithdrawalRequest) (domain.ChannelRevenueWithdrawal, error)
 }
 
 type channelRevenueOverallReader interface {

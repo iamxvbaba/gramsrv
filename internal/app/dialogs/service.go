@@ -1361,6 +1361,10 @@ func cloneDraft(draft domain.DialogDraft) domain.DialogDraft {
 		draft.WebPage = &webpage
 	}
 	draft.RichMessage = cloneRichMessage(draft.RichMessage)
+	if draft.AIStyle != nil {
+		style := *draft.AIStyle
+		draft.AIStyle = &style
+	}
 	return draft
 }
 

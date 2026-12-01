@@ -29,6 +29,13 @@ func (r *Router) onMessagesSaveDraft(ctx context.Context, req *tg.MessagesSaveDr
 	if err != nil {
 		return false, err
 	}
+	// messages.saveDraft has no ai_style field, so it cannot express a style
+	// change: carry the stored Layer 234 style forward instead of clearing it.
+	if r.deps.Dialogs != nil {
+		if existing, found, getErr := r.deps.Dialogs.GetDraft(ctx, userID, draft.Peer, draft.TopMessageID); getErr == nil && found {
+			draft.AIStyle = existing.AIStyle
+		}
+	}
 	var recorded domain.UpdateEvent
 	changed := true
 	if r.deps.Dialogs != nil {

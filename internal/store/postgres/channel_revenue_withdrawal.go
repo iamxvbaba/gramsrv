@@ -205,6 +205,79 @@ channel_balance_after=$5,user_balance_after=$6 WHERE id=$1`, out.ID, date, out.C
 	return out, nil
 }
 
+// WithdrawChannelRevenueToWallet is the wallet-direct payout: it locks the
+// creator, the channel and the personal revenue balance, debits the channel and
+// credits the creator in one transaction. It persists no pending claim command
+// because there is no bearer URL to confirm.
+func (s *StarGiftLifecycleStore) WithdrawChannelRevenueToWallet(ctx context.Context, req domain.ChannelRevenueWalletWithdrawalRequest) (domain.ChannelRevenueWithdrawal, error) {
+	if s == nil || s.db == nil || req.ChannelID <= 0 || req.CreatorUserID <= 0 || !req.Currency.Valid() ||
+		req.Amount < 0 || req.Date <= 0 {
+		return domain.ChannelRevenueWithdrawal{}, domain.ErrChannelRevenueWithdrawalInvalid
+	}
+	var out domain.ChannelRevenueWithdrawal
+	err := withTx(ctx, s.db, "withdraw channel revenue to wallet", func(tx pgx.Tx) error {
+		if err := lockActiveRevenueCreatorUserTx(ctx, tx, req.CreatorUserID); err != nil {
+			return err
+		}
+		if err := requireChannelCreatorMembershipTx(ctx, tx, req.ChannelID, req.CreatorUserID); err != nil {
+			return err
+		}
+		personalBalance, err := lockPersonalRevenueBalanceTx(ctx, tx, req.CreatorUserID, req.Currency)
+		if err != nil {
+			return err
+		}
+		balance, err := lockChannelRevenueBalanceTx(ctx, tx, req.ChannelID, req.Currency)
+		if err != nil {
+			return err
+		}
+		amount := req.Amount
+		if amount == 0 {
+			amount = balance
+		}
+		if amount <= 0 || amount > balance {
+			return domain.ErrChannelRevenueInsufficient
+		}
+		if personalBalance > math.MaxInt64-amount {
+			return domain.ErrChannelRevenueWithdrawalInvalid
+		}
+		out = domain.ChannelRevenueWithdrawal{
+			ChannelID: req.ChannelID, CreatorUserID: req.CreatorUserID, Currency: req.Currency,
+			Amount: amount, Status: "completed", CreatedAt: req.Date, CompletedAt: req.Date,
+		}
+		if req.Currency == domain.ChannelRevenueTON {
+			if err := tx.QueryRow(ctx, `UPDATE channel_ton_balances SET balance_nanoton=balance_nanoton-$2,updated_at=now()
+WHERE channel_id=$1 RETURNING balance_nanoton`, req.ChannelID, amount).Scan(&out.ChannelBalanceAfter); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, `INSERT INTO channel_ton_transactions
+(channel_id,actor_user_id,amount_nanoton,reason,peer_type,peer_id,date)
+VALUES($1,$2,$3,$4,'user',$2,$5) RETURNING id`, req.ChannelID, req.CreatorUserID, -amount,
+				string(domain.StarsReasonWithdrawal), req.Date).Scan(&out.ChannelTransactionID); err != nil {
+				return err
+			}
+			return creditRevenueTONToUserTx(ctx, tx, &out, req.Date)
+		}
+		if err := tx.QueryRow(ctx, `UPDATE channel_stars_balances SET balance=balance-$2,updated_at=now()
+WHERE channel_id=$1 RETURNING balance`, req.ChannelID, amount).Scan(&out.ChannelBalanceAfter); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `INSERT INTO channel_stars_transactions
+(channel_id,actor_user_id,amount,reason,peer_type,peer_id,date)
+VALUES($1,$2,$3,$4,'user',$2,$5) RETURNING id`, req.ChannelID, req.CreatorUserID, -amount,
+			string(domain.StarsReasonWithdrawal), req.Date).Scan(&out.ChannelTransactionID); err != nil {
+			return err
+		}
+		return creditRevenueStarsToUserTx(ctx, tx, &out, req.Date)
+	})
+	if err != nil {
+		if errors.Is(err, domain.ErrChannelRevenueInsufficient) {
+			return out, err
+		}
+		return domain.ChannelRevenueWithdrawal{}, err
+	}
+	return out, nil
+}
+
 type channelRevenueRowScanner interface {
 	Scan(dest ...any) error
 }

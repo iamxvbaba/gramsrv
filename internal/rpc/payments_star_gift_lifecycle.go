@@ -508,6 +508,18 @@ func (r *Router) onPaymentsGetResaleStarGifts(ctx context.Context, req *tg.Payme
 	if req == nil || r.deps.Gifts == nil {
 		return nil, starGiftInvalidErr()
 	}
+	// Layer 234 adds ton_only/fragment_only. The self-hosted ledger lists only
+	// Stars-priced resale, so it has no TON or Fragment sale source: a request
+	// constrained to those matches nothing and answers with an empty page rather
+	// than leaking Stars listings the client did not ask for.
+	if req.TonOnly || req.FragmentOnly {
+		return &tg.PaymentsResaleStarGifts{
+			Count: 0,
+			Gifts: []tg.StarGiftClass{},
+			Users: []tg.UserClass{},
+			Chats: []tg.ChatClass{},
+		}, nil
+	}
 	filter := domain.StarGiftResaleFilter{GiftID: req.GiftID, SortByPrice: req.SortByPrice, SortByNum: req.SortByNum,
 		ForCraft: req.ForCraft, StarsOnly: req.StarsOnly, Offset: req.Offset, Limit: req.Limit}
 	if filter.Limit <= 0 {

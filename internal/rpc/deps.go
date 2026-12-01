@@ -12,6 +12,7 @@ import (
 	"telesrv/internal/geoip"
 	"telesrv/internal/sfu"
 	"telesrv/internal/store"
+	"telesrv/internal/ton"
 	"telesrv/internal/turnsrv"
 	"telesrv/internal/updatecdn"
 )
@@ -1283,6 +1284,10 @@ type Deps struct {
 	// already holds (random_id, message hash). Nil makes getTransactionsByIDs /
 	// getTransactionsByMsgHash answer an empty set.
 	ChainTransactions store.WalletChainTransactionStore
+	// GiftMarket is the Layer 234 collectible-gift marketplace contract. When nil
+	// (no real chain / no marketplace configured) the on-chain gift methods keep
+	// failing closed with STARGIFT_ONCHAIN_UNAVAILABLE.
+	GiftMarket ton.GiftMarketChain
 	// MainTabs stores account/channel setMainProfileTab; nil keeps the default tab.
 	MainTabs MainTabStore
 	Passkey  PasskeyService
@@ -1419,6 +1424,9 @@ type WalletService interface {
 	GetProofChallenge(ctx context.Context, userID int64, authKeyID [8]byte) (domain.WalletChallenge, error)
 	// Links returns the given accounts' verified TON address bindings (read-only, does not create).
 	Links(ctx context.Context, userIDs []int64) ([]domain.WalletLink, error)
+	// UserByAddress maps a verified TON address back to its account, so the server
+	// can address an on-chain counterparty (a collectible gift's seller).
+	UserByAddress(ctx context.Context, address string) (int64, bool, error)
 	// State returns the account's current wallet binding and local ledger balance;
 	// ok=false when no wallet is bound, and the caller should return walletStateEmpty
 	// rather than fabricating an address.

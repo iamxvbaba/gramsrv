@@ -254,6 +254,15 @@ type UniqueStarGift struct {
 	CreatedAt               time.Time
 }
 
+// ResaleTONAmount is the TON-denominated resale price in nanoton, or 0 when the
+// gift is not listed for TON.
+func (g UniqueStarGift) ResaleTONAmount() int64 {
+	if g.ResellAmount == nil || g.ResellAmount.Currency != StarGiftCurrencyTON {
+		return 0
+	}
+	return g.ResellAmount.Amount
+}
+
 // StarGiftClaimChallenge binds a short-lived, single-use TON Proof payload to
 // one Gramsrv user and one already exported collectible.
 type StarGiftClaimChallenge struct {
@@ -698,6 +707,10 @@ type StarGiftOfferRequest struct {
 	Date            int
 	OriginAuthKeyID [8]byte
 	OriginSessionID int64
+	// OfferID / OfferAddress are set only for an on-chain marketplace offer
+	// (payments.sendStarGiftOnchainOffer); the Stars offer path leaves them zero.
+	OfferID      int64
+	OfferAddress string
 }
 
 type StarGiftOffer struct {
@@ -714,6 +727,10 @@ type StarGiftOffer struct {
 	ExpiresAt    int
 	ResolvedAt   int
 	Gift         UniqueStarGift
+	// Onchain marks an on-chain marketplace offer (no Stars escrow).
+	Onchain      bool
+	OfferID      int64
+	OfferAddress string
 }
 
 type StarGiftOfferResult struct {
@@ -726,8 +743,17 @@ type StarGiftOfferResult struct {
 }
 
 type StarGiftResolveOfferRequest struct {
-	OwnerUserID     int64
-	OfferMsgID      int
+	OwnerUserID int64
+	// ActorUserID is the on-chain offer participant resolving the offer: the
+	// seller for accept/decline, the buyer for cancel. Zero falls back to
+	// OwnerUserID. The lookup accepts either participant, so a buyer can cancel
+	// its own offer.
+	ActorUserID int64
+	OfferMsgID  int
+	// Decline marks a seller-side decline. Accept and cancel return a payload the
+	// client still has to sign, so they are read-only lookups: the row advances
+	// only once the (reconciled) chain state says so, and a lost or abandoned
+	// transaction can be retried.
 	Decline         bool
 	Date            int
 	OriginAuthKeyID [8]byte
@@ -887,6 +913,17 @@ type ChannelRevenueWithdrawalRequest struct {
 	TokenDigest            []byte
 	Date                   int
 	ExpiresAt              int
+}
+
+// ChannelRevenueWalletWithdrawalRequest is the wallet-direct channel revenue
+// withdrawal (payments.withdrawStarsRevenueToWallet): the store atomically
+// debits the channel's revenue and credits the creator, with no claim URL.
+type ChannelRevenueWalletWithdrawalRequest struct {
+	ChannelID     int64
+	CreatorUserID int64
+	Currency      ChannelRevenueCurrency
+	Amount        int64 // zero withdraws the whole balance
+	Date          int
 }
 
 // ChannelRevenuePasswordStateChangedError means payout admission observed a

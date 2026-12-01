@@ -200,6 +200,34 @@ reports it unavailable rather than showing the client "free transfers" while the
 balance drops by amount plus fee. `wallet.sendTransfer` still accepts a
 `dataGasless` payload as the same ordinary transfer.
 
+## Layer 234 on-chain gift marketplace
+
+`internal/ton/giftmarket.go` declares telesrv's own marketplace contract (Telegram's
+marketplace ABI is closed, so a self-hosted server needs its own): one escrow
+contract holding listings and offers, with opcodes `GMLS`/`GMUP`/`GMCN`/`GMBY`/
+`GMOF`/`GMOA`/`GMOD`/`GMOC`. With `TELESRV_TON_GIFT_MARKET_ADDRESS` set, the
+`payments.*StarGiftOnchain*` methods build the signed payloads the calling wallet
+submits:
+
+| Method | Result |
+| --- | --- |
+| `updateStarGiftOnchainPrice` / `cancelStarGiftOnchainSale` | `payments.starGiftOnchainSalePayload` (`nft_address`, `amount`, `payload`) |
+| `buyStarGiftOnchain` | `payments.starGiftOnchainFixedSalePayload` (`sale_address`, messages to the marketplace) |
+| `sendStarGiftOnchainOffer` | `payments.starGiftOnchainOfferTx` (`offer_id` = the request `random_id`) and a `messageActionStarGiftOnchainOffer` service message |
+| `acceptStarGiftOnchainOffer` / `cancelStarGiftOnchainOffer` | `payments.starGiftOnchainOfferTx` (offer resolved by its service-message id) |
+| `declineStarGiftOnchainOffer` | `Updates` |
+
+The offline simulator applies the bodies end to end. `starGiftUnique` projects
+`onchain_sale` / `fixed_sale` / `my_sale` / `offer_min_amount` / `fee_bps` from the
+live listing. Without a configured marketplace the methods fail closed with
+`STARGIFT_ONCHAIN_UNAVAILABLE`, and the generic client refuses marketplace reads
+(a deployment layers its own reader, like `NFTChain`).
+
+`payments.withdrawStarsRevenueToWallet` debits the channel's Stars (or TON)
+revenue and credits the creator in one transaction, authenticated by a one-use
+`account.getTmpPassword` proof — the wallet-direct counterpart of
+`payments.getStarsRevenueWithdrawalUrl`.
+
 ## Method surface
 
 Every `wallet.*` method the client knows about is registered, so polling never

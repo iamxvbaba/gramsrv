@@ -440,6 +440,12 @@ func (s *ChannelStore) ListForumTopics(_ context.Context, viewerUserID int64, fi
 		if query != "" && !strings.Contains(strings.ToLower(topic.Title), query) {
 			continue
 		}
+		if filter.Closed != nil && topic.Closed != *filter.Closed {
+			continue
+		}
+		if filter.IconEmojiID != nil && topic.IconEmojiID != *filter.IconEmojiID {
+			continue
+		}
 		if forumTopicBeforeOrAtOffset(topic, filter) {
 			continue
 		}

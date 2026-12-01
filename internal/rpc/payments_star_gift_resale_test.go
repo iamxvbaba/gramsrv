@@ -76,3 +76,30 @@ func TestPaymentsGetResaleStarGiftsAttributesHashFlagEncoding(t *testing.T) {
 		})
 	}
 }
+
+// Layer 234 adds ton_only/fragment_only to payments.getResaleStarGifts. The
+// self-hosted ledger only sells Stars-priced resale gifts, so it has no TON or
+// Fragment source: both filters must answer with an empty page rather than
+// leaking the unfiltered Stars listings.
+func TestLayer234GetResaleStarGiftsTonAndFragmentOnlyAreEmpty(t *testing.T) {
+	r, _, _, gift := starGiftTestRouter(t)
+	for _, tc := range []struct {
+		name  string
+		apply func(*tg.PaymentsGetResaleStarGiftsRequest)
+	}{
+		{name: "ton_only", apply: func(req *tg.PaymentsGetResaleStarGiftsRequest) { req.TonOnly = true }},
+		{name: "fragment_only", apply: func(req *tg.PaymentsGetResaleStarGiftsRequest) { req.FragmentOnly = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &tg.PaymentsGetResaleStarGiftsRequest{GiftID: gift.ID}
+			tc.apply(req)
+			response, err := r.onPaymentsGetResaleStarGifts(context.Background(), req)
+			if err != nil {
+				t.Fatalf("get resale star gifts: %v", err)
+			}
+			if response.Count != 0 || len(response.Gifts) != 0 {
+				t.Fatalf("response = %+v, want an empty page", response)
+			}
+		})
+	}
+}

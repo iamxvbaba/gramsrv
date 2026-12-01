@@ -55,6 +55,10 @@ func (r *Router) registerWidgets(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.MessagesTranscribeAudioFileRequest](d, tlprofile.SemanticMethodMessagesTranscribeAudioFile, func(ctx context.Context, req *tg.MessagesTranscribeAudioFileRequest) (any, error) {
 		return r.onMessagesTranscribeAudioFile(ctx, req)
 	})
+	// Layer 234 transcription models: advertised next to the language list.
+	registerRPC[*tg.MessagesGetTranscriptionModelsRequest](d, tlprofile.SemanticMethodMessagesGetTranscriptionModels, func(ctx context.Context, req *tg.MessagesGetTranscriptionModelsRequest) (any, error) {
+		return r.onMessagesGetTranscriptionModels(ctx, req)
+	})
 }
 
 type widgetMessageTarget struct {
@@ -690,6 +694,15 @@ func (r *Router) onMessagesGetTranscriptionLangs(ctx context.Context, req *tg.Me
 	// The ASR backend exposes no fixed language list; an empty vector tells the
 	// client that message transcription is the only supported path.
 	return []string{}, nil
+}
+
+// onMessagesGetTranscriptionModels (Layer 234) advertises the speech-to-text
+// models available for messages.transcribeAudio. telesrv ships no official
+// model document, so the bounded compatibility response is an empty vector,
+// mirroring getTranscriptionLangs: a client falls back to message
+// transcription rather than offering a model it cannot fetch.
+func (r *Router) onMessagesGetTranscriptionModels(ctx context.Context, req *tg.MessagesGetTranscriptionModelsRequest) ([]tg.TranscriptionModel, error) {
+	return []tg.TranscriptionModel{}, nil
 }
 
 func (r *Router) onMessagesTranscribeAudioFile(ctx context.Context, req *tg.MessagesTranscribeAudioFileRequest) (*tg.MessagesTranscribedAudio, error) {
