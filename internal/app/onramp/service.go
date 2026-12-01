@@ -39,10 +39,6 @@ type Provider struct {
 	MaxAmount string
 	// Methods are the payment methods (card, sbp, ...); empty derives ["card"].
 	Methods []string
-	// CallbackURL is the gateway webhook the operator configured.
-	CallbackURL string
-	// Token is the per-provider secret passed through to the gateway.
-	Token string
 	// NanotonPerUnit is the nanoton credited per whole base-currency unit for a
 	// wallet top-up. It is the server-side price that sizes the credit: zero
 	// means the provider cannot size a top-up, so createOnrampSession fails

@@ -96,6 +96,18 @@ func TestOnrampCreateSessionEnforcesCurrencyAndLimits(t *testing.T) {
 	}
 }
 
+// A client cannot route a top-up to an address it does not control.
+func TestOnrampCreateSessionRejectsForeignAddress(t *testing.T) {
+	r, _ := onrampTopupRouter(t)
+	ctx := WithAuthKeyID(WithUserID(context.Background(), 42), [8]byte{1})
+	req := &tg.PaymentsCreateOnrampSessionRequest{Provider: "cryptobot", CryptoCurrency: "TON", Address: "EQsomeoneelse"}
+	req.SetBaseCurrency("USD")
+	req.SetBaseAmount("20")
+	if _, err := r.onPaymentsCreateOnrampSession(ctx, req); !tgerr.Is(err, "WALLET_ADDRESS_INVALID") {
+		t.Fatalf("foreign address err = %v, want WALLET_ADDRESS_INVALID", err)
+	}
+}
+
 // The credited asset must be TON (the only asset the internal wallet holds).
 func TestOnrampCreateSessionRequiresTon(t *testing.T) {
 	r, providers := onrampTopupRouter(t)

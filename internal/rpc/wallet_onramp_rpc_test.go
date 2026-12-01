@@ -10,11 +10,16 @@ import (
 	"go.uber.org/zap/zaptest"
 
 	onrampapp "telesrv/internal/app/onramp"
+	"telesrv/internal/domain"
 )
 
-// onrampTestWallet satisfies the walletCaller gate without implementing the
-// whole wallet; the on-ramp handlers never call a wallet method.
+// onrampTestWallet satisfies the walletCaller gate and binds the test caller's
+// address, so createOnrampSession's ownership check passes.
 type onrampTestWallet struct{ WalletService }
+
+func (onrampTestWallet) Links(context.Context, []int64) ([]domain.WalletLink, error) {
+	return []domain.WalletLink{{UserID: 42, Address: "EQabc"}}, nil
+}
 
 func onrampTestRouter(t *testing.T, withProviders bool) *Router {
 	t.Helper()

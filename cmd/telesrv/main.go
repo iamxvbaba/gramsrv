@@ -1649,7 +1649,6 @@ func run(logger *zap.Logger, opts runOptions) error {
 	})
 	intentSettler := &paymentIntentSettler{stars: starsService, premium: premiumService, now: time.Now}
 	paymentProviderService.SetSettler(intentSettler)
-	go paymentProviderService.RunReconciler(ctx, cfg.PaymentReconcileInterval)
 	starGiftStore := postgres.NewStarGiftStore(pool)
 	starGiftUpgradeStore := postgres.NewStarGiftUpgradeStore(pool, messageStore, postgres.WithStarGiftLifecyclePolicy(domain.StarGiftLifecyclePolicy{
 		TransferStars: cfg.StarGiftTransferStars, DropOriginalDetailsStars: cfg.StarGiftDropOriginalDetailsStars,
@@ -1689,8 +1688,10 @@ func run(logger *zap.Logger, opts runOptions) error {
 	}
 	giftsService := stargifts.NewService(starGiftStore, blobBackend, cfg.DC, starGiftOptions...)
 	// The wallet-topup settler credits the internal TON wallet; the gifts service
-	// is built after the reconciler is wired, so bind it here.
+	// is built after the payment service, so bind it here — before the reconciler
+	// goroutine starts, which reads this field.
 	intentSettler.wallet = giftsService
+	go paymentProviderService.RunReconciler(ctx, cfg.PaymentReconcileInterval)
 	var customFragmentService *customfragment.Service
 	if cfg.CustomFragmentEnabled {
 		customFragmentService, err = customfragment.New(customfragment.Config{
@@ -2117,11 +2118,18 @@ func run(logger *zap.Logger, opts runOptions) error {
 	)
 	// Wallet on-ramp: the RPC surface is served from the configured gateways.
 	// createOnrampSession opens a wallet_topup payment intent through the
-	// paymentproviders stack, and the payment reconciler credits the wallet, so
-	// the credited amount is always derived from the charge.
+	// paymentproviders stack, and the payment reconciler credits the internal
+	// ledger, so the credited amount is always derived from the charge. The
+	// credit is a ledger write, so it is only meaningful while the wallet reads
+	// its balance from that ledger; in TON chain-balance mode the credit would be
+	// invisible, so the surface is gated off there.
 	if len(cfg.OnrampProviders) > 0 {
-		onrampService = onrampapp.New(onrampProvidersFromConfig(cfg.OnrampProviders))
-		logger.Info("wallet onramp enabled", zap.Int("providers", len(cfg.OnrampProviders)))
+		if cfg.TONEnabled {
+			logger.Warn("wallet onramp disabled: TON_ENABLED serves the wallet balance from the chain, so an internal ledger top-up would be invisible")
+		} else {
+			onrampService = onrampapp.New(onrampProvidersFromConfig(cfg.OnrampProviders))
+			logger.Info("wallet onramp enabled", zap.Int("providers", len(cfg.OnrampProviders)))
+		}
 	}
 	if cfg.WalletStateDir != "" {
 		walletStore, err := walletapp.NewFileStore(cfg.WalletStateDir)

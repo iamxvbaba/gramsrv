@@ -11,6 +11,7 @@ import (
 
 	onrampapp "telesrv/internal/app/onramp"
 	"telesrv/internal/domain"
+	"telesrv/internal/ton"
 )
 
 // The on-ramp family (payments.getOnramp*/createOnrampSession) is served from
@@ -171,14 +172,28 @@ func (r *Router) onPaymentsCreateOnrampSession(ctx context.Context, req *tg.Paym
 	if address == "" {
 		return nil, peerIDInvalidErr()
 	}
-	// The top-up credits the caller's internal TON wallet; `address` is the
-	// client's declared on-chain destination (required by the TL method) and is
-	// intentionally not the credit target — the internal ledger is keyed by the
-	// authenticated user.
+	// The top-up credits the caller's internal TON wallet (a ledger write, not an
+	// on-chain delivery), so the declared destination must be the caller's own
+	// bound wallet — a client cannot route a top-up to an address it does not
+	// control. Fails closed when the wallet layer is off.
+	if r.deps.Wallet == nil {
+		return nil, tgerr.New(400, "WALLET_UNAVAILABLE")
+	}
+	links, err := r.deps.Wallet.Links(ctx, []int64{uid})
+	if err != nil {
+		return nil, internalErr()
+	}
+	if len(links) == 0 || !onrampSameAddress(links[0].Address, address) {
+		return nil, tgerr.New(400, "WALLET_ADDRESS_INVALID")
+	}
 	// The internal wallet holds TON, so the credit asset must be TON. The
 	// client's crypto_amount is deliberately ignored: the credit is priced
 	// server-side from the amount actually charged.
 	if !strings.EqualFold(strings.TrimSpace(req.CryptoCurrency), "TON") {
+		return nil, tgerr.New(400, "METHOD_INVALID")
+	}
+	// The provider must actually advertise TON.
+	if _, err := r.deps.Onramp.BaseCurrencies(req.Provider, "TON"); err != nil {
 		return nil, tgerr.New(400, "METHOD_INVALID")
 	}
 	baseCurrencyRaw, _ := req.GetBaseCurrency()
@@ -239,6 +254,17 @@ func (r *Router) onPaymentsCreateOnrampSession(ctx context.Context, req *tg.Paym
 		SessionID: res.Token,
 		URL:       res.PayURL,
 	}, nil
+}
+
+// onrampSameAddress compares two TON addresses by canonical form, falling back to
+// a trimmed comparison when either is not parseable.
+func onrampSameAddress(a, b string) bool {
+	pa, errA := ton.ParseAddress(strings.TrimSpace(a))
+	pb, errB := ton.ParseAddress(strings.TrimSpace(b))
+	if errA == nil && errB == nil {
+		return pa.String() == pb.String()
+	}
+	return strings.TrimSpace(a) == strings.TrimSpace(b)
 }
 
 // onrampAmountWithinLimits reports whether amountMinor (hundredths) is within the

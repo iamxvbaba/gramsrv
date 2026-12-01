@@ -2047,6 +2047,15 @@ func (s *StarGiftLifecycleStore) CreditWalletTon(ctx context.Context, userID, am
 	}
 	var balance int64
 	err := withTx(ctx, s.db, "credit wallet ton", func(tx pgx.Tx) error {
+		// The buyer must still be an active account, like every other ledger
+		// write; a deleted account is not credited.
+		var active bool
+		if err := tx.QueryRow(ctx, `SELECT deleted_at IS NULL FROM users WHERE id=$1 FOR SHARE`, userID).Scan(&active); err != nil {
+			return err
+		}
+		if !active {
+			return domain.ErrStarsInvalidAmount
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO ton_balances(user_id,balance_nanoton,granted) VALUES($1,0,false)
 ON CONFLICT(user_id) DO NOTHING`, userID); err != nil {
 			return err

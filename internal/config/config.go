@@ -33,16 +33,14 @@ const (
 // intent through the paymentproviders stack, so no invoice gateway is attached
 // here.
 type OnrampProviderConfig struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Currency    string   `json:"currency"`
-	Crypto      []string `json:"crypto"`
-	Base        []string `json:"base"`
-	MinAmount   string   `json:"min_amount"`
-	MaxAmount   string   `json:"max_amount"`
-	Methods     []string `json:"methods"`
-	CallbackURL string   `json:"callback_url"`
-	Token       string   `json:"token"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Currency  string   `json:"currency"`
+	Crypto    []string `json:"crypto"`
+	Base      []string `json:"base"`
+	MinAmount string   `json:"min_amount"`
+	MaxAmount string   `json:"max_amount"`
+	Methods   []string `json:"methods"`
 	// NanotonPerUnit is the nanoton credited per whole base-currency unit for a
 	// wallet top-up. It is the server-side price that sizes the credit; zero
 	// leaves wallet top-ups failing closed.
@@ -2219,19 +2217,19 @@ func parseOnrampProviders(env envSource) ([]OnrampProviderConfig, error) {
 	if err := decoder.Decode(&providers); err != nil {
 		return nil, fmt.Errorf("TELESRV_ONRAMP_PROVIDERS: %w", err)
 	}
+	seen := make(map[string]struct{}, len(providers))
 	for i, p := range providers {
 		if strings.TrimSpace(p.ID) == "" || strings.TrimSpace(p.Currency) == "" || len(p.Crypto) == 0 {
 			return nil, fmt.Errorf("TELESRV_ONRAMP_PROVIDERS[%d] needs id, currency and crypto", i)
 		}
-		if p.CallbackURL != "" {
-			u, err := url.Parse(p.CallbackURL)
-			if err != nil || u.Scheme != "https" || u.Host == "" {
-				return nil, fmt.Errorf("TELESRV_ONRAMP_PROVIDERS[%d].callback_url must be an https URL", i)
-			}
-		}
 		if p.NanotonPerUnit < 0 {
 			return nil, fmt.Errorf("TELESRV_ONRAMP_PROVIDERS[%d].nanoton_per_unit must not be negative", i)
 		}
+		key := strings.ToLower(strings.TrimSpace(p.ID))
+		if _, dup := seen[key]; dup {
+			return nil, fmt.Errorf("TELESRV_ONRAMP_PROVIDERS[%d] duplicates provider id %q", i, p.ID)
+		}
+		seen[key] = struct{}{}
 	}
 	return providers, nil
 }

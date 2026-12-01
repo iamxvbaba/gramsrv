@@ -16,7 +16,6 @@ func onrampProvidersFromConfig(cfgs []config.OnrampProviderConfig) []onrampapp.P
 			ID: cfg.ID, Name: cfg.Name, Currency: cfg.Currency,
 			Crypto: cfg.Crypto, Base: cfg.Base,
 			MinAmount: cfg.MinAmount, MaxAmount: cfg.MaxAmount, Methods: cfg.Methods,
-			CallbackURL: cfg.CallbackURL, Token: cfg.Token,
 			NanotonPerUnit: cfg.NanotonPerUnit,
 		})
 	}
