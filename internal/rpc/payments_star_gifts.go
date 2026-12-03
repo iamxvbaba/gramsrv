@@ -1852,7 +1852,13 @@ func tgStarGift(g domain.StarGift, now int64) *tg.StarGift {
 		Limited: g.Limited, SoldOut: g.SoldOut, Birthday: g.Birthday,
 		RequirePremium: g.RequirePremium, LimitedPerUser: g.LimitedPerUser,
 		PeerColorAvailable: g.PeerColorAvailable, Auction: g.Auction,
-		ID: g.ID, Sticker: tgDocument(g.Sticker), Stars: g.Stars, ConvertStars: g.ConvertStars,
+		// Layer 235 starGift.new marks a catalog entry whose catalog insertion
+		// time (AddedAt) is still inside the new window; unknown stays false.
+		New:          g.IsNew(now),
+		ID:           g.ID,
+		Sticker:      tgDocument(g.Sticker),
+		Stars:        g.Stars,
+		ConvertStars: g.ConvertStars,
 	}
 	if g.Limited {
 		gift.SetAvailabilityRemains(g.AvailabilityRemains)

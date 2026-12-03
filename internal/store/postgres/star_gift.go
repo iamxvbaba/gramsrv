@@ -36,7 +36,8 @@ SELECT c.gift_id, r.id, r.stars, r.convert_stars, r.title,
        COALESCE(r.background_text_color, 0),
        COALESCE(cr.upgrade_stars, 0), COALESCE(cr.supply_total, 0), COALESCE(cr.issued, 0),
        d.id, d.access_hash, d.file_reference, d.date, d.mime_type, d.size, d.dc_id,
-       d.attributes::text, d.thumbs::text
+       d.attributes::text, d.thumbs::text,
+       COALESCE(EXTRACT(EPOCH FROM c.created_at)::bigint, 0)
 FROM star_gift_catalog c
 JOIN star_gift_catalog_revisions r ON r.id = c.active_revision_id
 LEFT JOIN star_gift_collectible_revisions cr ON cr.id = c.collectible_revision_id AND cr.status = 'published'
@@ -123,7 +124,8 @@ SELECT r.gift_id, r.id, r.stars, r.convert_stars, r.title,
        COALESCE(r.background_text_color, 0),
        COALESCE(cr.upgrade_stars, 0), COALESCE(cr.supply_total, 0), COALESCE(cr.issued, 0),
        d.id, d.access_hash, d.file_reference, d.date, d.mime_type, d.size, d.dc_id,
-       d.attributes::text, d.thumbs::text
+       d.attributes::text, d.thumbs::text,
+       COALESCE(EXTRACT(EPOCH FROM c.created_at)::bigint, 0)
 FROM star_gift_catalog_revisions r
 JOIN star_gift_catalog c ON c.gift_id = r.gift_id
 LEFT JOIN star_gift_collectible_revisions cr ON cr.id = c.collectible_revision_id AND cr.status = 'published'
@@ -157,6 +159,7 @@ func scanCatalogGift(row rowScanner) (domain.StarGift, error) {
 		&gift.UpgradeStars, &gift.UpgradeTotal, &gift.UpgradeIssued,
 		&gift.Sticker.ID, &gift.Sticker.AccessHash, &gift.Sticker.FileReference, &gift.Sticker.Date,
 		&gift.Sticker.MimeType, &gift.Sticker.Size, &gift.Sticker.DCID, &attrsJSON, &thumbsJSON,
+		&gift.AddedAt,
 	); err != nil {
 		return domain.StarGift{}, err
 	}
@@ -446,6 +449,7 @@ SELECT c.gift_id, r.id, r.stars, r.convert_stars, r.title,
        COALESCE(cr.upgrade_stars, 0), COALESCE(cr.supply_total, 0), COALESCE(cr.issued, 0),
        d.id, d.access_hash, d.file_reference, d.date, d.mime_type, d.size, d.dc_id,
        d.attributes::text, d.thumbs::text,
+       COALESCE(EXTRACT(EPOCH FROM c.created_at)::bigint, 0),
        c.enabled, c.sort_order, r.revision, r.source_name, r.source_format,
        r.animation_sha256, r.width, r.height, r.frame_rate, r.created_by, c.updated_at,
        (SELECT COUNT(*) FROM peer_star_gifts p WHERE p.gift_id=c.gift_id)
@@ -473,6 +477,7 @@ WHERE c.gift_id=$1`, giftID)
 		&entry.Gift.UpgradeStars, &entry.Gift.UpgradeTotal, &entry.Gift.UpgradeIssued,
 		&entry.Gift.Sticker.ID, &entry.Gift.Sticker.AccessHash, &entry.Gift.Sticker.FileReference, &entry.Gift.Sticker.Date,
 		&entry.Gift.Sticker.MimeType, &entry.Gift.Sticker.Size, &entry.Gift.Sticker.DCID, &attrsJSON, &thumbsJSON,
+		&entry.Gift.AddedAt,
 		&entry.Enabled, &entry.SortOrder, &entry.Revision, &entry.SourceName, &sourceFormat,
 		&entry.AnimationSHA, &entry.Width, &entry.Height, &entry.FrameRate, &entry.CreatedBy, &entry.UpdatedAt,
 		&entry.ReceivedCount,

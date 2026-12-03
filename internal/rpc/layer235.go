@@ -13,12 +13,13 @@ import (
 //
 // messages.getVoipModels is answered here (the bounded empty vector, like
 // messages.getTranscriptionModels in widgets.go), the feed subsystem is
-// registered by registerFeed (internal/rpc/feed.go), and bots.setBotSettings plus
-// the bot profile-widget family are registered here/in
-// bot_profile_widgets.go. messages.reportNotSpam and
-// payments.getResaleStarGiftsMerged remain registered fail-closed stubs so a
-// Layer 235 client gets a scoped NOT_IMPLEMENTED error instead of the
-// unhandled-RPC compatibility trace.
+// registered by registerFeed (internal/rpc/feed.go), bots.setBotSettings plus
+// the bot profile-widget family are registered here/in bot_profile_widgets.go,
+// and payments.getResaleStarGiftsMerged is served by
+// onPaymentsGetResaleStarGiftsMerged (payments_star_gift_lifecycle.go).
+// messages.reportNotSpam remains a registered fail-closed stub so a Layer 235
+// client gets a scoped NOT_IMPLEMENTED error instead of the unhandled-RPC
+// compatibility trace.
 func (r *Router) registerLayer235(d *tlprofile.Dispatcher) {
 	r.registerFeed(d)
 	registerRPC[*tg.MessagesReportNotSpamRequest](d, tlprofile.SemanticMethodMessagesReportNotSpam, func(context.Context, *tg.MessagesReportNotSpamRequest) (any, error) {
@@ -31,8 +32,8 @@ func (r *Router) registerLayer235(d *tlprofile.Dispatcher) {
 		return r.onBotsSetBotSettings(ctx, req)
 	})
 	r.registerBotProfileWidgets(d)
-	registerRPC[*tg.PaymentsGetResaleStarGiftsMergedRequest](d, tlprofile.SemanticMethodPaymentsGetResaleStarGiftsMerged, func(context.Context, *tg.PaymentsGetResaleStarGiftsMergedRequest) (any, error) {
-		return nil, notImplementedErr()
+	registerRPC[*tg.PaymentsGetResaleStarGiftsMergedRequest](d, tlprofile.SemanticMethodPaymentsGetResaleStarGiftsMerged, func(ctx context.Context, req *tg.PaymentsGetResaleStarGiftsMergedRequest) (any, error) {
+		return r.onPaymentsGetResaleStarGiftsMerged(ctx, req)
 	})
 }
 

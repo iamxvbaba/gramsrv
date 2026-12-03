@@ -55,6 +55,19 @@ type StarGift struct {
 	AuctionRoundDuration int
 	UpgradeVariants      int
 	Background           *StarGiftBackground
+
+	// AddedAt is the Unix time the entry entered this deployment's catalog
+	// (star_gift_catalog.created_at). It is the durable release signal behind the
+	// Layer 235 starGift.new flag; 0 means "unknown", never "new".
+	AddedAt int
+}
+
+// IsNew reports whether the catalog entry is still within the Layer 235
+// starGift.new window relative to now (Unix seconds). The signal is the entry's
+// catalog insertion time (AddedAt); an unknown time (0) is never new. A clock
+// that has moved backwards does not resurrect an entry.
+func (g StarGift) IsNew(now int64) bool {
+	return g.AddedAt > 0 && now >= int64(g.AddedAt) && now-int64(g.AddedAt) <= StarGiftNewWindowSeconds
 }
 
 // StarGiftBackground is the release-level palette used by auction cards and
@@ -624,9 +637,20 @@ func (p StarGiftMarketPolicy) Valid() bool {
 }
 
 type StarGiftResaleFilter struct {
-	GiftID      int64
+	// GiftID is the single-gift filter used by payments.getResaleStarGifts.
+	GiftID int64
+	// GiftIDs is the merged (Layer 235 payments.getResaleStarGiftsMerged) gift
+	// filter. A nil/empty slice means "every gift in the catalog"; when non-empty
+	// it takes precedence over GiftID.
+	GiftIDs []int64
+	// Query is an optional case-insensitive substring match on the gift's
+	// title/slug. Empty disables it.
+	Query       string
 	SortByPrice bool
 	SortByNum   bool
+	// SortDesc reverses the selected order. It is only meaningful for the merged
+	// method; the legacy method leaves it false.
+	SortDesc    bool
 	ForCraft    bool
 	StarsOnly   bool
 	ModelIDs    []int64
@@ -1288,6 +1312,21 @@ const (
 	MaxStarGiftCollectionTitleRunes         = 12
 	MaxStarGiftCollectionsPerPeer           = 100
 	MaxStarGiftCollectionItems              = 1000
+	// MaxStarGiftResaleGiftIDs bounds the merged resale gift_ids vector. The
+	// catalog itself is capped at MaxStarGiftCatalogSize, and a client asks for a
+	// handful of gifts at a time, so this only rejects an oversized request.
+	MaxStarGiftResaleGiftIDs = 100
+	// MaxStarGiftResaleAttributes bounds the merged resale explicit attribute
+	// vector (the attributes_hash client filter is opaque and never reverse
+	// engineered, so the explicit vector is the only server-side selector).
+	MaxStarGiftResaleAttributes = 100
+	// MaxStarGiftResaleQueryRunes bounds the merged resale title/slug query.
+	MaxStarGiftResaleQueryRunes = 64
+	// StarGiftNewWindowSeconds is how long a catalog entry keeps the Layer 235
+	// starGift.new flag. This deployment receives no upstream release feed, so a
+	// gift is "new" while its star_gift_catalog.created_at is within this window;
+	// AddedAt=0 (unknown) is never new.
+	StarGiftNewWindowSeconds = 7 * 24 * 60 * 60
 	// MaxPinnedStarGifts matches stargifts_pinned_to_top_limit advertised to
 	// official clients. Pin requests are complete replacement vectors.
 	MaxPinnedStarGifts = 6

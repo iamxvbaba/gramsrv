@@ -2,8 +2,10 @@ package memory
 
 import (
 	"context"
+	"fmt"
 	"math/rand/v2"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -128,6 +130,9 @@ func (s *StarGiftStore) CreateCatalogRevision(_ context.Context, write domain.St
 
 func (s *StarGiftStore) createCatalogRevisionLocked(write domain.StarGiftCatalogWrite) (domain.StarGiftCatalogEntry, error) {
 	giftID := write.GiftID
+	// addedAt carries the existing catalog insertion time over a revision; a
+	// brand-new entry has no clock here and stays 0 (never "new").
+	addedAt := 0
 	if giftID == 0 {
 		if write.ReserveAuctionSlug {
 			for _, gift := range s.catalog {
@@ -151,6 +156,7 @@ func (s *StarGiftStore) createCatalogRevisionLocked(write domain.StarGiftCatalog
 		if err := write.PreserveCatalogInventory(current); err != nil {
 			return domain.StarGiftCatalogEntry{}, err
 		}
+		addedAt = current.AddedAt
 	}
 	s.nextRevID++
 	gift := domain.StarGift{
@@ -162,7 +168,7 @@ func (s *StarGiftStore) createCatalogRevisionLocked(write domain.StarGiftCatalog
 		PeerColorAvailable: write.PeerColorAvailable, Auction: write.Auction,
 		AvailabilityRemains: write.AvailabilityRemains, AvailabilityTotal: write.AvailabilityTotal,
 		AvailabilityResale: write.AvailabilityResale, FirstSaleDate: write.FirstSaleDate,
-		LastSaleDate: write.LastSaleDate, ResellMinStars: write.ResellMinStars,
+		LastSaleDate: write.LastSaleDate, AddedAt: addedAt, ResellMinStars: write.ResellMinStars,
 		ReleasedBy: write.ReleasedBy, PerUserTotal: write.PerUserTotal,
 		PerUserRemains: write.PerUserTotal, LockedUntilDate: write.LockedUntilDate,
 		AuctionSlug: write.AuctionSlug, GiftsPerRound: write.GiftsPerRound,
@@ -402,6 +408,158 @@ func (s *StarGiftStore) ListUniqueByOwner(_ context.Context, owner domain.Peer, 
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+// ListResaleStarGifts is the in-memory counterpart of the PostgreSQL marketplace
+// read. It joins the seeded listing amounts with the unique gift projections so
+// the merged (Layer 235) filters can be exercised without a database. Rows are
+// keyed by (primary sort value, unique gift id) exactly like the SQL keyset.
+func (s *StarGiftStore) ListResaleStarGifts(_ context.Context, filter domain.StarGiftResaleFilter) (domain.StarGiftResalePage, error) {
+	if filter.Limit <= 0 || filter.Limit > domain.MaxSavedStarGiftsLimit ||
+		filter.SortByPrice && filter.SortByNum || len(filter.Offset) > domain.MaxStarGiftsOffsetBytes {
+		return domain.StarGiftResalePage{}, domain.ErrStarGiftResaleUnavailable
+	}
+	giftIDs := filter.GiftIDs
+	if len(giftIDs) == 0 && filter.GiftID > 0 {
+		giftIDs = []int64{filter.GiftID}
+	}
+	if len(giftIDs) > domain.MaxStarGiftResaleGiftIDs {
+		return domain.StarGiftResalePage{}, domain.ErrStarGiftResaleUnavailable
+	}
+	giftSet := make(map[int64]struct{}, len(giftIDs))
+	for _, id := range giftIDs {
+		giftSet[id] = struct{}{}
+	}
+	query := strings.ToLower(strings.TrimSpace(filter.Query))
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	type resaleRow struct {
+		unique  domain.UniqueStarGift
+		amount  domain.StarGiftAmount
+		primary int64
+	}
+	rows := make([]resaleRow, 0, len(s.listings))
+	for uniqueID, amounts := range s.listings {
+		unique, ok := s.uniqueByID[uniqueID]
+		if !ok || unique.Burned || unique.OwnerAddress != "" {
+			continue
+		}
+		if len(giftSet) > 0 {
+			if _, ok := giftSet[unique.GiftID]; !ok {
+				continue
+			}
+		}
+		if query != "" && !strings.Contains(strings.ToLower(unique.Title), query) &&
+			!strings.Contains(strings.ToLower(unique.Slug), query) {
+			continue
+		}
+		if filter.ForCraft && unique.CraftChancePermille <= 0 {
+			continue
+		}
+		if len(filter.ModelIDs) > 0 && (unique.Model.Document == nil || !containsInt64(filter.ModelIDs, unique.Model.Document.ID)) {
+			continue
+		}
+		if len(filter.PatternIDs) > 0 && (unique.Pattern.Document == nil || !containsInt64(filter.PatternIDs, unique.Pattern.Document.ID)) {
+			continue
+		}
+		if len(filter.BackdropIDs) > 0 && !containsInt64(filter.BackdropIDs, int64(unique.Backdrop.BackdropID)) {
+			continue
+		}
+		for _, amount := range amounts {
+			if !amount.Valid() {
+				continue
+			}
+			if filter.StarsOnly && amount.Currency != domain.StarGiftCurrencyStars {
+				continue
+			}
+			rows = append(rows, resaleRow{unique: unique, amount: amount, primary: 0})
+		}
+	}
+
+	// ascending is whether the effective walk is ascending. price/num default to
+	// ascending; the recent-listing order defaults to descending.
+	ascending := !filter.SortDesc
+	if !filter.SortByPrice && !filter.SortByNum {
+		ascending = filter.SortDesc
+	}
+	for i := range rows {
+		switch {
+		case filter.SortByPrice:
+			rows[i].primary = rows[i].amount.Amount
+		case filter.SortByNum:
+			rows[i].primary = int64(rows[i].unique.Num)
+		default:
+			rows[i].primary = rows[i].unique.CreatedAt.Unix()
+		}
+	}
+	less := func(a, b resaleRow) bool {
+		if a.primary != b.primary {
+			if ascending {
+				return a.primary < b.primary
+			}
+			return a.primary > b.primary
+		}
+		if a.unique.ID != b.unique.ID {
+			if ascending {
+				return a.unique.ID < b.unique.ID
+			}
+			return a.unique.ID > b.unique.ID
+		}
+		return false
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return less(rows[i], rows[j]) })
+
+	start := 0
+	if filter.Offset != "" {
+		parts := strings.Split(filter.Offset, ":")
+		if len(parts) != 3 {
+			return domain.StarGiftResalePage{}, domain.ErrStarGiftResaleUnavailable
+		}
+		prefix := "d"
+		switch {
+		case filter.SortByPrice:
+			prefix = "p"
+		case filter.SortByNum:
+			prefix = "n"
+		}
+		value, valueErr := strconv.ParseInt(parts[1], 10, 64)
+		id, idErr := strconv.ParseInt(parts[2], 10, 64)
+		if parts[0] != prefix || valueErr != nil || idErr != nil || value < 0 || id <= 0 {
+			return domain.StarGiftResalePage{}, domain.ErrStarGiftResaleUnavailable
+		}
+		cursor := resaleRow{primary: value}
+		cursor.unique.ID = id
+		for start < len(rows) && !less(cursor, rows[start]) {
+			start++
+		}
+	}
+	total := len(rows)
+	end := min(start+filter.Limit+1, len(rows))
+	hasMore := end-start > filter.Limit
+	if hasMore {
+		end = start + filter.Limit
+	}
+	page := domain.StarGiftResalePage{Count: total, Gifts: make([]domain.UniqueStarGift, 0, end-start)}
+	for _, row := range rows[start:end] {
+		gift := row.unique
+		amount := row.amount
+		gift.ResellAmount = &amount
+		page.Gifts = append(page.Gifts, gift)
+	}
+	if hasMore && start < end {
+		last := rows[end-1]
+		prefix := "d"
+		switch {
+		case filter.SortByPrice:
+			prefix = "p"
+		case filter.SortByNum:
+			prefix = "n"
+		}
+		page.NextOffset = fmt.Sprintf("%s:%d:%d", prefix, last.primary, last.unique.ID)
+	}
+	return page, nil
 }
 
 func (s *StarGiftStore) Create(_ context.Context, gift domain.SavedStarGift) (int64, error) {
