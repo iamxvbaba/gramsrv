@@ -59,6 +59,8 @@ type Chain struct {
 	giftSales      map[string]*ton.GiftSale
 	giftOffers     map[int64]*ton.GiftOffer
 	giftItemOffers map[string][]int64
+
+	staking *stakingPool
 }
 
 // New returns an empty offline chain for the given network.
@@ -73,6 +75,7 @@ func New(network ton.Network) *Chain {
 		giftSales:      map[string]*ton.GiftSale{},
 		giftOffers:     map[int64]*ton.GiftOffer{},
 		giftItemOffers: map[string][]int64{},
+		staking:        newStakingPool(),
 		now:            time.Now,
 	}
 }

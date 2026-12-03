@@ -3667,6 +3667,7 @@ type WalletChainTransaction struct {
 	Incoming      bool
 	Date          int32
 	CreatedAt     pgtype.Timestamptz
+	StakingAction string
 }
 
 type WalletGiftTransfer struct {

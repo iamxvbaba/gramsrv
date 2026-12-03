@@ -228,6 +228,33 @@ revenue and credits the creator in one transaction, authenticated by a one-use
 `account.getTmpPassword` proof — the wallet-direct counterpart of
 `payments.getStarsRevenueWithdrawalUrl`.
 
+## Layer 236 wallet staking
+
+`internal/ton/staking.go` declares telesrv's own staking-pool contract (Telegram's
+staking ABI is closed): a single pool contract that escrows a stake per staker,
+with opcodes `STKD` (deposit) / `STKW` (withdraw) and the body layout
+`op:32 | query_id:64 | owner:address | amount:coins`. With
+`TELESRV_TON_STAKING_POOL` set, the three Layer 236 methods are served:
+
+| Method | Result |
+| --- | --- |
+| `wallet.getStakingInfo` | `walletStakingInfo` (`halted`, `deposits_closed`, `apr`, `staked`, `available`, `pending_ton`, `round_closes_at`) for the caller's wallet |
+| `wallet.stake` | `walletStakingPrepared` (`destination` = pool, `value`, `body`) for the client to sign; `stake_all` resolves to the wallet's spendable balance |
+| `wallet.unstake` | `walletStakingPrepared` for the client to sign; `withdraw_all` resolves to the caller's current stake |
+
+The wallet must be **server-custodied** (an imported wallet has no server-held
+key). Each prepared action is recorded in `wallet_chain_transactions` with a
+staking action, so `wallet.getTransactionsByMsgHash` renders it as
+`walletTransactionPeerStaking` (`deposit` / `withdraw` / `withdraw_pending`).
+The offline simulator (`internal/ton/offline/staking.go`) applies the bodies end
+to end — a pool state (total/per-staker stake, APR, round length, pending
+withdrawals) with stake/unstake mutating it — so staking is fully exercisable
+with `TELESRV_TON_NETWORK=offline`. Without a configured pool (or with TON
+disabled) the family fails closed with `STAKING_UNAVAILABLE`; the generic online
+client builds the prepared deposit/withdraw but has no pool get-method reader, so
+`getStakingInfo` (and `withdraw_all`) report the provider unavailable until a
+deployment layers its own reader, like `NFTChain`.
+
 ## Method surface
 
 Every `wallet.*` method the client knows about is registered, so polling never

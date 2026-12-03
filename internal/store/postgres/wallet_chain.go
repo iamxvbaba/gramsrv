@@ -21,7 +21,7 @@ func NewWalletChainTransactionStore(db sqlcgen.DBTX) *WalletChainTransactionStor
 	return &WalletChainTransactionStore{db: db}
 }
 
-const walletChainTransactionColumns = `id,user_id,random_id,msg_hash,peer_user_id,peer_address,comment,amount_nanoton,incoming,date`
+const walletChainTransactionColumns = `id,user_id,random_id,msg_hash,peer_user_id,peer_address,comment,amount_nanoton,incoming,date,staking_action`
 
 type walletChainScanner interface {
 	Scan(dest ...any) error
@@ -30,7 +30,7 @@ type walletChainScanner interface {
 func scanWalletChainTransaction(row walletChainScanner) (domain.WalletChainTransaction, error) {
 	var tx domain.WalletChainTransaction
 	if err := row.Scan(&tx.ID, &tx.UserID, &tx.RandomID, &tx.MsgHash, &tx.PeerUserID, &tx.PeerAddress,
-		&tx.Comment, &tx.AmountNanoton, &tx.Incoming, &tx.Date); err != nil {
+		&tx.Comment, &tx.AmountNanoton, &tx.Incoming, &tx.Date, &tx.StakingAction); err != nil {
 		return domain.WalletChainTransaction{}, err
 	}
 	return tx, nil
@@ -42,21 +42,22 @@ func (s *WalletChainTransactionStore) RecordWalletChainTransaction(ctx context.C
 	}
 	if tx.RandomID != 0 {
 		_, err := s.db.Exec(ctx, `INSERT INTO wallet_chain_transactions
-(user_id,random_id,msg_hash,peer_user_id,peer_address,comment,amount_nanoton,incoming,date)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+(user_id,random_id,msg_hash,peer_user_id,peer_address,comment,amount_nanoton,incoming,date,staking_action)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
 ON CONFLICT (user_id, random_id) WHERE random_id <> 0 DO UPDATE SET
 msg_hash=EXCLUDED.msg_hash,peer_user_id=EXCLUDED.peer_user_id,peer_address=EXCLUDED.peer_address,
-comment=EXCLUDED.comment,amount_nanoton=EXCLUDED.amount_nanoton,incoming=EXCLUDED.incoming,date=EXCLUDED.date`,
-			tx.UserID, tx.RandomID, tx.MsgHash, tx.PeerUserID, tx.PeerAddress, tx.Comment, tx.AmountNanoton, tx.Incoming, tx.Date)
+comment=EXCLUDED.comment,amount_nanoton=EXCLUDED.amount_nanoton,incoming=EXCLUDED.incoming,date=EXCLUDED.date,
+staking_action=EXCLUDED.staking_action`,
+			tx.UserID, tx.RandomID, tx.MsgHash, tx.PeerUserID, tx.PeerAddress, tx.Comment, tx.AmountNanoton, tx.Incoming, tx.Date, tx.StakingAction)
 		if err != nil {
 			return fmt.Errorf("record wallet chain transaction: %w", err)
 		}
 		return nil
 	}
 	if _, err := s.db.Exec(ctx, `INSERT INTO wallet_chain_transactions
-(user_id,random_id,msg_hash,peer_user_id,peer_address,comment,amount_nanoton,incoming,date)
-VALUES($1,0,$2,$3,$4,$5,$6,$7,$8)`,
-		tx.UserID, tx.MsgHash, tx.PeerUserID, tx.PeerAddress, tx.Comment, tx.AmountNanoton, tx.Incoming, tx.Date); err != nil {
+(user_id,random_id,msg_hash,peer_user_id,peer_address,comment,amount_nanoton,incoming,date,staking_action)
+VALUES($1,0,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		tx.UserID, tx.MsgHash, tx.PeerUserID, tx.PeerAddress, tx.Comment, tx.AmountNanoton, tx.Incoming, tx.Date, tx.StakingAction); err != nil {
 		return fmt.Errorf("record wallet chain transaction: %w", err)
 	}
 	return nil

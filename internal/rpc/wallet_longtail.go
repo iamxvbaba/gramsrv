@@ -296,13 +296,29 @@ func walletChainTransactionToTL(tx domain.WalletChainTransaction) tg.WalletTrans
 		Date:     tx.Date,
 		Incoming: tx.Incoming,
 	}
-	if tx.PeerUserID > 0 {
+	switch {
+	case tx.StakingAction != "":
+		out.Peer = &tg.WalletTransactionPeerStaking{Action: walletStakingAction(tx.StakingAction)}
+	case tx.PeerUserID > 0:
 		out.Peer = &tg.WalletTransactionPeerUser{UserID: tx.PeerUserID, Address: tx.PeerAddress}
-	} else {
+	default:
 		out.Peer = &tg.WalletTransactionPeerUnsupported{}
 	}
 	if tx.Comment != "" {
 		out.SetComment(tx.Comment)
 	}
 	return out
+}
+
+// walletStakingAction maps the stored action to its TL constructor. An unknown
+// value is reported as a deposit rather than leaving the peer without an action.
+func walletStakingAction(action string) tg.WalletStakingActionClass {
+	switch action {
+	case "withdraw":
+		return &tg.WalletStakingActionWithdraw{}
+	case "withdraw_pending":
+		return &tg.WalletStakingActionWithdrawPending{}
+	default:
+		return &tg.WalletStakingActionDeposit{}
+	}
 }

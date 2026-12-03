@@ -34,6 +34,18 @@ unimplemented; capability metadata must not advertise it. Read-only empty sessio
 lists are stubs; mutating unsupported methods refuse or retain compatibility
 tracing. No wallet RPC allocates PTS or emits wallet updates.
 
+Layer 236 staking (`wallet.getStakingInfo` / `wallet.stake` / `wallet.unstake`)
+is served only when `TELESRV_TON_STAKING_POOL` names telesrv's staking-pool
+contract. It reports the pool state and returns the prepared deposit/withdraw
+transaction (`destination` / `value` / `body`) for the client to sign; the
+wallet must be server-custodied. Each prepared action is recorded in the
+`wallet_chain_transactions` ledger as `walletTransactionPeerStaking`
+(`deposit` / `withdraw` / `withdraw_pending`). `internal/ton/offline` simulates
+the pool end to end, so staking is fully exercisable with
+`TELESRV_TON_NETWORK=offline`. Without a configured pool the family fails closed
+with `STAKING_UNAVAILABLE` (a configuration state, not a stub). See
+[docs/ton-network.md](../../docs/ton-network.md).
+
 `TELESRV_WALLET_KEY_FILE` selects the AES-256-GCM master key (hex-encoded,
 0600). The wallet directory is 0700 and account records are 0600, with a
 single-writer process lock, file fsync, atomic rename and directory fsync.

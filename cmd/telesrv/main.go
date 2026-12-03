@@ -2132,6 +2132,7 @@ func run(logger *zap.Logger, opts runOptions) error {
 			logger.Info("wallet onramp enabled", zap.Int("providers", len(cfg.OnrampProviders)))
 		}
 	}
+	chainTransactions = postgres.NewWalletChainTransactionStore(pool)
 	if cfg.WalletStateDir != "" {
 		walletStore, err := walletapp.NewFileStore(cfg.WalletStateDir)
 		if err != nil {
@@ -2160,6 +2161,7 @@ func run(logger *zap.Logger, opts runOptions) error {
 			walletapp.WithKeyCipher(walletKeys),
 			walletapp.WithBackupDC(cfg.DC),
 			walletapp.WithInternalTransfers(cfg.WalletInternalTransfers, postgres.NewWalletTransferStore(pool, messageStore, cfg.StarGiftTONStartingGrant)),
+			walletapp.WithStakingLedger(chainTransactions),
 		}
 		if cfg.TONEnabled {
 			var (
@@ -2205,6 +2207,16 @@ func run(logger *zap.Logger, opts runOptions) error {
 			if gm, ok := chain.(ton.GiftMarketChain); ok {
 				giftMarket = gm
 			}
+			// The Layer 236 staking family is enabled only when its pool contract
+			// is configured; otherwise the methods fail closed with
+			// STAKING_UNAVAILABLE.
+			if staking, ok := chain.(ton.StakingConfigurer); ok && cfg.TON.StakingPoolAddress != "" {
+				staking.SetStakingPoolAddress(cfg.TON.StakingPoolAddress)
+				logger.Info("ton staking pool enabled", zap.String("address", cfg.TON.StakingPoolAddress))
+			}
+			if staking, ok := chain.(ton.StakingBackend); ok && staking.StakingPoolAddress() != "" {
+				walletOpts = append(walletOpts, walletapp.WithStaking(staking))
+			}
 			walletBalance = walletapp.TONChainBalanceSource(chain, walletStore.WalletLinks)
 			chainAccountBalance := func(ctx context.Context, address string) (int64, error) {
 				account, err := chain.Account(ctx, address)
@@ -2231,7 +2243,6 @@ func run(logger *zap.Logger, opts runOptions) error {
 		)
 		tonConnectService = tonConnectSvc
 		tonConnectBridge = tonconnectapp.NewBridge(tonConnectSvc, logger.Named("tonconnect"))
-		chainTransactions = postgres.NewWalletChainTransactionStore(pool)
 		logger.Info("in-app TON wallet enabled",
 			zap.String("state_dir", cfg.WalletStateDir),
 			zap.Bool("ton_provider", walletProvider != nil),

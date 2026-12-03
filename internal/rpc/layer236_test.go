@@ -64,18 +64,31 @@ func TestLayer236GetSponsoredMessagesEmpty(t *testing.T) {
 	}
 }
 
-// The wallet staking family is registered but fails closed with a scoped error
-// while no staking backend is wired.
-func TestLayer236StakingStubsFailClosedAtCanonical(t *testing.T) {
-	r := New(Config{}, Deps{}, zaptest.NewLogger(t), clock.System)
-	ctx := WithUserID(context.Background(), 7)
+// The wallet staking family is registered and fails closed with a scoped error
+// when no staking backend is wired: a wallet without staking answers
+// STAKING_UNAVAILABLE, and a deployment with no wallet at all keeps the
+// uniform WALLET_UNAVAILABLE.
+func TestLayer236StakingFailsClosedWithoutBackend(t *testing.T) {
+	r := New(Config{}, Deps{Wallet: &walletRPCFixture{}}, zaptest.NewLogger(t), clock.System)
+	key := [8]byte{1}
+	ctx := WithAuthKeyID(WithUserID(context.Background(), 7), key)
 	request := &tg.WalletStakeRequest{Amount: 1}
 	body := encodeExactLayerRPC(t, tlprofile.ProfileCanonical, request)
 	admitted, err := r.AdmitLayer(tlprofile.ProfileCanonical, &body, tlprofile.Limits{})
 	if err != nil {
 		t.Fatalf("admit canonical %T: %v", request, err)
 	}
-	if _, _, err := r.DispatchAdmitted(ctx, [8]byte{}, 0, 0, 0, admitted); !tgerr.Is(err, "NOT_IMPLEMENTED") {
-		t.Fatalf("dispatch canonical %T err = %v, want NOT_IMPLEMENTED", request, err)
+	if _, _, err := r.DispatchAdmitted(ctx, key, 1, 0, 1, admitted); !tgerr.Is(err, "STAKING_UNAVAILABLE") {
+		t.Fatalf("dispatch canonical %T err = %v, want STAKING_UNAVAILABLE", request, err)
+	}
+
+	absent := New(Config{}, Deps{}, zaptest.NewLogger(t), clock.System)
+	body = encodeExactLayerRPC(t, tlprofile.ProfileCanonical, request)
+	admitted, err = absent.AdmitLayer(tlprofile.ProfileCanonical, &body, tlprofile.Limits{})
+	if err != nil {
+		t.Fatalf("admit canonical %T: %v", request, err)
+	}
+	if _, _, err := absent.DispatchAdmitted(ctx, key, 1, 0, 1, admitted); !tgerr.Is(err, "WALLET_UNAVAILABLE") {
+		t.Fatalf("dispatch canonical %T without wallet err = %v, want WALLET_UNAVAILABLE", request, err)
 	}
 }

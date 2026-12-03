@@ -102,6 +102,10 @@ type Config struct {
 	// (Layer 234 payments.*StarGiftOnchain*). Empty disables the on-chain gift
 	// marketplace: the methods fail closed with STARGIFT_ONCHAIN_UNAVAILABLE.
 	GiftMarketAddress string
+	// StakingPoolAddress is telesrv's staking-pool contract (Layer 236
+	// wallet.getStakingInfo / wallet.stake / wallet.unstake). Empty disables the
+	// staking family: the methods fail closed with STAKING_UNAVAILABLE.
+	StakingPoolAddress string
 }
 
 // DefaultConfig returns the safe default: mainnet via the official pool, no
@@ -154,6 +158,11 @@ func (c Config) Validate() error {
 	if addr := strings.TrimSpace(c.GiftMarketAddress); addr != "" {
 		if _, err := ParseAddress(addr); err != nil {
 			return fmt.Errorf("%w: gift market address %q: %v", ErrConfig, addr, err)
+		}
+	}
+	if addr := strings.TrimSpace(c.StakingPoolAddress); addr != "" {
+		if _, err := ParseAddress(addr); err != nil {
+			return fmt.Errorf("%w: staking pool address %q: %v", ErrConfig, addr, err)
 		}
 	}
 	return c.Gas.Validate()

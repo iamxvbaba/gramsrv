@@ -2198,6 +2198,7 @@ func parseTONConfig(env envSource) (ton.Config, bool, error) {
 		MaxFeeNanoton:  maxFee,
 	}
 	cfg.GiftMarketAddress = strings.TrimSpace(env.envAllowEmptyOr("TELESRV_TON_GIFT_MARKET_ADDRESS", ""))
+	cfg.StakingPoolAddress = strings.TrimSpace(env.envAllowEmptyOr("TELESRV_TON_STAKING_POOL", ""))
 	if err := cfg.Validate(); err != nil {
 		return ton.Config{}, false, fmt.Errorf("TELESRV_TON_*: %w", err)
 	}

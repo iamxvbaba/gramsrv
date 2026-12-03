@@ -300,17 +300,19 @@ func (s *Service) TransferOnChain(ctx context.Context, req ChainTransferRequest)
 }
 
 type Service struct {
-	store        Store
-	provider     Provider
-	balances     BalanceSource
-	transactions TransactionSource
-	transfers    TransferStore
-	keys         *KeyCipher
-	chain        *ChainService
-	nfts         ton.NFTChain
-	backupDC     int
-	domain       string
-	now          func() time.Time
+	store         Store
+	provider      Provider
+	balances      BalanceSource
+	transactions  TransactionSource
+	transfers     TransferStore
+	keys          *KeyCipher
+	chain         *ChainService
+	nfts          ton.NFTChain
+	staking       ton.StakingBackend
+	stakingLedger StakingLedger
+	backupDC      int
+	domain        string
+	now           func() time.Time
 
 	streamMu     sync.Mutex
 	streamTokens map[string]streamToken
