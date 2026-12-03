@@ -733,6 +733,7 @@ type Channel struct {
 	Fake                          bool
 	Gigagroup                     bool
 	SignatureProfiles             bool
+	InNews                        bool
 }
 
 type ChannelAdminLogEvent struct {
@@ -2005,6 +2006,28 @@ type PasskeyCredential struct {
 	LastUsedAt   pgtype.Timestamptz
 }
 
+type PaymentIntent struct {
+	Token               string
+	FormID              int64
+	BuyerUserID         int64
+	Product             string
+	Provider            string
+	ProviderPaymentID   string
+	PayUrl              string
+	DisplayCurrency     string
+	DisplayAmount       int64
+	ChargeCurrency      string
+	ChargeAmount        string
+	Status              string
+	CreatedAt           int64
+	ExpiresAt           int64
+	PaidAt              int64
+	SettledAt           int64
+	SettleAttempts      int32
+	NeedsAttention      bool
+	CryptoAmountNanoton int64
+}
+
 type PeerMainTab struct {
 	PeerType  string
 	PeerID    int64
@@ -2776,6 +2799,7 @@ type StarGiftOffer struct {
 	ResolvedAt         int32
 	BalanceAfter       int64
 	ResolutionNotified bool
+	Onchain            bool
 }
 
 type StarGiftPatternDocumentRepair struct {
@@ -3299,6 +3323,7 @@ type TonTransaction struct {
 	GiftID        *int64
 	Date          int32
 	Comment       string
+	CommandKey    string
 }
 
 type UniqueStarGift struct {
