@@ -20,6 +20,13 @@ type readMetricTelemetry struct {
 	ActiveTimeInViewMS            int   `json:"active_time_in_view_ms"`
 	HeightToViewportRatioPermille int   `json:"height_to_viewport_ratio_permille"`
 	SeenRangeRatioPermille        int   `json:"seen_range_ratio_permille"`
+	// Layer 235 recommendation attribution. Optional: present only when the
+	// client viewed the message through a feed recommendation.
+	RecommendationID   int64  `json:"recommendation_id,omitempty"`
+	RecommendationRank int    `json:"recommendation_rank,omitempty"`
+	RecommendationRole string `json:"recommendation_role,omitempty"`
+	Surface            string `json:"surface,omitempty"`
+	EventTime          int    `json:"event_time,omitempty"`
 }
 
 func (r *Router) onMessagesReportSpam(ctx context.Context, peer tg.InputPeerClass) (bool, error) {
@@ -203,12 +210,22 @@ func (r *Router) onMessagesReportReadMetrics(ctx context.Context, req *tg.Messag
 			return false, limitInvalidErr()
 		}
 		ids = append(ids, metric.MsgID)
+		recommendationID, _ := metric.GetRecommendationID()
+		recommendationRank, _ := metric.GetRecommendationRank()
+		recommendationRole, _ := metric.GetRecommendationRole()
+		surface, _ := metric.GetSurface()
+		eventTime, _ := metric.GetEventTime()
 		payload = append(payload, readMetricTelemetry{
 			MessageID: metric.MsgID, ViewID: metric.ViewID,
 			TimeInViewMS:                  metric.TimeInViewMs,
 			ActiveTimeInViewMS:            metric.ActiveTimeInViewMs,
 			HeightToViewportRatioPermille: metric.HeightToViewportRatioPermille,
 			SeenRangeRatioPermille:        metric.SeenRangeRatioPermille,
+			RecommendationID:              recommendationID,
+			RecommendationRank:            recommendationRank,
+			RecommendationRole:            recommendationRole,
+			Surface:                       surface,
+			EventTime:                     eventTime,
 		})
 	}
 	peer, err := r.checkedDomainPeerFromInputPeer(ctx, userID, req.Peer)
