@@ -1237,6 +1237,7 @@ func run(logger *zap.Logger, opts runOptions) error {
 	inlineRegistryStore := redisstore.NewInlineRegistryStore(rdb)
 	widgetStore := postgres.NewWidgetStore(pool)
 	widgetQueryStore := redisstore.NewWidgetQueryStore(rdb)
+	feedStore := postgres.NewFeedStore(pool)
 	// Device push tokens are stored only when push is enabled, so a deployment
 	// that never opts in keeps the registerDevice no-op behaviour.
 	var pushTokenStore storepkg.PushTokenStore
@@ -2364,6 +2365,7 @@ func run(logger *zap.Logger, opts runOptions) error {
 		Inline:                       inlineRegistryStore,
 		Widgets:                      widgetStore,
 		WidgetQueries:                widgetQueryStore,
+		Feed:                         feedStore,
 		PushTokens:                   pushTokenStore,
 		Limiter:                      rateLimiter,
 	}, logger.Named("rpc"), clock.System)

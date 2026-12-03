@@ -1266,7 +1266,11 @@ type Deps struct {
 	// PushTokens persists device push tokens from account.registerDevice. When
 	// nil (push disabled) the register/unregister RPCs stay no-ops returning
 	// true, which is the behaviour before push support existed.
-	PushTokens  store.PushTokenStore
+	PushTokens store.PushTokenStore
+	// Feed persists the Layer 235 feed read state, selected interest categories
+	// and per-post feedback. When nil the feed methods answer the empty/lenient
+	// default for the read paths and reject the stateful ones.
+	Feed        store.FeedStore
 	Limiter     RateLimiter
 	Metrics     Metrics
 	SecretChats SecretChatService

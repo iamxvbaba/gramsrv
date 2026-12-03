@@ -1604,6 +1604,31 @@ type EphemeralAbuseReport struct {
 	CreatedAt          pgtype.Timestamptz
 }
 
+type FeedInterestCategory struct {
+	UserID      int64
+	CategoryIds []int32
+	UpdatedAt   pgtype.Timestamptz
+}
+
+type FeedPostFeedback struct {
+	UserID    int64
+	PeerType  string
+	PeerID    int64
+	MsgID     int32
+	Kind      string
+	UpdatedAt pgtype.Timestamptz
+}
+
+type FeedReadState struct {
+	UserID       int64
+	FilterID     int32
+	PositionDate int32
+	PeerType     string
+	PeerID       int64
+	MsgID        int32
+	UpdatedAt    pgtype.Timestamptz
+}
+
 type FileBlob struct {
 	LocationKey string
 	Backend     string

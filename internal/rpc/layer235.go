@@ -11,37 +11,15 @@ import (
 // merged star-gift resale, VOIP models, channel news, and the spam/report
 // additions.
 //
-// Only messages.getVoipModels is answered here (the bounded empty vector, like
-// messages.getTranscriptionModels in widgets.go). The rest of the surface is
+// messages.getVoipModels is answered here (the bounded empty vector, like
+// messages.getTranscriptionModels in widgets.go) and the feed subsystem is
+// registered by registerFeed (internal/rpc/feed.go). The rest of the surface is
 // not implemented yet: every method is still registered so a Layer 235 client
 // gets a scoped NOT_IMPLEMENTED error instead of the unhandled-RPC
-// compatibility trace. The feature work replaces these stubs in place
-// (internal/rpc/feed.go, wallet_staking.go, and the widget/bot stores).
+// compatibility trace. The remaining feature work replaces these stubs in place
+// (wallet_staking.go, and the widget/bot stores).
 func (r *Router) registerLayer235(d *tlprofile.Dispatcher) {
-	registerRPC[*tg.FeedGetFeedRequest](d, tlprofile.SemanticMethodFeedGetFeed, func(context.Context, *tg.FeedGetFeedRequest) (any, error) {
-		return nil, notImplementedErr()
-	})
-	registerRPC[*tg.FeedReadFeedRequest](d, tlprofile.SemanticMethodFeedReadFeed, func(context.Context, *tg.FeedReadFeedRequest) (any, error) {
-		return nil, notImplementedErr()
-	})
-	registerRPC[*tg.FeedGetForYouRequest](d, tlprofile.SemanticMethodFeedGetForYou, func(context.Context, *tg.FeedGetForYouRequest) (any, error) {
-		return nil, notImplementedErr()
-	})
-	registerRPC[*tg.FeedGetInterestCategoriesRequest](d, tlprofile.SemanticMethodFeedGetInterestCategories, func(context.Context, *tg.FeedGetInterestCategoriesRequest) (any, error) {
-		return nil, notImplementedErr()
-	})
-	registerRPC[*tg.FeedSetInterestCategoriesRequest](d, tlprofile.SemanticMethodFeedSetInterestCategories, func(context.Context, *tg.FeedSetInterestCategoriesRequest) (any, error) {
-		return nil, notImplementedErr()
-	})
-	registerRPC[*tg.FeedLikePostRequest](d, tlprofile.SemanticMethodFeedLikePost, func(context.Context, *tg.FeedLikePostRequest) (any, error) {
-		return nil, notImplementedErr()
-	})
-	registerRPC[*tg.FeedDislikePostRequest](d, tlprofile.SemanticMethodFeedDislikePost, func(context.Context, *tg.FeedDislikePostRequest) (any, error) {
-		return nil, notImplementedErr()
-	})
-	registerRPC[*tg.MessagesReportFeedEventsRequest](d, tlprofile.SemanticMethodMessagesReportFeedEvents, func(context.Context, *tg.MessagesReportFeedEventsRequest) (any, error) {
-		return nil, notImplementedErr()
-	})
+	r.registerFeed(d)
 	registerRPC[*tg.MessagesReportNotSpamRequest](d, tlprofile.SemanticMethodMessagesReportNotSpam, func(context.Context, *tg.MessagesReportNotSpamRequest) (any, error) {
 		return nil, notImplementedErr()
 	})

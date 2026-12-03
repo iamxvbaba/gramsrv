@@ -70,11 +70,12 @@ func TestLayer235GetVoipModelsEmpty(t *testing.T) {
 }
 
 // The unimplemented Layer 235 methods are registered but fail closed with a
-// scoped error at canonical.
+// scoped error at canonical. The feed methods are implemented (feed.go) and are
+// covered by their own tests, so this uses a still-unimplemented method.
 func TestLayer235StubsFailClosedAtCanonical(t *testing.T) {
 	r := New(Config{}, Deps{}, zaptest.NewLogger(t), clock.System)
 	ctx := WithUserID(context.Background(), 7)
-	request := &tg.FeedGetFeedRequest{}
+	request := &tg.BotsSetBotSettingsRequest{}
 	body := encodeExactLayerRPC(t, tlprofile.ProfileCanonical, request)
 	admitted, err := r.AdmitLayer(tlprofile.ProfileCanonical, &body, tlprofile.Limits{})
 	if err != nil {
