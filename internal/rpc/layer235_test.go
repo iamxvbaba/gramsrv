@@ -75,7 +75,9 @@ func TestLayer235GetVoipModelsEmpty(t *testing.T) {
 func TestLayer235StubsFailClosedAtCanonical(t *testing.T) {
 	r := New(Config{}, Deps{}, zaptest.NewLogger(t), clock.System)
 	ctx := WithUserID(context.Background(), 7)
-	request := &tg.BotsSetBotSettingsRequest{}
+	// messages.reportNotSpam is still a scoped fail-closed stub; the bot settings
+	// and profile-widget methods below are now implemented and covered separately.
+	request := &tg.MessagesReportNotSpamRequest{Peer: &tg.InputPeerSelf{}}
 	body := encodeExactLayerRPC(t, tlprofile.ProfileCanonical, request)
 	admitted, err := r.AdmitLayer(tlprofile.ProfileCanonical, &body, tlprofile.Limits{})
 	if err != nil {

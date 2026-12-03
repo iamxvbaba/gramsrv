@@ -29,6 +29,9 @@ type BotStore interface {
 	SetBotInlineGeo(ctx context.Context, botUserID int64, inlineGeo bool) (newVersion int, err error)
 	SetBotNochats(ctx context.Context, botUserID int64, nochats bool) (newVersion int, err error)
 	SetBotChatHistory(ctx context.Context, botUserID int64, chatHistory bool) (newVersion int, err error)
+	// UpdateBotSettings applies a partial bots.setBotSettings update and bumps
+	// bot_info_version in the same transaction.
+	UpdateBotSettings(ctx context.Context, botUserID int64, upd domain.BotSettingsUpdate) (newVersion int, err error)
 	CanBotSendMessage(ctx context.Context, botUserID, userID int64) (bool, error)
 	AllowBotSendMessage(ctx context.Context, botUserID, userID int64, fromRequest bool) (created bool, err error)
 

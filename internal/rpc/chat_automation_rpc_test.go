@@ -181,6 +181,18 @@ func TestBusinessChatLinkRPCs(t *testing.T) {
 	}
 }
 
+// connectedBusinessBotStub answers BotInfo with a business-capable profile so
+// the connected-bot projection exercises the now profile-authoritative
+// bot_business flag.
+type connectedBusinessBotStub struct {
+	BotsService
+	profile domain.BotProfile
+}
+
+func (s connectedBusinessBotStub) BotInfo(context.Context, int64) (domain.BotProfile, bool, error) {
+	return s.profile, true, nil
+}
+
 func TestConnectedBusinessBotRPCFlow(t *testing.T) {
 	const ownerID int64 = 1000000010
 	const peerID int64 = 1000000011
@@ -197,6 +209,7 @@ func TestConnectedBusinessBotRPCFlow(t *testing.T) {
 		Account: accountapp.NewService(store, accountapp.WithBusinessAutomation(store)),
 		Users:   users,
 		Updates: updates,
+		Bots:    connectedBusinessBotStub{profile: domain.BotProfile{BotUserID: botID, Business: true}},
 	}, zaptest.NewLogger(t), clock.System)
 
 	updateReq := &tg.AccountUpdateConnectedBotRequest{

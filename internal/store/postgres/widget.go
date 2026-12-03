@@ -108,3 +108,58 @@ func (s *WidgetStore) SetWidgetPublicData(ctx context.Context, widgetID int64, p
 	}
 	return nil
 }
+
+func (s *WidgetStore) GetProfileWidget(ctx context.Context, botUserID int64) (domain.BotProfileWidget, bool, error) {
+	row, err := sqlcgen.New(s.db).GetBotProfileWidget(ctx, botUserID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.BotProfileWidget{}, false, nil
+	}
+	if err != nil {
+		return domain.BotProfileWidget{}, false, err
+	}
+	return domain.BotProfileWidget{
+		BotUserID: row.BotUserID, CanQuery: row.CanQuery, BackgroundQuery: row.BackgroundQuery,
+		Payload: row.Payload, PublicData: row.PublicData, PublicDataHash: row.PublicDataHash,
+		CacheTime: int(row.CacheTime),
+	}, true, nil
+}
+
+func (s *WidgetStore) UpsertProfileWidget(ctx context.Context, widget domain.BotProfileWidget) error {
+	if widget.BotUserID == 0 {
+		return domain.ErrWidgetNotFound
+	}
+	// payload is NOT NULL: a nil Go slice would encode as SQL NULL and defeat
+	// the column default, so materialise the empty payload the RPC layer leaves
+	// unset (bots.editProfileWidgetData only edits the public data).
+	payload := widget.Payload
+	if payload == nil {
+		payload = []byte{}
+	}
+	return sqlcgen.New(s.db).UpsertBotProfileWidget(ctx, sqlcgen.UpsertBotProfileWidgetParams{
+		BotUserID: widget.BotUserID, CanQuery: widget.CanQuery, BackgroundQuery: widget.BackgroundQuery,
+		Payload: payload, PublicData: widget.PublicData, PublicDataHash: widget.PublicDataHash,
+		CacheTime: int32(widget.CacheTime),
+	})
+}
+
+func (s *WidgetStore) GetProfileWidgetChatData(ctx context.Context, botUserID, userID int64) (string, bool, error) {
+	chatData, err := sqlcgen.New(s.db).GetBotProfileWidgetChatData(ctx, sqlcgen.GetBotProfileWidgetChatDataParams{
+		BotUserID: botUserID, UserID: userID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return chatData, true, nil
+}
+
+func (s *WidgetStore) UpsertProfileWidgetChatData(ctx context.Context, botUserID, userID int64, chatData string) error {
+	if botUserID == 0 || userID == 0 {
+		return domain.ErrWidgetNotFound
+	}
+	return sqlcgen.New(s.db).UpsertBotProfileWidgetChatData(ctx, sqlcgen.UpsertBotProfileWidgetChatDataParams{
+		BotUserID: botUserID, UserID: userID, ChatData: chatData,
+	})
+}

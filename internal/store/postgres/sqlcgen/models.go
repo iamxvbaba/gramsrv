@@ -361,20 +361,31 @@ type BootstrapUpdateJob struct {
 }
 
 type Bot struct {
-	BotUserID         int64
-	OwnerUserID       int64
-	TokenSecret       string
-	Description       string
-	Commands          []byte
-	BotChatHistory    bool
-	BotNochats        bool
-	InlinePlaceholder string
-	CreatedAt         pgtype.Timestamptz
-	UpdatedAt         pgtype.Timestamptz
-	MenuButtonType    int16
-	MenuButtonText    string
-	MenuButtonUrl     string
-	BotInlineGeo      bool
+	BotUserID                 int64
+	OwnerUserID               int64
+	TokenSecret               string
+	Description               string
+	Commands                  []byte
+	BotChatHistory            bool
+	BotNochats                bool
+	InlinePlaceholder         string
+	CreatedAt                 pgtype.Timestamptz
+	UpdatedAt                 pgtype.Timestamptz
+	MenuButtonType            int16
+	MenuButtonText            string
+	MenuButtonUrl             string
+	BotInlineGeo              bool
+	InlineMode                bool
+	InlineFeedback            int32
+	BotBusiness               bool
+	BotCanManageBots          bool
+	BotGuestchat              bool
+	BotGuard                  bool
+	BotForumView              bool
+	BotForumCanManageTopics   bool
+	BotForumSidebar           bool
+	BotToBotCommunicationMode bool
+	CallbackMode              string
 }
 
 type BotApiUpdate struct {
@@ -527,6 +538,25 @@ type BotLoginNativeApp struct {
 	Enabled             bool
 	CreatedAt           pgtype.Timestamptz
 	UpdatedAt           pgtype.Timestamptz
+}
+
+type BotProfileWidget struct {
+	BotUserID       int64
+	CanQuery        bool
+	BackgroundQuery bool
+	Payload         []byte
+	PublicData      string
+	PublicDataHash  int64
+	CacheTime       int32
+	CreatedAt       pgtype.Timestamptz
+	UpdatedAt       pgtype.Timestamptz
+}
+
+type BotProfileWidgetChatDatum struct {
+	BotUserID int64
+	UserID    int64
+	ChatData  string
+	UpdatedAt pgtype.Timestamptz
 }
 
 type BotStarsBalance struct {

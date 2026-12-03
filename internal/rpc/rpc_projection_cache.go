@@ -199,6 +199,11 @@ func cloneChannelFullProjection(in channelFullProjection) channelFullProjection 
 func cloneUserFull(in tg.UserFull) tg.UserFull {
 	out := in
 	out.BotInfo = cloneBotInfo(in.BotInfo)
+	if in.Flags2.Has(28) {
+		widget := in.BotProfileWidget
+		widget.Payload = append([]byte(nil), in.BotProfileWidget.Payload...)
+		out.BotProfileWidget = widget
+	}
 	return out
 }
 

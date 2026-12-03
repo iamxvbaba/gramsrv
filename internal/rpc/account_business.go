@@ -235,7 +235,7 @@ func (r *Router) onAccountResolveBusinessChatLink(ctx context.Context, slug stri
 			if viewerID != 0 && user.ID == viewerID {
 				users = append(users, r.tgSelfUser(user))
 			} else {
-				users = append(users, r.tgUser(user))
+				users = append(users, r.withBotProfileFlags(ctx, r.tgUser(user)))
 			}
 		}
 	}
@@ -274,7 +274,7 @@ func (r *Router) onAccountGetConnectedBots(ctx context.Context) (*tg.AccountConn
 	}
 	out := &tg.AccountConnectedBots{
 		ConnectedBots: []tg.ConnectedBot{tgConnectedBot(bot)},
-		Users:         []tg.UserClass{r.tgUser(botUser)},
+		Users:         []tg.UserClass{r.withBotProfileFlags(ctx, r.tgUser(botUser))},
 	}
 	r.applyPeerReadModels(ctx, userID, out.Users, nil)
 	return out, nil
@@ -416,7 +416,7 @@ func connectedBusinessBotUsable(u domain.User) bool {
 func (r *Router) connectedBusinessBotEmptyUpdates(ctx context.Context, viewerUserID int64, botUser domain.User, bots ...tg.ConnectedBot) *tg.Updates {
 	users := []tg.UserClass{}
 	if botUser.ID != 0 {
-		users = append(users, r.tgUser(botUser))
+		users = append(users, r.withBotProfileFlags(ctx, r.tgUser(botUser)))
 	}
 	out := &tg.Updates{
 		Updates: []tg.UpdateClass{},

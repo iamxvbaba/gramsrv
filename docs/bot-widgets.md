@@ -1,7 +1,42 @@
-# Bot web widgets (Layer 233)
+# Bot web widgets (Layer 233) and bot profile widgets / settings (Layer 235)
 
-`gramsrv` implements the Layer 233 bot web-widget surface. This document records
-what the server does and the deliberate limits.
+`gramsrv` implements the Layer 233 bot web-widget surface and the Layer 235 bot
+profile-widget and `bots.setBotSettings` surface. This document records what the
+server does and the deliberate limits.
+
+## Bot profile widgets and bots.setBotSettings (Layer 235)
+
+- A bot owns at most one **profile widget** (`botProfileWidget`), stored in
+  `bot_profile_widgets` keyed by the bot's user id and separate from the
+  message-attached `bot_widgets`. It is projected into
+  `userFull.bot_profile_widget` (`can_query`, `background_query`, `payload`,
+  `public_data`, `public_data_hash`, and the viewer's own `chat_data`).
+- `bots.editProfileWidgetData(public_data, cache_time?)` is bot-only and
+  materialises the widget on first use (queryable by default). It rewrites the
+  shared public data/hash plus cache time and emits `updateBotProfileWidget` to
+  the bot's own sessions; the per-target `userFull` projection entries are
+  invalidated so the next read is fresh.
+- `bots.editProfileWidgetChatData(user_id, chat_data)` attaches per-viewer chat
+  data (`bot_profile_widget_chat_data`). Only the addressed viewer's
+  `userFull.bot_profile_widget.chat_data` carries it; the edit emits
+  `updateBotProfileWidgetData` to that viewer.
+- `bots.getProfileWidgetPublicData(bot, hash)` returns
+  `messages.widgetPublicData` or `messages.widgetPublicDataNotModified` when the
+  client already holds the current hash.
+- `bots.getProfileWidgetQueryAnswer(bot, query_type, data)` mirrors the Layer 233
+  message-widget query flow: it registers a pending query on the shared
+  `WidgetQueryStore` registry (a Redis one coordinates nodes; without one it is
+  process-local), emits `updateBotProfileWidgetQuery` (with `wallet_card` only
+  when the query type opts in) to the bot, and waits for
+  `messages.setBotWidgetQueryAnswer` (25 s cap, `BOT_RESPONSE_TIMEOUT`).
+- `bots.setBotSettings` writes the capability/profile flags to the `bots` row.
+  `bot_business`, `bot_can_manage_bots`, `bot_guestchat`, `bot_guard`,
+  `bot_forum_view`, `bot_forum_can_manage_topics` and `bot_forum_sidebar` are
+  projected onto `user.flags2`; `inline_mode`, `inline_placeholder`, `inline_geo`,
+  `inline_feedback`, `nochats`, `chat_history`, `bot_to_bot_communication_mode`
+  and `callback_mode` are stored for bot behavior. The caller may target a managed
+  bot via `bot` (owner-only) or its own bot when unset; `inline_placeholder` is
+  bounded by `MaxBotInlinePlaceholderLen`.
 
 ## Media
 
@@ -97,3 +132,7 @@ what the server does and the deliberate limits.
   and `channel.forum_sidebar` is never emitted.
 - TON widget signing is not implemented: `wallet.tonConnect*` still refuses with
   `WALLET_UNAVAILABLE`.
+- `updateBotProfileWidget` after a public-data edit is a best-effort hint to the
+  bot account's own sessions, not a fan-out to every viewer (the viewer set of a
+  bot profile is not enumerable). A viewer that misses it re-fetches `userFull`,
+  whose projection cache the edit already invalidated.

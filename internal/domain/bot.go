@@ -129,6 +129,53 @@ type BotInfoUpdate struct {
 	Description    string
 }
 
+// BotSettingsUpdate is a partial update of bots.setBotSettings (Layer 235). When
+// a SetXxx field is false the matching setting is left untouched. The capability
+// flags are projected onto user.flags2 (bot_business, bot_can_manage_bots,
+// bot_guestchat, bot_guard, bot_forum_view, bot_forum_can_manage_topics,
+// bot_forum_sidebar); the rest are stored on the bots row and influence bot
+// behavior only.
+type BotSettingsUpdate struct {
+	SetInlineMode                bool
+	InlineMode                   bool
+	SetInlinePlaceholder         bool
+	InlinePlaceholder            string
+	SetInlineGeo                 bool
+	InlineGeo                    bool
+	SetInlineFeedback            bool
+	InlineFeedback               int
+	SetNochats                   bool
+	Nochats                      bool
+	SetChatHistory               bool
+	ChatHistory                  bool
+	SetBusiness                  bool
+	Business                     bool
+	SetCanManageBots             bool
+	CanManageBots                bool
+	SetGuestchat                 bool
+	Guestchat                    bool
+	SetGuard                     bool
+	Guard                        bool
+	SetForumView                 bool
+	ForumView                    bool
+	SetForumCanManageTopics      bool
+	ForumCanManageTopics         bool
+	SetForumSidebar              bool
+	ForumSidebar                 bool
+	SetBotToBotCommunicationMode bool
+	BotToBotCommunicationMode    bool
+	SetCallbackMode              bool
+	CallbackMode                 string
+}
+
+// Empty reports whether the update carries no setting at all.
+func (u BotSettingsUpdate) Empty() bool {
+	return !u.SetInlineMode && !u.SetInlinePlaceholder && !u.SetInlineGeo && !u.SetInlineFeedback &&
+		!u.SetNochats && !u.SetChatHistory && !u.SetBusiness && !u.SetCanManageBots &&
+		!u.SetGuestchat && !u.SetGuard && !u.SetForumView && !u.SetForumCanManageTopics &&
+		!u.SetForumSidebar && !u.SetBotToBotCommunicationMode && !u.SetCallbackMode
+}
+
 // BotApp is one item of the mini app catalog. A bot can own multiple apps; ID/access_hash
 // are stable after creation, and short_name is unique within the same bot.
 type BotApp struct {
@@ -353,11 +400,26 @@ type BotProfile struct {
 	Nochats           bool // true = groups not allowed (bot_nochats flag)
 	InlineGeo         bool
 	InlinePlaceholder string
-	MenuButton        BotMenuButton
-	HasMainApp        bool
-	HasAttachMenu     bool
-	HasPreviewMedias  bool
-	AppSettings       *BotAppSettings
+	// InlineFeedback/Nochats/ChatHistory/InlineMode/Business/... are the
+	// bots.setBotSettings (Layer 235) capability settings. InlineMode mirrors the
+	// inline_mode flag independently of a non-empty InlinePlaceholder.
+	InlineMode bool
+	// Bot capability flags projected onto user.flags2.
+	InlineFeedback            int
+	Business                  bool
+	CanManageBots             bool
+	Guestchat                 bool
+	Guard                     bool
+	ForumView                 bool
+	ForumCanManageTopics      bool
+	ForumSidebar              bool
+	BotToBotCommunicationMode bool
+	CallbackMode              string
+	MenuButton                BotMenuButton
+	HasMainApp                bool
+	HasAttachMenu             bool
+	HasPreviewMedias          bool
+	AppSettings               *BotAppSettings
 }
 
 // BotChatState is the persisted state machine of a built-in bot's (currently only BotFather's) chat with a user.

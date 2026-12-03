@@ -427,6 +427,86 @@ func (r *Router) onBotsGetBotInfo(ctx context.Context, req *tg.BotsGetBotInfoReq
 	return &tg.BotsBotInfo{Name: name, About: about, Description: description}, nil
 }
 
+// onBotsSetBotSettings handles bots.setBotSettings (Layer 235): the capability/
+// profile flags are written to the bot's stored profile and projected onto the
+// returned User (and, on the next getUsers/getFullUser, user.flags2). The bot
+// may target itself (no bot parameter) or its owner may target a managed bot;
+// any other caller is rejected with BOT_INVALID (non-owner) or USER_BOT_INVALID
+// (caller not a bot and no target).
+func (r *Router) onBotsSetBotSettings(ctx context.Context, req *tg.BotsSetBotSettingsRequest) (tg.UserClass, error) {
+	if req == nil || r.deps.Bots == nil {
+		return nil, botInvalidErr()
+	}
+	bot, hasBot := req.GetBot()
+	botID, err := r.resolveBotInfoTarget(ctx, bot, hasBot)
+	if err != nil {
+		return nil, err
+	}
+	var upd domain.BotSettingsUpdate
+	if v, ok := req.GetInlineMode(); ok {
+		upd.SetInlineMode, upd.InlineMode = true, v
+	}
+	if v, ok := req.GetInlinePlaceholder(); ok {
+		upd.SetInlinePlaceholder, upd.InlinePlaceholder = true, v
+	}
+	if v, ok := req.GetInlineGeo(); ok {
+		upd.SetInlineGeo, upd.InlineGeo = true, v
+	}
+	if v, ok := req.GetInlineFeedback(); ok {
+		upd.SetInlineFeedback, upd.InlineFeedback = true, v
+	}
+	if v, ok := req.GetNochats(); ok {
+		upd.SetNochats, upd.Nochats = true, v
+	}
+	if v, ok := req.GetChatHistory(); ok {
+		upd.SetChatHistory, upd.ChatHistory = true, v
+	}
+	if v, ok := req.GetBusiness(); ok {
+		upd.SetBusiness, upd.Business = true, v
+	}
+	if v, ok := req.GetCanManageBots(); ok {
+		upd.SetCanManageBots, upd.CanManageBots = true, v
+	}
+	if v, ok := req.GetGuestchat(); ok {
+		upd.SetGuestchat, upd.Guestchat = true, v
+	}
+	if v, ok := req.GetGuard(); ok {
+		upd.SetGuard, upd.Guard = true, v
+	}
+	if v, ok := req.GetForumView(); ok {
+		upd.SetForumView, upd.ForumView = true, v
+	}
+	if v, ok := req.GetForumCanManageTopics(); ok {
+		upd.SetForumCanManageTopics, upd.ForumCanManageTopics = true, v
+	}
+	if v, ok := req.GetForumSidebar(); ok {
+		upd.SetForumSidebar, upd.ForumSidebar = true, v
+	}
+	if v, ok := req.GetBotToBotCommunicationMode(); ok {
+		upd.SetBotToBotCommunicationMode, upd.BotToBotCommunicationMode = true, v
+	}
+	if v, ok := req.GetCallbackMode(); ok {
+		upd.SetCallbackMode, upd.CallbackMode = true, v
+	}
+	if _, err := r.deps.Bots.SetBotSettings(ctx, botID, upd); err != nil {
+		return nil, setBotSettingsErr(err)
+	}
+	r.invalidateChannelFullBotInfoCache()
+	r.invalidateRPCProjectionForUser(botID)
+	currentUserID, _, _ := r.currentUserID(ctx)
+	u, found, err := r.deps.Users.ByID(ctx, currentUserID, botID)
+	if err != nil {
+		return nil, internalErr()
+	}
+	if !found {
+		return nil, botInvalidErr()
+	}
+	if currentUserID == botID {
+		return r.tgSelfUser(u), nil
+	}
+	return r.tgUser(u), nil
+}
+
 func (r *Router) onBotsSetBotMenuButton(ctx context.Context, req *tg.BotsSetBotMenuButtonRequest) (bool, error) {
 	botID, err := r.callerBotID(ctx)
 	if err != nil {

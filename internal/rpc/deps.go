@@ -382,6 +382,7 @@ type BotsService interface {
 	SetBotMenuButton(ctx context.Context, botUserID int64, button domain.BotMenuButton) (int, error)
 	GetBotMenuButton(ctx context.Context, botUserID int64) (domain.BotMenuButton, error)
 	SetInlinePlaceholder(ctx context.Context, botUserID int64, placeholder string) (int, error)
+	SetBotSettings(ctx context.Context, botUserID int64, upd domain.BotSettingsUpdate) (int, error)
 	CanSendMessage(ctx context.Context, userID, botUserID int64) (bool, error)
 	AllowSendMessage(ctx context.Context, userID, botUserID int64, fromRequest bool) (bool, error)
 	UpsertBotApp(ctx context.Context, botUserID int64, app domain.BotApp) (domain.BotApp, int, error)

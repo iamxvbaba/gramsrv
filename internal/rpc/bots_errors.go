@@ -70,6 +70,18 @@ func setBotInfoErr(err error) error {
 	return internalErr()
 }
 
+// setBotSettingsErr maps the bots.setBotSettings domain errors onto TL.
+func setBotSettingsErr(err error) error {
+	switch {
+	case errors.Is(err, domain.ErrBotInlinePlaceholderInvalid):
+		return tgerr.New(400, "BOT_INLINE_PLACEHOLDER_INVALID")
+	case errors.Is(err, domain.ErrBotNotFound):
+		return botInvalidErr()
+	default:
+		return internalErr()
+	}
+}
+
 func setBotMenuButtonErr(err error) error {
 	if errors.Is(err, domain.ErrBotMenuButtonInvalid) {
 		return botMenuButtonInvalidErr()

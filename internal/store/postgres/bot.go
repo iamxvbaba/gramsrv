@@ -196,7 +196,9 @@ func (s *BotStore) GetBots(ctx context.Context, botUserIDs []int64) (map[int64]d
 	rows, err := s.db.Query(ctx, `
 SELECT bot_user_id, owner_user_id, token_secret, description, commands, bot_chat_history,
        bot_nochats, inline_placeholder, created_at, updated_at, menu_button_type,
-       menu_button_text, menu_button_url, bot_inline_geo
+       menu_button_text, menu_button_url, bot_inline_geo, inline_mode, inline_feedback,
+       bot_business, bot_can_manage_bots, bot_guestchat, bot_guard, bot_forum_view,
+       bot_forum_can_manage_topics, bot_forum_sidebar, bot_to_bot_communication_mode, callback_mode
 FROM bots
 WHERE bot_user_id = ANY($1::bigint[])`, ids)
 	if err != nil {
@@ -221,6 +223,17 @@ WHERE bot_user_id = ANY($1::bigint[])`, ids)
 			&row.MenuButtonText,
 			&row.MenuButtonUrl,
 			&row.BotInlineGeo,
+			&row.InlineMode,
+			&row.InlineFeedback,
+			&row.BotBusiness,
+			&row.BotCanManageBots,
+			&row.BotGuestchat,
+			&row.BotGuard,
+			&row.BotForumView,
+			&row.BotForumCanManageTopics,
+			&row.BotForumSidebar,
+			&row.BotToBotCommunicationMode,
+			&row.CallbackMode,
 		); err != nil {
 			return nil, err
 		}
@@ -423,6 +436,76 @@ func (s *BotStore) SetBotChatHistory(ctx context.Context, botUserID int64, chatH
 	})
 }
 
+func (s *BotStore) UpdateBotSettings(ctx context.Context, botUserID int64, upd domain.BotSettingsUpdate) (int, error) {
+	params := sqlcgen.UpdateBotSettingsRowParams{BotUserID: botUserID}
+	if upd.SetInlineMode {
+		v := upd.InlineMode
+		params.InlineMode = &v
+	}
+	if upd.SetInlinePlaceholder {
+		v := upd.InlinePlaceholder
+		params.InlinePlaceholder = &v
+	}
+	if upd.SetInlineGeo {
+		v := upd.InlineGeo
+		params.BotInlineGeo = &v
+	}
+	if upd.SetInlineFeedback {
+		v := int32(upd.InlineFeedback)
+		params.InlineFeedback = &v
+	}
+	if upd.SetNochats {
+		v := upd.Nochats
+		params.BotNochats = &v
+	}
+	if upd.SetChatHistory {
+		v := upd.ChatHistory
+		params.BotChatHistory = &v
+	}
+	if upd.SetBusiness {
+		v := upd.Business
+		params.BotBusiness = &v
+	}
+	if upd.SetCanManageBots {
+		v := upd.CanManageBots
+		params.BotCanManageBots = &v
+	}
+	if upd.SetGuestchat {
+		v := upd.Guestchat
+		params.BotGuestchat = &v
+	}
+	if upd.SetGuard {
+		v := upd.Guard
+		params.BotGuard = &v
+	}
+	if upd.SetForumView {
+		v := upd.ForumView
+		params.BotForumView = &v
+	}
+	if upd.SetForumCanManageTopics {
+		v := upd.ForumCanManageTopics
+		params.BotForumCanManageTopics = &v
+	}
+	if upd.SetForumSidebar {
+		v := upd.ForumSidebar
+		params.BotForumSidebar = &v
+	}
+	if upd.SetBotToBotCommunicationMode {
+		v := upd.BotToBotCommunicationMode
+		params.BotToBotCommunicationMode = &v
+	}
+	if upd.SetCallbackMode {
+		v := upd.CallbackMode
+		params.CallbackMode = &v
+	}
+	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries) error {
+		if _, err := q.UpdateBotSettingsRow(ctx, params); err != nil {
+			return fmt.Errorf("update bot settings: %w", err)
+		}
+		return nil
+	})
+}
+
 func (s *BotStore) CanBotSendMessage(ctx context.Context, botUserID, userID int64) (bool, error) {
 	if botUserID == 0 || userID == 0 || botUserID == userID {
 		return false, nil
@@ -502,14 +585,25 @@ func (s *BotStore) DeleteBotChatState(ctx context.Context, botUserID, userID int
 
 func botProfileFromModel(r sqlcgen.Bot) domain.BotProfile {
 	p := domain.BotProfile{
-		BotUserID:         r.BotUserID,
-		OwnerUserID:       r.OwnerUserID,
-		TokenSecret:       r.TokenSecret,
-		Description:       r.Description,
-		ChatHistory:       r.BotChatHistory,
-		Nochats:           r.BotNochats,
-		InlineGeo:         r.BotInlineGeo,
-		InlinePlaceholder: r.InlinePlaceholder,
+		BotUserID:                 r.BotUserID,
+		OwnerUserID:               r.OwnerUserID,
+		TokenSecret:               r.TokenSecret,
+		Description:               r.Description,
+		ChatHistory:               r.BotChatHistory,
+		Nochats:                   r.BotNochats,
+		InlineGeo:                 r.BotInlineGeo,
+		InlinePlaceholder:         r.InlinePlaceholder,
+		InlineMode:                r.InlineMode,
+		InlineFeedback:            int(r.InlineFeedback),
+		Business:                  r.BotBusiness,
+		CanManageBots:             r.BotCanManageBots,
+		Guestchat:                 r.BotGuestchat,
+		Guard:                     r.BotGuard,
+		ForumView:                 r.BotForumView,
+		ForumCanManageTopics:      r.BotForumCanManageTopics,
+		ForumSidebar:              r.BotForumSidebar,
+		BotToBotCommunicationMode: r.BotToBotCommunicationMode,
+		CallbackMode:              r.CallbackMode,
 		MenuButton: domain.BotMenuButton{
 			Type: domain.BotMenuButtonType(r.MenuButtonType),
 			Text: r.MenuButtonText,
