@@ -824,6 +824,7 @@ type ChannelsService interface {
 	SetParticipantsHidden(ctx context.Context, userID, channelID int64, enabled bool) (domain.Channel, error)
 	SetForum(ctx context.Context, userID, channelID int64, enabled, tabs bool) (domain.Channel, error)
 	SetAutotranslation(ctx context.Context, userID, channelID int64, enabled bool) (domain.Channel, error)
+	SetNews(ctx context.Context, userID, channelID int64, enabled bool) (domain.Channel, error)
 	SetRestrictedSponsored(ctx context.Context, userID, channelID int64, restricted bool) (domain.Channel, error)
 	SetPaidMessagesPrice(ctx context.Context, userID, channelID int64, stars int64, broadcastMessagesAllowed bool) (domain.ChannelPaidMessagesPriceResult, error)
 	SetAntiSpam(ctx context.Context, userID, channelID int64, enabled bool) (domain.Channel, error)

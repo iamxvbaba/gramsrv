@@ -759,6 +759,14 @@ func (s *Service) SetAutotranslation(ctx context.Context, userID, channelID int6
 	return s.channels.SetAutotranslation(ctx, userID, channelID, enabled)
 }
 
+// SetNews toggles the channel.in_news "news source" flag (Layer 235).
+func (s *Service) SetNews(ctx context.Context, userID, channelID int64, enabled bool) (domain.Channel, error) {
+	if s == nil || s.channels == nil || userID == 0 || channelID == 0 {
+		return domain.Channel{}, domain.ErrChannelInvalid
+	}
+	return s.channels.SetChannelNews(ctx, userID, channelID, enabled)
+}
+
 // SetRestrictedSponsored toggles the channelFull restricted_sponsored state.
 func (s *Service) SetRestrictedSponsored(ctx context.Context, userID, channelID int64, restricted bool) (domain.Channel, error) {
 	if s == nil || s.channels == nil || userID == 0 || channelID == 0 {

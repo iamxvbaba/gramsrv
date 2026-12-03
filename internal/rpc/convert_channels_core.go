@@ -487,6 +487,7 @@ func tgChannel(viewerUserID int64, ch domain.Channel, self *domain.ChannelMember
 	out.SetJoinToSend(ch.JoinToSend)
 	out.SetJoinRequest(ch.JoinRequest)
 	out.SetAutotranslation(ch.Autotranslation)
+	out.SetInNews(ch.InNews)
 	// broadcast_messages_allowed belongs only to the parent broadcast channel. A
 	// monoforum mirrors the DM enabled state internally via a same-named field (see
 	// below), but it is a megagroup, so that flag must never be projected (the

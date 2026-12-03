@@ -48,9 +48,6 @@ func (r *Router) registerLayer235(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.MessagesGetVoipModelsRequest](d, tlprofile.SemanticMethodMessagesGetVoipModels, func(ctx context.Context, req *tg.MessagesGetVoipModelsRequest) (any, error) {
 		return r.onMessagesGetVoipModels(ctx, req)
 	})
-	registerRPC[*tg.ChannelsEditChannelNewsRequest](d, tlprofile.SemanticMethodChannelsEditChannelNews, func(context.Context, *tg.ChannelsEditChannelNewsRequest) (any, error) {
-		return nil, notImplementedErr()
-	})
 	registerRPC[*tg.BotsSetBotSettingsRequest](d, tlprofile.SemanticMethodBotsSetBotSettings, func(context.Context, *tg.BotsSetBotSettingsRequest) (any, error) {
 		return nil, notImplementedErr()
 	})

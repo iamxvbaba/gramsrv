@@ -1,0 +1,1 @@
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS in_news boolean NOT NULL DEFAULT false;

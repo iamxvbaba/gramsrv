@@ -84,3 +84,39 @@ func TestLayer235StubsFailClosedAtCanonical(t *testing.T) {
 		t.Fatalf("dispatch canonical %T err = %v, want NOT_IMPLEMENTED", request, err)
 	}
 }
+
+// channels.editChannelNews (Layer 235) toggles channel.in_news for an admin and
+// projects it back in the returned channel state.
+func TestLayer235EditChannelNews(t *testing.T) {
+	f := newRPCChannelFixture(t)
+	owner := f.user(23501, "15550023501", "Owner")
+	created, err := f.router.onChannelsCreateChannel(f.userCtx(owner), &tg.ChannelsCreateChannelRequest{
+		Title:     "News",
+		Broadcast: true,
+	})
+	if err != nil {
+		t.Fatalf("create broadcast channel: %v", err)
+	}
+	channel := created.(*tg.Updates).Chats[0].(*tg.Channel)
+
+	request := &tg.ChannelsEditChannelNewsRequest{Channel: inputChannel(channel), News: true}
+	result, method := dispatchExactLayerRPCTest(t, f.router, f.userCtx(owner), tlprofile.ProfileCanonical, request)
+	if method != "channels.editChannelNews" {
+		t.Fatalf("method = %q", method)
+	}
+	updates, ok := dispatchCanonicalValue(result).(*tg.Updates)
+	if !ok || len(updates.Chats) != 1 {
+		t.Fatalf("editChannelNews result = %#v, want updates with the channel", dispatchCanonicalValue(result))
+	}
+	chat, ok := updates.Chats[0].(*tg.Channel)
+	if !ok || !chat.InNews {
+		t.Fatalf("channel projection = %#v, want in_news", updates.Chats[0])
+	}
+	stored, err := f.channels.GetChannelByID(f.ctx, channel.ID)
+	if err != nil {
+		t.Fatalf("load channel %d: %v", channel.ID, err)
+	}
+	if !stored.InNews {
+		t.Fatal("stored channel InNews = false, want true")
+	}
+}
