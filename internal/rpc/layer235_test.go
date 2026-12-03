@@ -6,7 +6,6 @@ import (
 
 	"github.com/iamxvbaba/td/clock"
 	"github.com/iamxvbaba/td/tg"
-	"github.com/iamxvbaba/td/tgerr"
 	"github.com/iamxvbaba/td/tlprofile"
 	"go.uber.org/zap/zaptest"
 )
@@ -69,22 +68,21 @@ func TestLayer235GetVoipModelsEmpty(t *testing.T) {
 	}
 }
 
-// The unimplemented Layer 235 methods are registered but fail closed with a
-// scoped error at canonical. The feed methods are implemented (feed.go) and are
-// covered by their own tests, so this uses a still-unimplemented method.
-func TestLayer235StubsFailClosedAtCanonical(t *testing.T) {
+// messages.reportNotSpam (Layer 235) is handled, not a fail-closed stub: at
+// canonical it reaches the handler and succeeds. An isolated router with no
+// PeerSpam store makes the clearing a no-op, so the reachability check stays
+// independent of the persistence wiring (covered by the spam-flag tests).
+func TestLayer235ReportNotSpamDispatchesAtCanonical(t *testing.T) {
 	r := New(Config{}, Deps{}, zaptest.NewLogger(t), clock.System)
 	ctx := WithUserID(context.Background(), 7)
-	// messages.reportNotSpam is still a scoped fail-closed stub; the bot settings
-	// and profile-widget methods below are now implemented and covered separately.
 	request := &tg.MessagesReportNotSpamRequest{Peer: &tg.InputPeerSelf{}}
 	body := encodeExactLayerRPC(t, tlprofile.ProfileCanonical, request)
 	admitted, err := r.AdmitLayer(tlprofile.ProfileCanonical, &body, tlprofile.Limits{})
 	if err != nil {
 		t.Fatalf("admit canonical %T: %v", request, err)
 	}
-	if _, _, err := r.DispatchAdmitted(ctx, [8]byte{}, 0, 0, 0, admitted); !tgerr.Is(err, "NOT_IMPLEMENTED") {
-		t.Fatalf("dispatch canonical %T err = %v, want NOT_IMPLEMENTED", request, err)
+	if _, _, err := r.DispatchAdmitted(ctx, [8]byte{}, 0, 0, 0, admitted); err != nil {
+		t.Fatalf("dispatch canonical %T err = %v, want nil", request, err)
 	}
 }
 

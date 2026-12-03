@@ -2377,6 +2377,7 @@ func run(logger *zap.Logger, opts runOptions) error {
 		Widgets:                      widgetStore,
 		WidgetQueries:                widgetQueryStore,
 		Feed:                         feedStore,
+		PeerSpam:                     postgres.NewPeerSpamStore(pool),
 		PushTokens:                   pushTokenStore,
 		Limiter:                      rateLimiter,
 	}, logger.Named("rpc"), clock.System)

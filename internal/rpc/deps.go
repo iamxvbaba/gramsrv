@@ -1271,7 +1271,11 @@ type Deps struct {
 	// Feed persists the Layer 235 feed read state, selected interest categories
 	// and per-post feedback. When nil the feed methods answer the empty/lenient
 	// default for the read paths and reject the stateful ones.
-	Feed        store.FeedStore
+	Feed store.FeedStore
+	// PeerSpam persists the viewer-scoped messages.reportSpam marking that backs
+	// dialog.spam and peerSettings.spam (Layer 235). When nil the marking is
+	// skipped: reportSpam/reportNotSpam still succeed and the flags stay false.
+	PeerSpam    store.PeerSpamStore
 	Limiter     RateLimiter
 	Metrics     Metrics
 	SecretChats SecretChatService

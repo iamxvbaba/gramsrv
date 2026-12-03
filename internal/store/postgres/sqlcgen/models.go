@@ -2090,6 +2090,13 @@ type PeerMainTab struct {
 	UpdatedAt pgtype.Timestamptz
 }
 
+type PeerSpam struct {
+	UserID    int64
+	PeerType  string
+	PeerID    int64
+	UpdatedAt pgtype.Timestamptz
+}
+
 type PeerStarGift struct {
 	ID                       int64
 	OwnerPeerID              int64

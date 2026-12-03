@@ -606,6 +606,13 @@ func (r *Router) buildPeerSettingsProjection(ctx context.Context, userID int64, 
 	if err != nil {
 		return domain.PeerSettings{}, err
 	}
+	if r.deps.PeerSpam != nil {
+		marks, err := r.deps.PeerSpam.PeerSpamFor(ctx, userID, []domain.Peer{peer})
+		if err != nil {
+			return domain.PeerSettings{}, internalErr()
+		}
+		settings.Spam = marks[peer]
+	}
 	return settings, nil
 }
 
