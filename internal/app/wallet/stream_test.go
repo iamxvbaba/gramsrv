@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"telesrv/internal/testenv"
 	"telesrv/internal/ton"
 	"telesrv/internal/ton/offline"
 )
@@ -32,6 +33,7 @@ func (f *flakyChain) Account(ctx context.Context, address string) (ton.Account, 
 }
 
 func TestWalletStreamAccountStateChange(t *testing.T) {
+	testenv.RequiresPOSIX(t)
 	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "wallet")
 	store, err := NewFileStore(dir)

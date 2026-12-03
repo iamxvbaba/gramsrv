@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"telesrv/internal/testenv"
 	"testing"
 )
 
@@ -14,6 +15,7 @@ import (
 // with a "corrupt key file" error that gave no hint the encoding was the problem.
 // A deployment that had been restarted even once could not start its wallet.
 func TestLoadOrCreateKeyCipherSurvivesRestart(t *testing.T) {
+	testenv.RequiresPOSIX(t)
 	path := filepath.Join(t.TempDir(), "keys.key")
 
 	first, err := LoadOrCreateKeyCipher(path)

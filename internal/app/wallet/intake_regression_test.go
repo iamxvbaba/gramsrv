@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"telesrv/internal/domain"
+	"telesrv/internal/testenv"
 	"testing"
 	"time"
 )
@@ -19,6 +20,7 @@ func TestTransactionsRequiresHistorySource(t *testing.T) {
 }
 
 func TestWalletCreationReplayDoesNotAcceptImportChallenge(t *testing.T) {
+	testenv.RequiresPOSIX(t)
 	dir := t.TempDir()
 	store, err := NewFileStore(filepath.Join(dir, "wallet"))
 	if err != nil {
@@ -38,6 +40,7 @@ func TestWalletCreationReplayDoesNotAcceptImportChallenge(t *testing.T) {
 	}
 }
 func TestWalletCustodyKeyRestartAndImportReplacement(t *testing.T) {
+	testenv.RequiresPOSIX(t)
 	dir := t.TempDir()
 	store, err := NewFileStore(filepath.Join(dir, "wallet"))
 	if err != nil {

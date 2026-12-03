@@ -19,6 +19,7 @@ import (
 	walletapp "telesrv/internal/app/wallet"
 	"telesrv/internal/domain"
 	"telesrv/internal/store/memory"
+	"telesrv/internal/testenv"
 )
 
 type walletRPCFixture struct {
@@ -345,6 +346,7 @@ func TestWalletReplaceWithoutServerKeyIsUnavailable(t *testing.T) {
 }
 
 func TestWalletLayer230OwnershipAndAddressFlow(t *testing.T) {
+	testenv.RequiresPOSIX(t)
 	store, err := walletapp.NewFileStore(filepath.Join(t.TempDir(), "wallet"))
 	if err != nil {
 		t.Fatal(err)

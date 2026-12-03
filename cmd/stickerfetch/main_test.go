@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/iamxvbaba/td/tg"
@@ -189,7 +191,7 @@ func TestWriteReactionsExportMatchesGolden(t *testing.T) {
 	for name, data := range want {
 		if g, ok := got[name]; !ok {
 			t.Errorf("missing %s", name)
-		} else if string(g) != string(data) {
+		} else if !goldenEqual(name, g, data) {
 			t.Errorf("%s differs from golden (run go test -update):\n%s", name, g)
 		}
 	}
@@ -198,6 +200,23 @@ func TestWriteReactionsExportMatchesGolden(t *testing.T) {
 			t.Errorf("unexpected %s (run go test -update)", name)
 		}
 	}
+}
+
+// goldenEqual compares golden bytes, tolerating the CRLF that a git autocrlf
+// checkout applies to text goldens on Windows. Binary goldens (webp/tgs) are
+// compared byte-for-byte.
+func goldenEqual(name string, got, want []byte) bool {
+	if bytes.Equal(got, want) {
+		return true
+	}
+	if strings.HasSuffix(name, ".json") {
+		return bytes.Equal(normalizeCRLF(got), normalizeCRLF(want))
+	}
+	return false
+}
+
+func normalizeCRLF(b []byte) []byte {
+	return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))
 }
 
 func readTree(t *testing.T, root string) map[string][]byte {
