@@ -134,8 +134,13 @@ func androidPrivateLayerFixtures() []androidPrivateLayerFixture {
 			semantic: tlprofile.SemanticMethodChannelsJoinChannel, method: "channels.joinChannel",
 			currentJoinResult: true,
 			wire: func(t *testing.T) []byte {
-				return androidPrivateAliasWire(t, 0x24b524c5, &tg.ChannelsJoinChannelRequest{
-					Channel: &tg.InputChannel{ChannelID: 45, AccessHash: 46},
+				// The DrKLO private constructor is flagless
+				// (channels.joinChannel#24b524c5 channel:InputChannel). Layer 235
+				// retagged the canonical method to carry a flags word
+				// (for_news), so this fixture builds the private body directly
+				// instead of reusing the canonical struct.
+				return androidPrivateRawWire(t, 0x24b524c5, func(body *bin.Buffer) error {
+					return (&tg.InputChannel{ChannelID: 45, AccessHash: 46}).Encode(body)
 				})
 			},
 		},

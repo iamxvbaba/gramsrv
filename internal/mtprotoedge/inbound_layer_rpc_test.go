@@ -41,6 +41,25 @@ func exactOutboundLayerRPCBody(t *testing.T, profile tlprofile.Profile, request 
 	return body.Copy()
 }
 
+// exactWrappedLayerRPCBody builds an invokeWithLayer wrapper whose inner query
+// is encoded at the wrapper's own profile. The generated wrapper Encode writes
+// the inner query with its canonical wire id, which is wrong for a historical
+// layer once the canonical schema retags that method (e.g. Layer 235
+// channels.joinChannel); so the query is encoded explicitly at the given
+// profile and spliced behind the wrapper header.
+func exactWrappedLayerRPCBody(t *testing.T, profile tlprofile.Profile, layer int, request bin.Object) []byte {
+	t.Helper()
+	var inner bin.Buffer
+	if err := tlprofile.EncodeObject(profile, request, &inner); err != nil {
+		t.Fatal(err)
+	}
+	var body bin.Buffer
+	body.PutID(tg.InvokeWithLayerRequestTypeID)
+	body.PutInt(layer)
+	body.Buf = append(body.Buf, inner.Buf...)
+	return body.Copy()
+}
+
 type admissionOnlyLayerRPC struct {
 	dispatcher *tlprofile.Dispatcher
 	mu         sync.Mutex
@@ -1884,7 +1903,7 @@ func TestRestoredExplicitProfileNakedFailureRequestsLayerCorrection(t *testing.T
 		t.Fatalf("failed naked admission changed profile = %#v", got)
 	}
 
-	wrapped := exactLayerRPCBody(t, &tg.InvokeWithLayerRequest{Layer: 227, Query: request})
+	wrapped := exactWrappedLayerRPCBody(t, tlprofile.Profile227, 227, request)
 	admitted, _, err := s.admitInboundLayerRPC(c, wrapped)
 	if err != nil {
 		t.Fatalf("explicit correction retry: %v", err)

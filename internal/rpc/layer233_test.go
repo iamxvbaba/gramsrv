@@ -50,7 +50,7 @@ func assertLayer233ForumState(t *testing.T, f *rpcChannelFixture, channelID int6
 func TestLayer233ToggleForumAcrossExactProfiles(t *testing.T) {
 	f := newRPCChannelFixture(t)
 	owner := f.user(23301, "15550023301", "Owner")
-	for profile := tlprofile.Profile225; profile <= tlprofile.Profile234; profile++ {
+	for profile := tlprofile.Profile225; profile <= tlprofile.ProfileCanonical; profile++ {
 		t.Run(fmt.Sprintf("layer_%d", profile), func(t *testing.T) {
 			channel := createLayer233Megagroup(t, f, owner, fmt.Sprintf("Forum %d", profile))
 			request := &tg.ChannelsToggleForumRequest{Channel: inputChannel(channel), Enabled: true, Tabs: true}
