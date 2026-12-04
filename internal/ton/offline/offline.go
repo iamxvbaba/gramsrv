@@ -230,6 +230,16 @@ func (c *Chain) SendExternal(_ context.Context, msg *tlb.ExternalMessage) error 
 		c.applyGiftMarketLocked(senderKey, transfer.Body)
 	}
 
+	// An internal message to the configured staking pool carrying a staking body
+	// applies the staking transition. The value move above already credited the
+	// pool with the attached value, so only the staking accounting is updated
+	// (a submitted deposit is not debited a second time).
+	if c.staking != nil && c.staking.address != "" && destKey == c.staking.address && transfer.Body != nil {
+		if msg, ok, err := ton.ParseStakingBody(transfer.Body); err == nil && ok {
+			c.applyStakingAfterTransferLocked(senderKey, msg)
+		}
+	}
+
 	hash := ""
 	if msg.Body != nil {
 		hash = hex.EncodeToString(msg.Body.Hash())

@@ -114,10 +114,9 @@ func (c *Chain) StakingInfo(_ context.Context, owner string) (ton.StakingInfo, e
 	}, nil
 }
 
-// PrepareStake simulates a deposit. The simulator has no separate signer, so a
-// prepared action is executed immediately: value leaves the owner's account and
-// is added to their stake. The returned prepared transaction is what the real
-// client would sign.
+// PrepareStake validates a deposit and builds the unsigned pool transaction. It
+// has no side effects: the state changes when the returned body is submitted
+// (offline, through SendExternal/ApplyStaking; online, by the signed transaction).
 func (c *Chain) PrepareStake(_ context.Context, req ton.StakingRequest) (ton.StakingPrepared, error) {
 	owner, err := ton.ParseAddress(req.Owner)
 	if err != nil || req.Amount <= 0 {
@@ -138,16 +137,12 @@ func (c *Chain) PrepareStake(_ context.Context, req ton.StakingRequest) (ton.Sta
 	if account == nil || account.balance < req.Amount {
 		return ton.StakingPrepared{}, ton.ErrStakingInsufficient
 	}
-	account.balance -= req.Amount
-	c.creditLocked(c.staking.address, req.Amount)
-	c.staking.stakers[owner.String()] += req.Amount
-	c.staking.totalStaked += req.Amount
 	return c.preparedStakingLocked(ton.StakingDepositOp, ton.StakingActionDeposit, owner, req)
 }
 
-// PrepareUnstake simulates a withdrawal. When the pool's liquid balance cannot
-// cover it, the whole amount is queued for a later round and reported as a
-// pending withdrawal.
+// PrepareUnstake validates a withdrawal and builds the unsigned pool
+// transaction. It has no side effects; the action (immediate vs queued) is
+// computed from the pool's current liquidity and applied on submit.
 func (c *Chain) PrepareUnstake(_ context.Context, req ton.StakingRequest) (ton.StakingPrepared, error) {
 	owner, err := ton.ParseAddress(req.Owner)
 	if err != nil || req.Amount <= 0 {
@@ -161,16 +156,9 @@ func (c *Chain) PrepareUnstake(_ context.Context, req ton.StakingRequest) (ton.S
 	if c.staking.stakers[owner.String()] < req.Amount {
 		return ton.StakingPrepared{}, ton.ErrStakingInsufficient
 	}
-	c.staking.stakers[owner.String()] -= req.Amount
-	c.staking.totalStaked -= req.Amount
 	action := ton.StakingActionWithdraw
-	pool := c.accounts[c.staking.address]
-	if pool == nil || pool.balance < req.Amount {
-		c.staking.pending[owner.String()] += req.Amount
+	if pool := c.accounts[c.staking.address]; pool == nil || pool.balance < req.Amount {
 		action = ton.StakingActionWithdrawPending
-	} else {
-		pool.balance -= req.Amount
-		c.creditLocked(owner.String(), req.Amount)
 	}
 	return c.preparedStakingLocked(ton.StakingWithdrawOp, action, owner, req)
 }
@@ -188,9 +176,10 @@ func (c *Chain) preparedStakingLocked(op uint32, action ton.StakingAction, owner
 	}, nil
 }
 
-// ApplyStaking applies one staking body as if the pool had received it. It is
-// the public seam the offline tests use; production applies the same bodies
-// through PrepareStake/PrepareUnstake.
+// ApplyStaking applies one staking body as if the pool had received it (moving
+// the attached value and updating the staking accounting). It is the public seam
+// the offline tests use; a submitted message reaches the same accounting through
+// SendExternal.
 func (c *Chain) ApplyStaking(ownerAddress string, body *cell.Cell) (ton.StakingAction, error) {
 	owner, err := ton.ParseAddress(ownerAddress)
 	if err != nil {
@@ -235,6 +224,31 @@ func (c *Chain) ApplyStaking(ownerAddress string, body *cell.Cell) (ton.StakingA
 		return ton.StakingActionWithdraw, nil
 	}
 	return "", ton.ErrStakingInputInvalid
+}
+
+// applyStakingAfterTransferLocked applies a staking body whose attached message
+// value SendExternal has already moved sender->pool. It updates only the staking
+// accounting (a withdrawal still pays the owner from the pool), so a submitted
+// deposit is never debited twice. c.mu is held.
+func (c *Chain) applyStakingAfterTransferLocked(ownerKey string, msg ton.StakingMessage) {
+	switch msg.Op {
+	case ton.StakingDepositOp:
+		c.staking.stakers[ownerKey] += msg.Amount
+		c.staking.totalStaked += msg.Amount
+	case ton.StakingWithdrawOp:
+		if c.staking.stakers[ownerKey] < msg.Amount {
+			return
+		}
+		c.staking.stakers[ownerKey] -= msg.Amount
+		c.staking.totalStaked -= msg.Amount
+		pool := c.accounts[c.staking.address]
+		if pool == nil || pool.balance < msg.Amount {
+			c.staking.pending[ownerKey] += msg.Amount
+			return
+		}
+		pool.balance -= msg.Amount
+		c.creditLocked(ownerKey, msg.Amount)
+	}
 }
 
 // creditLocked adds value to an address, creating it if needed. c.mu is held.
