@@ -250,10 +250,12 @@ The offline simulator (`internal/ton/offline/staking.go`) applies the bodies end
 to end — a pool state (total/per-staker stake, APR, round length, pending
 withdrawals) with stake/unstake mutating it — so staking is fully exercisable
 with `TELESRV_TON_NETWORK=offline`. Without a configured pool (or with TON
-disabled) the family fails closed with `STAKING_UNAVAILABLE`; the generic online
-client builds the prepared deposit/withdraw but has no pool get-method reader, so
-`getStakingInfo` (and `withdraw_all`) report the provider unavailable until a
-deployment layers its own reader, like `NFTChain`.
+disabled) the family fails closed with `STAKING_UNAVAILABLE`. The online client
+reads the owner's pool state through the pool's `get_staking_info` get-method
+(`internal/ton/staking_client.go`), which returns the tuple `(halted,
+deposits_closed, apr_basis_points, staked, available, pending_ton,
+round_closes_at)`; a pool that does not implement that read (or returns a
+different shape) reports the provider unavailable rather than inventing a figure.
 
 ## Method surface
 
