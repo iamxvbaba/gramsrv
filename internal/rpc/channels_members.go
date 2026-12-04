@@ -407,6 +407,18 @@ func (r *Router) onChannelsJoinChannel(ctx context.Context, input tg.InputChanne
 	return &tg.MessagesChatInviteJoinResultOk{Updates: updates}, nil
 }
 
+// onChannelsJoinChannelForNews handles channels.joinChannel with the Layer 235
+// for_news flag. Telegram's for_news asks to join a channel into the caller's
+// News surface; that is a per-subscriber list this server does not model.
+// channel.in_news is a channel-wide flag set by channels.editChannelNews (which
+// requires channel-info rights, so the caller is already a member), so a join
+// cannot honour for_news without either a subscriber-side list or letting a
+// subscriber flip channel-wide state. Reject it explicitly rather than silently
+// performing a normal join that ignores the flag.
+func (r *Router) onChannelsJoinChannelForNews(context.Context, tg.InputChannelClass) (tg.MessagesChatInviteJoinResultClass, error) {
+	return nil, notImplementedErr()
+}
+
 func (r *Router) onChannelsLeaveChannel(ctx context.Context, input tg.InputChannelClass) (tg.UpdatesClass, error) {
 	if r.deps.Channels == nil {
 		return nil, notImplementedErr()

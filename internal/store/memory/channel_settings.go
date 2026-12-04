@@ -501,6 +501,9 @@ func (s *ChannelStore) SetChannelNews(_ context.Context, userID, channelID int64
 	if !canChangeChannelInfo(member) {
 		return domain.Channel{}, domain.ErrChannelAdminRequired
 	}
+	if !channel.Broadcast {
+		return domain.Channel{}, domain.ErrChannelNotModified
+	}
 	channel.InNews = enabled
 	s.channels[channelID] = channel
 	return cloneChannel(channel), nil

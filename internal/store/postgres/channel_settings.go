@@ -810,6 +810,10 @@ func (s *ChannelStore) SetChannelNews(ctx context.Context, userID, channelID int
 	if !canChangeChannelInfo(member) {
 		return domain.Channel{}, domain.ErrChannelAdminRequired
 	}
+	// in_news is a broadcast news-source flag; a megagroup has no news surface.
+	if !channel.Broadcast {
+		return domain.Channel{}, domain.ErrChannelNotModified
+	}
 	if _, err := tx.Exec(ctx, `UPDATE channels SET in_news = $2, updated_at = now() WHERE id = $1`, channelID, enabled); err != nil {
 		return domain.Channel{}, fmt.Errorf("update channel news: %w", err)
 	}

@@ -6,6 +6,7 @@ import (
 
 	"github.com/iamxvbaba/td/clock"
 	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tgerr"
 	"github.com/iamxvbaba/td/tlprofile"
 	"go.uber.org/zap/zaptest"
 )
@@ -119,5 +120,42 @@ func TestLayer235EditChannelNews(t *testing.T) {
 	}
 	if !stored.InNews {
 		t.Fatal("stored channel InNews = false, want true")
+	}
+}
+
+// in_news is a broadcast news-source flag: a megagroup must not store it.
+func TestLayer235EditChannelNewsRejectsMegagroup(t *testing.T) {
+	f := newRPCChannelFixture(t)
+	owner := f.user(23503, "15550023503", "Owner")
+	created, err := f.router.onChannelsCreateChannel(f.userCtx(owner), &tg.ChannelsCreateChannelRequest{
+		Title:     "Group",
+		Megagroup: true,
+	})
+	if err != nil {
+		t.Fatalf("create megagroup: %v", err)
+	}
+	channel := created.(*tg.Updates).Chats[0].(*tg.Channel)
+	if _, err := f.router.onChannelsEditChannelNews(f.userCtx(owner), &tg.ChannelsEditChannelNewsRequest{
+		Channel: inputChannel(channel), News: true,
+	}); !tgerr.Is(err, "CHAT_NOT_MODIFIED") {
+		t.Fatalf("editChannelNews on a megagroup err = %v, want CHAT_NOT_MODIFIED", err)
+	}
+}
+
+// channels.joinChannel with the Layer 235 for_news flag is rejected: this server
+// has no per-subscriber News list, and channel.in_news is channel-wide.
+func TestLayer235JoinChannelForNewsRejected(t *testing.T) {
+	f := newRPCChannelFixture(t)
+	owner := f.user(23504, "15550023504", "Owner")
+	created, err := f.router.onChannelsCreateChannel(f.userCtx(owner), &tg.ChannelsCreateChannelRequest{
+		Title:     "News Source",
+		Broadcast: true,
+	})
+	if err != nil {
+		t.Fatalf("create broadcast channel: %v", err)
+	}
+	channel := created.(*tg.Updates).Chats[0].(*tg.Channel)
+	if _, err := f.router.onChannelsJoinChannelForNews(f.userCtx(owner), inputChannel(channel)); !tgerr.Is(err, "NOT_IMPLEMENTED") {
+		t.Fatalf("for_news join err = %v, want NOT_IMPLEMENTED", err)
 	}
 }

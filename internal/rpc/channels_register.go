@@ -217,6 +217,9 @@ func (r *Router) registerChannels(d *tlprofile.Dispatcher) {
 		return r.onChannelsInviteToChannel(ctx, layerRequest)
 	})
 	registerRPC[*tg.ChannelsJoinChannelRequest](d, tlprofile.SemanticMethodChannelsJoinChannel, func(ctx context.Context, layerRequest *tg.ChannelsJoinChannelRequest) (any, error) {
+		if layerRequest.ForNews {
+			return r.onChannelsJoinChannelForNews(ctx, layerRequest.Channel)
+		}
 		return r.onChannelsJoinChannel(ctx, layerRequest.
 			Channel)
 	})
