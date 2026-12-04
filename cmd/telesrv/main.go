@@ -1622,18 +1622,27 @@ func run(logger *zap.Logger, opts runOptions) error {
 		logger.Info("payment providers listed without complete credentials",
 			zap.Strings("providers", paymentProvidersSkipped))
 	}
-	// A RUB-invoicing gateway must convert the USD catalog, so the rate is
-	// required rather than silently defaulting to a made-up number.
+	// A non-USD gateway must convert the USD catalog, so its rate is required
+	// rather than silently defaulting to a made-up number.
 	for _, provider := range paymentProviders {
-		// convertMinorUnits only understands USD and RUB; reject anything else at
+		// convertMinorUnits understands USD, RUB and EUR; reject anything else at
 		// startup rather than serving an empty catalog and failing checkout.
 		switch strings.ToUpper(provider.Currency()) {
-		case "USD", "RUB":
+		case "USD":
+		case "RUB":
+			if cfg.PaymentUSDToRUB <= 0 {
+				return fmt.Errorf("TELESRV_PAYMENT_USD_RUB_RATE is required to price the %s gateway (invoices in RUB)", provider.ID())
+			}
+		case "EUR":
+			if cfg.PaymentUSDToEUR <= 0 {
+				return fmt.Errorf("TELESRV_PAYMENT_USD_EUR_RATE is required to price the %s gateway (invoices in EUR)", provider.ID())
+			}
+		case "CNY":
+			if cfg.PaymentUSDToCNY <= 0 {
+				return fmt.Errorf("TELESRV_PAYMENT_USD_CNY_RATE is required to price the %s gateway (invoices in CNY)", provider.ID())
+			}
 		default:
-			return fmt.Errorf("payment provider %s invoices in unsupported currency %s (only USD and RUB are supported)", provider.ID(), provider.Currency())
-		}
-		if !strings.EqualFold(provider.Currency(), "USD") && cfg.PaymentUSDToRUB <= 0 {
-			return fmt.Errorf("TELESRV_PAYMENT_USD_RUB_RATE is required to price the %s gateway (invoices in %s)", provider.ID(), provider.Currency())
+			return fmt.Errorf("payment provider %s invoices in unsupported currency %s (only USD, RUB, EUR and CNY are supported)", provider.ID(), provider.Currency())
 		}
 	}
 	paymentProviderService := paymentproviders.NewService(paymentproviders.Config{
@@ -1642,6 +1651,8 @@ func run(logger *zap.Logger, opts runOptions) error {
 		PublicBaseURL:     cfg.PublicBaseURL,
 		TopupTiers:        cfg.StarsTopupTiers,
 		USDToRUB:          cfg.PaymentUSDToRUB,
+		USDToEUR:          cfg.PaymentUSDToEUR,
+		USDToCNY:          cfg.PaymentUSDToCNY,
 		IntentTTL:         cfg.PaymentIntentTTL,
 		SettleMaxAttempts: cfg.PaymentReconcileAttempts,
 		Retention:         cfg.PaymentIntentRetention,

@@ -18,11 +18,11 @@ type PaymentIntentStore interface {
 	// CreatePaymentIntent persists a new pending intent. A duplicate token is
 	// rejected by the unique index and returned as an error.
 	CreatePaymentIntent(ctx context.Context, intent domain.PaymentIntent) (domain.PaymentIntent, error)
-	// AttachPaymentIntentProvider records the provider invoice id, pay URL and
-	// the gateway's own expiry once the external checkout has been created. The
-	// stored expiry is never moved earlier, so an intent is not expired before
-	// the gateway does.
-	AttachPaymentIntentProvider(ctx context.Context, token, provider, providerPaymentID, payURL string, expiresAt int) error
+	// AttachPaymentIntentProvider records the provider invoice id, pay URL (or
+	// QR payload for gateways with no hosted page) and the gateway's own expiry
+	// once the external checkout has been created. The stored expiry is never
+	// moved earlier, so an intent is not expired before the gateway does.
+	AttachPaymentIntentProvider(ctx context.Context, token, provider, providerPaymentID, payURL, qrPayload string, expiresAt int) error
 	// PaymentIntentByToken looks up one intent by its public checkout token.
 	PaymentIntentByToken(ctx context.Context, token string) (domain.PaymentIntent, bool, error)
 	// PaymentIntentByProvider looks up one intent by provider + provider id.

@@ -58,10 +58,15 @@ type PaymentIntent struct {
 	Provider          string
 	ProviderPaymentID string
 	PayURL            string
-	DisplayCurrency   string
-	DisplayAmount     int64
-	ChargeCurrency    string
-	ChargeAmount      string
+	// QRPayload, when set, is a payment string (for example a weixin:// or
+	// qr.alipay.com link) that the checkout page renders as a scannable QR code
+	// instead of a redirect link. Gateways that return only a QR payload leave
+	// PayURL empty.
+	QRPayload       string
+	DisplayCurrency string
+	DisplayAmount   int64
+	ChargeCurrency  string
+	ChargeAmount    string
 	// CryptoAmountNanoton is what settlement credits to the wallet for a
 	// wallet_topup intent; zero for the Stars/Premium products.
 	CryptoAmountNanoton int64

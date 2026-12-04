@@ -49,10 +49,14 @@ type ChargeRequest struct {
 	BuyerEmail  string
 }
 
-// Charge is a created provider invoice.
+// Charge is a created provider invoice. PayURL is a redirect target; QRPayload
+// is a payment string the checkout page renders as a QR code when the gateway
+// has no hosted page (WeChat Native, Alipay precreate). A charge carries one or
+// both.
 type Charge struct {
 	ProviderPaymentID string
 	PayURL            string
+	QRPayload         string
 	ExpiresAt         int
 }
 

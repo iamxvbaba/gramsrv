@@ -24,7 +24,7 @@ func NewPaymentIntentStore(db sqlcgen.DBTX) *PaymentIntentStore {
 	return &PaymentIntentStore{db: db}
 }
 
-const paymentIntentColumns = `token, form_id, buyer_user_id, product, provider, provider_payment_id, pay_url,
+const paymentIntentColumns = `token, form_id, buyer_user_id, product, provider, provider_payment_id, pay_url, qr_payload,
 	display_currency, display_amount, charge_currency, charge_amount, status, created_at, expires_at, paid_at, settled_at,
 	settle_attempts, needs_attention, crypto_amount_nanoton`
 
@@ -32,7 +32,7 @@ func scanPaymentIntent(row pgx.Row) (domain.PaymentIntent, error) {
 	var intent domain.PaymentIntent
 	err := row.Scan(
 		&intent.Token, &intent.FormID, &intent.BuyerUserID, &intent.Product, &intent.Provider,
-		&intent.ProviderPaymentID, &intent.PayURL, &intent.DisplayCurrency, &intent.DisplayAmount,
+		&intent.ProviderPaymentID, &intent.PayURL, &intent.QRPayload, &intent.DisplayCurrency, &intent.DisplayAmount,
 		&intent.ChargeCurrency, &intent.ChargeAmount, &intent.Status, &intent.CreatedAt,
 		&intent.ExpiresAt, &intent.PaidAt, &intent.SettledAt, &intent.SettleAttempts, &intent.NeedsAttention,
 		&intent.CryptoAmountNanoton,
@@ -43,10 +43,10 @@ func scanPaymentIntent(row pgx.Row) (domain.PaymentIntent, error) {
 func (s *PaymentIntentStore) CreatePaymentIntent(ctx context.Context, intent domain.PaymentIntent) (domain.PaymentIntent, error) {
 	row := s.db.QueryRow(ctx, `
 		INSERT INTO payment_intents (`+paymentIntentColumns+`)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
 		RETURNING `+paymentIntentColumns,
 		intent.Token, intent.FormID, intent.BuyerUserID, intent.Product, intent.Provider,
-		intent.ProviderPaymentID, intent.PayURL, intent.DisplayCurrency, intent.DisplayAmount,
+		intent.ProviderPaymentID, intent.PayURL, intent.QRPayload, intent.DisplayCurrency, intent.DisplayAmount,
 		intent.ChargeCurrency, intent.ChargeAmount, intent.Status, intent.CreatedAt,
 		intent.ExpiresAt, intent.PaidAt, intent.SettledAt, intent.SettleAttempts, intent.NeedsAttention,
 		intent.CryptoAmountNanoton)
@@ -60,12 +60,12 @@ func (s *PaymentIntentStore) CreatePaymentIntent(ctx context.Context, intent dom
 	return out, nil
 }
 
-func (s *PaymentIntentStore) AttachPaymentIntentProvider(ctx context.Context, token, provider, providerPaymentID, payURL string, expiresAt int) error {
+func (s *PaymentIntentStore) AttachPaymentIntentProvider(ctx context.Context, token, provider, providerPaymentID, payURL, qrPayload string, expiresAt int) error {
 	tag, err := s.db.Exec(ctx, `
 		UPDATE payment_intents
-		SET provider = $2, provider_payment_id = $3, pay_url = $4,
-		    expires_at = GREATEST(expires_at, $5)
-		WHERE token = $1 AND status = 'pending'`, token, provider, providerPaymentID, payURL, expiresAt)
+		SET provider = $2, provider_payment_id = $3, pay_url = $4, qr_payload = $5,
+		    expires_at = GREATEST(expires_at, $6)
+		WHERE token = $1 AND status = 'pending'`, token, provider, providerPaymentID, payURL, qrPayload, expiresAt)
 	if err != nil {
 		return fmt.Errorf("attach payment intent provider: %w", err)
 	}

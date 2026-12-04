@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"strings"
 
 	"go.uber.org/zap"
+	"rsc.io/qr"
 
 	"telesrv/internal/domain"
 )
@@ -48,13 +50,16 @@ func (h *handler) paymentCheckout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := providerCheckoutPage{
-		AppName:  h.appName,
-		Token:    intent.Token,
-		FormID:   fmt.Sprintf("%d", intent.FormID),
-		Status:   string(intent.Status),
-		PayURL:   intent.PayURL,
-		Currency: intent.DisplayCurrency,
-		Amount:   formatMinorAmount(intent.DisplayAmount),
+		AppName: h.appName,
+		Token:   intent.Token,
+		FormID:  fmt.Sprintf("%d", intent.FormID),
+		Status:  string(intent.Status),
+		PayURL:  intent.PayURL,
+		// The value is a locally generated data: URI, so it is marked trusted;
+		// html/template would otherwise blank a data: URL in src.
+		QRDataURI: template.URL(qrDataURI(intent.QRPayload)),
+		Currency:  intent.DisplayCurrency,
+		Amount:    formatMinorAmount(intent.DisplayAmount),
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -120,6 +125,20 @@ func (h *handler) paymentWebhook(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte("ok"))
 }
 
+// qrDataURI renders a payment string as a PNG QR-code data URI for the checkout
+// page. An empty or unencodable payload yields an empty string.
+func qrDataURI(payload string) string {
+	payload = strings.TrimSpace(payload)
+	if payload == "" {
+		return ""
+	}
+	code, err := qr.Encode(payload, qr.M)
+	if err != nil {
+		return ""
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(code.PNG())
+}
+
 func formatMinorAmount(minor int64) string {
 	if minor < 0 {
 		minor = -minor
@@ -129,23 +148,25 @@ func formatMinorAmount(minor int64) string {
 }
 
 type providerCheckoutPage struct {
-	AppName  string
-	Token    string
-	FormID   string
-	Status   string
-	PayURL   string
-	Currency string
-	Amount   string
+	AppName   string
+	Token     string
+	FormID    string
+	Status    string
+	PayURL    string
+	QRDataURI template.URL
+	Currency  string
+	Amount    string
 }
 
 var providerCheckoutTemplate = template.Must(template.New("provider-checkout").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow">
 <title>Payment · {{.AppName}}</title><style>
-body{font:16px/1.5 system-ui,sans-serif;background:#f4f6f8;color:#17212b;margin:0;padding:24px}.card{max-width:520px;margin:9vh auto;background:#fff;border-radius:16px;padding:28px;box-shadow:0 8px 32px #0002}h1{margin-top:0}.note{color:#53606d}.status{min-height:24px;color:#b42318}.done{color:#18864b;font-weight:650}a.pay,button{display:block;box-sizing:border-box;width:100%;text-align:center;text-decoration:none;border:0;border-radius:10px;padding:13px 18px;background:#2481cc;color:#fff;font:inherit;font-weight:650;cursor:pointer}button:disabled{opacity:.55;cursor:default}
+body{font:16px/1.5 system-ui,sans-serif;background:#f4f6f8;color:#17212b;margin:0;padding:24px}.card{max-width:520px;margin:9vh auto;background:#fff;border-radius:16px;padding:28px;box-shadow:0 8px 32px #0002}h1{margin-top:0}.note{color:#53606d}.status{min-height:24px;color:#b42318}.done{color:#18864b;font-weight:650}a.pay,button{display:block;box-sizing:border-box;width:100%;text-align:center;text-decoration:none;border:0;border-radius:10px;padding:13px 18px;background:#2481cc;color:#fff;font:inherit;font-weight:650;cursor:pointer}button:disabled{opacity:.55;cursor:default}.qr{text-align:center;margin:18px 0}.qr img{width:240px;height:240px;background:#fff;border:1px solid #e3e8ee;border-radius:12px}
 </style></head><body><main class="card"><h1>Complete payment</h1>
 <p class="note">Amount: {{.Amount}} {{.Currency}}</p>
 {{if .PayURL}}<p><a class="pay" id="pay" href="{{.PayURL}}" target="_blank" rel="noopener noreferrer">Open payment page</a></p>{{end}}
+{{if .QRDataURI}}<div class="qr"><img src="{{.QRDataURI}}" alt="Scan to pay" width="240" height="240"></div><p class="note">Scan this QR code with the payment app to complete the purchase.</p>{{end}}
 <p id="status" class="status" role="status">Waiting for payment confirmation…</p>
 <button id="continue" type="button" disabled>Continue</button>
 </main><script>
