@@ -146,12 +146,70 @@ func TestPayPalCreateAndVerifyCallback(t *testing.T) {
 	}
 }
 
-func TestPayPalRejectsUntrustedCertificateHost(t *testing.T) {
+func TestPayPalCheckCapturesApprovedOrder(t *testing.T) {
+	captured := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v1/oauth2/token":
+			_, _ = w.Write([]byte(`{"access_token":"tok","expires_in":3600}`))
+		case r.URL.Path == "/v2/checkout/orders/ORDER-1" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"id":"ORDER-1","status":"APPROVED"}`))
+		case r.URL.Path == "/v2/checkout/orders/ORDER-1/capture" && r.Method == http.MethodPost:
+			captured = true
+			_, _ = w.Write([]byte(`{"id":"ORDER-1","status":"COMPLETED","purchase_units":[{"amount":{"currency_code":"USD","value":"12.34"},"payments":{"captures":[{"id":"CAP-1","status":"COMPLETED","amount":{"currency_code":"USD","value":"12.34"}}]}}]}`))
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("keygen: %v", err)
+	}
+	p := NewPayPal(PayPalConfig{ClientID: "c", Secret: "s", WebhookID: "WEBHOOK-1", BaseURL: server.URL, HTTPClient: server.Client()})
+	p.fetchCert = func(context.Context, string) (*rsa.PublicKey, error) { return &key.PublicKey, nil }
+
+	const (
+		transmissionID   = "tid"
+		transmissionTime = "2026-01-11T20:00:00Z"
+	)
+	body := []byte(`{"id":"WH-1","event_type":"CHECKOUT.ORDER.APPROVED","resource":{"id":"ORDER-1","status":"APPROVED"}}`)
+	message := transmissionID + "|" + transmissionTime + "|WEBHOOK-1|" +
+		strconv.FormatUint(uint64(crc32.ChecksumIEEE(body)), 10)
+	digest := sha256.Sum256([]byte(message))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	header := http.Header{
+		"Paypal-Transmission-Id":   {transmissionID},
+		"Paypal-Transmission-Time": {transmissionTime},
+		"Paypal-Transmission-Sig":  {base64.StdEncoding.EncodeToString(sig)},
+		"Paypal-Cert-Url":          {"https://api.paypal.com/v1/notifications/certs/CERT-1"},
+	}
+	cb, err := p.VerifyCallback(header, body)
+	if err != nil || !cb.Paid || cb.ProviderPaymentID != "ORDER-1" {
+		t.Fatalf("approved callback: %+v err=%v", cb, err)
+	}
+	checked, err := p.Check(context.Background(), "ORDER-1")
+	if err != nil || !checked.Paid || checked.Amount != "12.34" || checked.Currency != "USD" {
+		t.Fatalf("Check: %+v err=%v", checked, err)
+	}
+	if !captured {
+		t.Fatal("approved order was not captured")
+	}
+}
+
+func TestPayPalRejectsUntrustedCertificate(t *testing.T) {
 	p := NewPayPal(PayPalConfig{ClientID: "c", Secret: "s", WebhookID: "w"})
-	if _, err := p.downloadCert(context.Background(), "https://attacker.example/cert.pem"); err == nil {
+	if _, err := p.downloadCert(context.Background(), "https://attacker.example/v1/notifications/certs/x"); err == nil {
 		t.Fatal("expected untrusted certificate host to be rejected")
 	}
-	if _, err := p.downloadCert(context.Background(), "http://api.paypal.com/cert.pem"); err == nil {
+	if _, err := p.downloadCert(context.Background(), "http://api.paypal.com/v1/notifications/certs/x"); err == nil {
 		t.Fatal("expected non-https certificate url to be rejected")
+	}
+	if _, err := p.downloadCert(context.Background(), "https://api.paypal.com/other/path"); err == nil {
+		t.Fatal("expected unexpected certificate path to be rejected")
 	}
 }

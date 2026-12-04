@@ -7,9 +7,11 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,15 +25,16 @@ import (
 // asynchronous notification is verified against the platform certificate and
 // its resource decrypted with AES-256-GCM using the APIv3 key.
 type WeChatPay struct {
-	mchID       string
-	appID       string
-	serialNo    string
-	privateKey  *rsa.PrivateKey
-	apiV3Key    []byte
-	platformKey *rsa.PublicKey
-	baseURL     string
-	currency    string
-	client      *http.Client
+	mchID          string
+	appID          string
+	serialNo       string
+	privateKey     *rsa.PrivateKey
+	apiV3Key       []byte
+	platformKey    *rsa.PublicKey
+	platformSerial string
+	baseURL        string
+	currency       string
+	client         *http.Client
 }
 
 // WeChatPayConfig configures a WeChat Pay provider.
@@ -77,8 +80,27 @@ func NewWeChatPay(cfg WeChatPayConfig) *WeChatPay {
 	}
 	return &WeChatPay{
 		mchID: cfg.MchID, appID: cfg.AppID, serialNo: cfg.SerialNo, privateKey: priv,
-		apiV3Key: apiV3Key, platformKey: pub, baseURL: base, currency: currency, client: client,
+		apiV3Key: apiV3Key, platformKey: pub, platformSerial: wechatCertSerial(cfg.PlatformCert),
+		baseURL: base, currency: currency, client: client,
 	}
+}
+
+// wechatCertSerial returns the uppercase hex serial of a platform certificate
+// PEM, or "" when the setting is a bare public key rather than a certificate.
+func wechatCertSerial(raw string) string {
+	material, err := decodeKeyMaterial(raw)
+	if err != nil {
+		return ""
+	}
+	block, _ := pem.Decode(material)
+	if block == nil {
+		return ""
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return ""
+	}
+	return strings.ToUpper(hex.EncodeToString(cert.SerialNumber.Bytes()))
 }
 
 func (p *WeChatPay) ID() string          { return "wechatpay" }
@@ -170,6 +192,12 @@ func (p *WeChatPay) VerifyCallback(header http.Header, body []byte) (Callback, e
 	nonce := header.Get("Wechatpay-Nonce")
 	if signature == "" || timestamp == "" || nonce == "" {
 		return Callback{}, fmt.Errorf("wechatpay: missing signature headers")
+	}
+	// Report a rotated platform certificate as such instead of the less
+	// actionable "invalid signature" the RSA check would otherwise produce.
+	if serial := header.Get("Wechatpay-Serial"); p.platformSerial != "" && serial != "" &&
+		!strings.EqualFold(serial, p.platformSerial) {
+		return Callback{}, fmt.Errorf("wechatpay: platform certificate serial mismatch (got %s, want %s)", serial, p.platformSerial)
 	}
 	sig, err := base64.StdEncoding.DecodeString(signature)
 	if err != nil {

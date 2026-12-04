@@ -21,6 +21,7 @@ import (
 // RSA2 (SHA256withRSA) over the sorted form parameters.
 type Alipay struct {
 	appID           string
+	sellerID        string
 	privateKey      *rsa.PrivateKey
 	alipayPublicKey *rsa.PublicKey
 	gatewayURL      string
@@ -32,6 +33,7 @@ type Alipay struct {
 // AlipayConfig configures an Alipay provider.
 type AlipayConfig struct {
 	AppID           string
+	SellerID        string
 	PrivateKey      string
 	AlipayPublicKey string
 	GatewayURL      string
@@ -68,7 +70,7 @@ func NewAlipay(cfg AlipayConfig) *Alipay {
 		client = newHTTPClient()
 	}
 	return &Alipay{
-		appID: cfg.AppID, privateKey: priv, alipayPublicKey: pub,
+		appID: cfg.AppID, sellerID: strings.TrimSpace(cfg.SellerID), privateKey: priv, alipayPublicKey: pub,
 		gatewayURL: gateway, currency: currency, subject: subject, client: client,
 	}
 }
@@ -196,6 +198,16 @@ func (p *Alipay) VerifyCallback(header http.Header, body []byte) (Callback, erro
 	}
 	if !rsaVerifySHA256(p.alipayPublicKey, []byte(alipaySignContent(params)), sig) {
 		return Callback{}, fmt.Errorf("alipay: invalid signature")
+	}
+	// Alipay's global public key verifies a notification for any app, so the
+	// merchant identity must be checked too: otherwise a buyer who also holds
+	// an Alipay app could have a validly signed TRADE_SUCCESS delivered for a
+	// payment that went to themselves.
+	if params["app_id"] != p.appID {
+		return Callback{}, fmt.Errorf("alipay: notification app_id mismatch")
+	}
+	if p.sellerID != "" && params["seller_id"] != p.sellerID {
+		return Callback{}, fmt.Errorf("alipay: notification seller_id mismatch")
 	}
 	status := strings.ToUpper(strings.TrimSpace(params["trade_status"]))
 	paid := status == "TRADE_SUCCESS" || status == "TRADE_FINISHED"

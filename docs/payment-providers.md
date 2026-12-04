@@ -109,14 +109,11 @@ gateways to enable (a listed gateway missing its credentials is skipped).
 | `TELESRV_PAYMENT_PROVIDERS` | every known id | Gateways to enable |
 | `TELESRV_PAYMENT_PROVIDER_ORDER` | `cryptobot,heleket,platega,stripe` | Preference order |
 | `TELESRV_STARS_TOPUP_TIERS` | `1000:99,2500:199,5000:399` | Stars catalog, USD minor units |
-| `TELESRV_PAYMENT_USD_RUB_RATE` | `0` | USD<->RUB conversion |
-| `TELESRV_PAYMENT_USD_EUR_RATE` | `0` | USD<->EUR conversion |
-| `TELESRV_PAYMENT_USD_CNY_RATE` | `0` | USD<->CNY conversion |
 | `TELESRV_PAYMENT_INTENT_TTL` | `15m` | Checkout intent lifetime |
 | `TELESRV_PAYMENT_RECONCILE_INTERVAL` | `1m` | Reconciler sweep; `0` disables |
 | `TELESRV_PAYMENT_RECONCILE_ATTEMPTS` | `5` | Failures before an intent is flagged for attention |
 | `TELESRV_PAYMENT_INTENT_RETENTION` | `2160h` (90d) | Retention for expired/failed intents; paid rows are kept |
-| `TELESRV_PAYMENT_USD_RUB_RATE` / `_EUR_RATE` / `_CNY_RATE` | (required for a non-USD gateway) | Must be set when an enabled gateway invoices in RUB, EUR or CNY |
+| `TELESRV_PAYMENT_USD_RUB_RATE` / `_EUR_RATE` / `_CNY_RATE` | `0` | USD<->RUB/EUR/CNY conversion; required (rather than defaulted) when an enabled gateway invoices in that currency |
 
 Per-gateway fields (see `.env.example` for the full list):
 
@@ -157,7 +154,7 @@ Per-gateway fields (see `.env.example` for the full list):
 - **coingate**: `API_TOKEN`, `WEBHOOK_SECRET`, `BASE_URL`, `CURRENCY`
 - **nowpayments**: `API_KEY`, `IPN_SECRET`, `BASE_URL`, `CURRENCY`
 - **opennode**: `API_KEY`, `BASE_URL`, `CURRENCY`
-- **alipay**: `APP_ID`, `PRIVATE_KEY` (PEM), `ALIPAY_PUBLIC_KEY` (PEM), `GATEWAY_URL`, `CURRENCY`, `SUBJECT`
+- **alipay**: `APP_ID`, `SELLER_ID`, `PRIVATE_KEY` (PEM), `ALIPAY_PUBLIC_KEY` (PEM), `GATEWAY_URL`, `CURRENCY`, `SUBJECT`
 - **wechatpay**: `MCH_ID`, `APP_ID`, `SERIAL_NO`, `PRIVATE_KEY` (PEM), `API_V3_KEY` (32 bytes), `PLATFORM_CERT` (PEM), `BASE_URL`, `CURRENCY`
 
 ## Operational notes
@@ -188,13 +185,22 @@ Per-gateway fields (see `.env.example` for the full list):
   the client is sent to `/payments/checkout`, and the page renders the payload
   as a scannable QR code. `qr_payload` is stored on `payment_intents`
   (migration `20261129050003_payment_intent_qr`).
+- **PayPal** orders are created with `intent: CAPTURE`. PayPal does **not**
+  capture on its own, so the webhook must be subscribed to
+  `CHECKOUT.ORDER.APPROVED`; that event drives `Check`, which captures the order
+  and reads the settled amount back before the intent is marked paid.
 - **WeChat Pay** needs the APIv3 key (exactly 32 bytes) **and** the current
   WeChat platform certificate/public key; a notification is rejected unless its
-  RSA signature verifies, and its resource is decrypted with AES-256-GCM. Rotate
+  RSA signature verifies, and its resource is decrypted with AES-256-GCM. The
+  `Wechatpay-Serial` header is compared with the configured certificate's serial,
+  so a rotated certificate is reported as a serial mismatch. Rotate
   `PLATFORM_CERT` when WeChat rotates its platform certificate.
 - **Alipay** signs every request and verifies every notification with RSA2 using
-  the app private key and Alipay's public key. `GATEWAY_URL` defaults to the
-  production gateway; use the sandbox gateway while testing.
+  the app private key and Alipay's public key. After the signature the
+  notification's `app_id` (and `seller_id`, when configured) must match, because
+  Alipay's global public key verifies notifications for any Alipay app.
+  `GATEWAY_URL` defaults to the production gateway; use the sandbox gateway while
+  testing.
 - **Adyen** live payments need the account's own endpoint prefix: set
   `TELESRV_PAYMENT_ADYEN_BASE_URL` to
   `https://<prefix>-checkout-live.adyenpayments.com/checkout/v71` (the default

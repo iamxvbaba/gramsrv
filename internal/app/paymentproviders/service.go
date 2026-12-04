@@ -463,9 +463,10 @@ func (s *Service) checkoutURL(token string) string {
 }
 
 // convertMinorUnits converts an amount in one currency's minor unit to
-// another's, pivoting through USD with the operator-set rates. USD, RUB and EUR
-// all use 2 minor digits, so the ratios apply directly. A rate of zero means the
-// currency cannot be priced and the conversion fails.
+// another's, pivoting through USD with the operator-set rates. USD, RUB, EUR and
+// CNY all use 2 minor digits, so the ratios apply directly; a future zero-decimal
+// currency (JPY, KRW) would need a minor-unit-aware path here. A rate of zero
+// means the currency cannot be priced and the conversion fails.
 func convertMinorUnits(from string, minor int64, to string, usdToRUB, usdToEUR, usdToCNY float64) (int64, bool) {
 	from = strings.ToUpper(strings.TrimSpace(from))
 	to = strings.ToUpper(strings.TrimSpace(to))

@@ -240,6 +240,8 @@ func (p *PayPal) VerifyCallback(header http.Header, body []byte) (Callback, erro
 	if !rsaVerifySHA256(key, []byte(message), sig) {
 		return Callback{}, fmt.Errorf("paypal: invalid signature")
 	}
+	// Cache the key only now that it proved to sign this message.
+	p.storeCert(certURL, key)
 	var event struct {
 		EventType string `json:"event_type"`
 		Resource  struct {
@@ -259,24 +261,137 @@ func (p *PayPal) VerifyCallback(header http.Header, body []byte) (Callback, erro
 	if err := json.Unmarshal(body, &event); err != nil {
 		return Callback{}, fmt.Errorf("paypal: decode callback: %w", err)
 	}
-	paid := event.EventType == "PAYMENT.CAPTURE.COMPLETED" &&
-		strings.EqualFold(strings.TrimSpace(event.Resource.Status), "COMPLETED")
-	// The intent is keyed by the order id we created, which the capture event
-	// carries in related_ids; fall back to the capture id for other events.
+	eventType := strings.ToUpper(strings.TrimSpace(event.EventType))
+	// The intent is keyed by the order id we created: a capture event carries it
+	// in related_ids, an order event in resource.id.
 	providerID := event.Resource.SupplementaryData.RelatedIDs.OrderID
 	if providerID == "" {
 		providerID = event.Resource.ID
 	}
+	paid := eventType == "PAYMENT.CAPTURE.COMPLETED" &&
+		strings.EqualFold(strings.TrimSpace(event.Resource.Status), "COMPLETED")
+	// A buyer approval leaves the order APPROVED but does not move money:
+	// something must capture it. Surface the approval as a trigger so the
+	// service calls Check, which performs the capture and reads the settled
+	// amount back from PayPal.
+	trigger := eventType == "CHECKOUT.ORDER.APPROVED"
 	return Callback{
 		ProviderPaymentID: providerID,
-		Status:            event.EventType,
-		Paid:              paid,
+		Status:            eventType,
+		Paid:              paid || trigger,
 		Amount:            event.Resource.Amount.Value,
 		Currency:          strings.ToUpper(event.Resource.Amount.CurrencyCode),
 	}, nil
 }
 
-// certPublicKey returns the cached signing key for certURL, downloading it once.
+// payPalOrder is the subset of an Orders v2 order the capture flow needs.
+type payPalOrder struct {
+	ID            string `json:"id"`
+	Status        string `json:"status"`
+	PurchaseUnits []struct {
+		Amount struct {
+			Value        string `json:"value"`
+			CurrencyCode string `json:"currency_code"`
+		} `json:"amount"`
+		Payments struct {
+			Captures []struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+				Amount struct {
+					Value        string `json:"value"`
+					CurrencyCode string `json:"currency_code"`
+				} `json:"amount"`
+			} `json:"captures"`
+		} `json:"payments"`
+	} `json:"purchase_units"`
+}
+
+// Check captures an approved order and reports the settled amount, so a PayPal
+// checkout reaches "paid" even though PayPal never captures on its own.
+func (p *PayPal) Check(ctx context.Context, providerPaymentID string) (Callback, error) {
+	token, err := p.token(ctx)
+	if err != nil {
+		return Callback{}, err
+	}
+	order, err := p.getOrder(ctx, token, providerPaymentID)
+	if err != nil {
+		return Callback{}, err
+	}
+	if strings.EqualFold(strings.TrimSpace(order.Status), "APPROVED") {
+		order, err = p.captureOrder(ctx, token, providerPaymentID)
+		if err != nil {
+			return Callback{}, err
+		}
+	}
+	amount, currency, paid := paypalCaptureOutcome(order)
+	return Callback{
+		ProviderPaymentID: firstNonEmpty(order.ID, providerPaymentID),
+		Status:            strings.ToUpper(strings.TrimSpace(order.Status)),
+		Paid:              paid,
+		Amount:            amount,
+		Currency:          currency,
+	}, nil
+}
+
+// getOrder reads an order's current state.
+func (p *PayPal) getOrder(ctx context.Context, token, orderID string) (payPalOrder, error) {
+	status, raw, err := doRequest(ctx, p.client, http.MethodGet, p.baseURL+"/v2/checkout/orders/"+url.PathEscape(orderID), headerBearer(token), nil)
+	if err != nil {
+		return payPalOrder{}, fmt.Errorf("paypal: get order: %w", err)
+	}
+	if status != http.StatusOK {
+		return payPalOrder{}, fmt.Errorf("paypal: get order status %d: %s", status, snippet(raw))
+	}
+	var order payPalOrder
+	if err := json.Unmarshal(raw, &order); err != nil {
+		return payPalOrder{}, fmt.Errorf("paypal: decode order: %w", err)
+	}
+	return order, nil
+}
+
+// captureOrder captures an approved order's payment.
+func (p *PayPal) captureOrder(ctx context.Context, token, orderID string) (payPalOrder, error) {
+	header := headerBearer(token)
+	header.Set("Prefer", "return=representation")
+	header.Set("PayPal-Request-Id", orderID+"-capture")
+	status, raw, err := doRequest(ctx, p.client, http.MethodPost, p.baseURL+"/v2/checkout/orders/"+url.PathEscape(orderID)+"/capture", header, []byte("{}"))
+	if err != nil {
+		return payPalOrder{}, fmt.Errorf("paypal: capture order: %w", err)
+	}
+	if status != http.StatusOK && status != http.StatusCreated {
+		return payPalOrder{}, fmt.Errorf("paypal: capture status %d: %s", status, snippet(raw))
+	}
+	var order payPalOrder
+	if err := json.Unmarshal(raw, &order); err != nil {
+		return payPalOrder{}, fmt.Errorf("paypal: decode capture: %w", err)
+	}
+	return order, nil
+}
+
+// paypalCaptureOutcome reports the settled amount and whether the order paid.
+func paypalCaptureOutcome(order payPalOrder) (string, string, bool) {
+	for _, unit := range order.PurchaseUnits {
+		for _, capture := range unit.Payments.Captures {
+			if strings.EqualFold(strings.TrimSpace(capture.Status), "COMPLETED") {
+				return capture.Amount.Value, strings.ToUpper(capture.Amount.CurrencyCode), true
+			}
+		}
+	}
+	// Fall back to the order status when the capture block is absent.
+	if strings.EqualFold(strings.TrimSpace(order.Status), "COMPLETED") && len(order.PurchaseUnits) > 0 {
+		amount := order.PurchaseUnits[0].Amount
+		return amount.Value, strings.ToUpper(amount.CurrencyCode), true
+	}
+	return "", "", false
+}
+
+// paypalCertCacheMax bounds the webhook certificate cache so a stream of forged
+// callbacks cannot grow it without limit.
+const paypalCertCacheMax = 4
+
+// certPublicKey returns the signing key for certURL, reading the bounded cache
+// or downloading it. It does not populate the cache; the caller stores the key
+// only after the signature verifies.
 func (p *PayPal) certPublicKey(ctx context.Context, certURL string) (*rsa.PublicKey, error) {
 	p.certMu.Lock()
 	if key, ok := p.certCache[certURL]; ok {
@@ -287,14 +402,17 @@ func (p *PayPal) certPublicKey(ctx context.Context, certURL string) (*rsa.Public
 	if p.fetchCert == nil {
 		return nil, fmt.Errorf("paypal: certificate fetcher not configured")
 	}
-	key, err := p.fetchCert(ctx, certURL)
-	if err != nil {
-		return nil, err
-	}
+	return p.fetchCert(ctx, certURL)
+}
+
+// storeCert caches a verified signing key, resetting the cache once it is full.
+func (p *PayPal) storeCert(certURL string, key *rsa.PublicKey) {
 	p.certMu.Lock()
+	defer p.certMu.Unlock()
+	if len(p.certCache) >= paypalCertCacheMax {
+		p.certCache = make(map[string]*rsa.PublicKey)
+	}
 	p.certCache[certURL] = key
-	p.certMu.Unlock()
-	return key, nil
 }
 
 // downloadCert fetches a PayPal webhook certificate and parses its RSA key. The
@@ -308,6 +426,9 @@ func (p *PayPal) downloadCert(ctx context.Context, certURL string) (*rsa.PublicK
 	host := strings.ToLower(parsed.Hostname())
 	if host != "paypal.com" && !strings.HasSuffix(host, ".paypal.com") {
 		return nil, fmt.Errorf("paypal: untrusted certificate host %q", host)
+	}
+	if !strings.HasPrefix(parsed.Path, "/v1/notifications/certs/") {
+		return nil, fmt.Errorf("paypal: unexpected certificate path %q", parsed.Path)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, certURL, nil)
 	if err != nil {

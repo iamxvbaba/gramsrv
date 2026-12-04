@@ -377,7 +377,7 @@ func init() {
 			return nil, false
 		}
 		provider := NewAlipay(AlipayConfig{
-			AppID: appID, PrivateKey: priv, AlipayPublicKey: pub,
+			AppID: appID, SellerID: s.first("seller_id", "pid"), PrivateKey: priv, AlipayPublicKey: pub,
 			GatewayURL: s.get("gateway_url"), Currency: s.get("currency"),
 			Subject: s.first("subject", "product_name"),
 		})
