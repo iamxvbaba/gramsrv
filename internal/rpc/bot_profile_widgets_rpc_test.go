@@ -125,6 +125,17 @@ func TestBotsSetBotSettingsRoundTrip(t *testing.T) {
 	}
 }
 
+// A freshly created bot advertises bot_business: the Layer 235
+// profile-authoritative projection keeps the pre-Layer-235 default (every
+// non-system bot) until bots.setBotSettings explicitly clears it.
+func TestBotsDefaultBusinessFlag(t *testing.T) {
+	r, _, _, bot, _, _, _ := newBotSettingsTestRouter(t)
+	user := r.withBotProfileFlags(context.Background(), r.tgUser(bot))
+	if !user.GetBotBusiness() {
+		t.Fatal("freshly created bot did not advertise bot_business")
+	}
+}
+
 func TestBotsSetBotSettingsSelfTarget(t *testing.T) {
 	r, _, _, bot, _, _, _ := newBotSettingsTestRouter(t)
 	// The bot itself, no bot parameter: the caller must be a bot.

@@ -7,7 +7,7 @@
 ALTER TABLE public.bots
     ADD COLUMN inline_mode boolean DEFAULT false NOT NULL,
     ADD COLUMN inline_feedback integer DEFAULT 0 NOT NULL,
-    ADD COLUMN bot_business boolean DEFAULT false NOT NULL,
+    ADD COLUMN bot_business boolean DEFAULT true NOT NULL,
     ADD COLUMN bot_can_manage_bots boolean DEFAULT false NOT NULL,
     ADD COLUMN bot_guestchat boolean DEFAULT false NOT NULL,
     ADD COLUMN bot_guard boolean DEFAULT false NOT NULL,
@@ -39,4 +39,17 @@ CREATE TABLE public.bot_profile_widget_chat_data (
     chat_data text DEFAULT '' NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     PRIMARY KEY (bot_user_id, user_id)
+);
+
+-- Layer 235 makes user.bot_business profile-authoritative. Before that, the
+-- projection set it for every non-system bot, so the column defaults to true to
+-- preserve the bit across the upgrade (and for new bots); bots.setBotSettings
+-- can still clear it per bot. The built-in system accounts
+-- (domain.SystemUserByID) never advertised it.
+UPDATE public.bots
+SET bot_business = false
+WHERE bot_user_id IN (
+    777000, 93372553, 1063110917,
+    1250000007, 1250000011, 1250000013, 1250000015,
+    1250000017, 1250000019, 1250000021, 1250000022
 );

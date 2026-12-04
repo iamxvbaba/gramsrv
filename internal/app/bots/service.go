@@ -620,6 +620,10 @@ func (s *Service) CreateBot(ctx context.Context, ownerUserID int64, name, userna
 	}, domain.BotProfile{
 		OwnerUserID: ownerUserID,
 		TokenSecret: secret,
+		// Preserve the pre-Layer-235 default: every non-system bot advertised
+		// user.bot_business. BotFather/other seed bots are not created here and
+		// stay false.
+		Business: true,
 	})
 	if err != nil {
 		return domain.User{}, "", err
