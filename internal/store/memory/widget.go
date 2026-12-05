@@ -13,12 +13,18 @@ import (
 
 // WidgetStore is the in-memory WidgetStore used by rpc tests.
 type WidgetStore struct {
-	mu      sync.Mutex
-	widgets map[int64]domain.BotWidget
+	mu          sync.Mutex
+	widgets     map[int64]domain.BotWidget
+	profile     map[int64]domain.BotProfileWidget
+	profileChat map[[2]int64]string
 }
 
 func NewWidgetStore() *WidgetStore {
-	return &WidgetStore{widgets: make(map[int64]domain.BotWidget)}
+	return &WidgetStore{
+		widgets:     make(map[int64]domain.BotWidget),
+		profile:     make(map[int64]domain.BotProfileWidget),
+		profileChat: make(map[[2]int64]string),
+	}
 }
 
 // randomWidgetID returns an unpredictable non-zero widget id, matching the
@@ -94,5 +100,47 @@ func (s *WidgetStore) SetWidgetPublicData(_ context.Context, widgetID int64, pub
 	widget.PublicDataHash = hash
 	widget.CacheTime = cacheTime
 	s.widgets[widgetID] = widget
+	return nil
+}
+
+func cloneBotProfileWidget(w domain.BotProfileWidget) domain.BotProfileWidget {
+	w.Payload = append([]byte(nil), w.Payload...)
+	return w
+}
+
+func (s *WidgetStore) GetProfileWidget(_ context.Context, botUserID int64) (domain.BotProfileWidget, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w, ok := s.profile[botUserID]
+	if !ok {
+		return domain.BotProfileWidget{}, false, nil
+	}
+	return cloneBotProfileWidget(w), true, nil
+}
+
+func (s *WidgetStore) UpsertProfileWidget(_ context.Context, widget domain.BotProfileWidget) error {
+	if widget.BotUserID == 0 {
+		return domain.ErrWidgetNotFound
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.profile[widget.BotUserID] = cloneBotProfileWidget(widget)
+	return nil
+}
+
+func (s *WidgetStore) GetProfileWidgetChatData(_ context.Context, botUserID, userID int64) (string, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, ok := s.profileChat[[2]int64{botUserID, userID}]
+	return data, ok, nil
+}
+
+func (s *WidgetStore) UpsertProfileWidgetChatData(_ context.Context, botUserID, userID int64, chatData string) error {
+	if botUserID == 0 || userID == 0 {
+		return domain.ErrWidgetNotFound
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.profileChat[[2]int64{botUserID, userID}] = chatData
 	return nil
 }

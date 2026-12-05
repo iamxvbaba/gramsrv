@@ -66,6 +66,11 @@ func (r *Router) applyBotOwnership(ctx context.Context, viewer int64, users []tg
 			if profile, found := profiles[u.ID]; found {
 				u.Min = false
 				u.SetBotCanEdit(profile.OwnerUserID == viewer)
+				// The Layer 235 capability bits must be applied on every response
+				// boundary, not only the presence/monoforum paths: this overlay
+				// runs for every RPC (finalizePeerResponse/applyPeerReadModels),
+				// so a bot's badge cannot flip between vectors.
+				applyBotCapabilityFlags(u, profile)
 			}
 		}
 	}

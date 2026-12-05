@@ -1407,6 +1407,7 @@ func TestLoadTONEnabledParsesEverything(t *testing.T) {
 	t.Setenv("TELESRV_TON_GAS_BOUNCE", "0")
 	t.Setenv("TELESRV_TON_GAS_EXPIRY", "2m")
 	t.Setenv("TELESRV_TON_GAS_MAX_FEE_NANOTON", "20000000")
+	t.Setenv("TELESRV_TON_STAKING_POOL", "0:0000000000000000000000000000000000000000000000000000000000000000")
 
 	cfg, err := Load()
 	if err != nil {
@@ -1414,6 +1415,9 @@ func TestLoadTONEnabledParsesEverything(t *testing.T) {
 	}
 	if !cfg.TONEnabled {
 		t.Fatal("TONEnabled = false")
+	}
+	if cfg.TON.StakingPoolAddress == "" {
+		t.Fatal("staking pool address was not parsed")
 	}
 	if cfg.TON.Network != "testnet" || cfg.TON.UsePublicPool || len(cfg.TON.Liteservers) != 2 {
 		t.Fatalf("unexpected network config: %+v", cfg.TON)
@@ -1462,6 +1466,7 @@ func TestLoadTONRejectsBadValues(t *testing.T) {
 		{name: "carry all balance", env: map[string]string{"TELESRV_TON_GAS_SEND_MODE": "128"}},
 		{name: "fee above cap", env: map[string]string{"TELESRV_TON_GAS_MAX_FEE_NANOTON": "9999999999"}},
 		{name: "expiry too long", env: map[string]string{"TELESRV_TON_GAS_EXPIRY": "1h"}},
+		{name: "bad staking pool", env: map[string]string{"TELESRV_TON_STAKING_POOL": "not-an-address"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

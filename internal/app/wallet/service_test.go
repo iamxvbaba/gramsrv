@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/testenv"
 )
 
 type stubBalance struct {
@@ -27,6 +28,7 @@ func (s *stubBalance) AccountBalance(context.Context, int64) (int64, error) {
 // not contact any TON node by default. Constructing it must not panic, and
 // provider-backed calls must fail closed instead of pretending to work.
 func TestServiceWithoutProviderFailsClosed(t *testing.T) {
+	testenv.RequiresPOSIX(t)
 	store, err := NewFileStore(filepath.Join(t.TempDir(), "wallet"))
 	if err != nil {
 		t.Fatal(err)
@@ -48,6 +50,7 @@ func TestServiceWithoutProviderFailsClosed(t *testing.T) {
 // With the local TON ledger wired, binding reports the ledger balance instead of
 // contacting a provider.
 func TestServiceUsesLocalLedgerBalance(t *testing.T) {
+	testenv.RequiresPOSIX(t)
 	store, err := NewFileStore(filepath.Join(t.TempDir(), "wallet"))
 	if err != nil {
 		t.Fatal(err)
@@ -82,6 +85,7 @@ func TestServiceRejectsMissingDependency(t *testing.T) {
 // Server-held creation must produce a real mainnet address, keep the private key
 // only as ciphertext, and stay idempotent across a client retry.
 func TestServiceCreatesServerHeldWallet(t *testing.T) {
+	testenv.RequiresPOSIX(t)
 	dir := t.TempDir()
 	store, err := NewFileStore(filepath.Join(dir, "wallet"))
 	if err != nil {
@@ -143,6 +147,7 @@ func TestServiceCreatesServerHeldWallet(t *testing.T) {
 // VerifyOwnership re-verifies a fresh ownership proof (used to gate enableBackup)
 // and rejects a wrong key, a stale timestamp, a bad signature, and no challenge.
 func TestServiceVerifyOwnership(t *testing.T) {
+	testenv.RequiresPOSIX(t)
 	store, err := NewFileStore(filepath.Join(t.TempDir(), "wallet"))
 	if err != nil {
 		t.Fatal(err)
@@ -190,6 +195,7 @@ func TestServiceVerifyOwnership(t *testing.T) {
 
 // The sealed key must open again with the same master key and fail under another.
 func TestKeyCipherRoundTripAndIsolation(t *testing.T) {
+	testenv.RequiresPOSIX(t)
 	dir := t.TempDir()
 	keys, err := LoadOrCreateKeyCipher(filepath.Join(dir, "keys.key"))
 	if err != nil {
@@ -229,6 +235,7 @@ func TestKeyCipherRoundTripAndIsolation(t *testing.T) {
 // Without a master key telesrv must refuse to generate a wallet rather than
 // store an unsealed private key.
 func TestCreateRequiresKeyCipher(t *testing.T) {
+	testenv.RequiresPOSIX(t)
 	store, err := NewFileStore(filepath.Join(t.TempDir(), "wallet"))
 	if err != nil {
 		t.Fatal(err)

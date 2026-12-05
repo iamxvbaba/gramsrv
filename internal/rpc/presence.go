@@ -944,6 +944,10 @@ func applyBotProfileFlags(out *tg.User, profile domain.BotProfile) {
 	if profile.HasAttachMenu {
 		out.SetBotAttachMenu(true)
 	}
+	// Layer 235 bots.setBotSettings capability flags are authoritative: SetXxx
+	// both sets and clears the matching user.flags2 bit, so an explicit
+	// Business=false actually removes bot_business.
+	applyBotCapabilityFlags(out, profile)
 }
 
 func (r *Router) pushUserStatus(ctx context.Context, userID int64, status domain.UserStatus) {

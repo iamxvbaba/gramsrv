@@ -17,4 +17,8 @@ type WalletChainTransaction struct {
 	AmountNanoton int64 // signed from the owner's perspective
 	Incoming      bool
 	Date          int
+	// StakingAction is set for a Layer 236 staking movement
+	// ("deposit"/"withdraw"/"withdraw_pending"); it renders the transaction's
+	// peer as walletTransactionPeerStaking rather than a user/address.
+	StakingAction string
 }

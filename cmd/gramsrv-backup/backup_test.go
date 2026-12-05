@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"telesrv/internal/testenv"
 )
 
 func TestParseDSNURI(t *testing.T) {
@@ -327,6 +329,7 @@ func TestReadChecksumsRejectsMalformed(t *testing.T) {
 }
 
 func TestArchiveRoundTripPreservesModes(t *testing.T) {
+	testenv.RequiresPOSIX(t)
 	src := t.TempDir()
 	secret := filepath.Join(src, "server_rsa.pem")
 	if err := os.WriteFile(secret, []byte("-----BEGIN RSA PRIVATE KEY-----"), 0o600); err != nil {
@@ -440,6 +443,7 @@ func TestExtractArchiveRefusesToOverwriteWithoutForce(t *testing.T) {
 }
 
 func TestSafeArchivePathRejectsTraversal(t *testing.T) {
+	testenv.RequiresPOSIX(t)
 	dest := t.TempDir()
 	for _, name := range []string{"../escape", "/etc/passwd", "a/../../escape"} {
 		if _, err := safeArchivePath(dest, name); err == nil {
@@ -493,6 +497,7 @@ func TestLoadEnvFileParsesQuotesAndExports(t *testing.T) {
 }
 
 func TestDataRootFromBlobDir(t *testing.T) {
+	testenv.RequiresPOSIX(t)
 	if got := dataRootFromBlobDir("/srv", "data/blobs"); got != filepath.Join("/srv", "data") {
 		t.Errorf("dataRootFromBlobDir = %s", got)
 	}
@@ -653,6 +658,7 @@ func TestHumanBytes(t *testing.T) {
 }
 
 func TestWriteEnvFileIsPrivate(t *testing.T) {
+	testenv.RequiresPOSIX(t)
 	path, err := writeEnvFile([]string{"PGPASSWORD=secret"})
 	if err != nil {
 		t.Fatalf("writeEnvFile: %v", err)
@@ -714,6 +720,7 @@ func TestIndexBlobsIgnoresUnrelatedFiles(t *testing.T) {
 // Freezing exists to make the media tree byte consistent, so a failure partway
 // through a capture must still put the writers back.
 func TestFreezeSetRestartsEverythingStopped(t *testing.T) {
+	testenv.RequiresLinux(t)
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "systemctl.log")
 	script := "#!/bin/sh\necho \"$@\" >> " + logPath + "\nexit 0\n"

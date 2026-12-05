@@ -365,6 +365,11 @@ func (r *Router) buildUserFullProjection(ctx context.Context, currentUserID int6
 	}
 	if u.Bot {
 		full.SetBotInfo(r.tgBotInfo(ctx, u))
+		// Layer 235 bot profile widget (botProfileWidget) with the viewer's own
+		// chat_data. Invalidation on edit clears the per-target projection entries.
+		if widget, ok := r.profileWidgetForViewer(ctx, currentUserID, u.ID); ok {
+			full.SetBotProfileWidget(widget)
+		}
 	}
 	if r.deps.Dialogs != nil && u.ID != currentUserID {
 		list, err := r.deps.Dialogs.GetPeerDialogs(ctx, currentUserID, []domain.Peer{{Type: domain.PeerTypeUser, ID: u.ID}})

@@ -201,15 +201,35 @@ func (s *StarGiftLifecycleStore) ConvertStarGift(ctx context.Context, req domain
 }
 
 func (s *StarGiftLifecycleStore) ListResaleStarGifts(ctx context.Context, filter domain.StarGiftResaleFilter) (domain.StarGiftResalePage, error) {
-	if s == nil || s.db == nil || filter.GiftID <= 0 || filter.Limit <= 0 || filter.Limit > domain.MaxSavedStarGiftsLimit ||
+	if s == nil || s.db == nil || filter.Limit <= 0 || filter.Limit > domain.MaxSavedStarGiftsLimit ||
 		filter.SortByPrice && filter.SortByNum || len(filter.Offset) > domain.MaxStarGiftsOffsetBytes {
 		return domain.StarGiftResalePage{}, domain.ErrStarGiftResaleUnavailable
 	}
-	conditions := []string{"u.gift_id=$1", "NOT u.burned", "u.owner_address=''", "NOT l.suspended"}
-	args := []any{filter.GiftID}
+	// The merged method (payments.getResaleStarGiftsMerged) lists across every gift
+	// when gift_ids is empty; the legacy method always passes exactly one GiftID.
+	// A non-empty GiftIDs takes precedence.
+	giftIDs := filter.GiftIDs
+	if len(giftIDs) == 0 && filter.GiftID > 0 {
+		giftIDs = []int64{filter.GiftID}
+	}
+	if len(giftIDs) > domain.MaxStarGiftResaleGiftIDs {
+		return domain.StarGiftResalePage{}, domain.ErrStarGiftResaleUnavailable
+	}
+	args := []any{}
 	nextArg := func(value any) string {
 		args = append(args, value)
 		return "$" + strconv.Itoa(len(args))
+	}
+	conditions := []string{"NOT u.burned", "u.owner_address=''", "NOT l.suspended"}
+	if len(giftIDs) > 0 {
+		conditions = append(conditions, "u.gift_id=ANY("+nextArg(giftIDs)+"::bigint[])")
+	}
+	// Query is a case-insensitive substring match on the collectible's title or
+	// its slug. Wildcards are escaped so a '%' in the query stays literal.
+	if query := strings.TrimSpace(filter.Query); query != "" {
+		pattern := "%" + escapeLike(query) + "%"
+		conditions = append(conditions,
+			"(u.title ILIKE "+nextArg(pattern)+` ESCAPE '\' OR u.slug ILIKE `+nextArg(pattern)+` ESCAPE '\')`)
 	}
 	if filter.StarsOnly {
 		conditions = append(conditions, "l.currency='XTR'")
@@ -229,11 +249,31 @@ WHERE model.collectible_revision_id=u.collectible_revision_id AND model.crafted)
 		conditions = append(conditions, "u.backdrop_attribute_id IN (SELECT id FROM star_gift_collectible_backdrops WHERE backdrop_id::bigint=ANY("+nextArg(filter.BackdropIDs)+"::bigint[]))")
 	}
 	order := "l.updated_at DESC, u.id DESC"
-	if filter.SortByPrice {
+	switch {
+	case filter.SortByPrice && filter.SortDesc:
+		order = "l.amount DESC, u.id DESC"
+	case filter.SortByPrice:
 		order = "l.amount, u.id"
-	} else if filter.SortByNum {
+	case filter.SortByNum && filter.SortDesc:
+		order = "u.num DESC, u.id DESC"
+	case filter.SortByNum:
 		order = "u.num, u.id"
+	case filter.SortDesc:
+		// The default order is already descending (recently listed first);
+		// sort_desc flips it to ascending.
+		order = "l.updated_at, u.id"
 	}
+	// A deleted account is pulled off the marketplace. The listing rows survive for
+	// history, but a tombstone seller must never appear in the market, in its
+	// counts, or be buyable.
+	conditions = append(conditions, `NOT EXISTS (
+SELECT 1 FROM users seller
+WHERE seller.id = l.seller_peer_id AND seller.deleted_at IS NOT NULL
+  AND l.seller_peer_type = 'user')`)
+	// Count is the total matching set, independent of the page cursor appended
+	// below; otherwise page 2 would report only the remaining rows.
+	countWhere := strings.Join(conditions, " AND ")
+	countArgs := append([]any(nil), args...)
 	if filter.Offset != "" {
 		parts := strings.Split(filter.Offset, ":")
 		if len(parts) != 3 {
@@ -244,30 +284,32 @@ WHERE model.collectible_revision_id=u.collectible_revision_id AND model.crafted)
 		if valueErr != nil || idErr != nil || value < 0 || id <= 0 {
 			return domain.StarGiftResalePage{}, domain.ErrStarGiftResaleUnavailable
 		}
+		// A reversed order walks the same key in the opposite direction, so the
+		// keyset comparison flips with SortDesc while the prefix keeps naming the
+		// sort column. The client repeats the same sort flags on the follow-up
+		// request, and the next offset is rebuilt from the last row of this page.
 		switch {
 		case filter.SortByPrice && parts[0] == "p":
 			p1, p2 := nextArg(value), nextArg(id)
-			conditions = append(conditions, "(l.amount,u.id)>("+p1+","+p2+")")
+			conditions = append(conditions, "(l.amount,u.id)"+keysetOp(filter.SortDesc)+"("+p1+","+p2+")")
 		case filter.SortByNum && parts[0] == "n":
 			p1, p2 := nextArg(value), nextArg(id)
-			conditions = append(conditions, "(u.num,u.id)>("+p1+","+p2+")")
+			conditions = append(conditions, "(u.num,u.id)"+keysetOp(filter.SortDesc)+"("+p1+","+p2+")")
 		case !filter.SortByPrice && !filter.SortByNum && parts[0] == "d":
 			p1, p2 := nextArg(value), nextArg(id)
-			conditions = append(conditions, "(l.updated_at,u.id)<("+p1+","+p2+")")
+			// The default order is DESC, so the ascending (sort_desc) walk uses '>'.
+			op := "<"
+			if filter.SortDesc {
+				op = ">"
+			}
+			conditions = append(conditions, "(l.updated_at,u.id)"+op+"("+p1+","+p2+")")
 		default:
 			return domain.StarGiftResalePage{}, domain.ErrStarGiftResaleUnavailable
 		}
 	}
-	// A deleted account is pulled off the marketplace. The listing rows survive for
-	// history, but a tombstone seller must never appear in the market, in its
-	// counts, or be buyable.
-	conditions = append(conditions, `NOT EXISTS (
-SELECT 1 FROM users seller
-WHERE seller.id = l.seller_peer_id AND seller.deleted_at IS NOT NULL
-  AND l.seller_peer_type = 'user')`)
 	where := strings.Join(conditions, " AND ")
 	var total int
-	if err := s.db.QueryRow(ctx, `SELECT COUNT(*) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id WHERE `+where, args...).Scan(&total); err != nil {
+	if err := s.db.QueryRow(ctx, `SELECT COUNT(*) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id WHERE `+countWhere, countArgs...).Scan(&total); err != nil {
 		return domain.StarGiftResalePage{}, fmt.Errorf("count resale star gifts: %w", err)
 	}
 	limitArg := nextArg(filter.Limit + 1)
@@ -323,6 +365,15 @@ WHERE `+where+` ORDER BY `+order+` LIMIT `+limitArg, args...)
 		}
 	}
 	return page, nil
+}
+
+// keysetOp returns the row-comparison operator for an ascending (sort_desc
+// false, '>') or descending (sort_desc true, '<') keyset walk.
+func keysetOp(sortDesc bool) string {
+	if sortDesc {
+		return "<"
+	}
+	return ">"
 }
 
 func (s *StarGiftLifecycleStore) UniqueStarGiftValueInfo(ctx context.Context, uniqueGiftID int64) (domain.StarGiftValueInfo, error) {

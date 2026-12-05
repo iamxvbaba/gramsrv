@@ -620,6 +620,10 @@ func (s *Service) CreateBot(ctx context.Context, ownerUserID int64, name, userna
 	}, domain.BotProfile{
 		OwnerUserID: ownerUserID,
 		TokenSecret: secret,
+		// Preserve the pre-Layer-235 default: every non-system bot advertised
+		// user.bot_business. BotFather/other seed bots are not created here and
+		// stay false.
+		Business: true,
 	})
 	if err != nil {
 		return domain.User{}, "", err
@@ -913,6 +917,34 @@ func (s *Service) SetInlinePlaceholder(ctx context.Context, botUserID int64, pla
 		return 0, domain.ErrBotInlinePlaceholderInvalid
 	}
 	version, err := s.bots.SetBotInlinePlaceholder(ctx, botUserID, placeholder)
+	if err != nil {
+		return 0, err
+	}
+	s.invalidateBotReadCaches(ctx, botUserID)
+	return version, nil
+}
+
+// SetBotSettings applies a partial bots.setBotSettings (Layer 235) update: the
+// capability/profile flags stored on the bots row, alongside inline mode/geo.
+// The inline placeholder is bounded like SetInlinePlaceholder; an empty update
+// is a no-op. Returns the bumped bot_info_version.
+func (s *Service) SetBotSettings(ctx context.Context, botUserID int64, upd domain.BotSettingsUpdate) (int, error) {
+	if upd.SetInlinePlaceholder {
+		upd.InlinePlaceholder = strings.TrimSpace(upd.InlinePlaceholder)
+		if utf8.RuneCountInString(upd.InlinePlaceholder) > domain.MaxBotInlinePlaceholderLen {
+			return 0, domain.ErrBotInlinePlaceholderInvalid
+		}
+	}
+	if upd.SetInlineFeedback && (upd.InlineFeedback < 0 || upd.InlineFeedback > domain.MaxBotInlineFeedback) {
+		return 0, domain.ErrBotInlineFeedbackInvalid
+	}
+	if upd.SetCallbackMode && utf8.RuneCountInString(upd.CallbackMode) > domain.MaxBotCallbackModeLen {
+		return 0, domain.ErrBotCallbackModeInvalid
+	}
+	if upd.Empty() {
+		return 0, nil
+	}
+	version, err := s.bots.UpdateBotSettings(ctx, botUserID, upd)
 	if err != nil {
 		return 0, err
 	}

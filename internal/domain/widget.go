@@ -122,3 +122,28 @@ type BotWidget struct {
 type BotWidgetQueryAnswer struct {
 	Result string
 }
+
+// BotProfileWidget is the single profile widget a bot account can own (TL
+// botProfileWidget, Layer 235). It is deliberately separate from BotWidget: a
+// profile widget is keyed by the bot itself (no message media, no width/height)
+// and is projected into userFull.bot_profile_widget. PublicData is the shared,
+// server-hashed payload edited via bots.editProfileWidgetData; per-viewer
+// ChatData lives in BotProfileWidgetChatData.
+type BotProfileWidget struct {
+	BotUserID       int64
+	CanQuery        bool
+	BackgroundQuery bool
+	Payload         []byte
+	PublicData      string
+	PublicDataHash  int64
+	CacheTime       int
+}
+
+// BotProfileWidgetChatData is the per-viewer chat_data a bot attaches to its
+// profile widget via bots.editProfileWidgetChatData. It is returned only to the
+// addressed viewer in userFull.bot_profile_widget.chat_data.
+type BotProfileWidgetChatData struct {
+	BotUserID int64
+	UserID    int64
+	ChatData  string
+}

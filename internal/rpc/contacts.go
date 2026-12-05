@@ -1101,6 +1101,10 @@ func tgPeerSettings(settings domain.PeerSettings) tg.PeerSettings {
 			out.SetBusinessBotCanReply(true)
 		}
 	}
+	if settings.Spam {
+		// Layer 235 peerSettings.spam: the viewer marked this peer as spam.
+		out.SetSpam(true)
+	}
 	return out
 }
 

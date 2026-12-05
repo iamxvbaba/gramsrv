@@ -382,6 +382,7 @@ type BotsService interface {
 	SetBotMenuButton(ctx context.Context, botUserID int64, button domain.BotMenuButton) (int, error)
 	GetBotMenuButton(ctx context.Context, botUserID int64) (domain.BotMenuButton, error)
 	SetInlinePlaceholder(ctx context.Context, botUserID int64, placeholder string) (int, error)
+	SetBotSettings(ctx context.Context, botUserID int64, upd domain.BotSettingsUpdate) (int, error)
 	CanSendMessage(ctx context.Context, userID, botUserID int64) (bool, error)
 	AllowSendMessage(ctx context.Context, userID, botUserID int64, fromRequest bool) (bool, error)
 	UpsertBotApp(ctx context.Context, botUserID int64, app domain.BotApp) (domain.BotApp, int, error)
@@ -824,6 +825,7 @@ type ChannelsService interface {
 	SetParticipantsHidden(ctx context.Context, userID, channelID int64, enabled bool) (domain.Channel, error)
 	SetForum(ctx context.Context, userID, channelID int64, enabled, tabs bool) (domain.Channel, error)
 	SetAutotranslation(ctx context.Context, userID, channelID int64, enabled bool) (domain.Channel, error)
+	SetNews(ctx context.Context, userID, channelID int64, enabled bool) (domain.Channel, error)
 	SetRestrictedSponsored(ctx context.Context, userID, channelID int64, restricted bool) (domain.Channel, error)
 	SetPaidMessagesPrice(ctx context.Context, userID, channelID int64, stars int64, broadcastMessagesAllowed bool) (domain.ChannelPaidMessagesPriceResult, error)
 	SetAntiSpam(ctx context.Context, userID, channelID int64, enabled bool) (domain.Channel, error)
@@ -1265,7 +1267,15 @@ type Deps struct {
 	// PushTokens persists device push tokens from account.registerDevice. When
 	// nil (push disabled) the register/unregister RPCs stay no-ops returning
 	// true, which is the behaviour before push support existed.
-	PushTokens  store.PushTokenStore
+	PushTokens store.PushTokenStore
+	// Feed persists the Layer 235 feed read state, selected interest categories
+	// and per-post feedback. When nil the feed methods answer the empty/lenient
+	// default for the read paths and reject the stateful ones.
+	Feed store.FeedStore
+	// PeerSpam persists the viewer-scoped messages.reportSpam marking that backs
+	// dialog.spam and peerSettings.spam (Layer 235). When nil the marking is
+	// skipped: reportSpam/reportNotSpam still succeed and the flags stay false.
+	PeerSpam    store.PeerSpamStore
 	Limiter     RateLimiter
 	Metrics     Metrics
 	SecretChats SecretChatService

@@ -504,51 +504,56 @@ func (r *Router) onPaymentsGetUniqueStarGiftValueInfo(ctx context.Context, req *
 	return out, nil
 }
 
-func (r *Router) onPaymentsGetResaleStarGifts(ctx context.Context, req *tg.PaymentsGetResaleStarGiftsRequest) (*tg.PaymentsResaleStarGifts, error) {
-	if req == nil || r.deps.Gifts == nil {
-		return nil, starGiftInvalidErr()
+// starGiftResaleEmptyPage is the empty payments.ResaleStarGifts page. A request
+// constrained to a resale source this deployment does not serve (TON/Fragment)
+// answers with it rather than leaking the Stars listings the client did not ask
+// for.
+func starGiftResaleEmptyPage() *tg.PaymentsResaleStarGifts {
+	return &tg.PaymentsResaleStarGifts{
+		Count: 0,
+		Gifts: []tg.StarGiftClass{},
+		Users: []tg.UserClass{},
+		Chats: []tg.ChatClass{},
 	}
-	// Layer 234 adds ton_only/fragment_only. The self-hosted ledger lists only
-	// Stars-priced resale, so it has no TON or Fragment sale source: a request
-	// constrained to those matches nothing and answers with an empty page rather
-	// than leaking Stars listings the client did not ask for.
-	if req.TonOnly || req.FragmentOnly {
-		return &tg.PaymentsResaleStarGifts{
-			Count: 0,
-			Gifts: []tg.StarGiftClass{},
-			Users: []tg.UserClass{},
-			Chats: []tg.ChatClass{},
-		}, nil
-	}
-	filter := domain.StarGiftResaleFilter{GiftID: req.GiftID, SortByPrice: req.SortByPrice, SortByNum: req.SortByNum,
-		ForCraft: req.ForCraft, StarsOnly: req.StarsOnly, Offset: req.Offset, Limit: req.Limit}
-	if filter.Limit <= 0 {
-		filter.Limit = domain.MaxSavedStarGiftsLimit
-	}
-	if attributes, ok := req.GetAttributes(); ok {
-		for _, attribute := range attributes {
-			switch value := attribute.(type) {
-			case *tg.StarGiftAttributeIDModel:
-				if value != nil && value.DocumentID > 0 {
-					filter.ModelIDs = append(filter.ModelIDs, value.DocumentID)
-				}
-			case *tg.StarGiftAttributeIDPattern:
-				if value != nil && value.DocumentID > 0 {
-					filter.PatternIDs = append(filter.PatternIDs, value.DocumentID)
-				}
-			case *tg.StarGiftAttributeIDBackdrop:
-				if value != nil && value.BackdropID > 0 {
-					filter.BackdropIDs = append(filter.BackdropIDs, int64(value.BackdropID))
-				}
-			default:
-				return nil, starGiftInvalidErr()
+}
+
+// applyResaleAttributes maps the explicit StarGiftAttributeId vector onto the
+// filter. A malformed attribute is a client error.
+func applyResaleAttributes(attributes []tg.StarGiftAttributeIDClass, filter *domain.StarGiftResaleFilter) error {
+	for _, attribute := range attributes {
+		switch value := attribute.(type) {
+		case *tg.StarGiftAttributeIDModel:
+			if value != nil && value.DocumentID > 0 {
+				filter.ModelIDs = append(filter.ModelIDs, value.DocumentID)
 			}
+		case *tg.StarGiftAttributeIDPattern:
+			if value != nil && value.DocumentID > 0 {
+				filter.PatternIDs = append(filter.PatternIDs, value.DocumentID)
+			}
+		case *tg.StarGiftAttributeIDBackdrop:
+			if value != nil && value.BackdropID > 0 {
+				filter.BackdropIDs = append(filter.BackdropIDs, int64(value.BackdropID))
+			}
+		default:
+			return starGiftInvalidErr()
 		}
 	}
-	page, err := r.deps.Gifts.ListResale(ctx, filter)
-	if err != nil {
-		return nil, starGiftLifecycleErr(err)
-	}
+	return nil
+}
+
+// resaleStarGiftsOptions carries the getResaleStarGifts attribute-cache
+// handshake. PreviewGiftID selects the collectible pool whose attribute list is
+// published when the caller's cached AttributesHash is stale; a zero id or
+// AttributesHashSet=false skips it.
+type resaleStarGiftsOptions struct {
+	PreviewGiftID     int64
+	AttributesHash    int64
+	AttributesHashSet bool
+}
+
+// resaleStarGiftsResult projects a marketplace page into payments.ResaleStarGifts
+// shared by payments.getResaleStarGifts and payments.getResaleStarGiftsMerged.
+func (r *Router) resaleStarGiftsResult(ctx context.Context, page domain.StarGiftResalePage, opts resaleStarGiftsOptions) (*tg.PaymentsResaleStarGifts, error) {
 	out := &tg.PaymentsResaleStarGifts{Count: page.Count, Gifts: make([]tg.StarGiftClass, 0, len(page.Gifts)),
 		Users: []tg.UserClass{}, Chats: []tg.ChatClass{}}
 	userIDs, channelIDs := make([]int64, 0), make([]int64, 0)
@@ -566,8 +571,8 @@ func (r *Router) onPaymentsGetResaleStarGifts(ctx context.Context, req *tg.Payme
 	viewerID, _, _ := r.currentUserID(ctx)
 	out.Users = r.tgUsersForViewer(viewerID, r.domainUsersForIDs(ctx, viewerID, uniqueInt64(userIDs)))
 	out.Chats = r.tgChatsForChannelIDs(ctx, viewerID, uniqueInt64(channelIDs))
-	if attributesHash, requested := req.GetAttributesHash(); requested {
-		preview, found, previewErr := r.deps.Gifts.CollectiblePreview(ctx, req.GiftID)
+	if opts.AttributesHashSet {
+		preview, found, previewErr := r.deps.Gifts.CollectiblePreview(ctx, opts.PreviewGiftID)
 		if previewErr != nil {
 			return nil, internalErr()
 		}
@@ -578,7 +583,7 @@ func (r *Router) onPaymentsGetResaleStarGifts(ctx context.Context, req *tg.Payme
 			// produces "explicit flag has nil interface field attributes". When the
 			// caller's hash already matches, omit the flag entirely (the client keeps
 			// its cached attribute list); otherwise publish the list and hash together.
-			if attributesHash != hash {
+			if opts.AttributesHash != hash {
 				attributes := make([]tg.StarGiftAttributeClass, 0, len(preview.Models)+len(preview.Patterns)+len(preview.Backdrops))
 				for _, attribute := range preview.Models {
 					attributes = append(attributes, tgStarGiftAttribute(attribute))
@@ -595,6 +600,103 @@ func (r *Router) onPaymentsGetResaleStarGifts(ctx context.Context, req *tg.Payme
 		}
 	}
 	return out, nil
+}
+
+func (r *Router) onPaymentsGetResaleStarGifts(ctx context.Context, req *tg.PaymentsGetResaleStarGiftsRequest) (*tg.PaymentsResaleStarGifts, error) {
+	if req == nil || r.deps.Gifts == nil {
+		return nil, starGiftInvalidErr()
+	}
+	// Layer 234 adds ton_only/fragment_only. The self-hosted ledger lists only
+	// Stars-priced resale, so it has no TON or Fragment sale source: a request
+	// constrained to those matches nothing and answers with an empty page rather
+	// than leaking Stars listings the client did not ask for.
+	if req.TonOnly || req.FragmentOnly {
+		return starGiftResaleEmptyPage(), nil
+	}
+	filter := domain.StarGiftResaleFilter{GiftID: req.GiftID, SortByPrice: req.SortByPrice, SortByNum: req.SortByNum,
+		ForCraft: req.ForCraft, StarsOnly: req.StarsOnly, Offset: req.Offset, Limit: req.Limit}
+	if filter.Limit <= 0 {
+		filter.Limit = domain.MaxSavedStarGiftsLimit
+	}
+	if attributes, ok := req.GetAttributes(); ok {
+		if err := applyResaleAttributes(attributes, &filter); err != nil {
+			return nil, err
+		}
+	}
+	page, err := r.deps.Gifts.ListResale(ctx, filter)
+	if err != nil {
+		return nil, starGiftLifecycleErr(err)
+	}
+	attributesHash, attributesHashSet := req.GetAttributesHash()
+	return r.resaleStarGiftsResult(ctx, page, resaleStarGiftsOptions{
+		PreviewGiftID:     req.GiftID,
+		AttributesHash:    attributesHash,
+		AttributesHashSet: attributesHashSet,
+	})
+}
+
+// onPaymentsGetResaleStarGiftsMerged (Layer 235) is the merged marketplace read:
+// it lists across every gift unless gift_ids narrows it, supports a title/slug
+// query and a reversed order, and keeps the getResaleStarGifts result shape.
+//
+// attributes is the server-side attribute selector. attributes_hash is the
+// client's cached-filter handshake: when gift_ids names exactly one collectible
+// pool the merged read publishes that pool's attribute hash (and list, when the
+// caller's hash is stale), exactly like payments.getResaleStarGifts. With zero
+// or several gift ids there is no single pool the hash could describe, so it is
+// ignored.
+func (r *Router) onPaymentsGetResaleStarGiftsMerged(ctx context.Context, req *tg.PaymentsGetResaleStarGiftsMergedRequest) (*tg.PaymentsResaleStarGifts, error) {
+	if req == nil || r.deps.Gifts == nil {
+		return nil, starGiftInvalidErr()
+	}
+	// The self-hosted ledger lists only Stars-priced resale, so a request
+	// constrained to TON matches nothing and answers an empty page, matching the
+	// legacy method's ton_only decision.
+	if req.TonOnly {
+		return starGiftResaleEmptyPage(), nil
+	}
+	if len(req.GiftIDs) > domain.MaxStarGiftResaleGiftIDs {
+		return nil, starGiftInvalidErr()
+	}
+	filter := domain.StarGiftResaleFilter{
+		GiftIDs: req.GiftIDs, SortByPrice: req.SortByPrice, SortByNum: req.SortByNum,
+		SortDesc: req.SortDesc, StarsOnly: req.StarsOnly, Offset: req.Offset, Limit: req.Limit,
+	}
+	if query, ok := req.GetQuery(); ok {
+		filter.Query = strings.TrimSpace(query)
+		if len([]rune(filter.Query)) > domain.MaxStarGiftResaleQueryRunes {
+			return nil, starGiftInvalidErr()
+		}
+	}
+	// getSavedStarGifts style clamp: a missing or oversized limit is capped, not
+	// rejected, so a legacy client still gets a page.
+	if filter.Limit <= 0 || filter.Limit > domain.MaxSavedStarGiftsLimit {
+		filter.Limit = domain.MaxSavedStarGiftsLimit
+	}
+	if attributes, ok := req.GetAttributes(); ok {
+		if len(attributes) > domain.MaxStarGiftResaleAttributes {
+			return nil, starGiftInvalidErr()
+		}
+		if err := applyResaleAttributes(attributes, &filter); err != nil {
+			return nil, err
+		}
+	}
+	page, err := r.deps.Gifts.ListResale(ctx, filter)
+	if err != nil {
+		return nil, starGiftLifecycleErr(err)
+	}
+	// The attribute-cache handshake needs a single collectible pool to describe;
+	// reuse the legacy getResaleStarGifts behavior when gift_ids names exactly one.
+	opts := resaleStarGiftsOptions{}
+	if len(req.GiftIDs) == 1 {
+		attributesHash, attributesHashSet := req.GetAttributesHash()
+		opts = resaleStarGiftsOptions{
+			PreviewGiftID:     req.GiftIDs[0],
+			AttributesHash:    attributesHash,
+			AttributesHashSet: attributesHashSet,
+		}
+	}
+	return r.resaleStarGiftsResult(ctx, page, opts)
 }
 
 func (r *Router) onPaymentsUpdateStarGiftPrice(ctx context.Context, req *tg.PaymentsUpdateStarGiftPriceRequest) (tg.UpdatesClass, error) {

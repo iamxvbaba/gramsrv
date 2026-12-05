@@ -299,6 +299,56 @@ func (s *BotStore) SetBotChatHistory(_ context.Context, botUserID int64, chatHis
 	return s.editProfile(botUserID, func(p *domain.BotProfile) { p.ChatHistory = chatHistory })
 }
 
+func (s *BotStore) UpdateBotSettings(_ context.Context, botUserID int64, upd domain.BotSettingsUpdate) (int, error) {
+	return s.editProfile(botUserID, func(p *domain.BotProfile) {
+		if upd.SetInlineMode {
+			p.InlineMode = upd.InlineMode
+		}
+		if upd.SetInlinePlaceholder {
+			p.InlinePlaceholder = upd.InlinePlaceholder
+		}
+		if upd.SetInlineGeo {
+			p.InlineGeo = upd.InlineGeo
+		}
+		if upd.SetInlineFeedback {
+			p.InlineFeedback = upd.InlineFeedback
+		}
+		if upd.SetNochats {
+			p.Nochats = upd.Nochats
+		}
+		if upd.SetChatHistory {
+			p.ChatHistory = upd.ChatHistory
+		}
+		if upd.SetBusiness {
+			p.Business = upd.Business
+		}
+		if upd.SetCanManageBots {
+			p.CanManageBots = upd.CanManageBots
+		}
+		if upd.SetGuestchat {
+			p.Guestchat = upd.Guestchat
+		}
+		if upd.SetGuard {
+			p.Guard = upd.Guard
+		}
+		if upd.SetForumView {
+			p.ForumView = upd.ForumView
+		}
+		if upd.SetForumCanManageTopics {
+			p.ForumCanManageTopics = upd.ForumCanManageTopics
+		}
+		if upd.SetForumSidebar {
+			p.ForumSidebar = upd.ForumSidebar
+		}
+		if upd.SetBotToBotCommunicationMode {
+			p.BotToBotCommunicationMode = upd.BotToBotCommunicationMode
+		}
+		if upd.SetCallbackMode {
+			p.CallbackMode = upd.CallbackMode
+		}
+	})
+}
+
 func (s *BotStore) CanBotSendMessage(_ context.Context, botUserID, userID int64) (bool, error) {
 	if botUserID == 0 || userID == 0 || botUserID == userID {
 		return false, nil

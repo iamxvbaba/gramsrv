@@ -94,4 +94,7 @@ type PeerSettings struct {
 	BusinessBotManageURL  string
 	BusinessBotPaused     bool
 	BusinessBotCanReply   bool
+	// Spam is the viewer's messages.reportSpam marking for the peer (Layer 235
+	// peerSettings.spam). It is per-viewer, not a peer-owned fact.
+	Spam bool
 }

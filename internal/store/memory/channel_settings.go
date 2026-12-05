@@ -487,6 +487,28 @@ func (s *ChannelStore) SetAutotranslation(_ context.Context, userID, channelID i
 	return cloneChannel(channel), nil
 }
 
+func (s *ChannelStore) SetChannelNews(_ context.Context, userID, channelID int64, enabled bool) (domain.Channel, error) {
+	if userID == 0 || channelID == 0 {
+		return domain.Channel{}, domain.ErrChannelInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	channel, err := s.channelForMemberLocked(userID, channelID)
+	if err != nil {
+		return domain.Channel{}, err
+	}
+	member := s.members[channelID][userID]
+	if !canChangeChannelInfo(member) {
+		return domain.Channel{}, domain.ErrChannelAdminRequired
+	}
+	if !channel.Broadcast {
+		return domain.Channel{}, domain.ErrChannelNotModified
+	}
+	channel.InNews = enabled
+	s.channels[channelID] = channel
+	return cloneChannel(channel), nil
+}
+
 func (s *ChannelStore) SetRestrictedSponsored(_ context.Context, userID, channelID int64, restricted bool) (domain.Channel, error) {
 	if userID == 0 || channelID == 0 {
 		return domain.Channel{}, domain.ErrChannelInvalid

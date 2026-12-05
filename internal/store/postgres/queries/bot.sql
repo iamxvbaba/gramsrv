@@ -45,6 +45,27 @@ UPDATE bots SET bot_nochats = $2, updated_at = now() WHERE bot_user_id = $1;
 -- name: SetBotChatHistoryRow :execrows
 UPDATE bots SET bot_chat_history = $2, updated_at = now() WHERE bot_user_id = $1;
 
+-- name: UpdateBotSettingsRow :execrows
+-- Partial bots.setBotSettings update: a NULL narg leaves that setting untouched.
+UPDATE bots
+SET inline_mode = COALESCE(sqlc.narg(inline_mode), inline_mode),
+    inline_placeholder = COALESCE(sqlc.narg(inline_placeholder), inline_placeholder),
+    bot_inline_geo = COALESCE(sqlc.narg(bot_inline_geo), bot_inline_geo),
+    inline_feedback = COALESCE(sqlc.narg(inline_feedback), inline_feedback),
+    bot_nochats = COALESCE(sqlc.narg(bot_nochats), bot_nochats),
+    bot_chat_history = COALESCE(sqlc.narg(bot_chat_history), bot_chat_history),
+    bot_business = COALESCE(sqlc.narg(bot_business), bot_business),
+    bot_can_manage_bots = COALESCE(sqlc.narg(bot_can_manage_bots), bot_can_manage_bots),
+    bot_guestchat = COALESCE(sqlc.narg(bot_guestchat), bot_guestchat),
+    bot_guard = COALESCE(sqlc.narg(bot_guard), bot_guard),
+    bot_forum_view = COALESCE(sqlc.narg(bot_forum_view), bot_forum_view),
+    bot_forum_can_manage_topics = COALESCE(sqlc.narg(bot_forum_can_manage_topics), bot_forum_can_manage_topics),
+    bot_forum_sidebar = COALESCE(sqlc.narg(bot_forum_sidebar), bot_forum_sidebar),
+    bot_to_bot_communication_mode = COALESCE(sqlc.narg(bot_to_bot_communication_mode), bot_to_bot_communication_mode),
+    callback_mode = COALESCE(sqlc.narg(callback_mode), callback_mode),
+    updated_at = now()
+WHERE bot_user_id = $1;
+
 -- name: CanBotSendMessage :one
 SELECT EXISTS (
     SELECT 1

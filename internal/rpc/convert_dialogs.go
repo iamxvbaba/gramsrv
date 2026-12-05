@@ -188,6 +188,10 @@ func tgDialog(d domain.Dialog) *tg.Dialog {
 	if d.Draft != nil {
 		out.SetDraft(tgDialogDraft(*d.Draft))
 	}
+	if d.Spam {
+		// Layer 235 dialog.spam: the viewing user marked this peer as spam.
+		out.SetSpam(true)
+	}
 	return out
 }
 

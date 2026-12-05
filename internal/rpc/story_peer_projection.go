@@ -68,6 +68,7 @@ func (r *Router) applyStoryMaxIDsToChats(ctx context.Context, viewerUserID int64
 
 func (r *Router) tgMessagesDialogs(ctx context.Context, viewerUserID int64, list domain.DialogList) tg.MessagesDialogsClass {
 	list = r.withDialogNotifySettings(ctx, viewerUserID, list)
+	list = r.withDialogSpamFlags(ctx, viewerUserID, list)
 	out := tgMessagesDialogs(viewerUserID, list)
 	switch v := out.(type) {
 	case *tg.MessagesDialogs:
@@ -80,6 +81,7 @@ func (r *Router) tgMessagesDialogs(ctx context.Context, viewerUserID int64, list
 
 func (r *Router) tgPeerDialogs(ctx context.Context, viewerUserID int64, list domain.DialogList, st domain.UpdateState) *tg.MessagesPeerDialogs {
 	list = r.withDialogNotifySettings(ctx, viewerUserID, list)
+	list = r.withDialogSpamFlags(ctx, viewerUserID, list)
 	out := tgPeerDialogs(viewerUserID, list, st)
 	r.applyPeerReadModels(ctx, viewerUserID, out.Users, out.Chats)
 	return out

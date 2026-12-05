@@ -208,6 +208,26 @@ func tgUserPeerColor(color domain.PeerColor) tg.PeerColorClass {
 	return out
 }
 
+// applyBotCapabilityFlags projects the Layer 235 bots.setBotSettings capability
+// flags onto user#b1b8cc83 flags2. SetXxx is used for every bit so an explicit
+// false clears it; the caller only invokes this once the bot's stored profile is
+// known, making the profile the authority for these bits.
+func applyBotCapabilityFlags(out *tg.User, profile domain.BotProfile) {
+	if out == nil {
+		return
+	}
+	// System accounts never advertise bot_business: the migration backfill
+	// excludes them by a hard-coded id list that cannot know an
+	// operator-overridden premium bot id, so gate it on IsSystemUserID too.
+	out.SetBotBusiness(profile.Business && !domain.IsSystemUserID(out.ID))
+	out.SetBotCanManageBots(profile.CanManageBots)
+	out.SetBotGuestchat(profile.Guestchat)
+	out.SetBotGuard(profile.Guard)
+	out.SetBotForumView(profile.ForumView)
+	out.SetBotForumCanManageTopics(profile.ForumCanManageTopics)
+	out.SetBotForumSidebar(profile.ForumSidebar)
+}
+
 // applyTgUserBotFields applies the mutually exclusive output for bot/regular users:
 //   - bot: must set both the bot flag and bot_info_version (in Layer 225 both share
 //     flags bit14; TDesktop only recognizes whether the bot_info_version field is
@@ -224,9 +244,6 @@ func applyTgUserBotFields(out *tg.User, u domain.User) {
 		version = 1
 	}
 	out.SetBotInfoVersion(version)
-	if !domain.IsSystemUserID(u.ID) {
-		out.SetBotBusiness(true)
-	}
 	out.Phone = ""
 }
 

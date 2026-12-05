@@ -217,8 +217,14 @@ func (r *Router) registerChannels(d *tlprofile.Dispatcher) {
 		return r.onChannelsInviteToChannel(ctx, layerRequest)
 	})
 	registerRPC[*tg.ChannelsJoinChannelRequest](d, tlprofile.SemanticMethodChannelsJoinChannel, func(ctx context.Context, layerRequest *tg.ChannelsJoinChannelRequest) (any, error) {
+		if layerRequest.ForNews {
+			return r.onChannelsJoinChannelForNews(ctx, layerRequest.Channel)
+		}
 		return r.onChannelsJoinChannel(ctx, layerRequest.
 			Channel)
+	})
+	registerRPC[*tg.ChannelsEditChannelNewsRequest](d, tlprofile.SemanticMethodChannelsEditChannelNews, func(ctx context.Context, layerRequest *tg.ChannelsEditChannelNewsRequest) (any, error) {
+		return r.onChannelsEditChannelNews(ctx, layerRequest)
 	})
 	registerRPC[*tg.ChannelsLeaveChannelRequest](d, tlprofile.SemanticMethodChannelsLeaveChannel, func(ctx context.Context, layerRequest *tg.ChannelsLeaveChannelRequest) (any, error) {
 		return r.onChannelsLeaveChannel(ctx, layerRequest.

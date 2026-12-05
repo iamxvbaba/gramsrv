@@ -783,6 +783,48 @@ func (s *ChannelStore) SetAutotranslation(ctx context.Context, userID, channelID
 	return channel, nil
 }
 
+// SetChannelNews toggles channel.in_news (Layer 235 channels.editChannelNews).
+// Any member who may change channel info can flip it.
+func (s *ChannelStore) SetChannelNews(ctx context.Context, userID, channelID int64, enabled bool) (domain.Channel, error) {
+	if userID == 0 || channelID == 0 {
+		return domain.Channel{}, domain.ErrChannelInvalid
+	}
+	beginner, ok := s.db.(txBeginner)
+	if !ok {
+		return domain.Channel{}, fmt.Errorf("toggle channel news: db does not support transactions")
+	}
+	tx, err := beginner.Begin(ctx)
+	if err != nil {
+		return domain.Channel{}, fmt.Errorf("begin toggle channel news: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback(ctx)
+		}
+	}()
+	channel, member, err := s.getChannelForMember(ctx, tx, userID, channelID)
+	if err != nil {
+		return domain.Channel{}, err
+	}
+	if !canChangeChannelInfo(member) {
+		return domain.Channel{}, domain.ErrChannelAdminRequired
+	}
+	// in_news is a broadcast news-source flag; a megagroup has no news surface.
+	if !channel.Broadcast {
+		return domain.Channel{}, domain.ErrChannelNotModified
+	}
+	if _, err := tx.Exec(ctx, `UPDATE channels SET in_news = $2, updated_at = now() WHERE id = $1`, channelID, enabled); err != nil {
+		return domain.Channel{}, fmt.Errorf("update channel news: %w", err)
+	}
+	channel.InNews = enabled
+	if err := tx.Commit(ctx); err != nil {
+		return domain.Channel{}, fmt.Errorf("commit toggle channel news: %w", err)
+	}
+	committed = true
+	return channel, nil
+}
+
 func (s *ChannelStore) SetRestrictedSponsored(ctx context.Context, userID, channelID int64, restricted bool) (domain.Channel, error) {
 	if userID == 0 || channelID == 0 {
 		return domain.Channel{}, domain.ErrChannelInvalid

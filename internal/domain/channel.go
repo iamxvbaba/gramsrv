@@ -441,6 +441,9 @@ type Channel struct {
 	PreHistoryHidden         bool
 	ParticipantsHidden       bool
 	AntiSpam                 bool
+	// InNews marks a broadcast channel as a "news" source (Layer 235
+	// channels.editChannelNews / channel.in_news).
+	InNews bool
 	// HasLink means the channel/group has an unrevoked exported invite link. The Android send-as entry uses
 	// megagroup && (public || has_geo || has_link) to decide whether to fetch the candidate list.
 	HasLink      bool

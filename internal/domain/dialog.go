@@ -92,6 +92,10 @@ type Dialog struct {
 	UnreadMark             bool
 	ViewForumAsMessages    bool
 	PeerSettingsBarHidden  bool
+	// Spam reflects the viewing user's messages.reportSpam marking for this peer
+	// (Layer 235 dialog.spam). It is per-viewer and never persisted on the dialog
+	// row; the read path overlays it from the peer_spam store.
+	Spam bool
 	// TopMessageMentioned/MediaUnread/UnreadProjected are internal owner-view
 	// facts for materialized channel dialog snapshots. They are not TL dialog
 	// fields; response assembly applies them to the shared top-message payload.

@@ -102,7 +102,7 @@ func (q *Queries) DeleteBotChatState(ctx context.Context, arg DeleteBotChatState
 }
 
 const getBot = `-- name: GetBot :one
-SELECT bot_user_id, owner_user_id, token_secret, description, commands, bot_chat_history, bot_nochats, inline_placeholder, created_at, updated_at, menu_button_type, menu_button_text, menu_button_url, bot_inline_geo FROM bots WHERE bot_user_id = $1
+SELECT bot_user_id, owner_user_id, token_secret, description, commands, bot_chat_history, bot_nochats, inline_placeholder, created_at, updated_at, menu_button_type, menu_button_text, menu_button_url, bot_inline_geo, inline_mode, inline_feedback, bot_business, bot_can_manage_bots, bot_guestchat, bot_guard, bot_forum_view, bot_forum_can_manage_topics, bot_forum_sidebar, bot_to_bot_communication_mode, callback_mode FROM bots WHERE bot_user_id = $1
 `
 
 func (q *Queries) GetBot(ctx context.Context, botUserID int64) (Bot, error) {
@@ -123,6 +123,17 @@ func (q *Queries) GetBot(ctx context.Context, botUserID int64) (Bot, error) {
 		&i.MenuButtonText,
 		&i.MenuButtonUrl,
 		&i.BotInlineGeo,
+		&i.InlineMode,
+		&i.InlineFeedback,
+		&i.BotBusiness,
+		&i.BotCanManageBots,
+		&i.BotGuestchat,
+		&i.BotGuard,
+		&i.BotForumView,
+		&i.BotForumCanManageTopics,
+		&i.BotForumSidebar,
+		&i.BotToBotCommunicationMode,
+		&i.CallbackMode,
 	)
 	return i, err
 }
@@ -224,11 +235,12 @@ func (q *Queries) InsertBotUser(ctx context.Context, arg InsertBotUserParams) (U
 }
 
 const listBotsByOwner = `-- name: ListBotsByOwner :many
-SELECT bot_user_id, owner_user_id, token_secret, description, commands, bot_chat_history, bot_nochats, inline_placeholder, created_at, updated_at, menu_button_type, menu_button_text, menu_button_url, bot_inline_geo FROM bots WHERE owner_user_id = $1 AND bot_user_id <> owner_user_id ORDER BY bot_user_id
+SELECT bot_user_id, owner_user_id, token_secret, description, commands, bot_chat_history, bot_nochats, inline_placeholder, created_at, updated_at, menu_button_type, menu_button_text, menu_button_url, bot_inline_geo, inline_mode, inline_feedback, bot_business, bot_can_manage_bots, bot_guestchat, bot_guard, bot_forum_view, bot_forum_can_manage_topics, bot_forum_sidebar, bot_to_bot_communication_mode, callback_mode FROM bots WHERE owner_user_id = $1 AND bot_user_id <> owner_user_id ORDER BY bot_user_id
 `
 
-// Exclude the self-owner seed row (owned by the built-in BotFather), consistent with the memory
-// implementation: /mybots and the creation limit count only bots created by users via /newbot.
+// Exclude the self-owner seed row (owned by the built-in BotFather), consistent
+// with the memory implementation: /mybots and the creation cap count only bots
+// users created via /newbot.
 func (q *Queries) ListBotsByOwner(ctx context.Context, ownerUserID int64) ([]Bot, error) {
 	rows, err := q.db.Query(ctx, listBotsByOwner, ownerUserID)
 	if err != nil {
@@ -253,6 +265,17 @@ func (q *Queries) ListBotsByOwner(ctx context.Context, ownerUserID int64) ([]Bot
 			&i.MenuButtonText,
 			&i.MenuButtonUrl,
 			&i.BotInlineGeo,
+			&i.InlineMode,
+			&i.InlineFeedback,
+			&i.BotBusiness,
+			&i.BotCanManageBots,
+			&i.BotGuestchat,
+			&i.BotGuard,
+			&i.BotForumView,
+			&i.BotForumCanManageTopics,
+			&i.BotForumSidebar,
+			&i.BotToBotCommunicationMode,
+			&i.CallbackMode,
 		); err != nil {
 			return nil, err
 		}
@@ -407,12 +430,78 @@ type UpdateBotProfileFieldsParams struct {
 	About     *string
 }
 
-// Partially update a bot's users row (setBotInfo's name/about); a NULL parameter means leave that field untouched.
+// Partially update a bot's users row (setBotInfo's name/about); a NULL parameter means leave that field unchanged.
 func (q *Queries) UpdateBotProfileFields(ctx context.Context, arg UpdateBotProfileFieldsParams) (int32, error) {
 	row := q.db.QueryRow(ctx, updateBotProfileFields, arg.ID, arg.FirstName, arg.About)
 	var bot_info_version int32
 	err := row.Scan(&bot_info_version)
 	return bot_info_version, err
+}
+
+const updateBotSettingsRow = `-- name: UpdateBotSettingsRow :execrows
+UPDATE bots
+SET inline_mode = COALESCE($2, inline_mode),
+    inline_placeholder = COALESCE($3, inline_placeholder),
+    bot_inline_geo = COALESCE($4, bot_inline_geo),
+    inline_feedback = COALESCE($5, inline_feedback),
+    bot_nochats = COALESCE($6, bot_nochats),
+    bot_chat_history = COALESCE($7, bot_chat_history),
+    bot_business = COALESCE($8, bot_business),
+    bot_can_manage_bots = COALESCE($9, bot_can_manage_bots),
+    bot_guestchat = COALESCE($10, bot_guestchat),
+    bot_guard = COALESCE($11, bot_guard),
+    bot_forum_view = COALESCE($12, bot_forum_view),
+    bot_forum_can_manage_topics = COALESCE($13, bot_forum_can_manage_topics),
+    bot_forum_sidebar = COALESCE($14, bot_forum_sidebar),
+    bot_to_bot_communication_mode = COALESCE($15, bot_to_bot_communication_mode),
+    callback_mode = COALESCE($16, callback_mode),
+    updated_at = now()
+WHERE bot_user_id = $1
+`
+
+type UpdateBotSettingsRowParams struct {
+	BotUserID                 int64
+	InlineMode                *bool
+	InlinePlaceholder         *string
+	BotInlineGeo              *bool
+	InlineFeedback            *int32
+	BotNochats                *bool
+	BotChatHistory            *bool
+	BotBusiness               *bool
+	BotCanManageBots          *bool
+	BotGuestchat              *bool
+	BotGuard                  *bool
+	BotForumView              *bool
+	BotForumCanManageTopics   *bool
+	BotForumSidebar           *bool
+	BotToBotCommunicationMode *bool
+	CallbackMode              *string
+}
+
+// Partial bots.setBotSettings update: a NULL narg leaves that setting untouched.
+func (q *Queries) UpdateBotSettingsRow(ctx context.Context, arg UpdateBotSettingsRowParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateBotSettingsRow,
+		arg.BotUserID,
+		arg.InlineMode,
+		arg.InlinePlaceholder,
+		arg.BotInlineGeo,
+		arg.InlineFeedback,
+		arg.BotNochats,
+		arg.BotChatHistory,
+		arg.BotBusiness,
+		arg.BotCanManageBots,
+		arg.BotGuestchat,
+		arg.BotGuard,
+		arg.BotForumView,
+		arg.BotForumCanManageTopics,
+		arg.BotForumSidebar,
+		arg.BotToBotCommunicationMode,
+		arg.CallbackMode,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateBotTokenSecret = `-- name: UpdateBotTokenSecret :execrows
