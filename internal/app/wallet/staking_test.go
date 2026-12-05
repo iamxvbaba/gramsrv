@@ -114,7 +114,7 @@ func TestWalletStakeAllUsesBalanceAndRecordsLedger(t *testing.T) {
 	if prepared.Destination != "EQ-pool" || prepared.Value != 5_000_000_000 || len(prepared.Body) == 0 {
 		t.Fatalf("prepared = %+v", prepared)
 	}
-	if backend.stakeCalls != 1 || backend.gotRequest.Amount != 5_000_000_000 || backend.gotRequest.Owner != link.Address {
+	if backend.stakeCalls != 1 || backend.gotRequest.Amount != 5_000_000_000-stakingFeeHeadroomNanoton || backend.gotRequest.Owner != link.Address {
 		t.Fatalf("backend request = %+v calls=%d", backend.gotRequest, backend.stakeCalls)
 	}
 	if len(ledger.records) != 1 {
@@ -122,7 +122,8 @@ func TestWalletStakeAllUsesBalanceAndRecordsLedger(t *testing.T) {
 	}
 	record := ledger.records[0]
 	hash := sha256.Sum256(prepared.Body)
-	if record.UserID != 42 || record.StakingAction != "deposit" || record.AmountNanoton != -5_000_000_000 ||
+	// stake_all stakes the balance minus the network-fee headroom.
+	if record.UserID != 42 || record.StakingAction != "deposit" || record.AmountNanoton != -(5_000_000_000-stakingFeeHeadroomNanoton) ||
 		record.Incoming || record.PeerAddress != "EQ-pool" ||
 		record.MsgHash != base64.StdEncoding.EncodeToString(hash[:]) {
 		t.Fatalf("ledger record = %+v", record)
