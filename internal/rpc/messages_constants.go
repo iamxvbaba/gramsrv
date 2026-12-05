@@ -20,7 +20,10 @@ const (
 	maxReportOptionLength    = 32
 	maxReportCommentLength   = domain.MaxModerationCommentRunes
 	maxReportRandomIDLength  = 128
-	maxReadMetrics           = 100
+	maxReadMetrics          = 100
+	maxReadMetricRank       = 1_000_000
+	maxReadMetricStringLen  = 64
+	maxReadMetricEventTime  = 1<<31 - 1
 	maxBusinessConnIDLength  = 128
 	maxSendMultiMediaItems   = 10
 	maxScheduledMessagePage  = 100

@@ -263,6 +263,17 @@ WHERE model.collectible_revision_id=u.collectible_revision_id AND model.crafted)
 		// sort_desc flips it to ascending.
 		order = "l.updated_at, u.id"
 	}
+	// A deleted account is pulled off the marketplace. The listing rows survive for
+	// history, but a tombstone seller must never appear in the market, in its
+	// counts, or be buyable.
+	conditions = append(conditions, `NOT EXISTS (
+SELECT 1 FROM users seller
+WHERE seller.id = l.seller_peer_id AND seller.deleted_at IS NOT NULL
+  AND l.seller_peer_type = 'user')`)
+	// Count is the total matching set, independent of the page cursor appended
+	// below; otherwise page 2 would report only the remaining rows.
+	countWhere := strings.Join(conditions, " AND ")
+	countArgs := append([]any(nil), args...)
 	if filter.Offset != "" {
 		parts := strings.Split(filter.Offset, ":")
 		if len(parts) != 3 {
@@ -296,16 +307,9 @@ WHERE model.collectible_revision_id=u.collectible_revision_id AND model.crafted)
 			return domain.StarGiftResalePage{}, domain.ErrStarGiftResaleUnavailable
 		}
 	}
-	// A deleted account is pulled off the marketplace. The listing rows survive for
-	// history, but a tombstone seller must never appear in the market, in its
-	// counts, or be buyable.
-	conditions = append(conditions, `NOT EXISTS (
-SELECT 1 FROM users seller
-WHERE seller.id = l.seller_peer_id AND seller.deleted_at IS NOT NULL
-  AND l.seller_peer_type = 'user')`)
 	where := strings.Join(conditions, " AND ")
 	var total int
-	if err := s.db.QueryRow(ctx, `SELECT COUNT(*) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id WHERE `+where, args...).Scan(&total); err != nil {
+	if err := s.db.QueryRow(ctx, `SELECT COUNT(*) FROM star_gift_listings l JOIN unique_star_gifts u ON u.id=l.unique_gift_id WHERE `+countWhere, countArgs...).Scan(&total); err != nil {
 		return domain.StarGiftResalePage{}, fmt.Errorf("count resale star gifts: %w", err)
 	}
 	limitArg := nextArg(filter.Limit + 1)

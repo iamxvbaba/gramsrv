@@ -302,6 +302,12 @@ func (r *Router) onMessagesReportReadMetrics(ctx context.Context, req *tg.Messag
 		recommendationRole, _ := metric.GetRecommendationRole()
 		surface, _ := metric.GetSurface()
 		eventTime, _ := metric.GetEventTime()
+		if recommendationID < 0 || recommendationRank < 0 || recommendationRank > maxReadMetricRank ||
+			eventTime < 0 || eventTime > maxReadMetricEventTime ||
+			utf8.RuneCountInString(recommendationRole) > maxReadMetricStringLen ||
+			utf8.RuneCountInString(surface) > maxReadMetricStringLen {
+			return false, limitInvalidErr()
+		}
 		payload = append(payload, readMetricTelemetry{
 			MessageID: metric.MsgID, ViewID: metric.ViewID,
 			TimeInViewMS:                  metric.TimeInViewMs,

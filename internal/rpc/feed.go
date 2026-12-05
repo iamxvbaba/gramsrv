@@ -302,31 +302,38 @@ func (r *Router) onFeedGetForYou(ctx context.Context, req *tg.FeedGetForYouReque
 	}
 	sort.Slice(channelIDs, func(i, j int) bool { return channelIDs[i] < channelIDs[j] })
 
-	items := make([]tg.FeedItemClass, 0, len(posts))
-	for i := 0; i < len(posts); {
-		j := i
-		for j+1 < len(posts) && posts[j+1].ChannelID == posts[i].ChannelID {
-			j++
+	// Group same-channel posts into one item even when other channels interleave
+	// them: the posts are date-sorted, so same-channel items are not necessarily
+	// adjacent.
+	grouped := make(map[int64][]domain.ChannelMessage)
+	order := make([]int64, 0, len(channelByID))
+	for _, post := range posts {
+		if _, seen := grouped[post.ChannelID]; !seen {
+			order = append(order, post.ChannelID)
 		}
-		group := posts[i : j+1]
+		grouped[post.ChannelID] = append(grouped[post.ChannelID], post)
+	}
+	items := make([]tg.FeedItemClass, 0, len(order))
+	for _, channelID := range order {
+		group := grouped[channelID]
 		if len(group) == 1 {
 			if message := tgChannelMessage(userID, group[0]); message != nil {
 				items = append(items, &tg.FeedItemMessage{Message: message})
 			}
-		} else {
-			messages := make([]tg.MessageClass, 0, len(group))
-			for _, post := range group {
-				if message := tgChannelMessage(userID, post); message != nil {
-					messages = append(messages, message)
-				}
-			}
-			if len(messages) == 1 {
-				items = append(items, &tg.FeedItemMessage{Message: messages[0]})
-			} else if len(messages) > 1 {
-				items = append(items, &tg.FeedItemMessageGroup{Messages: messages})
+			continue
+		}
+		messages := make([]tg.MessageClass, 0, len(group))
+		for _, post := range group {
+			if message := tgChannelMessage(userID, post); message != nil {
+				messages = append(messages, message)
 			}
 		}
-		i = j + 1
+		switch {
+		case len(messages) == 1:
+			items = append(items, &tg.FeedItemMessage{Message: messages[0]})
+		case len(messages) > 1:
+			items = append(items, &tg.FeedItemMessageGroup{Messages: messages})
+		}
 	}
 
 	out := &tg.FeedForYouFeed{
