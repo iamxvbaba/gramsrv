@@ -935,6 +935,12 @@ func (s *Service) SetBotSettings(ctx context.Context, botUserID int64, upd domai
 			return 0, domain.ErrBotInlinePlaceholderInvalid
 		}
 	}
+	if upd.SetInlineFeedback && (upd.InlineFeedback < 0 || upd.InlineFeedback > domain.MaxBotInlineFeedback) {
+		return 0, domain.ErrBotInlineFeedbackInvalid
+	}
+	if upd.SetCallbackMode && utf8.RuneCountInString(upd.CallbackMode) > domain.MaxBotCallbackModeLen {
+		return 0, domain.ErrBotCallbackModeInvalid
+	}
 	if upd.Empty() {
 		return 0, nil
 	}

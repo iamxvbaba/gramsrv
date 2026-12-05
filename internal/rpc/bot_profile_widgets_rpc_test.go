@@ -261,6 +261,37 @@ func TestBotProfileWidgetChatDataIsolation(t *testing.T) {
 	}
 }
 
+// A bot must present the peer's real access hash: an AccessHash of 0 would let
+// it write chat data for, and push an update to, any guessed user id.
+func TestBotProfileWidgetChatDataRejectsZeroAccessHash(t *testing.T) {
+	r, _, _, bot, outsider, _, _ := newBotSettingsTestRouter(t)
+	ctx := context.Background()
+	req := &tg.BotsEditProfileWidgetChatDataRequest{
+		UserID:   &tg.InputUser{UserID: outsider.ID, AccessHash: 0},
+		ChatData: "spoofed",
+	}
+	if ok, err := r.onBotsEditProfileWidgetChatData(WithUserID(ctx, bot.ID), req); ok || err == nil {
+		t.Fatalf("zero access hash accepted: ok=%v err=%v", ok, err)
+	}
+}
+
+// The capability bits must be projected at the response boundary
+// (applyBotOwnership), not only on the presence/monoforum paths: otherwise the
+// same bot's badge flips between vectors.
+func TestApplyBotOwnershipAppliesCapabilityFlags(t *testing.T) {
+	r, _, owner, bot, _, _, _ := newBotSettingsTestRouter(t)
+	// The package-level tgUser (used by dialogs/contacts vectors) does not apply
+	// the profile; the overlay must.
+	user := tgUser(bot)
+	if user.GetBotBusiness() {
+		t.Fatal("tgUser pre-set bot_business; the overlay test would not prove anything")
+	}
+	r.applyBotOwnership(context.Background(), owner.ID, []tg.UserClass{user})
+	if !user.GetBotBusiness() {
+		t.Fatal("applyBotOwnership did not project bot_business from the stored profile")
+	}
+}
+
 func TestBotProfileWidgetQueryAnswerEmission(t *testing.T) {
 	r, _, _, bot, outsider, _, sessions := newBotSettingsTestRouter(t)
 	ctx := context.Background()

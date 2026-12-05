@@ -216,7 +216,10 @@ func applyBotCapabilityFlags(out *tg.User, profile domain.BotProfile) {
 	if out == nil {
 		return
 	}
-	out.SetBotBusiness(profile.Business)
+	// System accounts never advertise bot_business: the migration backfill
+	// excludes them by a hard-coded id list that cannot know an
+	// operator-overridden premium bot id, so gate it on IsSystemUserID too.
+	out.SetBotBusiness(profile.Business && !domain.IsSystemUserID(out.ID))
 	out.SetBotCanManageBots(profile.CanManageBots)
 	out.SetBotGuestchat(profile.Guestchat)
 	out.SetBotGuard(profile.Guard)

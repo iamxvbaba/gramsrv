@@ -39,6 +39,10 @@ const (
 	MaxBotCustomMethodLen = 128
 	// MaxBotCustomMethodPayloadLen limits the WebView custom method JSON payload length.
 	MaxBotCustomMethodPayloadLen = 4096
+	// MaxBotInlineFeedback bounds bots.setBotSettings inline_feedback (an int32).
+	MaxBotInlineFeedback = 1<<31 - 1
+	// MaxBotCallbackModeLen bounds bots.setBotSettings callback_mode.
+	MaxBotCallbackModeLen = 64
 )
 
 // Bot business errors.
@@ -56,6 +60,10 @@ var (
 	ErrBotMenuButtonInvalid = errors.New("bot menu button invalid")
 	// ErrBotInlinePlaceholderInvalid means the inline placeholder text is out of bounds for anything other than empty.
 	ErrBotInlinePlaceholderInvalid = errors.New("bot inline placeholder invalid")
+	// ErrBotInlineFeedbackInvalid means inline_feedback is out of the int32 range.
+	ErrBotInlineFeedbackInvalid = errors.New("bot inline feedback invalid")
+	// ErrBotCallbackModeInvalid means callback_mode is out of bounds.
+	ErrBotCallbackModeInvalid = errors.New("bot callback mode invalid")
 	// ErrBotAppInvalid means the bot app metadata, URL or access hash is invalid.
 	ErrBotAppInvalid = errors.New("bot app invalid")
 	// ErrBotAppShortNameInvalid means the bot app short_name is invalid.

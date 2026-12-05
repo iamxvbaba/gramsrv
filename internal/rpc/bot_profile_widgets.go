@@ -103,7 +103,14 @@ func (r *Router) onBotsEditProfileWidgetChatData(ctx context.Context, req *tg.Bo
 		return false, notImplementedErr()
 	}
 	// The chat_data is keyed by the peer it is shown to; only a resolvable user
-	// peer is accepted (a bot cannot attach profile chat data to a channel).
+	// peer is accepted (a bot cannot attach profile chat data to a channel). The
+	// caller must present the peer's real access hash (the bot learns it when the
+	// user contacts it): an AccessHash of 0 would otherwise let a bot write chat
+	// data for, and push an update to, any guessed user id.
+	raw, ok := req.UserID.(*tg.InputUser)
+	if !ok || raw.AccessHash == 0 {
+		return false, peerIDInvalidErr()
+	}
 	viewer, found, err := r.userFromInput(ctx, botID, req.UserID)
 	if err != nil {
 		return false, internalErr()
