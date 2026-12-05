@@ -9,8 +9,9 @@ the default path while keeping it available for local testing.
 ```
 client: payments.getPaymentForm
   -> rpc: persist PaymentIntent (pending) + provider.Create -> payments.paymentForm{URL}
-  -> client opens  GET /payments/checkout?token=...   (public-link listener)
-       shows the provider pay page/QR and polls GET /payments/status
+  -> client opens the form URL: the gateway's hosted page, or (for QR-only
+       gateways) GET /payments/checkout?token=... which renders the QR payload
+       and polls GET /payments/status
   -> user pays at the gateway
   -> gateway -> POST /payments/webhook/<provider>
        signature verified; intent flips pending -> paid (idempotent)
@@ -69,6 +70,18 @@ reports it in a non-invoice currency) rely on the gateway's own invoice amount.
 | Donut | fiat | RUB | body `signature`: HMAC-SHA256 over `key=value` chunks |
 | Lava | fiat | RUB | `Authorization`/`Signature`: HMAC-SHA256 (raw body or canonical JSON) |
 | Cashera | fiat + crypto | RUB | `X-Api-Key` + `X-Secret` constant-time compare |
+| 2328.io | crypto | USD | body `sign`: HMAC-SHA256 hex over `base64(compact JSON with sign removed)` |
+| PayPal | fiat (cards/balance) | USD | `PayPal-Transmission-Sig`: RSA PKCS#1 v1.5 + SHA-256 over `<id>\|<time>\|<webhook id>\|<crc32>` |
+| Mollie | fiat (iDEAL/cards/SEPA) | EUR | unsigned; webhook carries only the payment id, re-read via API |
+| Adyen | fiat + wallets | EUR | `additionalData.hmacSignature`: HMAC-SHA256 base64 over `pspReference:originalReference:merchantAccountCode:merchantReference:value:currency:eventCode:success` |
+| Checkout.com | fiat + wallets | EUR | `Cko-Signature`: HMAC-SHA256 hex over the raw body |
+| Square | fiat (cards) | USD | `x-square-hmacsha256-signature`: base64 HMAC-SHA256 over `notificationURL + raw body` |
+| Cryptomus | crypto | USD | body `sign`: MD5 over `base64(json-with-sign-removed) + api_key` |
+| CoinGate | crypto | USD | callback `token` (HMAC-SHA256 of the order id); re-read via API |
+| NOWPayments | crypto | USD | `x-nowpayments-sig`: HMAC-SHA512 hex over the keys-sorted body |
+| OpenNode | crypto (BTC/Lightning) | USD | body `hashed_order`: HMAC-SHA256 hex over the charge id |
+| Alipay | fiat (QR) | CNY | form `sign`: RSA2 (SHA256withRSA) over the sorted params minus `sign`/`sign_type` |
+| WeChat Pay | fiat (QR) | CNY | `Wechatpay-Signature`: RSA-SHA256 over `<timestamp>\n<nonce>\n<body>` + AES-256-GCM resource decrypt |
 
 Only providers whose credentials are set are constructed. The first configured
 provider in `TELESRV_PAYMENT_PROVIDER_ORDER` serves the displayed Stars catalog
@@ -96,12 +109,11 @@ gateways to enable (a listed gateway missing its credentials is skipped).
 | `TELESRV_PAYMENT_PROVIDERS` | every known id | Gateways to enable |
 | `TELESRV_PAYMENT_PROVIDER_ORDER` | `cryptobot,heleket,platega,stripe` | Preference order |
 | `TELESRV_STARS_TOPUP_TIERS` | `1000:99,2500:199,5000:399` | Stars catalog, USD minor units |
-| `TELESRV_PAYMENT_USD_RUB_RATE` | `90` | USD->RUB conversion |
 | `TELESRV_PAYMENT_INTENT_TTL` | `15m` | Checkout intent lifetime |
 | `TELESRV_PAYMENT_RECONCILE_INTERVAL` | `1m` | Reconciler sweep; `0` disables |
 | `TELESRV_PAYMENT_RECONCILE_ATTEMPTS` | `5` | Failures before an intent is flagged for attention |
 | `TELESRV_PAYMENT_INTENT_RETENTION` | `2160h` (90d) | Retention for expired/failed intents; paid rows are kept |
-| `TELESRV_PAYMENT_USD_RUB_RATE` | (required for a non-USD gateway) | Must be set when the active gateway invoices in RUB |
+| `TELESRV_PAYMENT_USD_RUB_RATE` / `_EUR_RATE` / `_CNY_RATE` | `0` | USD<->RUB/EUR/CNY conversion; required (rather than defaulted) when an enabled gateway invoices in that currency |
 
 Per-gateway fields (see `.env.example` for the full list):
 
@@ -132,6 +144,18 @@ Per-gateway fields (see `.env.example` for the full list):
 - **donut**: `TOKEN`, `SECRET`, `BASE_URL`, `CURRENCY`, `METHOD_ID`
 - **lava**: `SHOP_ID`, `SECRET_KEY`, `WEBHOOK_SECRET`, `BASE_URL`, `CURRENCY`
 - **cashera**: `API_KEY`, `API_SECRET`, `BASE_URL`
+- **2328**: `PROJECT_UUID`, `API_KEY`, `BASE_URL`, `CURRENCY`, `TO_CURRENCY`, `NETWORK`, `TTL_SECONDS`, `USER_AGENT`
+- **paypal**: `CLIENT_ID`, `SECRET`, `WEBHOOK_ID`, `BASE_URL`, `CURRENCY`, `BRAND_NAME`
+- **mollie**: `API_KEY`, `BASE_URL`, `CURRENCY`
+- **adyen**: `API_KEY`, `MERCHANT_ACCOUNT`, `HMAC_KEY`, `BASE_URL`, `CURRENCY`
+- **checkoutcom**: `SECRET_KEY`, `SIGNATURE_KEY`, `BASE_URL`, `CURRENCY`
+- **square**: `ACCESS_TOKEN`, `LOCATION_ID`, `SIGNATURE_KEY`, `WEBHOOK_URL`, `BASE_URL`, `CURRENCY`
+- **cryptomus**: `MERCHANT_ID`, `API_KEY`, `BASE_URL`, `CURRENCY`
+- **coingate**: `API_TOKEN`, `WEBHOOK_SECRET`, `BASE_URL`, `CURRENCY`
+- **nowpayments**: `API_KEY`, `IPN_SECRET`, `BASE_URL`, `CURRENCY`
+- **opennode**: `API_KEY`, `BASE_URL`, `CURRENCY`
+- **alipay**: `APP_ID`, `SELLER_ID`, `PRIVATE_KEY` (PEM), `ALIPAY_PUBLIC_KEY` (PEM), `GATEWAY_URL`, `CURRENCY`, `SUBJECT`
+- **wechatpay**: `MCH_ID`, `APP_ID`, `SERIAL_NO`, `PRIVATE_KEY` (PEM), `API_V3_KEY` (32 bytes), `PLATFORM_CERT` (PEM), `BASE_URL`, `CURRENCY`
 
 ## Operational notes
 
@@ -154,8 +178,35 @@ Per-gateway fields (see `.env.example` for the full list):
   paid and the reconciler settles it, rather than dropping the money.
 - Expired/failed intents are pruned after `TELESRV_PAYMENT_INTENT_RETENTION`;
   paid rows are kept as the purchase audit trail.
-- Startup fails if a configured gateway invoices in a currency other than USD or
-  RUB (those are the only two the catalog conversion understands).
+- Startup fails if a configured gateway invoices in a currency other than USD,
+  RUB, EUR or CNY (those are the only four the catalog conversion understands).
+- **QR-only gateways.** Alipay (precreate) and WeChat Pay (Native) return a
+  payment string instead of a hosted page: the charge carries a `qr_payload`,
+  the client is sent to `/payments/checkout`, and the page renders the payload
+  as a scannable QR code. `qr_payload` is stored on `payment_intents`
+  (migration `20261129050003_payment_intent_qr`).
+- **PayPal** orders are created with `intent: CAPTURE`. PayPal does **not**
+  capture on its own, so the webhook must be subscribed to
+  `CHECKOUT.ORDER.APPROVED`; that event drives `Check`, which captures the order
+  and reads the settled amount back before the intent is marked paid.
+- **WeChat Pay** needs the APIv3 key (exactly 32 bytes) **and** the current
+  WeChat platform certificate/public key; a notification is rejected unless its
+  RSA signature verifies, and its resource is decrypted with AES-256-GCM. The
+  `Wechatpay-Serial` header is compared with the configured certificate's serial,
+  so a rotated certificate is reported as a serial mismatch. Rotate
+  `PLATFORM_CERT` when WeChat rotates its platform certificate.
+- **Alipay** signs every request and verifies every notification with RSA2 using
+  the app private key and Alipay's public key. After the signature the
+  notification's `app_id` (and `seller_id`, when configured) must match, because
+  Alipay's global public key verifies notifications for any Alipay app.
+  `GATEWAY_URL` defaults to the production gateway; use the sandbox gateway while
+  testing.
+- **Adyen** live payments need the account's own endpoint prefix: set
+  `TELESRV_PAYMENT_ADYEN_BASE_URL` to
+  `https://<prefix>-checkout-live.adyenpayments.com/checkout/v71` (the default
+  points at the shared test endpoint).
+- **Square** signs `notificationURL + body`, so `SQUARE_WEBHOOK_URL` must exactly
+  match the webhook URL registered in the Square developer dashboard.
 - The webhook answers `429` when rate-limited (gateways retry) and `404` for an
   unknown provider, so a burst or a misconfigured endpoint is not mistaken for a
   bad signature.

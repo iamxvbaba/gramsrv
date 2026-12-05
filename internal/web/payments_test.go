@@ -82,6 +82,29 @@ func TestPaymentCheckoutRendersAndStatusReports(t *testing.T) {
 	}
 }
 
+func TestPaymentCheckoutRendersQRPayload(t *testing.T) {
+	handler := &fakePaymentHandler{
+		found: true,
+		intent: domain.PaymentIntent{
+			Token: "tok-qr", FormID: 9, Status: domain.PaymentIntentPending,
+			QRPayload: "weixin://wxpay/bizpayurl?pr=abc", DisplayCurrency: "CNY", DisplayAmount: 1234,
+		},
+	}
+	h := newPaymentTestHandler(t, handler)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/payments/checkout?token=tok-qr", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("checkout status = %d", rr.Code)
+	}
+	body := rr.Body.String()
+	if !strings.Contains(body, "data:image/png;base64,") || !strings.Contains(body, "Scan this QR code") {
+		t.Fatalf("checkout did not render a QR code: %s", body)
+	}
+	if strings.Contains(body, `id="pay"`) {
+		t.Fatalf("QR-only checkout should not render a pay link: %s", body)
+	}
+}
+
 func TestPaymentWebhookAcceptsAndRejects(t *testing.T) {
 	handler := &fakePaymentHandler{}
 	h := newPaymentTestHandler(t, handler)

@@ -45,9 +45,12 @@ type Config struct {
 	// TopupTiers is the base Stars catalog in USD minor units. TopupOptions
 	// converts it to the active provider's currency.
 	TopupTiers []domain.StarsTopupTier
-	// USDToRUB converts between USD and RUB for gateways that invoice in a
-	// different currency than the client displayed.
+	// USDToRUB, USDToEUR and USDToCNY convert the USD catalog for gateways that
+	// invoice in a different currency than the client displayed. A rate of zero
+	// means that currency cannot be reached from USD.
 	USDToRUB  float64
+	USDToEUR  float64
+	USDToCNY  float64
 	IntentTTL time.Duration
 	// SettleMaxAttempts is how many reconciler failures an intent may collect
 	// before it is flagged for attention and dropped from the sweep.
@@ -71,6 +74,8 @@ type Service struct {
 	publicBaseURL     string
 	topupTiers        []domain.StarsTopupTier
 	usdToRUB          float64
+	usdToEUR          float64
+	usdToCNY          float64
 	intentTTL         time.Duration
 	settleMaxAttempts int
 	retention         time.Duration
@@ -116,6 +121,8 @@ func NewService(cfg Config) *Service {
 		publicBaseURL:     strings.TrimRight(cfg.PublicBaseURL, "/"),
 		topupTiers:        cfg.TopupTiers,
 		usdToRUB:          cfg.USDToRUB,
+		usdToEUR:          cfg.USDToEUR,
+		usdToCNY:          cfg.USDToCNY,
 		intentTTL:         ttl,
 		settleMaxAttempts: attempts,
 		retention:         retention,
@@ -161,7 +168,7 @@ func (s *Service) TopupOptions() []domain.StarsTopupTier {
 	currency := p.Currency()
 	out := make([]domain.StarsTopupTier, 0, len(s.topupTiers))
 	for _, tier := range s.topupTiers {
-		minor, ok := convertMinorUnits(tier.Currency, tier.Amount, currency, s.usdToRUB)
+		minor, ok := convertMinorUnits(tier.Currency, tier.Amount, currency, s.usdToRUB, s.usdToEUR, s.usdToCNY)
 		if !ok || minor <= 0 {
 			continue
 		}
@@ -191,7 +198,7 @@ func (s *Service) CreateCheckout(ctx context.Context, req domain.PaymentCheckout
 	if !ok {
 		return domain.PaymentCheckoutResult{}, ErrNoProvider
 	}
-	chargeMinor, ok := convertMinorUnits(req.Currency, req.Amount, p.Currency(), s.usdToRUB)
+	chargeMinor, ok := convertMinorUnits(req.Currency, req.Amount, p.Currency(), s.usdToRUB, s.usdToEUR, s.usdToCNY)
 	if !ok || chargeMinor <= 0 {
 		return domain.PaymentCheckoutResult{}, fmt.Errorf("paymentproviders: unsupported conversion %s->%s", req.Currency, p.Currency())
 	}
@@ -223,10 +230,16 @@ func (s *Service) CreateCheckout(ctx context.Context, req domain.PaymentCheckout
 		_ = s.store.MarkPaymentIntentStatus(ctx, token, domain.PaymentIntentFailed)
 		return domain.PaymentCheckoutResult{}, fmt.Errorf("paymentproviders: create charge: %w", err)
 	}
-	if err := s.store.AttachPaymentIntentProvider(ctx, token, p.ID(), charge.ProviderPaymentID, charge.PayURL, charge.ExpiresAt); err != nil {
+	if err := s.store.AttachPaymentIntentProvider(ctx, token, p.ID(), charge.ProviderPaymentID, charge.PayURL, charge.QRPayload, charge.ExpiresAt); err != nil {
 		return domain.PaymentCheckoutResult{}, fmt.Errorf("paymentproviders: attach provider: %w", err)
 	}
-	return domain.PaymentCheckoutResult{Token: token, Provider: p.ID(), PayURL: charge.PayURL}, nil
+	// A QR-only gateway (WeChat Native, Alipay precreate) has no hosted page, so
+	// the client is sent to our checkout page, which renders the QR payload.
+	resultURL := strings.TrimSpace(charge.PayURL)
+	if resultURL == "" && strings.TrimSpace(charge.QRPayload) != "" {
+		resultURL = s.checkoutURL(token)
+	}
+	return domain.PaymentCheckoutResult{Token: token, Provider: p.ID(), PayURL: resultURL}, nil
 }
 
 // PaymentIntentByToken reads one intent for the checkout page and settlement.
@@ -450,21 +463,46 @@ func (s *Service) checkoutURL(token string) string {
 }
 
 // convertMinorUnits converts an amount in one currency's minor unit to
-// another's. Only USD<->RUB is supported, using the operator-set rate; both
-// currencies use 2 minor digits so the ratio applies directly.
-func convertMinorUnits(from string, minor int64, to string, usdToRUB float64) (int64, bool) {
+// another's, pivoting through USD with the operator-set rates. USD, RUB, EUR and
+// CNY all use 2 minor digits, so the ratios apply directly; a future zero-decimal
+// currency (JPY, KRW) would need a minor-unit-aware path here. A rate of zero
+// means the currency cannot be priced and the conversion fails.
+func convertMinorUnits(from string, minor int64, to string, usdToRUB, usdToEUR, usdToCNY float64) (int64, bool) {
 	from = strings.ToUpper(strings.TrimSpace(from))
 	to = strings.ToUpper(strings.TrimSpace(to))
-	switch {
-	case from == to:
+	if from == to {
 		return minor, true
-	case from == "USD" && to == "RUB" && usdToRUB > 0:
-		return int64(math.Round(float64(minor) * usdToRUB)), true
-	case from == "RUB" && to == "USD" && usdToRUB > 0:
-		return int64(math.Round(float64(minor) / usdToRUB)), true
-	default:
+	}
+	// usdPerUnit is how many USD one major unit of cur is worth.
+	usdPerUnit := func(cur string) (float64, bool) {
+		switch cur {
+		case "USD":
+			return 1, true
+		case "RUB":
+			if usdToRUB > 0 {
+				return 1 / usdToRUB, true
+			}
+		case "EUR":
+			if usdToEUR > 0 {
+				return 1 / usdToEUR, true
+			}
+		case "CNY":
+			if usdToCNY > 0 {
+				return 1 / usdToCNY, true
+			}
+		}
 		return 0, false
 	}
+	rateFrom, ok := usdPerUnit(from)
+	if !ok {
+		return 0, false
+	}
+	rateTo, ok := usdPerUnit(to)
+	if !ok {
+		return 0, false
+	}
+	usdMinor := float64(minor) * rateFrom
+	return int64(math.Round(usdMinor / rateTo)), true
 }
 
 // formatMinor renders an integer minor-unit amount as a 2-decimal string

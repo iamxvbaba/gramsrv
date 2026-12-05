@@ -46,6 +46,18 @@ func TestAllFactoriesBuildWithMinimalSettings(t *testing.T) {
 		"donut":         {"token": "t", "secret": "s"},
 		"lava":          {"shop_id": "s", "secret_key": "k", "webhook_secret": "w"},
 		"cashera":       {"api_key": "k", "api_secret": "s"},
+		"2328":          {"project_uuid": "p", "api_key": "k"},
+		"paypal":        {"client_id": "c", "secret": "s", "webhook_id": "w"},
+		"mollie":        {"api_key": "k"},
+		"adyen":         {"api_key": "k", "merchant_account": "m", "hmac_key": "00"},
+		"checkoutcom":   {"secret_key": "sk"},
+		"square":        {"access_token": "t", "location_id": "L", "signature_key": "s", "webhook_url": "https://x/hook"},
+		"cryptomus":     {"merchant_id": "m", "api_key": "k"},
+		"coingate":      {"api_token": "t", "webhook_secret": "s"},
+		"nowpayments":   {"api_key": "k", "ipn_secret": "s"},
+		"opennode":      {"api_key": "k"},
+		"alipay":        {"app_id": "a", "private_key": string(privPEM), "alipay_public_key": string(pubPEM)},
+		"wechatpay":     {"mch_id": "m", "app_id": "a", "serial_no": "s", "private_key": string(privPEM), "api_v3_key": "0123456789abcdef0123456789abcdef", "platform_cert": string(pubPEM)},
 	}
 	for name, cfg := range settings {
 		provider, ok := Build(name, cfg)

@@ -276,4 +276,132 @@ func init() {
 		return &Cashera{apiKey: apiKey, apiSecret: apiSecret,
 			baseURL: firstNonEmpty(s.get("base_url"), "https://api.cashera.cash/api/v1"), client: newHTTPClient()}, true
 	})
+	registerFactory("2328", func(s Settings) (Provider, bool) {
+		project, key := s.first("project_uuid", "project"), s.first("api_key", "key")
+		if project == "" || key == "" {
+			return nil, false
+		}
+		return New2328(Gateway2328Config{
+			ProjectUUID: project, APIKey: key, BaseURL: s.get("base_url"),
+			Currency: s.get("currency"), ToCurrency: s.first("to_currency", "default_currency"),
+			Network: s.get("network"), TTLSeconds: s.int("ttl_seconds", 3600),
+			UserAgent: s.get("user_agent"),
+		}), true
+	})
+	registerFactory("paypal", func(s Settings) (Provider, bool) {
+		clientID, secret := s.first("client_id", "client"), s.first("secret", "client_secret")
+		webhook := s.get("webhook_id")
+		if clientID == "" || secret == "" || webhook == "" {
+			return nil, false
+		}
+		return NewPayPal(PayPalConfig{
+			ClientID: clientID, Secret: secret, WebhookID: webhook,
+			BaseURL: s.get("base_url"), Currency: s.get("currency"), BrandName: s.get("brand_name"),
+		}), true
+	})
+	registerFactory("mollie", func(s Settings) (Provider, bool) {
+		key := s.first("api_key", "key")
+		if key == "" {
+			return nil, false
+		}
+		return NewMollie(MollieConfig{APIKey: key, BaseURL: s.get("base_url"), Currency: s.get("currency")}), true
+	})
+	registerFactory("adyen", func(s Settings) (Provider, bool) {
+		key, merchant, hmacKey := s.get("api_key"), s.get("merchant_account"), s.first("hmac_key", "hmac")
+		if key == "" || merchant == "" || hmacKey == "" {
+			return nil, false
+		}
+		return NewAdyen(AdyenConfig{
+			APIKey: key, MerchantAccount: merchant, HMACKey: hmacKey,
+			BaseURL: s.get("base_url"), Currency: s.get("currency"),
+		}), true
+	})
+	registerFactory("checkoutcom", func(s Settings) (Provider, bool) {
+		key := s.first("secret_key", "api_key")
+		if key == "" {
+			return nil, false
+		}
+		return NewCheckoutCom(CheckoutComConfig{
+			SecretKey: key, SignatureKey: s.first("signature_key", "webhook_secret"),
+			BaseURL: s.get("base_url"), Currency: s.get("currency"),
+		}), true
+	})
+	registerFactory("square", func(s Settings) (Provider, bool) {
+		token, location, sigKey, hook := s.get("access_token"), s.get("location_id"), s.get("signature_key"), s.get("webhook_url")
+		if token == "" || location == "" || sigKey == "" || hook == "" {
+			return nil, false
+		}
+		return NewSquare(SquareConfig{
+			AccessToken: token, LocationID: location, SignatureKey: sigKey, WebhookURL: hook,
+			BaseURL: s.get("base_url"), Currency: s.get("currency"),
+		}), true
+	})
+	registerFactory("cryptomus", func(s Settings) (Provider, bool) {
+		merchant, key := s.first("merchant_id", "merchant"), s.first("api_key", "key")
+		if merchant == "" || key == "" {
+			return nil, false
+		}
+		return NewCryptomus(CryptomusConfig{
+			MerchantID: merchant, APIKey: key, BaseURL: s.get("base_url"), Currency: s.get("currency"),
+		}), true
+	})
+	registerFactory("coingate", func(s Settings) (Provider, bool) {
+		token, secret := s.get("api_token"), s.get("webhook_secret")
+		if token == "" || secret == "" {
+			return nil, false
+		}
+		return NewCoinGate(CoinGateConfig{
+			APIToken: token, WebhookSecret: secret, BaseURL: s.get("base_url"), Currency: s.get("currency"),
+		}), true
+	})
+	registerFactory("nowpayments", func(s Settings) (Provider, bool) {
+		key, secret := s.get("api_key"), s.get("ipn_secret")
+		if key == "" || secret == "" {
+			return nil, false
+		}
+		return NewNowPayments(NowPaymentsConfig{
+			APIKey: key, IPNSecret: secret, BaseURL: s.get("base_url"), Currency: s.get("currency"),
+		}), true
+	})
+	registerFactory("opennode", func(s Settings) (Provider, bool) {
+		key := s.first("api_key", "key")
+		if key == "" {
+			return nil, false
+		}
+		return NewOpenNode(OpenNodeConfig{APIKey: key, BaseURL: s.get("base_url"), Currency: s.get("currency")}), true
+	})
+	registerFactory("alipay", func(s Settings) (Provider, bool) {
+		appID := s.get("app_id")
+		priv, pub := s.get("private_key"), s.first("alipay_public_key", "public_key")
+		if appID == "" || priv == "" || pub == "" {
+			return nil, false
+		}
+		provider := NewAlipay(AlipayConfig{
+			AppID: appID, SellerID: s.first("seller_id", "pid"), PrivateKey: priv, AlipayPublicKey: pub,
+			GatewayURL: s.get("gateway_url"), Currency: s.get("currency"),
+			Subject: s.first("subject", "product_name"),
+		})
+		if provider == nil {
+			return nil, false
+		}
+		return provider, true
+	})
+	registerFactory("wechatpay", func(s Settings) (Provider, bool) {
+		mchID, appID, serial := s.get("mch_id"), s.get("app_id"), s.get("serial_no")
+		priv := s.get("private_key")
+		apiV3Key := s.first("api_v3_key", "apiv3_key")
+		platformCert := s.first("platform_cert", "platform_certificate")
+		if mchID == "" || appID == "" || serial == "" || priv == "" || apiV3Key == "" || platformCert == "" {
+			return nil, false
+		}
+		provider := NewWeChatPay(WeChatPayConfig{
+			MchID: mchID, AppID: appID, SerialNo: serial, PrivateKey: priv,
+			APIV3Key: apiV3Key, PlatformCert: platformCert,
+			BaseURL: s.get("base_url"), Currency: s.get("currency"),
+		})
+		if provider == nil {
+			return nil, false
+		}
+		return provider, true
+	})
 }
