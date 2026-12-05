@@ -96,3 +96,57 @@ func TestTL236FeedPeerSpamProfileWidgetStoresPostgres(t *testing.T) {
 		t.Fatalf("GetProfileWidgetChatData = %q found=%v err=%v", chatData, found, err)
 	}
 }
+
+// TestTL236BotSettingsPartialUpdatePostgres covers the COALESCE(sqlc.narg(...))
+// partial-update SQL for bots.setBotSettings, which the memory store cannot
+// exercise: a partial update must preserve unrelated columns and an explicit
+// false must clear only that bit.
+func TestTL236BotSettingsPartialUpdatePostgres(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	suffix := randomSuffix(t)
+	users := NewUserStore(pool)
+	bots := NewBotStore(pool)
+
+	owner, err := users.Create(ctx, domain.User{AccessHash: 991236102, Phone: "+1888" + suffix + "77", FirstName: "Owner"})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	botUser, _, err := bots.CreateBotAccount(ctx,
+		domain.User{AccessHash: 991236101, FirstName: "Settings Bot", Username: "settings_" + suffix + "_bot"},
+		domain.BotProfile{OwnerUserID: owner.ID, TokenSecret: "secret_" + suffix})
+	if err != nil {
+		t.Fatalf("CreateBotAccount: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM bots WHERE bot_user_id=$1 OR owner_user_id=$2`, botUser.ID, owner.ID)
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = ANY($1::bigint[])`, []int64{owner.ID, botUser.ID})
+	})
+
+	// A new bot keeps the legacy bot_business default (migration default true).
+	profile, found, err := bots.GetBot(ctx, botUser.ID)
+	if err != nil || !found {
+		t.Fatalf("BotInfo: found=%v err=%v", found, err)
+	}
+	if !profile.Business {
+		t.Fatal("new bot lost the bot_business default")
+	}
+
+	// Partial update: set guestchat only; business must survive.
+	if _, err := bots.UpdateBotSettings(ctx, botUser.ID, domain.BotSettingsUpdate{SetGuestchat: true, Guestchat: true}); err != nil {
+		t.Fatalf("partial UpdateBotSettings: %v", err)
+	}
+	profile, _, _ = bots.GetBot(ctx, botUser.ID)
+	if !profile.Guestchat || !profile.Business {
+		t.Fatalf("partial update = %+v, want guestchat set and business preserved", profile)
+	}
+
+	// Explicit false clears only that bit.
+	if _, err := bots.UpdateBotSettings(ctx, botUser.ID, domain.BotSettingsUpdate{SetBusiness: true, Business: false}); err != nil {
+		t.Fatalf("clear UpdateBotSettings: %v", err)
+	}
+	profile, _, _ = bots.GetBot(ctx, botUser.ID)
+	if profile.Business || !profile.Guestchat {
+		t.Fatalf("cleared update = %+v, want business cleared and guestchat preserved", profile)
+	}
+}
