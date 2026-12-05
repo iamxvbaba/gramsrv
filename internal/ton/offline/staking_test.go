@@ -179,3 +179,18 @@ func TestStakingBodyRoundTrip(t *testing.T) {
 		t.Fatalf("comment parse ok=%v err=%v, want ok=false", ok, err)
 	}
 }
+
+// A coin value above MaxInt64 must not wrap into a negative amount (which would
+// bypass the balance guards).
+func TestParseStakingBodyRejectsCoinOverflow(t *testing.T) {
+	owner := address.NewAddress(0, 0, make([]byte, 32))
+	body := cell.BeginCell().
+		MustStoreUInt(uint64(ton.StakingDepositOp), 32).
+		MustStoreUInt(0, 64).
+		MustStoreAddr(owner).
+		MustStoreCoins(uint64(1) << 63).
+		EndCell()
+	if _, ok, err := ton.ParseStakingBody(body); ok || !errors.Is(err, ton.ErrStakingInputInvalid) {
+		t.Fatalf("overflow parse ok=%v err=%v, want ErrStakingInputInvalid", ok, err)
+	}
+}

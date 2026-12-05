@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/xssnick/tonutils-go/address"
 	"github.com/xssnick/tonutils-go/tvm/cell"
@@ -179,7 +180,7 @@ func ParseStakingBody(body *cell.Cell) (StakingMessage, bool, error) {
 	if err != nil {
 		return StakingMessage{}, false, err
 	}
-	if amount == 0 {
+	if amount == 0 || amount > math.MaxInt64 {
 		return StakingMessage{}, false, ErrStakingInputInvalid
 	}
 	return StakingMessage{Op: uint32(rawOp), QueryID: queryID, Owner: owner, Amount: int64(amount)}, true, nil

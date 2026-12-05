@@ -191,6 +191,31 @@ func TestWalletStakingRejectsImportedWallet(t *testing.T) {
 	}
 }
 
+// A queued withdrawal has not moved funds yet: it must not be recorded as an
+// incoming credit, and every staking row must carry a non-zero random_id.
+func TestWalletUnstakePendingIsNotAnIncomingCredit(t *testing.T) {
+	backend := &stubStaking{
+		pool:            "EQ-pool",
+		info:            ton.StakingInfo{Staked: 3_000_000_000},
+		unstakePrepared: ton.StakingPrepared{Destination: "EQ-pool", Value: 3_000_000_000, Body: []byte{9}, Action: ton.StakingActionWithdrawPending},
+	}
+	ledger := &recordingStakingLedger{}
+	service, _ := stakingService(t, backend, ledger, 0)
+	if _, err := service.Unstake(context.Background(), 42, true, 0); err != nil {
+		t.Fatalf("unstake: %v", err)
+	}
+	if len(ledger.records) != 1 {
+		t.Fatalf("ledger records = %d, want 1", len(ledger.records))
+	}
+	rec := ledger.records[0]
+	if rec.StakingAction != "withdraw_pending" || rec.Incoming || rec.AmountNanoton != 0 {
+		t.Fatalf("pending record = %+v, want non-incoming zero amount", rec)
+	}
+	if rec.RandomID == 0 {
+		t.Fatal("staking ledger row has no random_id")
+	}
+}
+
 func TestWalletStakingUnconfiguredFailsClosed(t *testing.T) {
 	service, _ := stakingService(t, nil, nil, 1_000)
 	ctx := context.Background()

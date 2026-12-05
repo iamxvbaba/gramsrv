@@ -20,6 +20,10 @@ var (
 	ErrStakingInvalidRequest = errors.New("invalid staking request")
 )
 
+// stakingFeeHeadroomNanoton is withheld from a stake_all amount so the wallet
+// keeps enough balance to pay the network fee.
+const stakingFeeHeadroomNanoton = 50_000_000
+
 // StakingLedger persists the staking movement records the client resolves by
 // message hash. The wallet service keeps no money ledger of its own, so the
 // store is injected like the other wallet stores.
@@ -69,7 +73,12 @@ func (s *Service) Stake(ctx context.Context, userID int64, stakeAll bool, amount
 		return ton.StakingPrepared{}, err
 	}
 	if stakeAll {
-		amount = balance
+		// Reserve network-fee headroom so the wallet can still pay for the
+		// transaction (a real transfer reserves amount + gas.MaxFeeNanoton).
+		if balance <= stakingFeeHeadroomNanoton {
+			return ton.StakingPrepared{}, ton.ErrStakingInsufficient
+		}
+		amount = balance - stakingFeeHeadroomNanoton
 	}
 	if amount <= 0 {
 		return ton.StakingPrepared{}, ErrStakingInvalidRequest
@@ -147,12 +156,18 @@ func (s *Service) recordStaking(ctx context.Context, userID int64, prepared ton.
 	}
 	hash := sha256.Sum256(prepared.Body)
 	amountNanoton := amount
-	incoming := prepared.Action == ton.StakingActionWithdraw || prepared.Action == ton.StakingActionWithdrawPending
-	if prepared.Action == ton.StakingActionDeposit {
+	// Only an executed withdrawal credits the wallet; a queued withdrawal has
+	// moved nothing yet, and a deposit leaves the wallet.
+	incoming := prepared.Action == ton.StakingActionWithdraw
+	switch prepared.Action {
+	case ton.StakingActionDeposit:
 		amountNanoton = -amount
+	case ton.StakingActionWithdrawPending:
+		amountNanoton = 0
 	}
 	_ = s.stakingLedger.RecordWalletChainTransaction(ctx, domain.WalletChainTransaction{
 		UserID:        userID,
+		RandomID:      s.stakingRandomID(),
 		MsgHash:       base64.StdEncoding.EncodeToString(hash[:]),
 		PeerAddress:   prepared.Destination,
 		AmountNanoton: amountNanoton,
@@ -160,6 +175,25 @@ func (s *Service) recordStaking(ctx context.Context, userID int64, prepared ton.
 		StakingAction: string(prepared.Action),
 		Date:          int(s.now().Unix()),
 	})
+}
+
+// stakingRandomID returns a non-zero positive id so a staking ledger row can be
+// addressed by wallet.getTransactionsByIDs and deduped by the random_id unique
+// index (a zero id is not indexed).
+func (s *Service) stakingRandomID() int64 {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		id := time.Now().UnixNano() & (1<<62 - 1)
+		if id == 0 {
+			return 1
+		}
+		return id
+	}
+	id := int64(binary.BigEndian.Uint64(raw[:]) >> 1)
+	if id == 0 {
+		id = 1
+	}
+	return id
 }
 
 // stakingQueryID returns a per-request id the pool attributes the action to.

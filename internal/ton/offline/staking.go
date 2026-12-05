@@ -197,58 +197,41 @@ func (c *Chain) ApplyStaking(ownerAddress string, body *cell.Cell) (ton.StakingA
 	if c.staking == nil || c.staking.address == "" {
 		return "", ton.ErrStakingDisabled
 	}
+	return c.applyStakingLocked(owner.String(), msg)
+}
+
+// applyStakingLocked moves the attached value and applies the staking accounting
+// for one body. It is the single application path shared by ApplyStaking and a
+// submitted message (SendExternal), so a deposit is never debited twice and a
+// withdrawal's principal is always paid out. c.mu is held.
+func (c *Chain) applyStakingLocked(ownerKey string, msg ton.StakingMessage) (ton.StakingAction, error) {
 	switch msg.Op {
 	case ton.StakingDepositOp:
-		account := c.accounts[owner.String()]
+		account := c.accounts[ownerKey]
 		if account == nil || account.balance < msg.Amount {
 			return "", ton.ErrStakingInsufficient
 		}
 		account.balance -= msg.Amount
 		c.creditLocked(c.staking.address, msg.Amount)
-		c.staking.stakers[owner.String()] += msg.Amount
+		c.staking.stakers[ownerKey] += msg.Amount
 		c.staking.totalStaked += msg.Amount
 		return ton.StakingActionDeposit, nil
 	case ton.StakingWithdrawOp:
-		if c.staking.stakers[owner.String()] < msg.Amount {
-			return "", ton.ErrStakingInsufficient
-		}
-		c.staking.stakers[owner.String()] -= msg.Amount
-		c.staking.totalStaked -= msg.Amount
-		pool := c.accounts[c.staking.address]
-		if pool == nil || pool.balance < msg.Amount {
-			c.staking.pending[owner.String()] += msg.Amount
-			return ton.StakingActionWithdrawPending, nil
-		}
-		pool.balance -= msg.Amount
-		c.creditLocked(owner.String(), msg.Amount)
-		return ton.StakingActionWithdraw, nil
-	}
-	return "", ton.ErrStakingInputInvalid
-}
-
-// applyStakingAfterTransferLocked applies a staking body whose attached message
-// value SendExternal has already moved sender->pool. It updates only the staking
-// accounting (a withdrawal still pays the owner from the pool), so a submitted
-// deposit is never debited twice. c.mu is held.
-func (c *Chain) applyStakingAfterTransferLocked(ownerKey string, msg ton.StakingMessage) {
-	switch msg.Op {
-	case ton.StakingDepositOp:
-		c.staking.stakers[ownerKey] += msg.Amount
-		c.staking.totalStaked += msg.Amount
-	case ton.StakingWithdrawOp:
 		if c.staking.stakers[ownerKey] < msg.Amount {
-			return
+			return "", ton.ErrStakingInsufficient
 		}
 		c.staking.stakers[ownerKey] -= msg.Amount
 		c.staking.totalStaked -= msg.Amount
 		pool := c.accounts[c.staking.address]
 		if pool == nil || pool.balance < msg.Amount {
 			c.staking.pending[ownerKey] += msg.Amount
-			return
+			return ton.StakingActionWithdrawPending, nil
 		}
 		pool.balance -= msg.Amount
 		c.creditLocked(ownerKey, msg.Amount)
+		return ton.StakingActionWithdraw, nil
 	}
+	return "", ton.ErrStakingInputInvalid
 }
 
 // creditLocked adds value to an address, creating it if needed. c.mu is held.

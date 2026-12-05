@@ -200,6 +200,39 @@ func (c *Chain) SendExternal(_ context.Context, msg *tlb.ExternalMessage) error 
 	if sender.active && transfer.Seqno != sender.seqno {
 		return fmt.Errorf("%w: got %d want %d", ErrSeqnoMismatch, transfer.Seqno, sender.seqno)
 	}
+
+	// A staking body to the configured pool is authoritative: apply the pool
+	// semantics directly and do not also move the attached message value. Doing
+	// both would debit a deposit twice and, for a withdrawal whose prepared value
+	// equals its amount, cancel the payout (owner credited and debited the same
+	// amount, losing only the fee).
+	if c.staking != nil && c.staking.address != "" && destKey == c.staking.address && transfer.Body != nil {
+		if stakingMsg, ok, err := ton.ParseStakingBody(transfer.Body); err == nil && ok {
+			if sender.balance < c.fee {
+				return ErrInsufficientBalance
+			}
+			sender.balance -= c.fee
+			sender.seqno = transfer.Seqno + 1
+			if _, err := c.applyStakingLocked(senderKey, stakingMsg); err != nil {
+				return err
+			}
+			hash := ""
+			if msg.Body != nil {
+				hash = hex.EncodeToString(msg.Body.Hash())
+			}
+			c.history = append(c.history, ton.Transaction{
+				Hash:          hash,
+				From:          senderKey,
+				To:            destKey,
+				AmountNanoton: stakingMsg.Amount,
+				Comment:       transfer.Comment,
+				Date:          int(c.now().Unix()),
+				Seqno:         transfer.Seqno,
+			})
+			return nil
+		}
+	}
+
 	total := transfer.AmountNanoton + c.fee
 	if sender.balance < total {
 		return ErrInsufficientBalance
@@ -228,16 +261,6 @@ func (c *Chain) SendExternal(_ context.Context, msg *tlb.ExternalMessage) error 
 	// marketplace body applies the corresponding listing/offer transition.
 	if c.giftMarketAddr != "" && destKey == c.giftMarketAddr && transfer.Body != nil {
 		c.applyGiftMarketLocked(senderKey, transfer.Body)
-	}
-
-	// An internal message to the configured staking pool carrying a staking body
-	// applies the staking transition. The value move above already credited the
-	// pool with the attached value, so only the staking accounting is updated
-	// (a submitted deposit is not debited a second time).
-	if c.staking != nil && c.staking.address != "" && destKey == c.staking.address && transfer.Body != nil {
-		if msg, ok, err := ton.ParseStakingBody(transfer.Body); err == nil && ok {
-			c.applyStakingAfterTransferLocked(senderKey, msg)
-		}
 	}
 
 	hash := ""
