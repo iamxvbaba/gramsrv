@@ -205,6 +205,8 @@ type Config struct {
 	// configured provider serves the displayed Stars catalog first.
 	PaymentProviderOrder     []string
 	PaymentUSDToRUB          float64
+	PaymentUSDToEUR          float64
+	PaymentUSDToCNY          float64
 	StarsTopupTiers          []domain.StarsTopupTier
 	PaymentIntentTTL         time.Duration
 	PaymentReconcileInterval time.Duration
@@ -1270,6 +1272,8 @@ func Load() (Config, error) {
 		AllowDevPayments:                      envBoolOr("TELESRV_ALLOW_DEV_PAYMENTS", false),
 		PaymentProviderOrder:                  envListOr("TELESRV_PAYMENT_PROVIDER_ORDER", []string{"cryptobot", "heleket", "platega", "stripe"}),
 		PaymentUSDToRUB:                       fileEnv.envFloatOr("TELESRV_PAYMENT_USD_RUB_RATE", 0),
+		PaymentUSDToEUR:                       fileEnv.envFloatOr("TELESRV_PAYMENT_USD_EUR_RATE", 0),
+		PaymentUSDToCNY:                       fileEnv.envFloatOr("TELESRV_PAYMENT_USD_CNY_RATE", 0),
 		StarsTopupTiers:                       starsTopupTiers,
 		PaymentIntentTTL:                      envDurationOr("TELESRV_PAYMENT_INTENT_TTL", 15*time.Minute),
 		PaymentReconcileInterval:              envDurationOr("TELESRV_PAYMENT_RECONCILE_INTERVAL", time.Minute),
@@ -1962,7 +1966,10 @@ var knownPaymentProviders = []string{
 	"cloudpayments", "freekassa", "kassa_ai", "riopay", "severpay",
 	"rollypay", "overpay", "aurapay", "etoplatezhi", "antilopay",
 	"jupiter", "cispay", "tabpay", "anore", "payhot",
-	"paritypay", "donut", "lava", "cashera",
+	"paritypay", "donut", "lava", "cashera", "2328", "paypal",
+	"mollie", "adyen", "checkoutcom", "square",
+	"cryptomus", "coingate", "nowpayments", "opennode",
+	"alipay", "wechatpay",
 }
 
 // loadPaymentProviderConfigs resolves each enabled provider's settings from the

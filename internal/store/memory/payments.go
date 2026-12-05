@@ -42,7 +42,7 @@ func (s *PaymentIntentStore) CreatePaymentIntent(_ context.Context, intent domai
 	return intent, nil
 }
 
-func (s *PaymentIntentStore) AttachPaymentIntentProvider(_ context.Context, token, provider, providerPaymentID, payURL string, expiresAt int) error {
+func (s *PaymentIntentStore) AttachPaymentIntentProvider(_ context.Context, token, provider, providerPaymentID, payURL, qrPayload string, expiresAt int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	intent, ok := s.byToken[token]
@@ -55,6 +55,7 @@ func (s *PaymentIntentStore) AttachPaymentIntentProvider(_ context.Context, toke
 	intent.Provider = provider
 	intent.ProviderPaymentID = providerPaymentID
 	intent.PayURL = payURL
+	intent.QRPayload = qrPayload
 	if expiresAt > intent.ExpiresAt {
 		intent.ExpiresAt = expiresAt
 	}

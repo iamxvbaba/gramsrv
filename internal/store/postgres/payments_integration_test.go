@@ -38,7 +38,7 @@ func TestPaymentIntentStorePostgres(t *testing.T) {
 		t.Fatalf("unexpected intent: %+v", got)
 	}
 
-	if err := store.AttachPaymentIntentProvider(ctx, token, "cryptobot", "inv-777", "https://pay.example/inv-777", now+3600); err != nil {
+	if err := store.AttachPaymentIntentProvider(ctx, token, "cryptobot", "inv-777", "https://pay.example/inv-777", "", now+3600); err != nil {
 		t.Fatalf("AttachPaymentIntentProvider: %v", err)
 	}
 
