@@ -152,6 +152,8 @@ type Config struct {
 	// ServerlessRuntimeRoot is a directory whose node_modules contains
 	// isolated-vm, resolved by the "node" engine's worker.
 	ServerlessRuntimeRoot string
+	// ServerlessDataDir holds one SQLite database file per serverless app.
+	ServerlessDataDir string
 	// GramsrvBotChatIDs is the exact private-chat allowlist for the built-in
 	// @gramsrv operator bot. Values are numeric user/chat IDs, never usernames.
 	GramsrvBotChatIDs         []int64
@@ -1233,6 +1235,7 @@ func Load() (Config, error) {
 		ServerlessEngine:                      envOr("TELESRV_SERVERLESS_ENGINE", "stub"),
 		ServerlessNodePath:                    strings.TrimSpace(envAllowEmptyOr("TELESRV_SERVERLESS_NODE_PATH", "")),
 		ServerlessRuntimeRoot:                 strings.TrimSpace(envAllowEmptyOr("TELESRV_SERVERLESS_RUNTIME_ROOT", "")),
+		ServerlessDataDir:                     envOr("TELESRV_SERVERLESS_DATA_DIR", "data/serverless"),
 		GramsrvBotChatIDs:                     gramsrvBotChatIDs,
 		StarGiftCrossCraftUserIDs:             crossCraftUserIDs,
 		AdminAPIAddr:                          envAllowEmptyOr("TELESRV_ADMIN_API_ADDR", ""),

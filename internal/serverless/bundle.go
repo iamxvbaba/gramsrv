@@ -70,7 +70,7 @@ func (v virtualModules) plugin() esbuild.Plugin {
 				name := strings.TrimSuffix(args.Path, ".js")
 				source, ok := v.sources[name]
 				if !ok {
-					return esbuild.OnLoadResult{}, fmt.Errorf("serverless: could not resolve %q", name)
+					return esbuild.OnLoadResult{}, fmt.Errorf("could not resolve %q", name)
 				}
 				contents := source
 				return esbuild.OnLoadResult{Contents: &contents, Loader: esbuild.LoaderJS}, nil

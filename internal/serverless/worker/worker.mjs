@@ -6,7 +6,9 @@
 // a final "result" message. Console output is captured inside the isolate.
 //
 // The isolate receives the module as a pre-bundled CommonJS string (produced by
-// the Go esbuild bundler), so no npm resolution happens here.
+// the Go esbuild bundler), so no npm resolution happens here. sdk/db builds
+// parameterized SQL and executes it through the host, which owns the per-bot
+// SQLite database.
 
 import readline from 'node:readline';
 import { createRequire } from 'node:module';
@@ -63,7 +65,8 @@ rl.on('line', (line) => {
 });
 
 // bootstrapFactory is serialized and evaluated inside the isolate. It builds the
-// SDK shim and executes the bundle (received as the global __bundle).
+// SDK (api, fetch, db query builder, console) and executes the bundle (received
+// as the global __bundle).
 function bootstrapFactory() {
   const stringify = (value) => {
     if (typeof value === 'string') return value;
@@ -90,33 +93,379 @@ function bootstrapFactory() {
     });
     return out ? JSON.parse(out) : null;
   };
+
   const api = new Proxy({}, {
     get: (_t, method) => (params) => callHost('api', { method: String(method), params: params === undefined ? null : params }),
   });
   const fetchShim = (url, init) => callHost('fetch', { url: String(url), init: init || {} });
-  const db = new Proxy({}, {
-    get: (_t, key) => (...args) => callHost('db', { op: String(key), args }),
-  });
 
-  const asList = (strings) => (Array.isArray(strings) ? strings : strings.raw || [String(strings)]);
-  const sql = (strings, ...values) => ({ __sql: true, text: asList(strings).join('?'), values });
-  sql.raw = (text) => ({ __sql: true, text, values: [] });
-  const columnFactory = (name, opts) => {
-    const column = { __column: { name, options: opts || {} } };
-    const self = () => column;
-    column.primaryKey = self;
-    column.notNull = self;
-    column.unique = self;
-    column.default = self;
+  // ---- sdk/db -------------------------------------------------------------
+  const hostDb = (mode, sql, params) => callHost('db', { mode, sql, params: params || [] });
+  const quoteIdent = (name) => '"' + String(name).replace(/"/g, '""') + '"';
+  const frag = (sql, params) => ({ __fragment: true, sql, params: params || [] });
+  const isFrag = (value) => value && typeof value === 'object' && value.__fragment === true;
+  const isCol = (value) => value && typeof value === 'object' && value.__column;
+  const columnMode = (column) => column && column.__column && column.__column.options && column.__column.options.mode;
+
+  const encode = (value, column) => {
+    if (value === undefined || value === null) return null;
+    switch (columnMode(column)) {
+      case 'boolean':
+        return value ? 1 : 0;
+      case 'json':
+        return JSON.stringify(value);
+      case 'timestamp':
+        return Math.floor((value instanceof Date ? value.getTime() : Number(value)) / 1000);
+      case 'timestamp_ms':
+        return value instanceof Date ? value.getTime() : Number(value);
+      default:
+        return value;
+    }
+  };
+
+  const operand = (value, column) => {
+    if (isCol(value)) return frag(quoteIdent(value.__column.name));
+    if (isFrag(value)) return value;
+    return frag('?', [encode(value, column)]);
+  };
+  const compare = (op, a, b) => {
+    const l = operand(a);
+    const r = operand(b);
+    return frag('(' + l.sql + ' ' + op + ' ' + r.sql + ')', [...l.params, ...r.params]);
+  };
+  const joinAll = (keyword, exprs) => {
+    const parts = exprs.map((e) => operand(e));
+    return frag('(' + parts.map((p) => p.sql).join(' ' + keyword + ' ') + ')', parts.flatMap((p) => p.params));
+  };
+  const wrapAll = (keyword, exprs) => (exprs.length === 1 ? operand(exprs[0]) : joinAll(keyword, exprs));
+
+  const sqlTag = (strings, ...values) => {
+    const parts = Array.isArray(strings) ? strings : strings.raw;
+    let text = parts[0];
+    const params = [];
+    for (let i = 0; i < values.length; i++) {
+      const value = values[i];
+      if (isCol(value)) {
+        text += quoteIdent(value.__column.name);
+      } else if (isFrag(value)) {
+        text += value.sql;
+        params.push(...value.params);
+      } else {
+        text += '?';
+        params.push(encode(value));
+      }
+      text += parts[i + 1];
+    }
+    return frag(text, params);
+  };
+  sqlTag.raw = (text) => frag(text, []);
+
+  const columnFactory = (name, options) => {
+    const column = { __column: { name, options: options || {} } };
+    column.primaryKey = (opts) => {
+      column.__column.primaryKey = true;
+      if (opts && opts.autoIncrement) column.__column.autoIncrement = true;
+      return column;
+    };
+    column.notNull = () => {
+      column.__column.notNull = true;
+      return column;
+    };
+    column.unique = () => {
+      column.__column.unique = true;
+      return column;
+    };
+    column.default = (value) => {
+      column.__column.default = value;
+      return column;
+    };
     column.references = () => {
       throw new Error('foreign keys are not supported');
     };
+    column.deprecated = () => {
+      column.__column.deprecated = true;
+      return column;
+    };
+    column.generatedAlwaysAs = () => column;
     return column;
   };
-  const noop = () => ({});
-  const dbShim = {
-    sql,
-    table: (name, columns) => Object.assign({ __table: name }, columns),
+  const constraintBuilder = () => {
+    const constraint = {};
+    constraint.on = () => constraint;
+    constraint.where = () => constraint;
+    return constraint;
+  };
+  const tableBuilder = (name, columns, extras) => {
+    const t = { __table: name, __columns: columns };
+    for (const key of Object.keys(columns)) t[key] = columns[key];
+    t.deprecated = () => t;
+    t.strict = () => t;
+    t.withoutRowid = () => t;
+    if (typeof extras === 'function') extras(t);
+    return t;
+  };
+  const columnOf = (table, key) => (table[key] && table[key].__column ? table[key] : undefined);
+  const columnName = (table, key) => {
+    const column = columnOf(table, key);
+    return column ? column.__column.name : key;
+  };
+  const orderOf = (direction) => (column) => {
+    const o = operand(column);
+    return { __order: o.sql + ' ' + direction, params: o.params };
+  };
+
+  const projectionSQL = (projection) => {
+    if (!projection || projection === '*') return { sql: '*', params: [] };
+    if (isCol(projection)) return { sql: quoteIdent(projection.__column.name), params: [] };
+    if (isFrag(projection)) return { sql: projection.sql, params: projection.params };
+    const parts = [];
+    const params = [];
+    for (const [alias, expr] of Object.entries(projection)) {
+      const o = operand(expr);
+      parts.push(o.sql + ' AS ' + quoteIdent(alias));
+      params.push(...o.params);
+    }
+    return { sql: parts.join(', '), params };
+  };
+
+  const buildSelect = (state) => {
+    const projection = projectionSQL(state.projection);
+    let text = 'SELECT ' + (state.distinct ? 'DISTINCT ' : '') + projection.sql + ' FROM ' + quoteIdent(state.table.__table);
+    const params = [...projection.params];
+    if (state.where) {
+      text += ' WHERE ' + state.where.sql;
+      params.push(...state.where.params);
+    }
+    if (state.groupBy.length) {
+      text += ' GROUP BY ' + state.groupBy.map((c) => operand(c).sql).join(', ');
+      state.groupBy.forEach((c) => params.push(...operand(c).params));
+    }
+    if (state.having) {
+      text += ' HAVING ' + state.having.sql;
+      params.push(...state.having.params);
+    }
+    if (state.orderBy.length) {
+      text += ' ORDER BY ' + state.orderBy.map((o) => o.__order).join(', ');
+      state.orderBy.forEach((o) => params.push(...(o.params || [])));
+    }
+    if (state.limit != null) {
+      text += ' LIMIT ?';
+      params.push(state.limit);
+    }
+    if (state.offset != null) {
+      text += ' OFFSET ?';
+      params.push(state.offset);
+    }
+    return { sql: text, params };
+  };
+
+  const selectBuilder = (projection) => {
+    const state = { projection, table: null, where: null, orderBy: [], limit: null, offset: null, groupBy: [], having: null, distinct: false };
+    const builder = {
+      from: (t) => ((state.table = t), builder),
+      where: (...exprs) => ((state.where = wrapAll('AND', exprs)), builder),
+      orderBy: (...orders) => ((state.orderBy = orders), builder),
+      limit: (n) => ((state.limit = n), builder),
+      offset: (n) => ((state.offset = n), builder),
+      groupBy: (...cols) => ((state.groupBy = cols), builder),
+      having: (e) => ((state.having = operand(e)), builder),
+      distinct: () => ((state.distinct = true), builder),
+      all: () => {
+        const b = buildSelect(state);
+        return hostDb('all', b.sql, b.params);
+      },
+      get: () => {
+        const b = buildSelect(state);
+        return hostDb('get', b.sql, b.params);
+      },
+      values: () => {
+        const b = buildSelect(state);
+        return hostDb('values', b.sql, b.params);
+      },
+    };
+    return builder;
+  };
+
+  const conflictSet = (table, set, params) =>
+    Object.entries(set || {})
+      .map(([key, value]) => {
+        if (isFrag(value)) {
+          params.push(...value.params);
+          return quoteIdent(columnName(table, key)) + ' = ' + value.sql;
+        }
+        params.push(encode(value, columnOf(table, key)));
+        return quoteIdent(columnName(table, key)) + ' = ?';
+      })
+      .join(', ');
+
+  const buildInsert = (state) => {
+    const rows = state.values || [];
+    if (!rows.length) throw new Error('insert requires values');
+    const columns = [];
+    const seen = new Set();
+    for (const row of rows) {
+      for (const key of Object.keys(row)) {
+        if (!seen.has(key)) {
+          seen.add(key);
+          columns.push({ key, name: columnName(state.table, key), column: columnOf(state.table, key) });
+        }
+      }
+    }
+    const params = [];
+    const valuesSQL = rows
+      .map(
+        (row) =>
+          '(' +
+          columns
+            .map((col) => {
+              const value = row[col.key];
+              if (isFrag(value)) {
+                params.push(...value.params);
+                return value.sql;
+              }
+              params.push(encode(value, col.column));
+              return '?';
+            })
+            .join(', ') +
+          ')',
+      )
+      .join(', ');
+    let text =
+      'INSERT INTO ' +
+      quoteIdent(state.table.__table) +
+      ' (' +
+      columns.map((col) => quoteIdent(col.name)).join(', ') +
+      ') VALUES ' +
+      valuesSQL;
+    if (state.conflict) {
+      if (state.conflict.kind === 'nothing') {
+        text += ' ON CONFLICT DO NOTHING';
+      } else {
+        const targets = Array.isArray(state.conflict.target) ? state.conflict.target : [state.conflict.target];
+        text +=
+          ' ON CONFLICT (' +
+          targets.map((t) => quoteIdent(t.__column ? t.__column.name : t)).join(', ') +
+          ') DO UPDATE SET ' +
+          conflictSet(state.table, state.conflict.set, params);
+      }
+    }
+    if (state.returning) text += ' RETURNING *';
+    return { sql: text, params };
+  };
+
+  const insertBuilder = (table) => {
+    const state = { table, values: null, conflict: null, returning: false };
+    const builder = {
+      values: (v) => ((state.values = Array.isArray(v) ? v : [v]), builder),
+      onConflictDoUpdate: (cfg) => ((state.conflict = Object.assign({ kind: 'update' }, cfg)), builder),
+      onConflictDoNothing: (cfg) => ((state.conflict = Object.assign({ kind: 'nothing' }, cfg || {})), builder),
+      returning: () => ((state.returning = true), builder),
+      run: () => {
+        const b = buildInsert(state);
+        return hostDb('run', b.sql, b.params);
+      },
+    };
+    return builder;
+  };
+
+  const buildAssignments = (table, set, params) =>
+    Object.entries(set || {})
+      .map(([key, value]) => {
+        if (isFrag(value)) {
+          params.push(...value.params);
+          return quoteIdent(columnName(table, key)) + ' = ' + value.sql;
+        }
+        params.push(encode(value, columnOf(table, key)));
+        return quoteIdent(columnName(table, key)) + ' = ?';
+      })
+      .join(', ');
+
+  const updateBuilder = (table) => {
+    const state = { table, set: null, where: null };
+    const builder = {
+      set: (values) => ((state.set = values), builder),
+      where: (...exprs) => ((state.where = wrapAll('AND', exprs)), builder),
+      run: () => {
+        const params = [];
+        let text = 'UPDATE ' + quoteIdent(table.__table) + ' SET ' + buildAssignments(table, state.set, params);
+        if (state.where) {
+          text += ' WHERE ' + state.where.sql;
+          params.push(...state.where.params);
+        }
+        return hostDb('run', text, params);
+      },
+    };
+    return builder;
+  };
+
+  const deleteBuilder = (table) => {
+    const state = { table, where: null };
+    const builder = {
+      where: (...exprs) => ((state.where = wrapAll('AND', exprs)), builder),
+      run: () => {
+        let text = 'DELETE FROM ' + quoteIdent(table.__table);
+        const params = [];
+        if (state.where) {
+          text += ' WHERE ' + state.where.sql;
+          params.push(...state.where.params);
+        }
+        return hostDb('run', text, params);
+      },
+    };
+    return builder;
+  };
+
+  const rawSQL = (input) => (isFrag(input) ? { sql: input.sql, params: [...input.params] } : { sql: String(input), params: [] });
+  const expandNamed = (sql, obj) => {
+    const params = [];
+    const text = sql.replace(/[:@$][A-Za-z_][A-Za-z0-9_]*/g, (token) => {
+      params.push(Object.prototype.hasOwnProperty.call(obj, token) ? obj[token] : null);
+      return '?';
+    });
+    return { sql: text, params };
+  };
+  const mergeArgs = (base, extra) => {
+    if (extra === undefined) return base;
+    if (Array.isArray(extra)) return { sql: base.sql, params: base.params.concat(extra) };
+    if (extra && typeof extra === 'object') return expandNamed(base.sql, extra);
+    return { sql: base.sql, params: base.params.concat([extra]) };
+  };
+  const dbRoot = {
+    select: (projection) => selectBuilder(projection),
+    insert: (table) => insertBuilder(table),
+    update: (table) => updateBuilder(table),
+    delete: (table) => deleteBuilder(table),
+    $count: async (table, where) => {
+      let text = 'SELECT count(*) AS ' + quoteIdent('count') + ' FROM ' + quoteIdent(table.__table);
+      const params = [];
+      if (where) {
+        const w = operand(where);
+        text += ' WHERE ' + w.sql;
+        params.push(...w.params);
+      }
+      const row = await hostDb('get', text, params);
+      return row ? Number(row.count) : 0;
+    },
+    run: (input, extra) => {
+      const b = mergeArgs(rawSQL(input), extra);
+      return hostDb('run', b.sql, b.params);
+    },
+    all: (input, extra) => {
+      const b = mergeArgs(rawSQL(input), extra);
+      return hostDb('all', b.sql, b.params);
+    },
+    get: (input, extra) => {
+      const b = mergeArgs(rawSQL(input), extra);
+      return hostDb('get', b.sql, b.params);
+    },
+    values: (input, extra) => {
+      const b = mergeArgs(rawSQL(input), extra);
+      return hostDb('values', b.sql, b.params);
+    },
+  };
+
+  const dbModule = {
+    table: tableBuilder,
     text: columnFactory,
     integer: columnFactory,
     real: columnFactory,
@@ -125,12 +474,70 @@ function bootstrapFactory() {
     blob: columnFactory,
     boolean: columnFactory,
     json: columnFactory,
-    index: noop, unique: noop, uniqueIndex: noop, check: noop,
-    eq: noop, ne: noop, gt: noop, gte: noop, lt: noop, lte: noop,
-    like: noop, notLike: noop, isNull: noop, isNotNull: noop,
-    and: noop, or: noop, not: noop, between: noop, notBetween: noop,
-    inArray: noop, notInArray: noop, count: noop, sum: noop, avg: noop,
-    min: noop, max: noop, asc: noop, desc: noop,
+    sql: sqlTag,
+    index: constraintBuilder,
+    unique: constraintBuilder,
+    uniqueIndex: constraintBuilder,
+    check: () => constraintBuilder(),
+    eq: (a, b) => compare('=', a, b),
+    ne: (a, b) => compare('<>', a, b),
+    gt: (a, b) => compare('>', a, b),
+    gte: (a, b) => compare('>=', a, b),
+    lt: (a, b) => compare('<', a, b),
+    lte: (a, b) => compare('<=', a, b),
+    like: (a, b) => compare('LIKE', a, b),
+    notLike: (a, b) => compare('NOT LIKE', a, b),
+    isNull: (a) => {
+      const o = operand(a);
+      return frag('(' + o.sql + ' IS NULL)', o.params);
+    },
+    isNotNull: (a) => {
+      const o = operand(a);
+      return frag('(' + o.sql + ' IS NOT NULL)', o.params);
+    },
+    and: (...exprs) => wrapAll('AND', exprs),
+    or: (...exprs) => wrapAll('OR', exprs),
+    not: (expr) => {
+      const o = operand(expr);
+      return frag('(NOT ' + o.sql + ')', o.params);
+    },
+    between: (a, lo, hi) => {
+      const o = operand(a);
+      return frag('(' + o.sql + ' BETWEEN ? AND ?)', [...o.params, encode(lo), encode(hi)]);
+    },
+    notBetween: (a, lo, hi) => {
+      const o = operand(a);
+      return frag('(' + o.sql + ' NOT BETWEEN ? AND ?)', [...o.params, encode(lo), encode(hi)]);
+    },
+    inArray: (a, list) => {
+      const o = operand(a);
+      const items = Array.isArray(list) ? list : [];
+      return frag('(' + o.sql + ' IN (' + items.map(() => '?').join(', ') + '))', [...o.params, ...items.map((v) => encode(v))]);
+    },
+    notInArray: (a, list) => {
+      const o = operand(a);
+      const items = Array.isArray(list) ? list : [];
+      return frag('(' + o.sql + ' NOT IN (' + items.map(() => '?').join(', ') + '))', [...o.params, ...items.map((v) => encode(v))]);
+    },
+    count: () => frag('count(*)'),
+    sum: (c) => {
+      const o = operand(c);
+      return frag('sum(' + o.sql + ')', o.params);
+    },
+    avg: (c) => {
+      const o = operand(c);
+      return frag('avg(' + o.sql + ')', o.params);
+    },
+    min: (c) => {
+      const o = operand(c);
+      return frag('min(' + o.sql + ')', o.params);
+    },
+    max: (c) => {
+      const o = operand(c);
+      return frag('max(' + o.sql + ')', o.params);
+    },
+    asc: orderOf('ASC'),
+    desc: orderOf('DESC'),
   };
 
   class InputFile {
@@ -157,12 +564,12 @@ function bootstrapFactory() {
     }
   }
 
-  const sdk = { api, db, fetch: fetchShim, console: consoleShim, InputFile, BotApiError, EndpointError };
+  const sdk = { api, db: dbRoot, fetch: fetchShim, console: consoleShim, InputFile, BotApiError, EndpointError };
   const modules = {
-    'sdk': sdk,
+    sdk: sdk,
     'sdk/api': { api },
     'sdk/fetch': { fetch: fetchShim },
-    'sdk/db': dbShim,
+    'sdk/db': dbModule,
   };
   const requireShim = (name) => {
     if (Object.prototype.hasOwnProperty.call(modules, name)) return modules[name];

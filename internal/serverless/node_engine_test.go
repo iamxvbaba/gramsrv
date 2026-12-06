@@ -10,8 +10,7 @@ import (
 	"time"
 )
 
-// fakeHost answers SDK calls for runtime tests: the Bot API echoes the method,
-// fetch succeeds, and the database is unavailable (a later phase).
+// fakeHost answers Bot API and fetch calls for runtime tests.
 type fakeHost struct{}
 
 func (fakeHost) APICall(_ context.Context, _ App, method string, _ json.RawMessage) (json.RawMessage, error) {
@@ -22,8 +21,14 @@ func (fakeHost) Fetch(context.Context, App, string, json.RawMessage) (json.RawMe
 	return json.RawMessage(`{"ok":true}`), nil
 }
 
-func (fakeHost) DBCall(context.Context, App, json.RawMessage) (json.RawMessage, error) {
-	return nil, ErrHostUnavailable
+// runtimeTestHost adds a real per-app SQLite database to the fake API/fetch host.
+type runtimeTestHost struct {
+	fakeHost
+	db *Database
+}
+
+func (h runtimeTestHost) DBCall(ctx context.Context, app App, payload json.RawMessage) (json.RawMessage, error) {
+	return h.db.Execute(ctx, app, payload)
 }
 
 func newNodeEngineForTest(t *testing.T) *NodeEngine {
@@ -35,16 +40,20 @@ func newNodeEngineForTest(t *testing.T) *NodeEngine {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skipf("node not found on PATH: %v", err)
 	}
+	db := NewDatabase("")
 	engine, err := NewNodeEngine(NodeEngineConfig{
 		NodePath:    os.Getenv("TELESRV_SERVERLESS_NODE_PATH"),
 		RuntimeRoot: root,
-		Host:        fakeHost{},
+		Host:        runtimeTestHost{db: db},
 		Timeout:     20 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("NewNodeEngine: %v", err)
 	}
-	t.Cleanup(func() { _ = engine.Close() })
+	t.Cleanup(func() {
+		_ = engine.Close()
+		_ = db.Close()
+	})
 	return engine
 }
 
@@ -81,7 +90,53 @@ func TestNodeEngineRunsHandlerWithSdkAndConsole(t *testing.T) {
 	}
 }
 
-func TestNodeEngineSurfacesHandlerAndHostErrors(t *testing.T) {
+func TestNodeEngineRunsHandlerWithDatabase(t *testing.T) {
+	engine := newNodeEngineForTest(t)
+	sources := map[string]string{
+		"schema": "import { table, integer } from 'sdk/db';\n" +
+			"export const counters = table('counters', {\n" +
+			"  chatId: integer('chat_id').primaryKey(),\n" +
+			"  seen: integer('seen').notNull().default(0),\n" +
+			"});\n",
+		"handlers/message": "import { db } from 'sdk';\n" +
+			"import { sql } from 'sdk/db';\n" +
+			"import { counters } from '../schema.js';\n" +
+			"export default async function (message) {\n" +
+			"  await db.run('CREATE TABLE IF NOT EXISTS counters (chat_id INTEGER PRIMARY KEY, seen INTEGER NOT NULL DEFAULT 0)');\n" +
+			"  const result = await db.insert(counters).values({ chatId: message.chat.id, seen: 1 })\n" +
+			"    .onConflictDoUpdate({ target: counters.chatId, set: { seen: sql`${counters.seen} + 1` } })\n" +
+			"    .returning().run();\n" +
+			"  const [row] = result.rows;\n" +
+			"  const count = await db.$count(counters);\n" +
+			"  return { seen: row.seen, count };\n" +
+			"}\n",
+	}
+	runOnce := func() map[string]any {
+		t.Helper()
+		result, err := engine.Run(context.Background(), App{ID: "app1"}, "handlers/message", sources,
+			map[string]any{"chat": map[string]any{"id": 7}}, nil)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		value, ok := result.Result.(map[string]any)
+		if !ok {
+			t.Fatalf("result = %#v", result.Result)
+		}
+		return value
+	}
+	if got := runOnce()["seen"]; got != float64(1) {
+		t.Fatalf("first seen = %#v, want 1", got)
+	}
+	second := runOnce()
+	if second["seen"] != float64(2) {
+		t.Fatalf("second seen = %#v, want 2 (upsert increments)", second["seen"])
+	}
+	if second["count"] != float64(1) {
+		t.Fatalf("count = %#v, want 1", second["count"])
+	}
+}
+
+func TestNodeEngineSurfacesHandlerAndSqlErrors(t *testing.T) {
 	engine := newNodeEngineForTest(t)
 
 	_, err := engine.Run(context.Background(), App{ID: "app1"}, "handlers/message", map[string]string{
@@ -92,9 +147,9 @@ func TestNodeEngineSurfacesHandlerAndHostErrors(t *testing.T) {
 	}
 
 	_, err = engine.Run(context.Background(), App{ID: "app1"}, "handlers/message", map[string]string{
-		"handlers/message": "import { db } from 'sdk';\nexport default async function () { return db.run('select 1'); }\n",
+		"handlers/message": "import { db } from 'sdk';\nexport default async function () { return db.all('select * from does_not_exist'); }\n",
 	}, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "not available") {
-		t.Fatalf("unavailable-host error = %v, want a host error", err)
+	if err == nil || !strings.Contains(err.Error(), "does_not_exist") {
+		t.Fatalf("sql error = %v, want a no-such-table error", err)
 	}
 }
