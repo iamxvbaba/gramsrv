@@ -126,6 +126,12 @@ type TextDraftPusher interface {
 const replyLockStripes = 256
 
 // Service provides bot account business logic.
+// serverlessProvisioner mints a CLI access token when a bot enables the optional
+// Telegram Serverless feature. Nil means the feature is disabled on this server.
+type serverlessProvisioner interface {
+	ProvisionServerless(ctx context.Context, botUserID int64) (string, error)
+}
+
 type Service struct {
 	users      store.UserStore
 	bots       store.BotStore
@@ -144,6 +150,7 @@ type Service struct {
 	customVerification    customVerifications
 	verifierTargets       verifierBotTargets
 	telegramLogin         *telegramloginapp.Service
+	serverless            serverlessProvisioner
 	hooks                 RouterHooks
 	textDrafts            TextDraftPusher
 	userCache             store.UserCache
@@ -343,6 +350,16 @@ func WithTelegramLogin(login *telegramloginapp.Service) Option {
 	return func(s *Service) {
 		if login != nil {
 			s.telegramLogin = login
+		}
+	}
+}
+
+// WithServerlessProvisioner enables the BotFather /serverless command, which
+// mints a CLI access token for a bot's serverless project.
+func WithServerlessProvisioner(p serverlessProvisioner) Option {
+	return func(s *Service) {
+		if p != nil {
+			s.serverless = p
 		}
 	}
 }

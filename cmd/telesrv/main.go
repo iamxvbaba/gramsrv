@@ -1432,7 +1432,13 @@ func run(logger *zap.Logger, opts runOptions) error {
 			account.WithLoginEmailVerification(codeStore, loginEmailSender, cfg.AuthCodeTTL, cfg.AuthCodeMaxAttempts, cfg.LoginEmailCodeLength))
 	}
 	accountService := account.NewService(passwordStore, accountOptions...)
-	botsService := botsapp.NewService(userStore, botStore, messageStore,
+	// The optional Telegram Serverless store is created here so BotFather can mint
+	// CLI access tokens; the management API reuses it later.
+	var serverlessStore *serverless.MemoryStore
+	if cfg.ServerlessEnabled {
+		serverlessStore = serverless.NewMemoryStore()
+	}
+	botsOptions := []botsapp.Option{
 		botsapp.WithLogger(logger.Named("bots")),
 		botsapp.WithBlockChecker(contactStore),
 		botsapp.WithPublicChannelUsernameResolver(channelStore),
@@ -1444,7 +1450,12 @@ func run(logger *zap.Logger, opts runOptions) error {
 		botsapp.WithGramsrvOperatorBot(cfg.GramsrvBotChatIDs, adminService),
 		botsapp.WithDialogRateLimiter(rateLimiter, cfg.VerificationBotRateLimit, cfg.VerificationBotRateWindow),
 		botsapp.WithPublicBaseURL(cfg.PublicBaseURL),
-		botsapp.WithBotAPIURL(cfg.BotAPIPublicURL))
+		botsapp.WithBotAPIURL(cfg.BotAPIPublicURL),
+	}
+	if serverlessStore != nil {
+		botsOptions = append(botsOptions, botsapp.WithServerlessProvisioner(serverless.NewProvisioner(serverlessStore.RegisterApp)))
+	}
+	botsService := botsapp.NewService(userStore, botStore, messageStore, botsOptions...)
 	// The built-in ChatBot and StickersBot are seeded with the default product
 	// name in their bio (users.about) and description (bots.description). Align
 	// them with the active branding on startup so the seeded "telesrv" text is
@@ -2683,7 +2694,6 @@ func run(logger *zap.Logger, opts runOptions) error {
 	var serverlessHandler http.Handler
 	var serverlessStatic http.Handler
 	if cfg.ServerlessEnabled {
-		serverlessStore := serverless.NewMemoryStore()
 		if token := strings.TrimSpace(cfg.ServerlessToken); token != "" {
 			if _, err := serverlessStore.RegisterToken(token, cfg.ServerlessBotID); err != nil {
 				return fmt.Errorf("serverless bootstrap token: %w", err)

@@ -48,8 +48,8 @@ func NewMemoryStore() *MemoryStore {
 }
 
 // RegisterApp binds an app id to a CLI secret and bot. It is idempotent and
-// overwrites any previous binding, so a bootstrap token can be rotated by config.
-func (s *MemoryStore) RegisterApp(appID, secret string, botID int64) error {
+// overwrites any previous binding, so a token can be rotated.
+func (s *MemoryStore) RegisterApp(_ context.Context, appID, secret string, botID int64) error {
 	if !validAppID(appID) {
 		return fmt.Errorf("serverless: invalid app id %q", appID)
 	}
@@ -78,7 +78,7 @@ func (s *MemoryStore) RegisterToken(token string, botID int64) (App, error) {
 	if !ok {
 		return App{}, fmt.Errorf("serverless: invalid token format")
 	}
-	if err := s.RegisterApp(appID, secret, botID); err != nil {
+	if err := s.RegisterApp(context.Background(), appID, secret, botID); err != nil {
 		return App{}, err
 	}
 	return App{ID: appID, BotID: botID}, nil
