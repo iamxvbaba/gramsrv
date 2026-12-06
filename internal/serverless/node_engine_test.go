@@ -20,6 +20,10 @@ func (fakeAPICaller) Call(_ context.Context, _ App, method string, _ json.RawMes
 }
 
 func newNodeEngineWithHost(t *testing.T, host Host) *NodeEngine {
+	return newNodeEngineWithHostTimeout(t, host, 20*time.Second)
+}
+
+func newNodeEngineWithHostTimeout(t *testing.T, host Host, timeout time.Duration) *NodeEngine {
 	t.Helper()
 	root := os.Getenv("TELESRV_SERVERLESS_RUNTIME_ROOT")
 	if root == "" {
@@ -32,7 +36,7 @@ func newNodeEngineWithHost(t *testing.T, host Host) *NodeEngine {
 		NodePath:    os.Getenv("TELESRV_SERVERLESS_NODE_PATH"),
 		RuntimeRoot: root,
 		Host:        host,
-		Timeout:     20 * time.Second,
+		Timeout:     timeout,
 	})
 	if err != nil {
 		t.Fatalf("NewNodeEngine: %v", err)
@@ -188,6 +192,23 @@ func TestNodeEngineSchemaEvaluation(t *testing.T) {
 	}
 	if columns[2].Type != "TEXT" {
 		t.Fatalf("note column = %+v", columns[2])
+	}
+}
+
+func TestNodeEngineTimeoutKillsRunawayHandler(t *testing.T) {
+	db := NewDatabase("")
+	t.Cleanup(func() { _ = db.Close() })
+	engine := newNodeEngineWithHostTimeout(t, &RuntimeHost{DB: db, API: fakeAPICaller{}}, 800*time.Millisecond)
+
+	start := time.Now()
+	_, err := engine.Run(context.Background(), App{ID: "app1"}, "handlers/message", map[string]string{
+		"handlers/message": "export default async function () { await new Promise(() => {}); }\n",
+	}, nil, nil)
+	if err == nil {
+		t.Fatal("expected a timeout error for a never-resolving handler")
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("timeout took %v, want prompt cancellation", elapsed)
 	}
 }
 

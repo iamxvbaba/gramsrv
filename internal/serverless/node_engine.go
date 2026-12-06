@@ -164,6 +164,15 @@ func (e *NodeEngine) Run(ctx context.Context, app App, module string, sources ma
 		_ = cmd.Wait()
 		close(processDone)
 	}()
+	// A runaway handler (e.g. an await loop) never produces a result; kill the
+	// worker when the run deadline passes so the read loop returns.
+	go func() {
+		select {
+		case <-timeoutCtx.Done():
+			_ = cmd.Process.Kill()
+		case <-processDone:
+		}
+	}()
 	defer func() {
 		_ = cmd.Process.Kill()
 		<-processDone
@@ -337,6 +346,13 @@ func (e *NodeEngine) Schema(ctx context.Context, _ App, sources map[string]strin
 	go func() {
 		_ = cmd.Wait()
 		close(processDone)
+	}()
+	go func() {
+		select {
+		case <-timeoutCtx.Done():
+			_ = cmd.Process.Kill()
+		case <-processDone:
+		}
 	}()
 	defer func() {
 		_ = cmd.Process.Kill()
