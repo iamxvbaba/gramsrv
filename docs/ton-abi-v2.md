@@ -67,16 +67,20 @@ accepts either form.
 
 Sale phases: `waiting` (0) → `active` (1) → `sold` (3) / `cancelled` (5).
 
+`mode` bit 0 gates immediate purchase: a listing with the fixed-price bit set
+can be bought outright, an offers-only listing cannot.
+
 Purchase rule:
 
 ```text
 total(price) = price + floor(price × royalty_bps / 10000)
 ```
 
-`SaleBuy` requires `expected_price ≥ current price`; the seller receives
-`price`, the royalty recipient receives the royalty, the item moves to
-`recipient`, and any excess returns to the payer. A non-owner may not change the
-price or cancel; only an `active` sale can be bought.
+`SaleBuy` requires `expected_price ≥ current price` and attached value
+`≥ total`; the seller receives `price`, the royalty recipient receives the
+royalty, the item moves to `recipient`, and any excess returns to the payer (so
+nothing is stranded in the contract). A non-owner may not change the price or
+cancel; only an `active` sale can be bought.
 
 ### Offer messages
 
@@ -86,11 +90,13 @@ price or cancel; only an `active` sale can be bought.
 | `OfferAccept` | `0x47560006` | `item:address`, `seller:address`, `offer_id:uint64` |
 | `OfferDecline` | `0x47560007` | `item:address`, `offer_id:uint64` |
 | `OfferCancel` | `0x47560008` | `item:address`, `offer_id:uint64`, `fee_recipient:address` |
-| `OfferExpire` | `0x47560009` | `item:address`, `offer_id:uint64` (external, permissionless after expiry) |
+| `OfferExpire` | `0x47560009` | `item:address`, `offer_id:uint64` (permissionless, at/after expiry) |
 
-`OfferCreate` is sent with the offered TON; the funds are escrowed. `offer_id`
-is the caller's Layer 234 `random_id`, so the client and the contract agree on
-the id before the message is sent.
+`OfferCreate` must be funded: the attached value must be `≥ amount`, and any
+excess is refunded, so exactly `amount` is escrowed per offer. Against a live
+listing the owner's `offer_min` is enforced (an offer below it is refused).
+`offer_id` is the caller's Layer 234 `random_id`, so the client and the contract
+agree on the id before the message is sent.
 
 Offer phases: `pending` (0) → `accepted` (1) / `declined` (2) / `cancelled` (3) / `expired` (4).
 
@@ -100,15 +106,17 @@ Settlement rules:
   with this body as the transfer's forward payload (so, like `SaleCreate`, the
   body names the `seller` because the sender is the item contract). The item
   transfers to the offer's `recipient` and the seller receives the full escrowed
-  `amount`. v2 does not model a per-offer royalty; a royalty-bearing collection
-  can be handled by a later ABI version.
-- **Decline** (item owner only): marks the offer declined; the buyer's funds
-  stay escrowed until they cancel or the offer expires.
+  `amount`. An expired offer is refused, so the outcome cannot race
+  `OfferExpire`. v2 does not model a per-offer royalty; a royalty-bearing
+  collection can be handled by a later ABI version.
+- **Decline** (item owner only): terminal; refunds the buyer in full, so a
+  declined offer's funds cannot linger in the shared escrow.
 - **Cancel** (buyer only): refunds the buyer. Before `expires_at` a fine
-  `max(floor(amount × fine_bps / 10000), fine_bps × 0.01 TON)` goes to
+  `floor(amount × fine_bps / 10000)`, capped at `amount`, goes to
   `fee_recipient`; at or after expiry there is no fine.
-- **Expire** (anyone): after `expires_at` anyone may submit the external
-  `OfferExpire` to refund the buyer without a fine, so funds cannot get stuck.
+- **Expire** (anyone): at or after `expires_at` anyone may send `OfferExpire`
+  (an ordinary permissionless internal message — there is no external-message
+  entry point) to refund the buyer without a fine, so funds cannot get stuck.
 
 ### Getters
 
@@ -159,12 +167,15 @@ Every body is `op:uint32 | query_id:uint64 | name_hash:uint256 | …`.
 | `AuctionBid` | `0x47570102` | `amount:coins` (funds escrowed at the contract) |
 | `AuctionSettle` | `0x47570103` | — |
 
-Rules: open is refused for a name already open; a bid must be `≥ min_bid` and
-strictly above the current leader and refunds the previous leader; settle is only
-valid at or after `ends_at` and pays the escrowed winning bid to the auction
-`owner`. The name itself is a server-side usernames/+888 asset, so the contract
-only releases the funds. Go builders/parser: `internal/ton/auction_v2.go`; the
-offline simulator applies the bodies via `Chain.ApplyAuctionV2`.
+Rules: only the configured contract **owner** may open an auction (opening names
+the payout `owner`, so an unauthenticated open would let anyone claim every
+bid), and `ends_at` must be in the future; a bid must attach `≥ amount`, be
+`≥ min_bid` and strictly above the current leader, refund the previous leader and
+return any excess; settle is only valid at or after `ends_at` and pays the
+escrowed winning bid to the auction `owner`. The name itself is a server-side
+usernames/+888 asset, so the contract only releases the funds. Go
+builders/parser: `internal/ton/auction_v2.go`; the offline simulator applies the
+bodies via `Chain.ApplyAuctionV2`.
 
 ## Staking
 

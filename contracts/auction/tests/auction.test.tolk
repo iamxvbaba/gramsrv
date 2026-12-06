@@ -47,8 +47,8 @@ get fun `test auction open bid settle lifecycle`() {
         exitCode: ERROR_BID_TOO_LOW_CODE,
     });
 
-    // A valid bid is escrowed and becomes the leader.
-    val bid = auction.sendAuctionBid(bidder.address, 3, nameHash, grams("20"), { value: grams("20") });
+    // A valid bid is escrowed and becomes the leader (the excess is returned).
+    val bid = auction.sendAuctionBid(bidder.address, 3, nameHash, grams("20"), { value: grams("25") });
     expect(bid).toHaveSuccessfulTx({ from: bidder.address, to: auction.address });
     val afterBid = auction.auctionData(nameHash)!;
     expect(afterBid.highestBid).toEqual(grams("20"));
@@ -83,5 +83,37 @@ get fun `test reopening an existing auction is refused`() {
         from: owner.address,
         to: auction.address,
         exitCode: 401, // ERROR_ALREADY_OPEN
+    });
+}
+
+get fun `test only the owner can open an auction`() {
+    val owner = testing.treasury("owner");
+    val stranger = testing.treasury("stranger");
+    val auction = Auction.fromStorage(AuctionStorage.empty(owner.address));
+    auction.deploy(owner.address, { value: grams("1") });
+
+    val nameHash = "collectible".sha256();
+    val now = testing.getNow();
+    // A stranger cannot open (and so cannot name themselves the payout owner).
+    val hijack = auction.sendAuctionOpen(stranger.address, 1, nameHash, grams("0"), now + 3600, stranger.address, { value: grams("0.1") });
+    expect(hijack).toHaveFailedTx({
+        from: stranger.address,
+        to: auction.address,
+        exitCode: 406, // ERROR_NOT_AUTHORIZED
+    });
+    expect(auction.auctionData(nameHash) == null).toBeTrue();
+}
+
+get fun `test open rejects an end time in the past`() {
+    val owner = testing.treasury("owner");
+    val auction = Auction.fromStorage(AuctionStorage.empty(owner.address));
+    auction.deploy(owner.address, { value: grams("1") });
+
+    val nameHash = "expired".sha256();
+    val bad = auction.sendAuctionOpen(owner.address, 1, nameHash, grams("1"), testing.getNow() - 1, owner.address, { value: grams("0.1") });
+    expect(bad).toHaveFailedTx({
+        from: owner.address,
+        to: auction.address,
+        exitCode: 407, // ERROR_BAD_END
     });
 }

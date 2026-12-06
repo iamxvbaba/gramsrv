@@ -92,7 +92,7 @@ func (c *Chain) applyGiftV2FromLocked(senderKey string, msg ton.GiftV2Message) {
 			offer.State = ton.GiftOfferCancelled
 		}
 	case ton.GiftV2OfferExpireOp:
-		// External and permissionless: anyone may refund an expired offer.
+		// Permissionless: anyone may refund an expired offer.
 		id := int64(msg.OfferID)
 		if offer, ok := c.giftOffers[id]; ok && offer.State == ton.GiftOfferPending &&
 			offer.ExpiresAt > 0 && c.now().Unix() >= offer.ExpiresAt {

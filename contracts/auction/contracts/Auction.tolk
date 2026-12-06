@@ -26,15 +26,21 @@ fun onInternalMessage(in: InMessage) {
     val msg = lazy AllowedMessage.fromSlice(in.body);
 
     match (msg) {
-        AuctionOpen => applyOpen(msg),
+        AuctionOpen => applyOpen(in.senderAddress, msg),
         AuctionBid => applyBid(in.senderAddress, in.valueCoins, msg),
         AuctionSettle => applySettle(msg),
         else => throw ERROR_UNKNOWN_OP,
     }
 }
 
-fun applyOpen(msg: AuctionOpen) {
+// Only the configured server owner may open an auction: opening names the
+// payout owner, so an unauthenticated open would let anyone claim every bid.
+fun applyOpen(sender: address, msg: AuctionOpen) {
     var storage = lazy AuctionStorage.load();
+    assert (sender == storage.owner) throw ERROR_NOT_AUTHORIZED;
+    assert (msg.owner == sender) throw ERROR_NOT_AUTHORIZED;
+    assert (msg.endsAt > blockchain.now()) throw ERROR_BAD_END;
+
     var auctions = storage.auctions.load();
     assert (!auctions.exists(msg.nameHash)) throw ERROR_ALREADY_OPEN;
     auctions.set(msg.nameHash, AuctionState {
@@ -50,6 +56,7 @@ fun applyOpen(msg: AuctionOpen) {
 }
 
 fun applyBid(sender: address, valueCoins: coins, msg: AuctionBid) {
+    // The bid must be funded: settlement pays it out of the contract balance.
     assert (valueCoins >= msg.amount) throw ERROR_INSUFFICIENT_VALUE;
 
     var storage = lazy AuctionStorage.load();
@@ -64,6 +71,10 @@ fun applyBid(sender: address, valueCoins: coins, msg: AuctionBid) {
     // Refund the previous leader out of the escrow.
     if (auction.highestBidder != null && auction.highestBid > 0) {
         pay(auction.highestBidder, auction.highestBid, msg.queryId);
+    }
+    // Return any overpayment so exactly the bid is escrowed.
+    if (valueCoins > msg.amount) {
+        pay(sender, valueCoins - msg.amount, msg.queryId);
     }
 
     auction.highestBid = msg.amount;

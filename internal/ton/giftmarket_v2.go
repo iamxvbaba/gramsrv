@@ -29,7 +29,7 @@ const (
 	GiftV2OfferDeclineOp uint32 = 0x47560007
 	// GiftV2OfferCancelOp refunds an offer (buyer).
 	GiftV2OfferCancelOp uint32 = 0x47560008
-	// GiftV2OfferExpireOp is the external, permissionless refund after expiry.
+	// GiftV2OfferExpireOp is the permissionless refund at/after expiry.
 	GiftV2OfferExpireOp uint32 = 0x47560009
 )
 

@@ -16,13 +16,19 @@ fun deployMarket(owner: address): GiftMarket {
 // Escrows an item by sending an OwnershipAssigned whose forward payload is a
 // SaleCreate body carried as a ref (TEP-62 Either ^Cell), the way a wallet
 // delivers a body far larger than one cell.
-fun escrowListing(market: GiftMarket, item: address, seller: address, price: coins): SendResultList {
+fun escrowListing(
+    market: GiftMarket,
+    item: address,
+    seller: address,
+    price: coins,
+    offerMin: coins,
+): SendResultList {
     val create = SaleCreate {
         queryId: 1,
         item,
         seller,
         price,
-        offerMin: 0,
+        offerMin,
         expiresAt: 0,
         mode: SALE_CREATE_MODE_FIXED,
         royalty: SaleRoyalty { recipient: seller, bps: 0 }.toCell(),
@@ -36,14 +42,26 @@ fun escrowListing(market: GiftMarket, item: address, seller: address, price: coi
     return market.sendAny(item, notification.toCell(), { value: grams("0.1") });
 }
 
-get fun `test marketplace list, reprice and buy`() {
+// Accepts an offer by escrowing the item with an OfferAccept forward payload.
+fun acceptOffer(market: GiftMarket, item: address, seller: address, offerId: uint64): SendResultList {
+    val accept = OfferAccept { queryId: 1, item, seller, offerId }.toCell();
+    val forward = beginCell().storeBool(true).storeRef(accept).toSlice();
+    val notification = OwnershipAssigned {
+        queryId: 1,
+        previousOwner: seller,
+        forwardPayload: forward,
+    };
+    return market.sendAny(item, notification.toCell(), { value: grams("0.1") });
+}
+
+get fun `test marketplace list, reprice and buy with change`() {
     val owner = testing.treasury("owner");
     val item = testing.treasury("item");
     val seller = testing.treasury("seller");
     val buyer = testing.treasury("buyer");
     val market = deployMarket(owner.address);
 
-    val listing = escrowListing(market, item.address, seller.address, grams("10"));
+    val listing = escrowListing(market, item.address, seller.address, grams("10"), 0);
     expect(listing).toHaveSuccessfulTx({ from: item.address, to: market.address });
 
     val sale = market.saleData(item.address);
@@ -56,23 +74,94 @@ get fun `test marketplace list, reprice and buy`() {
     val bad = market.sendSaleChangePrice(buyer.address, 2, item.address, grams("20"));
     expect(bad).toHaveFailedTx({ from: buyer.address, to: market.address, exitCode: 401 });
 
-    // The seller reprices, then a buyer buys at the new price.
+    // The seller reprices, then a buyer buys with an overpayment; the excess is
+    // returned, so the sale still completes.
     val reprice = market.sendSaleChangePrice(seller.address, 3, item.address, grams("15"));
     expect(reprice).toHaveSuccessfulTx({ from: seller.address, to: market.address });
     expect(market.saleData(item.address)!.price).toEqual(grams("15"));
 
-    val buy = market.sendSaleBuy(buyer.address, 4, item.address, grams("15"), buyer.address, { value: grams("15") });
+    val buy = market.sendSaleBuy(buyer.address, 4, item.address, grams("15"), buyer.address, { value: grams("20") });
     expect(buy).toHaveSuccessfulTx({ from: buyer.address, to: market.address });
     expect(market.saleData(item.address)!.phase).toEqual(SALE_SOLD);
 }
 
-get fun `test marketplace offer create and buyer cancel`() {
+get fun `test marketplace offer must be funded`() {
     val owner = testing.treasury("owner");
     val item = testing.treasury("item");
     val seller = testing.treasury("seller");
     val buyer = testing.treasury("buyer");
     val market = deployMarket(owner.address);
-    escrowListing(market, item.address, seller.address, grams("10"));
+    escrowListing(market, item.address, seller.address, grams("10"), 0);
+
+    val now = testing.getNow();
+    // Value attached is below the offered amount: refused, so it cannot be paid
+    // out of other users' escrow on acceptance.
+    val underfunded = market.sendOfferCreate(
+        buyer.address,
+        1,
+        item.address,
+        grams("5"),
+        now + 3600,
+        0,
+        buyer.address,
+        7,
+        { value: grams("1") },
+    );
+    expect(underfunded).toHaveFailedTx({
+        from: buyer.address,
+        to: market.address,
+        exitCode: 405, // ERROR_INSUFFICIENT_VALUE
+    });
+    expect(market.offerData(7) == null).toBeTrue();
+}
+
+get fun `test marketplace offer respects the listing offer floor`() {
+    val owner = testing.treasury("owner");
+    val item = testing.treasury("item");
+    val seller = testing.treasury("seller");
+    val buyer = testing.treasury("buyer");
+    val market = deployMarket(owner.address);
+    escrowListing(market, item.address, seller.address, grams("10"), grams("5"));
+
+    val now = testing.getNow();
+    val belowMin = market.sendOfferCreate(
+        buyer.address,
+        1,
+        item.address,
+        grams("3"),
+        now + 3600,
+        0,
+        buyer.address,
+        7,
+        { value: grams("3") },
+    );
+    expect(belowMin).toHaveFailedTx({
+        from: buyer.address,
+        to: market.address,
+        exitCode: 414, // ERROR_OFFER_BELOW_MIN
+    });
+
+    val enough = market.sendOfferCreate(
+        buyer.address,
+        2,
+        item.address,
+        grams("5"),
+        now + 3600,
+        0,
+        buyer.address,
+        8,
+        { value: grams("5") },
+    );
+    expect(enough).toHaveSuccessfulTx({ from: buyer.address, to: market.address });
+}
+
+get fun `test marketplace offer decline refunds the buyer`() {
+    val owner = testing.treasury("owner");
+    val item = testing.treasury("item");
+    val seller = testing.treasury("seller");
+    val buyer = testing.treasury("buyer");
+    val market = deployMarket(owner.address);
+    escrowListing(market, item.address, seller.address, grams("10"), 0);
 
     val now = testing.getNow();
     val create = market.sendOfferCreate(
@@ -88,46 +177,71 @@ get fun `test marketplace offer create and buyer cancel`() {
     );
     expect(create).toHaveSuccessfulTx({ from: buyer.address, to: market.address });
 
-    val offer = market.offerData(7);
-    expect(offer == null).toBeFalse();
-    expect(offer!.amount).toEqual(grams("5"));
-    expect(offer!.phase).toEqual(OFFER_PENDING);
-
-    // The buyer cancels before expiry (fineBps 0): full refund.
-    val cancel = market.sendOfferCancel(buyer.address, 2, item.address, 7, buyer.address);
-    expect(cancel).toHaveSuccessfulTx({ from: buyer.address, to: market.address });
-    expect(market.offerData(7)!.phase).toEqual(OFFER_CANCELLED);
+    val escrowed = testing.getAccountBalance(market.address);
+    val decline = market.sendOfferDecline(seller.address, 2, item.address, 7);
+    expect(decline).toHaveSuccessfulTx({ from: seller.address, to: market.address });
+    expect(market.offerData(7)!.phase).toEqual(OFFER_DECLINED);
+    // The refund left the contract: a declined offer cannot lock funds.
+    expect(testing.getAccountBalance(market.address)).toBeLess(escrowed);
 }
 
-get fun `test marketplace offer expires and refunds`() {
+get fun `test marketplace offer can be accepted, but not after expiry`() {
     val owner = testing.treasury("owner");
     val item = testing.treasury("item");
     val seller = testing.treasury("seller");
     val buyer = testing.treasury("buyer");
     val market = deployMarket(owner.address);
-    escrowListing(market, item.address, seller.address, grams("10"));
+    escrowListing(market, item.address, seller.address, grams("10"), 0);
 
     val now = testing.getNow();
-    val create = market.sendOfferCreate(
-        buyer.address,
-        1,
-        item.address,
-        grams("10"),
-        now + 3600,
-        500, // 5% cancellation fine
-        buyer.address,
-        8,
-        { value: grams("10") },
-    );
-    expect(create).toHaveSuccessfulTx({ from: buyer.address, to: market.address });
+    market.sendOfferCreate(buyer.address, 1, item.address, grams("5"), now + 3600, 0, buyer.address, 7, { value: grams("5") });
 
-    // Nobody can expire an offer before its deadline.
-    val early = market.sendOfferExpire(seller.address, 2, item.address, 8);
+    // After expiry an accept is refused; the offer is refunded instead.
+    testing.setNow(now + 7200);
+    val late = acceptOffer(market, item.address, seller.address, 7);
+    expect(late).toHaveFailedTx({ from: item.address, to: market.address, exitCode: 415 });
+
+    val expire = market.sendOfferExpire(seller.address, 2, item.address, 7);
+    expect(expire).toHaveSuccessfulTx({ from: seller.address, to: market.address });
+    expect(market.offerData(7)!.phase).toEqual(OFFER_EXPIRED);
+}
+
+get fun `test marketplace offer accepted before expiry`() {
+    val owner = testing.treasury("owner");
+    val item = testing.treasury("item");
+    val seller = testing.treasury("seller");
+    val buyer = testing.treasury("buyer");
+    val market = deployMarket(owner.address);
+    escrowListing(market, item.address, seller.address, grams("10"), 0);
+
+    val now = testing.getNow();
+    market.sendOfferCreate(buyer.address, 1, item.address, grams("5"), now + 3600, 0, buyer.address, 7, { value: grams("5") });
+
+    val accept = acceptOffer(market, item.address, seller.address, 7);
+    expect(accept).toHaveSuccessfulTx({ from: item.address, to: market.address });
+    expect(market.offerData(7)!.phase).toEqual(OFFER_ACCEPTED);
+}
+
+get fun `test marketplace offer buyer cancel and expiry`() {
+    val owner = testing.treasury("owner");
+    val item = testing.treasury("item");
+    val seller = testing.treasury("seller");
+    val buyer = testing.treasury("buyer");
+    val market = deployMarket(owner.address);
+    escrowListing(market, item.address, seller.address, grams("10"), 0);
+
+    val now = testing.getNow();
+    market.sendOfferCreate(buyer.address, 1, item.address, grams("5"), now + 3600, 0, buyer.address, 7, { value: grams("5") });
+    val cancel = market.sendOfferCancel(buyer.address, 2, item.address, 7, buyer.address);
+    expect(cancel).toHaveSuccessfulTx({ from: buyer.address, to: market.address });
+    expect(market.offerData(7)!.phase).toEqual(OFFER_CANCELLED);
+
+    market.sendOfferCreate(buyer.address, 3, item.address, grams("10"), now + 3600, 500, buyer.address, 8, { value: grams("10") });
+    val early = market.sendOfferExpire(seller.address, 4, item.address, 8);
     expect(early).toHaveFailedTx({ from: seller.address, to: market.address, exitCode: 412 });
 
-    // After the deadline, a third party may trigger the permissionless refund.
     testing.setNow(now + 7200);
-    val expire = market.sendOfferExpire(seller.address, 3, item.address, 8);
+    val expire = market.sendOfferExpire(seller.address, 5, item.address, 8);
     expect(expire).toHaveSuccessfulTx({ from: seller.address, to: market.address });
     expect(market.offerData(8)!.phase).toEqual(OFFER_EXPIRED);
 }

@@ -49,7 +49,7 @@ fun onInternalMessage(in: InMessage) {
         SaleChangePrice => applySaleChangePrice(in.senderAddress, msg),
         SaleCancel => applySaleCancel(in.senderAddress, msg),
         SaleBuy => applySaleBuy(in.senderAddress, in.valueCoins, msg),
-        OfferCreate => applyOfferCreate(in.senderAddress, msg),
+        OfferCreate => applyOfferCreate(in.senderAddress, in.valueCoins, msg),
         OfferDecline => applyOfferDecline(in.senderAddress, msg),
         OfferCancel => applyOfferCancel(in.senderAddress, msg),
         OfferExpire => applyOfferExpire(msg),
@@ -98,6 +98,9 @@ fun handleOwnershipAssigned(sender: address, body: slice) {
         var offer = found.loadValue();
         assert (offer.phase == OFFER_PENDING) throw ERROR_OFFER_NOT_PENDING;
         assert (offer.item == item) throw ERROR_WRONG_ITEM;
+        // An expired offer must be refunded, not accepted: an owner accepting
+        // while anyone races OfferExpire would otherwise be non-deterministic.
+        assert (blockchain.now() < offer.expiresAt) throw ERROR_OFFER_EXPIRED;
 
         // Pay the seller the full escrowed amount, then release the item to the
         // buyer's recipient.
@@ -154,6 +157,8 @@ fun applySaleBuy(sender: address, valueCoins: coins, msg: SaleBuy) {
     assert (found.isFound) throw ERROR_SALE_NOT_ACTIVE;
     var sale = found.loadValue();
     assert (sale.phase == SALE_ACTIVE) throw ERROR_SALE_NOT_ACTIVE;
+    // The mode bit gates immediate purchase: a listing with mode fixed (bit 0)
+    // can be bought outright; an offers-only listing cannot.
     if ((sale.mode & SALE_CREATE_MODE_FIXED) == 0) {
         throw ERROR_SALE_NOT_ACTIVE;
     }
@@ -166,6 +171,10 @@ fun applySaleBuy(sender: address, valueCoins: coins, msg: SaleBuy) {
     if (sale.royaltyBps > 0) {
         pay(sale.royaltyRecipient, sale.price * sale.royaltyBps / 10000, msg.queryId);
     }
+    // Return any overpayment so nothing is stranded in the contract.
+    if (valueCoins > total) {
+        pay(sender, valueCoins - total, msg.queryId);
+    }
 
     sale.phase = SALE_SOLD;
     sales.set(msg.item, sale);
@@ -175,19 +184,30 @@ fun applySaleBuy(sender: address, valueCoins: coins, msg: SaleBuy) {
     releaseItem(msg.item, msg.recipient, sender, msg.queryId);
 }
 
-fun applyOfferCreate(sender: address, msg: OfferCreate) {
+fun applyOfferCreate(sender: address, valueCoins: coins, msg: OfferCreate) {
     assert (msg.amount > 0) throw ERROR_BAD_PRICE;
     assert (msg.offerId != 0) throw ERROR_BAD_CONFIG;
+    // The offer must actually be funded: the marketplace pays it out of its
+    // own balance on acceptance, so an unfunded offer would drain other users'
+    // escrow.
+    assert (valueCoins >= msg.amount) throw ERROR_INSUFFICIENT_VALUE;
 
     var storage = lazy GiftMarketStorage.load();
     var offers = storage.offers.load();
     assert (!offers.exists(msg.offerId)) throw ERROR_OFFER_ALREADY_EXISTS;
 
-    // An owner cannot offer on its own item.
+    // Against a live listing: the owner cannot offer on its own item, and the
+    // listing's offer floor is enforced.
     val sales = storage.sales.load();
     val saleLookup = sales.get(msg.item);
-    if (saleLookup.isFound && saleLookup.loadValue().seller == sender) {
-        throw ERROR_NOT_OWNER;
+    if (saleLookup.isFound) {
+        val sale = saleLookup.loadValue();
+        if (sale.seller == sender) {
+            throw ERROR_NOT_OWNER;
+        }
+        if (sale.offerMin > 0 && msg.amount < sale.offerMin) {
+            throw ERROR_OFFER_BELOW_MIN;
+        }
     }
 
     offers.set(msg.offerId, OfferState {
@@ -201,6 +221,11 @@ fun applyOfferCreate(sender: address, msg: OfferCreate) {
     });
     storage.offers = offers.toCell();
     storage.save();
+
+    // Return any attached excess, so exactly `amount` is escrowed per offer.
+    if (valueCoins > msg.amount) {
+        pay(sender, valueCoins - msg.amount, msg.queryId);
+    }
 }
 
 fun applyOfferDecline(sender: address, msg: OfferDecline) {
@@ -217,6 +242,10 @@ fun applyOfferDecline(sender: address, msg: OfferDecline) {
     assert (offer.phase == OFFER_PENDING) throw ERROR_OFFER_NOT_PENDING;
     assert (sender == seller) throw ERROR_NOT_OWNER;
 
+    // A decline is terminal and refunds the buyer in full, so a declined
+    // offer's funds cannot linger in the shared escrow.
+    pay(offer.buyer, offer.amount, msg.queryId);
+
     offer.phase = OFFER_DECLINED;
     offers.set(msg.offerId, offer);
     storage.offers = offers.toCell();
@@ -232,11 +261,15 @@ fun applyOfferCancel(sender: address, msg: OfferCancel) {
     assert (offer.phase == OFFER_PENDING) throw ERROR_OFFER_NOT_PENDING;
     assert (sender == offer.buyer) throw ERROR_NOT_OWNER;
 
-    // Before expiry a fine goes to the fee recipient; at or after expiry the
-    // buyer is refunded in full. The offered TON is escrowed at this contract.
+    // Before expiry a fine goes to the fee recipient (`floor(amount * fineBps /
+    // 10000)`, capped at the amount); at or after expiry the buyer is refunded
+    // in full. The offered TON is escrowed at this contract.
     var refund = offer.amount;
     if (blockchain.now() < offer.expiresAt) {
-        val fine = offer.amount * offer.fineBps / 10000;
+        var fine = offer.amount * offer.fineBps / 10000;
+        if (fine > offer.amount) {
+            fine = offer.amount;
+        }
         if (fine > 0) {
             pay(msg.feeRecipient, fine, msg.queryId);
             refund -= fine;
