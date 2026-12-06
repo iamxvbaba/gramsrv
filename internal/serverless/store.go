@@ -77,6 +77,8 @@ type Store interface {
 	// Authenticate resolves a bearer token to its app. Unknown or malformed tokens
 	// return ok=false.
 	Authenticate(ctx context.Context, token string) (App, bool, error)
+	// Apps lists every registered serverless app.
+	Apps(ctx context.Context) ([]App, error)
 	// Snapshot returns the deployed state. Unknown apps return ErrAppNotFound.
 	Snapshot(ctx context.Context, appID string) (Snapshot, error)
 	// Deploy applies a batch, enforcing ExpectedRevision.

@@ -99,6 +99,18 @@ func (s *MemoryStore) Authenticate(_ context.Context, token string) (App, bool, 
 	return App{ID: appID, BotID: state.botID}, true, nil
 }
 
+// Apps implements Store.
+func (s *MemoryStore) Apps(_ context.Context) ([]App, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]App, 0, len(s.apps))
+	for id, state := range s.apps {
+		out = append(out, App{ID: id, BotID: state.botID})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
 // Snapshot implements Store.
 func (s *MemoryStore) Snapshot(_ context.Context, appID string) (Snapshot, error) {
 	s.mu.Lock()

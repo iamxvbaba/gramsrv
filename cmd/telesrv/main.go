@@ -2720,6 +2720,20 @@ func run(logger *zap.Logger, opts runOptions) error {
 		}
 		serverlessHandler = handler
 		serverlessStatic = serverless.NewStaticServer(serverlessStore, logger.Named("serverless-static"))
+		if strings.TrimSpace(cfg.BotAPIAddr) != "" {
+			dispatcher, err := serverless.NewDispatcher(serverless.DispatcherConfig{
+				Store:   serverlessStore,
+				Engine:  engine,
+				Fetcher: router,
+				Project: botapi.APIUpdate,
+				Logger:  logger.Named("serverless-dispatch"),
+			})
+			if err != nil {
+				return fmt.Errorf("start serverless dispatcher: %w", err)
+			}
+			go dispatcher.Run(ctx)
+			logger.Info("Telegram Serverless update dispatch enabled")
+		}
 		logger.Info("Telegram Serverless management API enabled",
 			zap.String("base_path", cfg.ServerlessBasePath),
 			zap.String("engine", cfg.ServerlessEngine),
