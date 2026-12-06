@@ -1733,8 +1733,10 @@ func (r *Router) tgSavedStarGiftsResponse(ctx context.Context, viewerUserID int6
 			}
 		}
 	}
+	uniques := make(map[int64]domain.UniqueStarGift)
 	if len(uniqueIDs) > 0 {
-		uniques, err := r.deps.Gifts.UniqueByIDs(ctx, uniqueIDs)
+		var err error
+		uniques, err = r.deps.Gifts.UniqueByIDs(ctx, uniqueIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -1789,6 +1791,27 @@ func (r *Router) tgSavedStarGiftsResponse(ctx context.Context, viewerUserID int6
 		return nil, err
 	}
 	projected := tgSavedStarGifts(viewerUserID, gifts, catalog, availability, r.clock.Now().Unix())
+	eligible := make(map[int64]bool)
+	for _, item := range projected {
+		gift, ok := item.Gift.(*tg.StarGiftUnique)
+		if !ok {
+			continue
+		}
+		allowed, checked := eligible[gift.GiftID]
+		if !checked {
+			entry, found, err := r.deps.Gifts.GiftByID(ctx, gift.GiftID)
+			if err != nil {
+				return nil, err
+			}
+			allowed = found && entry.PeerColorAvailable
+			eligible[gift.GiftID] = allowed
+		}
+		if allowed {
+			if palette := domain.GiftPeerColor(uniques[gift.ID]); palette.Valid() {
+				gift.SetPeerColor(tgCollectiblePeerColor(palette))
+			}
+		}
+	}
 	out := &tg.PaymentsSavedStarGifts{
 		Count: count,
 		Gifts: projected,
@@ -2127,13 +2150,7 @@ func tgSavedStarGifts(viewerUserID int64, gifts []domain.SavedStarGift, catalog 
 // later revisions do not affect historical display.
 func tgSavedStarGiftGift(g domain.SavedStarGift, catalog map[int64]domain.StarGift, availability map[int64]domain.StarGiftCollectibleAvailability, now int64) tg.StarGiftClass {
 	if g.Unique != nil {
-		out := tgUniqueStarGift(*g.Unique)
-		if catalog[g.RevisionID].PeerColorAvailable {
-			if palette := domain.GiftPeerColor(*g.Unique); palette.ID != 0 {
-				out.SetPeerColor(tgCollectiblePeerColor(palette))
-			}
-		}
-		return out
+		return tgUniqueStarGift(*g.Unique)
 	}
 	if gift, ok := catalog[g.RevisionID]; ok {
 		if current, ok := availability[g.GiftID]; ok {

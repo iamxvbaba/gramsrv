@@ -2081,7 +2081,6 @@ type PaymentIntent struct {
 	SettleAttempts      int32
 	NeedsAttention      bool
 	CryptoAmountNanoton int64
-	QrPayload           string
 }
 
 type PeerMainTab struct {

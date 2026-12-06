@@ -1060,7 +1060,9 @@ func mustDecodeEmojiStatusCollectible(id *int64, raw []byte) domain.EmojiStatusC
 func peerColorFromModel(hasColor bool, color int32, backgroundEmojiID int64, raw ...[]byte) domain.PeerColor {
 	var palette domain.CollectiblePeerColor
 	if len(raw) != 0 {
-		_ = json.Unmarshal(raw[0], &palette)
+		if err := json.Unmarshal(raw[0], &palette); err != nil || !palette.Valid() {
+			palette = domain.CollectiblePeerColor{}
+		}
 	}
 	return domain.PeerColor{
 		Collectible:       palette,

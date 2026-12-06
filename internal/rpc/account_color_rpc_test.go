@@ -192,11 +192,8 @@ func TestAccountUpdateColorCollectible(t *testing.T) {
 	if !ok || palette.CollectibleID != gift.ID || palette.GiftEmojiID != gift.Model.Document.ID || palette.BackgroundEmojiID != gift.Pattern.Document.ID {
 		t.Fatalf("incorrect user palette: %#v", out.Color)
 	}
-	saved := domain.SavedStarGift{Unique: &gift, RevisionID: 1}
-	catalog := map[int64]domain.StarGift{1: gifts.catalog}
-	wired := tgSavedStarGiftGift(saved, catalog, nil, 0).(*tg.StarGiftUnique)
-	if _, ok := wired.PeerColor.(*tg.PeerColorCollectible); !ok {
-		t.Fatalf("incorrect saved gift palette: %#v", wired.PeerColor)
+	if len(palette.Colors) != 3 || palette.Colors[1] != gift.Backdrop.PatternColor {
+		t.Fatalf("incorrect reply stripe colors: %v", palette.Colors)
 	}
 	if ok, err := r.onAccountUpdateColor(ownerCtx, &tg.AccountUpdateColorRequest{}); !ok || err != nil {
 		t.Fatalf("clear collectible = %v, %v", ok, err)

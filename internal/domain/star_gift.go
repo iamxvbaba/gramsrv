@@ -359,7 +359,7 @@ func GiftPeerColor(g UniqueStarGift) CollectiblePeerColor {
 	return CollectiblePeerColor{
 		ID: g.ID, GiftEmojiID: g.Model.Document.ID, BackgroundEmojiID: g.Pattern.Document.ID,
 		AccentColor:  g.Backdrop.CenterColor,
-		StripeColors: [3]int{g.Backdrop.CenterColor, g.Backdrop.TextColor, g.Backdrop.EdgeColor},
+		StripeColors: [3]int{g.Backdrop.CenterColor, g.Backdrop.PatternColor, g.Backdrop.EdgeColor},
 	}
 }
 

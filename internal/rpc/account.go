@@ -1990,7 +1990,7 @@ func (r *Router) resolveAccountColor(ctx context.Context, userID int64, req *tg.
 		return domain.PeerColor{}, internalErr()
 	}
 	palette := domain.GiftPeerColor(gift)
-	if !found || !saved.PeerColorAvailable || palette.ID == 0 {
+	if !found || !saved.PeerColorAvailable || !palette.Valid() {
 		return domain.PeerColor{}, colorInvalidErr()
 	}
 	return domain.PeerColor{Collectible: palette}, nil

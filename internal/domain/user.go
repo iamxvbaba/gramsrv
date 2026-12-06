@@ -17,11 +17,23 @@ type PeerColor struct {
 	Collectible       CollectiblePeerColor
 }
 type CollectiblePeerColor struct {
-	ID                int64
-	GiftEmojiID       int64
-	BackgroundEmojiID int64
-	AccentColor       int
-	StripeColors      [3]int
+	ID                int64  `json:"collectible_id"`
+	GiftEmojiID       int64  `json:"gift_emoji_id"`
+	BackgroundEmojiID int64  `json:"background_emoji_id"`
+	AccentColor       int    `json:"accent_color"`
+	StripeColors      [3]int `json:"stripe_colors"`
+}
+
+func (c CollectiblePeerColor) Valid() bool {
+	if c.ID <= 0 || c.GiftEmojiID <= 0 || c.BackgroundEmojiID <= 0 || c.AccentColor < 0 || c.AccentColor > 0xffffff {
+		return false
+	}
+	for _, color := range c.StripeColors {
+		if color < 0 || color > 0xffffff {
+			return false
+		}
+	}
+	return true
 }
 
 // EmojiStatusCollectible is the immutable projection needed to render a

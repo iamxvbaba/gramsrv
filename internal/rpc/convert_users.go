@@ -198,7 +198,7 @@ func tgUserPeerColor(color domain.PeerColor) tg.PeerColorClass {
 	if color.Empty() {
 		return nil
 	}
-	if color.Collectible.ID != 0 {
+	if color.Collectible.Valid() {
 		return tgCollectiblePeerColor(color.Collectible)
 	}
 	out := &tg.PeerColor{}
