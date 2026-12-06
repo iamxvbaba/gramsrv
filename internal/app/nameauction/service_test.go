@@ -19,9 +19,9 @@ type recordingAssigner struct {
 	err    error
 }
 
-func (a *recordingAssigner) AssignName(_ context.Context, name, winner string) error {
+func (a *recordingAssigner) AssignName(_ context.Context, auction domain.NameAuction) error {
 	a.calls++
-	a.name, a.winner = name, winner
+	a.name, a.winner = auction.Name, auction.HighestBidder
 	return a.err
 }
 

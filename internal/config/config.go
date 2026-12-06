@@ -303,6 +303,11 @@ type Config struct {
 	// It is for development and tests: the wallet runs the full path with no
 	// internet connection. Requires TONEnabled.
 	TONOffline bool
+	// TONAuctionOwnerUserID is the account whose custodial wallet owns the
+	// configured name-auction contract (TELESRV_TON_AUCTION_ADDRESS). The
+	// reconciler opens and settles auctions from that wallet, so it must be the
+	// contract's owner. Zero leaves the escrow unmanaged (no on-chain writes).
+	TONAuctionOwnerUserID int64
 	// The admin UI's standalone-process config items are kept in the unified config, and cmd/telesrv-admin reads them under the same env names.
 	AdminUIAddr     string
 	AdminUIPassword string
@@ -1194,6 +1199,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	tonAuctionOwnerUserID, err := envInt64Strict(fileEnv, "TELESRV_TON_AUCTION_OWNER_USER_ID", 0)
+	if err != nil {
+		return Config{}, err
+	}
 	onrampProviders, err := parseOnrampProviders(fileEnv)
 	if err != nil {
 		return Config{}, err
@@ -1307,6 +1316,7 @@ func Load() (Config, error) {
 		TONEnabled:                            tonEnabled,
 		TON:                                   tonConfig,
 		TONOffline:                            tonEnabled && envBoolOr("TELESRV_TON_OFFLINE", false),
+		TONAuctionOwnerUserID:                 tonAuctionOwnerUserID,
 		AdminUIPermissions:                    envListOr("TELESRV_ADMIN_UI_PERMISSIONS", []string{adminPermissionAll}),
 		AdminScopedTokens:                     adminScopedTokens,
 		GeoIPEndpoints:                        envListOr("TELESRV_GEOIP_ENDPOINTS", nil),
@@ -2319,6 +2329,17 @@ func parseTONConfig(env envSource) (ton.Config, bool, error) {
 		return ton.Config{}, false, fmt.Errorf("TELESRV_TON_GIFT_MARKET_ABI: %w", err)
 	}
 	cfg.GiftMarketABI = abi
+	cfg.AuctionAddress = strings.TrimSpace(env.envAllowEmptyOr("TELESRV_TON_AUCTION_ADDRESS", ""))
+	auctionABI, err := ton.ParseABIVersion(env.envOr("TELESRV_TON_AUCTION_ABI", "v2"))
+	if err != nil {
+		return ton.Config{}, false, fmt.Errorf("TELESRV_TON_AUCTION_ABI: %w", err)
+	}
+	cfg.AuctionABI = auctionABI
+	auctionOpenValue, err := envInt64Strict(env, "TELESRV_TON_AUCTION_OPEN_VALUE_NANOTON", 50_000_000)
+	if err != nil {
+		return ton.Config{}, false, err
+	}
+	cfg.AuctionOpenValueNanoton = auctionOpenValue
 	if err := cfg.Validate(); err != nil {
 		return ton.Config{}, false, fmt.Errorf("TELESRV_TON_*: %w", err)
 	}

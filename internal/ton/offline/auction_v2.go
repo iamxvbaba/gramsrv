@@ -3,6 +3,7 @@ package offline
 import (
 	"context"
 	"encoding/hex"
+	"slices"
 	"time"
 
 	"github.com/xssnick/tonutils-go/tvm/cell"
@@ -44,6 +45,26 @@ func (c *Chain) AuctionV2ByHash(ctx context.Context, name string) (ton.Auction, 
 		return ton.Auction{}, false, nil
 	}
 	return *auction, true, nil
+}
+
+// AuctionV2Bids returns the on-chain bids for a name, newest first.
+func (c *Chain) AuctionV2Bids(_ context.Context, name string, limit int) ([]ton.AuctionBid, error) {
+	key := hex.EncodeToString(ton.AuctionNameHash(name))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	auction, ok := c.auctionByHash[key]
+	if !ok {
+		return nil, ton.ErrAuctionNotFound
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	list := slices.Clone(c.bids[auction.ID])
+	slices.Reverse(list)
+	if len(list) > limit {
+		list = list[:limit]
+	}
+	return list, nil
 }
 
 // ApplyAuctionV2 applies one on-chain auction body from a sender. Public seam
@@ -113,3 +134,8 @@ func (c *Chain) applyAuctionV2FromLocked(senderKey string, body *cell.Cell) erro
 	}
 	return nil
 }
+
+var (
+	_ ton.AuctionV2Backend    = (*Chain)(nil)
+	_ ton.AuctionV2Configurer = (*Chain)(nil)
+)

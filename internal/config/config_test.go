@@ -1467,6 +1467,38 @@ func TestLoadTONGiftMarketABI(t *testing.T) {
 	}
 }
 
+func TestLoadTONAuctionConfig(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_TON_ENABLE", "1")
+	t.Setenv("TELESRV_WALLET_STATE_DIR", t.TempDir())
+	t.Setenv("TELESRV_TON_AUCTION_ADDRESS", "0:0000000000000000000000000000000000000000000000000000000000000000")
+	t.Setenv("TELESRV_TON_AUCTION_ABI", "v2")
+	t.Setenv("TELESRV_TON_AUCTION_OPEN_VALUE_NANOTON", "123")
+	t.Setenv("TELESRV_TON_AUCTION_OWNER_USER_ID", "42")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.TON.AuctionAddress == "" {
+		t.Fatal("auction address was not parsed")
+	}
+	if got := cfg.TON.AuctionABI.String(); got != "v2" {
+		t.Fatalf("AuctionABI = %q, want v2", got)
+	}
+	if cfg.TON.AuctionOpenValueNanoton != 123 {
+		t.Fatalf("AuctionOpenValueNanoton = %d, want 123", cfg.TON.AuctionOpenValueNanoton)
+	}
+	if cfg.TONAuctionOwnerUserID != 42 {
+		t.Fatalf("TONAuctionOwnerUserID = %d, want 42", cfg.TONAuctionOwnerUserID)
+	}
+
+	t.Setenv("TELESRV_TON_AUCTION_ABI", "nonsense")
+	if _, err := Load(); err == nil {
+		t.Fatal("unknown TON auction ABI was accepted")
+	}
+}
+
 func TestLoadTONOfflineOnlyWhenEnabled(t *testing.T) {
 	disableDefaultConfigFile(t)
 	t.Setenv("TELESRV_TON_OFFLINE", "1")
@@ -1503,6 +1535,7 @@ func TestLoadTONRejectsBadValues(t *testing.T) {
 		{name: "fee above cap", env: map[string]string{"TELESRV_TON_GAS_MAX_FEE_NANOTON": "9999999999"}},
 		{name: "expiry too long", env: map[string]string{"TELESRV_TON_GAS_EXPIRY": "1h"}},
 		{name: "bad staking pool", env: map[string]string{"TELESRV_TON_STAKING_POOL": "not-an-address"}},
+		{name: "bad auction address", env: map[string]string{"TELESRV_TON_AUCTION_ADDRESS": "not-an-address"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
