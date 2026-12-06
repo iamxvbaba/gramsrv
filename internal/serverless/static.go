@@ -46,7 +46,8 @@ type staticRedirect struct {
 func parseStaticConfig(raw json.RawMessage) staticConfig {
 	var cfg staticConfig
 	// The "static" section may be a shorthand string or null; only objects apply.
-	if len(raw) == 0 || strings.TrimSpace(string(raw))[0] != '{' {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed[0] != '{' {
 		return cfg
 	}
 	_ = json.Unmarshal(raw, &cfg)
@@ -66,6 +67,8 @@ func (s *StaticServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// App-authored content: at minimum prevent MIME sniffing.
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	bundle, found, err := s.store.StaticBundle(r.Context(), appID)
 	if err != nil || !found {
 		http.NotFound(w, r)

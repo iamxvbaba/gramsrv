@@ -12,8 +12,34 @@ import (
 	"strings"
 	"sync"
 
-	_ "modernc.org/sqlite"
+	sqlite "modernc.org/sqlite"
 )
+
+// installAuthorizerOnce installs a connection hook that denies ATTACH and DETACH
+// on every physical connection. App ids are guessable from the numeric bot id, so
+// without it one bot could ATTACH another app's database file and read or
+// overwrite it. The hook is process-global, so it is installed once, before any
+// serverless connection is opened.
+var installAuthorizerOnce sync.Once
+
+func installAuthorizer() {
+	installAuthorizerOnce.Do(func() {
+		sqlite.RegisterConnectionHook(func(driverConn sqlite.ExecQuerierContext, _ string) error {
+			registerer, ok := driverConn.(sqlite.AuthorizerRegisterer)
+			if !ok {
+				return fmt.Errorf("serverless: driver does not support a connection authorizer")
+			}
+			return registerer.RegisterAuthorizer(func(action sqlite.AuthorizerActionCode, _, _, _, _ string) sqlite.AuthorizerReturnCode {
+				switch action {
+				case sqlite.AuthAttach, sqlite.AuthDetach:
+					return sqlite.AuthorizerDeny
+				default:
+					return sqlite.AuthorizerOK
+				}
+			})
+		})
+	})
+}
 
 // dbRequest is one sdk.db operation: a parameterized SQL statement plus the
 // result shape the caller wants.
@@ -64,6 +90,7 @@ func (d *Database) open(appID string) (*sql.DB, error) {
 		}
 		dsn = "file:" + filepath.Join(d.dir, appID+".sqlite")
 	}
+	installAuthorizer()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("serverless: open database for %s: %w", appID, err)

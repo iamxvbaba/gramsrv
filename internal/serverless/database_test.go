@@ -3,6 +3,7 @@ package serverless
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"testing"
 )
 
@@ -103,6 +104,30 @@ func TestDatabaseReturningAndGetMissAndForeignKeyOff(t *testing.T) {
 	}
 	if pragma["foreign_keys"] != float64(0) {
 		t.Fatalf("foreign_keys = %#v, want 0", pragma["foreign_keys"])
+	}
+}
+
+func TestDatabaseDeniesAttachAcrossApps(t *testing.T) {
+	dir := t.TempDir()
+	db := NewDatabase(dir)
+	defer db.Close()
+	ctx := context.Background()
+	app1 := App{ID: "app1"}
+	app2 := App{ID: "app2"}
+
+	dbExec(t, db, app1, "run", "CREATE TABLE secret (v TEXT)")
+	dbExec(t, db, app1, "run", "INSERT INTO secret (v) VALUES (?)", "classified")
+
+	// app2 must not be able to ATTACH app1's database file and read it.
+	payload, err := json.Marshal(dbRequest{
+		Mode: "all",
+		SQL:  "ATTACH DATABASE '" + filepath.Join(dir, "app1.sqlite") + "' AS other",
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if _, err := db.Execute(ctx, app2, payload); err == nil {
+		t.Fatal("ATTACH to another app's database must be denied")
 	}
 }
 

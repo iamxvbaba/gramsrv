@@ -3,6 +3,7 @@ package serverless
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -57,7 +58,7 @@ func (s *PostgresStore) Authenticate(ctx context.Context, token string) (App, bo
 	if err != nil {
 		return App{}, false, err
 	}
-	if stored != secret {
+	if subtle.ConstantTimeCompare([]byte(stored), []byte(secret)) != 1 {
 		return App{}, false, nil
 	}
 	return App{ID: appID, BotID: botID}, true, nil

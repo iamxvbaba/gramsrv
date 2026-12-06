@@ -142,10 +142,7 @@ func (e *NodeEngine) Run(ctx context.Context, app App, module string, sources ma
 	defer cancel()
 
 	cmd := exec.Command(e.nodePath, e.workerPath)
-	cmd.Env = os.Environ()
-	if e.runtimeRoot != "" {
-		cmd.Env = append(cmd.Env, "TGCLOUD_RUNTIME_ROOT="+e.runtimeRoot)
-	}
+	cmd.Env = workerEnv(e.runtimeRoot)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return RunResult{}, fmt.Errorf("serverless: runtime stdin: %w", err)
@@ -325,10 +322,7 @@ func (e *NodeEngine) Schema(ctx context.Context, _ App, sources map[string]strin
 	defer cancel()
 
 	cmd := exec.Command(e.nodePath, e.workerPath)
-	cmd.Env = os.Environ()
-	if e.runtimeRoot != "" {
-		cmd.Env = append(cmd.Env, "TGCLOUD_RUNTIME_ROOT="+e.runtimeRoot)
-	}
+	cmd.Env = workerEnv(e.runtimeRoot)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return SchemaDescriptor{}, err
@@ -390,6 +384,22 @@ func (e *NodeEngine) Schema(ctx context.Context, _ App, sources map[string]strin
 		}
 		return SchemaDescriptor{Tables: msg.Tables}, nil
 	}
+}
+
+// workerEnv is the minimal environment passed to the runtime child. The child
+// executes untrusted bot JavaScript, so it must not inherit the server's
+// TELESRV_* secrets (Bot API tokens, Postgres DSN, OIDC keys).
+func workerEnv(runtimeRoot string) []string {
+	env := make([]string, 0, 10)
+	for _, key := range []string{"PATH", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "SYSTEMROOT", "WINDIR", "COMSPEC"} {
+		if value, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+value)
+		}
+	}
+	if runtimeRoot != "" {
+		env = append(env, "TGCLOUD_RUNTIME_ROOT="+runtimeRoot)
+	}
+	return env
 }
 
 // limitedBuffer is a concurrency-safe byte buffer capped at limit; excess writes

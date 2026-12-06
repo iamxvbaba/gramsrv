@@ -9,8 +9,10 @@ import (
 )
 
 type fakeFetcher struct {
-	updates   []domain.UpdateEvent
-	confirmed []int64
+	updates    []domain.UpdateEvent
+	confirmed  []int64
+	webhook    domain.BotAPIWebhook
+	hasWebhook bool
 }
 
 func (f *fakeFetcher) BotAPIUpdates(context.Context, int64, int64) ([]domain.UpdateEvent, error) {
@@ -20,6 +22,10 @@ func (f *fakeFetcher) BotAPIUpdates(context.Context, int64, int64) ([]domain.Upd
 func (f *fakeFetcher) ConfirmBotAPIWebhookDelivery(_ context.Context, _, updateID int64) error {
 	f.confirmed = append(f.confirmed, updateID)
 	return nil
+}
+
+func (f *fakeFetcher) BotAPIWebhook(context.Context, int64) (domain.BotAPIWebhook, bool, error) {
+	return f.webhook, f.hasWebhook, nil
 }
 
 func (f *fakeFetcher) AcquireBotAPIWebhookLease(context.Context, int64, string, time.Duration) (bool, error) {
@@ -90,5 +96,39 @@ func TestDispatcherRoutesUpdatesToHandlers(t *testing.T) {
 	// Both updates are confirmed so the queue advances.
 	if len(fetcher.confirmed) != 2 || fetcher.confirmed[0] != 7 || fetcher.confirmed[1] != 8 {
 		t.Fatalf("confirmed = %v, want [7 8]", fetcher.confirmed)
+	}
+}
+
+func TestDispatcherSkipsWebhookOwnedBots(t *testing.T) {
+	store := NewMemoryStore()
+	if _, err := store.RegisterToken("app1:s3cret", 55); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if _, err := store.Deploy(context.Background(), "app1", DeployInput{
+		Manifest:       &[]string{"handlers/message"},
+		ChangedSources: map[string]string{"handlers/message": "a"},
+	}); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	fetcher := &fakeFetcher{
+		updates:    []domain.UpdateEvent{{BotAPIUpdateID: 7, Type: domain.UpdateEventNewMessage}},
+		hasWebhook: true,
+		webhook:    domain.BotAPIWebhook{BotUserID: 55, URL: "https://bot.example.test/hook"},
+	}
+	engine := &recordingEngine{}
+	project := func(event domain.UpdateEvent) (map[string]any, string, bool) {
+		return map[string]any{"update_id": event.BotAPIUpdateID, "message": map[string]any{}}, "message", true
+	}
+	dispatcher, err := NewDispatcher(DispatcherConfig{Store: store, Engine: engine, Fetcher: fetcher, Project: project})
+	if err != nil {
+		t.Fatalf("NewDispatcher: %v", err)
+	}
+	dispatcher.scan(context.Background())
+
+	if len(engine.runs) != 0 {
+		t.Fatalf("engine ran for a webhook-owned bot: %+v", engine.runs)
+	}
+	if len(fetcher.confirmed) != 0 {
+		t.Fatalf("webhook-owned bot's updates must not be confirmed by serverless: %v", fetcher.confirmed)
 	}
 }

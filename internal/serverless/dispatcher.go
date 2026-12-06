@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -11,11 +12,16 @@ import (
 	"telesrv/internal/domain"
 )
 
+// dispatcherLeaseTTL bounds how long a delivery lease is held; it is renewed
+// before each update so a long batch cannot outlive it.
+const dispatcherLeaseTTL = 30 * time.Second
+
 // UpdateFetcher is the durable per-bot update queue the Bot API gateway exposes.
 // The RPC router implements it.
 type UpdateFetcher interface {
 	BotAPIUpdates(ctx context.Context, botID int64, offset int64) ([]domain.UpdateEvent, error)
 	ConfirmBotAPIWebhookDelivery(ctx context.Context, botID, updateID int64) error
+	BotAPIWebhook(ctx context.Context, botID int64) (domain.BotAPIWebhook, bool, error)
 	AcquireBotAPIWebhookLease(ctx context.Context, botID int64, owner string, ttl time.Duration) (bool, error)
 	ReleaseBotAPIWebhookLease(ctx context.Context, botID int64, owner string) error
 }
@@ -38,7 +44,8 @@ type DispatcherConfig struct {
 
 // Dispatcher routes incoming Telegram updates to a serverless bot's
 // handlers/<type>.js modules. Bots without a matching handler ignore the update,
-// and the update is confirmed either way so the queue advances.
+// and the update is confirmed either way so the queue advances. Bots that have an
+// HTTP webhook configured are left to the webhook delivery loop.
 type Dispatcher struct {
 	store    Store
 	engine   Engine
@@ -108,29 +115,36 @@ func (d *Dispatcher) scan(ctx context.Context) {
 }
 
 func (d *Dispatcher) deliver(ctx context.Context, app App) error {
-	acquired, err := d.fetcher.AcquireBotAPIWebhookLease(ctx, app.BotID, d.owner, 30*time.Second)
-	if err != nil || !acquired {
+	// A bot with an HTTP webhook is owned by the webhook delivery loop; serverless
+	// dispatch must not race it for the same update queue.
+	config, found, err := d.fetcher.BotAPIWebhook(ctx, app.BotID)
+	if err != nil {
 		return err
 	}
-	released := false
-	defer func() {
-		if released {
-			return
+	if found && strings.TrimSpace(config.URL) != "" {
+		return nil
+	}
+
+	// Lease only when a delivery row exists (the lease row is the webhook row).
+	leased := false
+	if found {
+		acquired, err := d.fetcher.AcquireBotAPIWebhookLease(ctx, app.BotID, d.owner, dispatcherLeaseTTL)
+		if err != nil || !acquired {
+			return err
 		}
-		releaseCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = d.fetcher.ReleaseBotAPIWebhookLease(releaseCtx, app.BotID, d.owner)
-	}()
+		leased = true
+		defer func() {
+			releaseCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = d.fetcher.ReleaseBotAPIWebhookLease(releaseCtx, app.BotID, d.owner)
+		}()
+	}
 
 	events, err := d.fetcher.BotAPIUpdates(ctx, app.BotID, 0)
 	if err != nil {
 		return err
 	}
 	if len(events) == 0 {
-		released = true
-		releaseCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = d.fetcher.ReleaseBotAPIWebhookLease(releaseCtx, app.BotID, d.owner)
 		return nil
 	}
 	snapshot, err := d.store.Snapshot(ctx, app.ID)
@@ -138,12 +152,20 @@ func (d *Dispatcher) deliver(ctx context.Context, app App) error {
 		return err
 	}
 
-	processed := 0
-	for _, event := range events {
-		if processed >= d.batch {
+	for i, event := range events {
+		if i >= d.batch {
 			break
 		}
-		processed++
+		if leased {
+			// Renew before each update so the lease outlives a long batch.
+			renewed, err := d.fetcher.AcquireBotAPIWebhookLease(ctx, app.BotID, d.owner, dispatcherLeaseTTL)
+			if err != nil {
+				return err
+			}
+			if !renewed {
+				return nil // lost the lease; stop and let the new owner take over
+			}
+		}
 		item, kind, ok := d.project(event)
 		if !ok {
 			d.confirm(ctx, app, event, 0)
@@ -163,11 +185,6 @@ func (d *Dispatcher) deliver(ctx context.Context, app App) error {
 		}
 		d.confirm(ctx, app, event, updateID)
 	}
-
-	released = true
-	releaseCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	_ = d.fetcher.ReleaseBotAPIWebhookLease(releaseCtx, app.BotID, d.owner)
 	return nil
 }
 

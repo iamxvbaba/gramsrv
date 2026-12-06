@@ -750,6 +750,12 @@ async function handleSchema(msg) {
 async function handleRun(msg) {
   const started = Date.now();
   const logs = [];
+  // Bound console output: per-entry length, entry count and total bytes, so a
+  // handler that logs in a loop cannot grow the Node heap outside the isolate.
+  const MAX_LOG_ENTRIES = 200;
+  const MAX_LOG_BYTES = 64 * 1024;
+  let logBytes = 0;
+  let logTruncated = false;
   currentRunId = msg.id;
   const memoryMb = msg.memory_mb > 0 ? msg.memory_mb : 128;
   const timeoutMs = msg.timeout_ms > 0 ? msg.timeout_ms : 5000;
@@ -762,10 +768,16 @@ async function handleRun(msg) {
     const jail = context.global;
     await jail.set('global', jail.derefInto());
     await jail.set('__log', new ivm.Reference((level, text) => {
-      const entry = { _: level, t: (Date.now() - started) / 1000 };
+      if (logs.length >= MAX_LOG_ENTRIES || logBytes >= MAX_LOG_BYTES) {
+        logTruncated = true;
+        return;
+      }
       const s = text === undefined ? 'undefined' : String(text);
-      if (s.length > 4096) entry.M = s.slice(0, 4096);
-      else entry.m = s;
+      const clipped = s.length > 4096 ? s.slice(0, 4096) : s;
+      logBytes += clipped.length;
+      const entry = { _: level, t: (Date.now() - started) / 1000 };
+      if (s.length > 4096) entry.M = clipped;
+      else entry.m = clipped;
       logs.push(entry);
     }));
     await jail.set('__host', new ivm.Reference((name, payloadJson) => {
@@ -791,6 +803,9 @@ async function handleRun(msg) {
     currentRunId = null;
     for (const pending of pendingHostCalls.values()) pending.reject(new Error('run ended'));
     pendingHostCalls.clear();
+  }
+  if (logTruncated) {
+    logs.push({ _: 'wrn', t: (Date.now() - started) / 1000, m: '[console output truncated]' });
   }
   writeLine({
     id: msg.id,

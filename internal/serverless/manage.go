@@ -12,9 +12,13 @@ import (
 	"go.uber.org/zap"
 )
 
-// defaultMaxBodyBytes bounds request bodies. Deploy batches and blob uploads are
-// the large ones; callers raise it for big static uploads if needed.
+// defaultMaxBodyBytes bounds JSON request bodies. Deploy batches are the large
+// ones; static blobs use defaultMaxBlobBytes.
 const defaultMaxBodyBytes = 8 << 20
+
+// defaultMaxBlobBytes bounds a single static file upload, matching the platform's
+// 50 MB per-file upload cap.
+const defaultMaxBlobBytes = 50 << 20
 
 // Config configures the management API server.
 type Config struct {
@@ -51,7 +55,14 @@ type Server struct {
 
 	pendingMu sync.Mutex
 	pending   map[string][]DBChange
+
+	runMu   sync.Mutex
+	runSems map[string]chan struct{}
 }
+
+// maxConcurrentRunsPerApp bounds how many Node executions one app can have in
+// flight, so a single token cannot queue every other app behind the runtime.
+const maxConcurrentRunsPerApp = 4
 
 // NewServer builds a management API server.
 func NewServer(cfg Config) (*Server, error) {
@@ -76,6 +87,7 @@ func NewServer(cfg Config) (*Server, error) {
 		siteBasePath:  siteBasePath(cfg.SiteBasePath),
 		maxBody:       cfg.MaxBodyBytes,
 		pending:       make(map[string][]DBChange),
+		runSems:       make(map[string]chan struct{}),
 	}
 	if schemaEngine, ok := cfg.Engine.(SchemaEngine); ok && cfg.Database != nil {
 		s.schemaEngine = schemaEngine
@@ -267,10 +279,19 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request, app App) {
 		s.writeError(w, http.StatusBadRequest, "module is not present in sources", "BAD_REQUEST", nil)
 		return
 	}
+	if !s.acquireRun(app.ID) {
+		s.writeError(w, http.StatusTooManyRequests, "too many concurrent runs", "RATE_LIMITED", map[string]any{"retry_after": 1})
+		return
+	}
+	defer s.releaseRun(app.ID)
 
 	result, err := s.engine.Run(r.Context(), app, req.Module, req.Sources, req.Args, req.Ctx)
 	if err != nil {
-		s.writeError(w, http.StatusBadRequest, err.Error(), "RUN_FAILED", map[string]any{"log": []LogEntry{}, "time": 0})
+		logs := result.Log
+		if logs == nil {
+			logs = []LogEntry{}
+		}
+		s.writeError(w, http.StatusBadRequest, err.Error(), "RUN_FAILED", map[string]any{"log": logs, "time": result.Time})
 		return
 	}
 	if result.Log == nil {
@@ -436,12 +457,16 @@ func (s *Server) handleStaticBlob(w http.ResponseWriter, r *http.Request, app Ap
 		s.writeError(w, http.StatusBadRequest, "invalid blob hash", "BAD_REQUEST", nil)
 		return
 	}
-	data, err := io.ReadAll(io.LimitReader(r.Body, s.maxBody+1))
+	limit := int64(defaultMaxBlobBytes)
+	if s.maxBody > limit {
+		limit = s.maxBody
+	}
+	data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
 		s.writeError(w, http.StatusBadRequest, "could not read blob body", "BAD_REQUEST", nil)
 		return
 	}
-	if int64(len(data)) > s.maxBody {
+	if int64(len(data)) > limit {
 		s.writeError(w, http.StatusRequestEntityTooLarge, "blob exceeds the maximum size", "BLOB_TOO_LARGE", nil)
 		return
 	}
@@ -472,6 +497,36 @@ func (s *Server) siteWithURL(appID string, site *StaticSite) *StaticSite {
 		out.URL = s.publicBaseURL + s.siteBasePath + "/" + appID + "/"
 	}
 	return &out
+}
+
+func (s *Server) releaseRun(appID string) {
+	s.runMu.Lock()
+	sem := s.runSems[appID]
+	s.runMu.Unlock()
+	if sem != nil {
+		select {
+		case <-sem:
+		default:
+		}
+	}
+}
+
+// acquireRun takes a per-app run slot, returning false when the app already has
+// the maximum number of runs in flight.
+func (s *Server) acquireRun(appID string) bool {
+	s.runMu.Lock()
+	sem, ok := s.runSems[appID]
+	if !ok {
+		sem = make(chan struct{}, maxConcurrentRunsPerApp)
+		s.runSems[appID] = sem
+	}
+	s.runMu.Unlock()
+	select {
+	case sem <- struct{}{}:
+		return true
+	default:
+		return false
+	}
 }
 
 // siteBasePath normalizes the configured site prefix to "/name".

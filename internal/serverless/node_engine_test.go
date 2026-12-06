@@ -212,6 +212,27 @@ func TestNodeEngineTimeoutKillsRunawayHandler(t *testing.T) {
 	}
 }
 
+func TestNodeEngineCapsConsoleOutput(t *testing.T) {
+	engine := newNodeEngineForTest(t)
+	sources := map[string]string{
+		"handlers/message": "export default async function () {\n" +
+			"  for (let i = 0; i < 5000; i++) console.log('line ' + i);\n" +
+			"  return null;\n" +
+			"}\n",
+	}
+	result, err := engine.Run(context.Background(), App{ID: "app1"}, "handlers/message", sources, nil, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(result.Log) > 202 {
+		t.Fatalf("log entries = %d, want capped (~200)", len(result.Log))
+	}
+	last := result.Log[len(result.Log)-1]
+	if last.Level != "wrn" || !strings.Contains(last.Message, "truncated") {
+		t.Fatalf("last log = %+v, want a truncation marker", last)
+	}
+}
+
 func TestNodeEngineSurfacesHandlerAndSqlErrors(t *testing.T) {
 	engine := newNodeEngineForTest(t)
 

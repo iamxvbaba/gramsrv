@@ -2748,7 +2748,9 @@ func run(logger *zap.Logger, opts runOptions) error {
 		}
 		serverlessHandler = handler
 		serverlessStatic = serverless.NewStaticServer(serverlessStore, logger.Named("serverless-static"))
-		if strings.TrimSpace(cfg.BotAPIAddr) != "" {
+		// Dispatch only with a real runtime: the stub engine executes nothing, so
+		// letting it consume the queue would silently drop a bot's updates.
+		if strings.TrimSpace(cfg.BotAPIAddr) != "" && cfg.ServerlessEngine == "node" {
 			dispatcher, err := serverless.NewDispatcher(serverless.DispatcherConfig{
 				Store:   serverlessStore,
 				Engine:  engine,

@@ -3,6 +3,7 @@ package serverless
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -93,7 +94,7 @@ func (s *MemoryStore) Authenticate(_ context.Context, token string) (App, bool, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state, ok := s.apps[appID]
-	if !ok || state.secret != secret {
+	if !ok || subtle.ConstantTimeCompare([]byte(state.secret), []byte(secret)) != 1 {
 		return App{}, false, nil
 	}
 	return App{ID: appID, BotID: state.botID}, true, nil
