@@ -100,7 +100,14 @@ function bootstrapFactory() {
   };
 
   const api = new Proxy({}, {
-    get: (_t, method) => (params) => callHost('api', { method: String(method), params: params === undefined ? null : params }),
+    get: (_t, method) => async (params) => {
+      const envelope = await callHost('api', { method: String(method), params: params === undefined ? null : params });
+      if (!envelope || envelope.ok !== true) {
+        const failure = envelope || {};
+        throw new BotApiError(failure.description || 'Bot API call failed', failure.error_code, String(method), failure.parameters || {});
+      }
+      return envelope.result === undefined ? null : envelope.result;
+    },
   });
   const fetchShim = async (url, init) => {
     const response = await callHost('fetch', { url: String(url), init: init || {} });

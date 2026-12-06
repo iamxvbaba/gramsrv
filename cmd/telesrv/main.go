@@ -2657,7 +2657,8 @@ func run(logger *zap.Logger, opts runOptions) error {
 	if cfg.FrozenAccountPolicy == "ban" {
 		botAPIOptions = append(botAPIOptions, botapi.WithFreezeChecker(adminService))
 	}
-	if _, err := botapi.Start(ctx, cfg.BotAPIAddr, botsService, usersService, router, router, router, logger.Named("botapi"), botAPIOptions...); err != nil {
+	botAPIServer, err := botapi.Start(ctx, cfg.BotAPIAddr, botsService, usersService, router, router, router, logger.Named("botapi"), botAPIOptions...)
+	if err != nil {
 		return fmt.Errorf("start bot api: %w", err)
 	}
 	// Scoped tokens carry a bounded permission set; the master token stays
@@ -2692,14 +2693,23 @@ func run(logger *zap.Logger, opts runOptions) error {
 		serverlessDB := serverless.NewDatabase(cfg.ServerlessDataDir)
 		defer func() { _ = serverlessDB.Close() }()
 		if cfg.ServerlessEngine == "node" {
+			host := &serverless.RuntimeHost{
+				DB:     serverlessDB,
+				Client: serverless.NewEgressClient(),
+			}
+			if botAPIServer != nil && botAPIServer.Handler != nil {
+				host.API = &serverless.BotAPIProxy{
+					Handler: botAPIServer.Handler,
+					Token: func(callCtx context.Context, botID int64) (string, error) {
+						return botsService.AdminExportBotToken(callCtx, botID)
+					},
+				}
+			}
 			nodeEngine, err := serverless.NewNodeEngine(serverless.NodeEngineConfig{
 				NodePath:    cfg.ServerlessNodePath,
 				RuntimeRoot: cfg.ServerlessRuntimeRoot,
-				Host: &serverless.RuntimeHost{
-					DB:     serverlessDB,
-					Client: serverless.NewEgressClient(),
-				},
-				Logger: logger.Named("serverless-runtime"),
+				Host:        host,
+				Logger:      logger.Named("serverless-runtime"),
 			})
 			if err != nil {
 				return fmt.Errorf("start serverless runtime: %w", err)

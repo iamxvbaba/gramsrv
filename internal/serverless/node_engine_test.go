@@ -12,11 +12,11 @@ import (
 	"time"
 )
 
-// fakeAPICaller answers Bot API calls for runtime tests.
+// fakeAPICaller answers Bot API calls for runtime tests with an ok envelope.
 type fakeAPICaller struct{}
 
 func (fakeAPICaller) Call(_ context.Context, _ App, method string, _ json.RawMessage) (json.RawMessage, error) {
-	return json.RawMessage(`{"message_id":99,"method":"` + method + `"}`), nil
+	return json.RawMessage(`{"ok":true,"result":{"message_id":99,"method":"` + method + `"}}`), nil
 }
 
 func newNodeEngineWithHost(t *testing.T, host Host) *NodeEngine {

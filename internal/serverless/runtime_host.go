@@ -1,6 +1,7 @@
 package serverless
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,76 @@ const defaultMaxFetchBytes = 30 << 20
 // implements it over the in-process Bot API gateway; it is optional.
 type APICaller interface {
 	Call(ctx context.Context, app App, method string, params json.RawMessage) (json.RawMessage, error)
+}
+
+// BotAPIProxy answers sdk.api calls by invoking the in-process Bot API HTTP
+// handler with the bot's own token, so every method and its argument parsing are
+// reused exactly. It returns the Bot API envelope ({ok, result} or
+// {ok:false, description, error_code}); the runtime turns a failure into a
+// BotApiError.
+type BotAPIProxy struct {
+	Handler http.Handler
+	// Token resolves a bot's API token (botID:secret) for the given app.
+	Token func(ctx context.Context, botID int64) (string, error)
+}
+
+// Call implements APICaller.
+func (p *BotAPIProxy) Call(ctx context.Context, app App, method string, params json.RawMessage) (json.RawMessage, error) {
+	if p.Handler == nil || p.Token == nil {
+		return nil, ErrHostUnavailable
+	}
+	token, err := p.Token(ctx, app.BotID)
+	if err != nil {
+		return nil, err
+	}
+	body := params
+	if len(bytes.TrimSpace(body)) == 0 {
+		body = []byte("{}")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/bot"+token+"/"+method, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	recorder := newResponseRecorder()
+	p.Handler.ServeHTTP(recorder, req)
+	return recorder.envelope(), nil
+}
+
+// responseRecorder captures an in-process HTTP response.
+type responseRecorder struct {
+	header http.Header
+	status int
+	buf    bytes.Buffer
+}
+
+func newResponseRecorder() *responseRecorder {
+	return &responseRecorder{header: make(http.Header)}
+}
+
+func (r *responseRecorder) Header() http.Header { return r.header }
+
+func (r *responseRecorder) WriteHeader(status int) {
+	if r.status == 0 {
+		r.status = status
+	}
+}
+
+func (r *responseRecorder) Write(p []byte) (int, error) {
+	if r.status == 0 {
+		r.status = http.StatusOK
+	}
+	return r.buf.Write(p)
+}
+
+func (r *responseRecorder) envelope() json.RawMessage {
+	data := r.buf.Bytes()
+	if len(data) == 0 {
+		return json.RawMessage(`{"ok":false,"description":"empty Bot API response","error_code":500}`)
+	}
+	out := make(json.RawMessage, len(data))
+	copy(out, data)
+	return out
 }
 
 // RuntimeHost is the production Host: it serves sdk.db from a per-app SQLite
