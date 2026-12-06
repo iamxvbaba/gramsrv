@@ -232,7 +232,7 @@ get fun `test marketplace offer buyer cancel and expiry`() {
 
     val now = testing.getNow();
     market.sendOfferCreate(buyer.address, 1, item.address, grams("5"), now + 3600, 0, buyer.address, 7, { value: grams("5") });
-    val cancel = market.sendOfferCancel(buyer.address, 2, item.address, 7, buyer.address);
+    val cancel = market.sendOfferCancel(buyer.address, 2, item.address, 7);
     expect(cancel).toHaveSuccessfulTx({ from: buyer.address, to: market.address });
     expect(market.offerData(7)!.phase).toEqual(OFFER_CANCELLED);
 
@@ -244,4 +244,42 @@ get fun `test marketplace offer buyer cancel and expiry`() {
     val expire = market.sendOfferExpire(seller.address, 5, item.address, 8);
     expect(expire).toHaveSuccessfulTx({ from: seller.address, to: market.address });
     expect(market.offerData(8)!.phase).toEqual(OFFER_EXPIRED);
+}
+
+get fun `test decline cannot target another item's offer`() {
+    val owner = testing.treasury("owner");
+    val itemA = testing.treasury("item-a");
+    val itemB = testing.treasury("item-b");
+    val seller = testing.treasury("seller");
+    val buyer = testing.treasury("buyer");
+    val market = deployMarket(owner.address);
+    escrowListing(market, itemA.address, seller.address, grams("10"), 0);
+    escrowListing(market, itemB.address, seller.address, grams("10"), 0);
+
+    val now = testing.getNow();
+    market.sendOfferCreate(buyer.address, 1, itemB.address, grams("5"), now + 3600, 0, buyer.address, 7, { value: grams("5") });
+
+    // The seller owns a listing (item A) but must not be able to decline the
+    // offer that belongs to item B by passing their own listing.
+    val wrongItem = market.sendOfferDecline(seller.address, 2, itemA.address, 7);
+    expect(wrongItem).toHaveFailedTx({ from: seller.address, to: market.address, exitCode: 404 });
+    expect(market.offerData(7)!.phase).toEqual(OFFER_PENDING);
+
+    val correct = market.sendOfferDecline(seller.address, 3, itemB.address, 7);
+    expect(correct).toHaveSuccessfulTx({ from: seller.address, to: market.address });
+    expect(market.offerData(7)!.phase).toEqual(OFFER_DECLINED);
+}
+
+get fun `test offer create rejects a zero expiry`() {
+    val owner = testing.treasury("owner");
+    val item = testing.treasury("item");
+    val buyer = testing.treasury("buyer");
+    val market = deployMarket(owner.address);
+
+    val bad = market.sendOfferCreate(buyer.address, 1, item.address, grams("5"), 0, 0, buyer.address, 7, { value: grams("5") });
+    expect(bad).toHaveFailedTx({
+        from: buyer.address,
+        to: market.address,
+        exitCode: 410, // ERROR_BAD_CONFIG
+    });
 }

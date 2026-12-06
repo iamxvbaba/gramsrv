@@ -187,6 +187,9 @@ fun applySaleBuy(sender: address, valueCoins: coins, msg: SaleBuy) {
 fun applyOfferCreate(sender: address, valueCoins: coins, msg: OfferCreate) {
     assert (msg.amount > 0) throw ERROR_BAD_PRICE;
     assert (msg.offerId != 0) throw ERROR_BAD_CONFIG;
+    // A zero expiry would be immediately expired (and could never be accepted),
+    // so require a real deadline, matching the Go builder.
+    assert (msg.expiresAt != 0) throw ERROR_BAD_CONFIG;
     // The offer must actually be funded: the marketplace pays it out of its
     // own balance on acceptance, so an unfunded offer would drain other users'
     // escrow.
@@ -239,6 +242,7 @@ fun applyOfferDecline(sender: address, msg: OfferDecline) {
     val found = offers.get(msg.offerId);
     assert (found.isFound) throw ERROR_OFFER_NOT_PENDING;
     var offer = found.loadValue();
+    assert (offer.item == msg.item) throw ERROR_WRONG_ITEM;
     assert (offer.phase == OFFER_PENDING) throw ERROR_OFFER_NOT_PENDING;
     assert (sender == seller) throw ERROR_NOT_OWNER;
 
@@ -258,12 +262,14 @@ fun applyOfferCancel(sender: address, msg: OfferCancel) {
     val found = offers.get(msg.offerId);
     assert (found.isFound) throw ERROR_OFFER_NOT_PENDING;
     var offer = found.loadValue();
+    assert (offer.item == msg.item) throw ERROR_WRONG_ITEM;
     assert (offer.phase == OFFER_PENDING) throw ERROR_OFFER_NOT_PENDING;
     assert (sender == offer.buyer) throw ERROR_NOT_OWNER;
 
-    // Before expiry a fine goes to the fee recipient (`floor(amount * fineBps /
-    // 10000)`, capped at the amount); at or after expiry the buyer is refunded
-    // in full. The offered TON is escrowed at this contract.
+    // Before expiry a fine goes to the marketplace owner (`floor(amount *
+    // fineBps / 10000)`, capped at the amount) so the penalty cannot be
+    // directed by, or back to, the canceller; at or after expiry the buyer is
+    // refunded in full. The offered TON is escrowed at this contract.
     var refund = offer.amount;
     if (blockchain.now() < offer.expiresAt) {
         var fine = offer.amount * offer.fineBps / 10000;
@@ -271,7 +277,7 @@ fun applyOfferCancel(sender: address, msg: OfferCancel) {
             fine = offer.amount;
         }
         if (fine > 0) {
-            pay(msg.feeRecipient, fine, msg.queryId);
+            pay(storage.owner, fine, msg.queryId);
             refund -= fine;
         }
     }

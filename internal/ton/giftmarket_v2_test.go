@@ -78,11 +78,11 @@ func TestGiftV2BodiesRoundTrip(t *testing.T) {
 		t.Fatalf("offer accept round trip = %+v ok=%v err=%v", m, ok, err)
 	}
 
-	offerCancel, err := BuildGiftV2OfferCancelBody(7, item, fee, 42)
+	offerCancel, err := BuildGiftV2OfferCancelBody(7, item, 42)
 	if err != nil {
 		t.Fatalf("offer cancel: %v", err)
 	}
-	if m, ok, _ := ParseGiftV2Body(offerCancel); !ok || m.Op != GiftV2OfferCancelOp || m.OfferID != 42 || m.FeeRecipient.String() != fee.String() {
+	if m, ok, _ := ParseGiftV2Body(offerCancel); !ok || m.Op != GiftV2OfferCancelOp || m.OfferID != 42 {
 		t.Fatalf("offer cancel round trip = %+v ok=%v", m, ok)
 	}
 }

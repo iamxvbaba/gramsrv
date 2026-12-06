@@ -165,14 +165,13 @@ fun GiftMarket.sendOfferCancel(
     queryId: uint64,
     item: address,
     offerId: uint64,
-    feeRecipient: address,
     config: SendParams = {},
 ): SendResultList {
     val genericMsg = createMessage({
         bounce: config.bounce,
         value: config.value,
         dest: self.address,
-        body: OfferCancel { queryId, item, offerId, feeRecipient },
+        body: OfferCancel { queryId, item, offerId },
     });
     return net.send(from, genericMsg);
 }

@@ -89,7 +89,7 @@ cancel; only an `active` sale can be bought.
 | `OfferCreate` | `0x47560005` | `item:address`, `amount:coins`, `expires_at:uint32`, `fine_bps:uint16`, `recipient:address`, `offer_id:uint64` |
 | `OfferAccept` | `0x47560006` | `item:address`, `seller:address`, `offer_id:uint64` |
 | `OfferDecline` | `0x47560007` | `item:address`, `offer_id:uint64` |
-| `OfferCancel` | `0x47560008` | `item:address`, `offer_id:uint64`, `fee_recipient:address` |
+| `OfferCancel` | `0x47560008` | `item:address`, `offer_id:uint64` |
 | `OfferExpire` | `0x47560009` | `item:address`, `offer_id:uint64` (permissionless, at/after expiry) |
 
 `OfferCreate` must be funded: the attached value must be `≥ amount`, and any
@@ -112,8 +112,9 @@ Settlement rules:
 - **Decline** (item owner only): terminal; refunds the buyer in full, so a
   declined offer's funds cannot linger in the shared escrow.
 - **Cancel** (buyer only): refunds the buyer. Before `expires_at` a fine
-  `floor(amount × fine_bps / 10000)`, capped at `amount`, goes to
-  `fee_recipient`; at or after expiry there is no fine.
+  `floor(amount × fine_bps / 10000)`, capped at `amount`, is paid to the
+  **marketplace owner** (bound in the contract, not carried in the body, so the
+  canceller cannot direct or reclaim it); at or after expiry there is no fine.
 - **Expire** (anyone): at or after `expires_at` anyone may send `OfferExpire`
   (an ordinary permissionless internal message — there is no external-message
   entry point) to refund the buyer without a fine, so funds cannot get stuck.

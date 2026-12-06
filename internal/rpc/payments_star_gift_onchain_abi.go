@@ -119,11 +119,7 @@ func (r *Router) buildGiftMarketOfferAction(ctx context.Context, userID int64, o
 	case ton.GiftMarketDeclineOfferOp:
 		return ton.BuildGiftV2OfferActionBody(ton.GiftV2OfferDeclineOp, r.giftMarketQueryID(), item, id)
 	case ton.GiftMarketCancelOfferOp:
-		buyer, err := r.onchainCallerAddress(ctx, userID)
-		if err != nil {
-			return nil, err
-		}
-		return ton.BuildGiftV2OfferCancelBody(r.giftMarketQueryID(), item, buyer, id)
+		return ton.BuildGiftV2OfferCancelBody(r.giftMarketQueryID(), item, id)
 	default:
 		return nil, ton.ErrGiftMarketInputInvalid
 	}

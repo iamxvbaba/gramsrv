@@ -98,7 +98,6 @@ struct (0x47560008) OfferCancel {
     queryId: uint64
     item: address
     offerId: uint64
-    feeRecipient: address
 }
 
 struct (0x47560009) OfferExpire {

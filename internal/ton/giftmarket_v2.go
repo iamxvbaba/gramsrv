@@ -175,9 +175,11 @@ func BuildGiftV2OfferAcceptBody(queryID uint64, item, seller *address.Address, o
 		EndCell(), nil
 }
 
-// BuildGiftV2OfferCancelBody assembles the buyer's cancellation body.
-func BuildGiftV2OfferCancelBody(queryID uint64, item, feeRecipient *address.Address, offerID uint64) (*cell.Cell, error) {
-	if item == nil || feeRecipient == nil || offerID == 0 {
+// BuildGiftV2OfferCancelBody assembles the buyer's cancellation body. The
+// cancellation fine (when any) is paid by the contract to the marketplace owner,
+// so no recipient is carried in the body.
+func BuildGiftV2OfferCancelBody(queryID uint64, item *address.Address, offerID uint64) (*cell.Cell, error) {
+	if item == nil || offerID == 0 {
 		return nil, ErrGiftMarketInputInvalid
 	}
 	return cell.BeginCell().
@@ -185,7 +187,6 @@ func BuildGiftV2OfferCancelBody(queryID uint64, item, feeRecipient *address.Addr
 		MustStoreUInt(queryID, 64).
 		MustStoreAddr(item).
 		MustStoreUInt(offerID, 64).
-		MustStoreAddr(feeRecipient).
 		EndCell(), nil
 }
 
@@ -387,11 +388,6 @@ func ParseGiftV2Body(body *cell.Cell) (GiftV2Message, bool, error) {
 		if err := loadOfferID(); err != nil {
 			return GiftV2Message{}, false, err
 		}
-		fee, err := p.LoadAddr()
-		if err != nil {
-			return GiftV2Message{}, false, err
-		}
-		msg.FeeRecipient = fee
 	default:
 		return GiftV2Message{}, false, nil
 	}
