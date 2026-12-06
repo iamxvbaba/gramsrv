@@ -2687,8 +2687,22 @@ func run(logger *zap.Logger, opts runOptions) error {
 				return fmt.Errorf("serverless bootstrap token: %w", err)
 			}
 		}
+		var engine serverless.Engine = serverless.NewStubEngine()
+		if cfg.ServerlessEngine == "node" {
+			nodeEngine, err := serverless.NewNodeEngine(serverless.NodeEngineConfig{
+				NodePath:    cfg.ServerlessNodePath,
+				RuntimeRoot: cfg.ServerlessRuntimeRoot,
+				Logger:      logger.Named("serverless-runtime"),
+			})
+			if err != nil {
+				return fmt.Errorf("start serverless runtime: %w", err)
+			}
+			defer func() { _ = nodeEngine.Close() }()
+			engine = nodeEngine
+		}
 		handler, err := serverless.NewServer(serverless.Config{
 			Store:         serverlessStore,
+			Engine:        engine,
 			Logger:        logger.Named("serverless"),
 			PublicBaseURL: cfg.ServerlessPublicBaseURL,
 		})
@@ -2698,6 +2712,7 @@ func run(logger *zap.Logger, opts runOptions) error {
 		serverlessHandler = handler
 		logger.Info("Telegram Serverless management API enabled",
 			zap.String("base_path", cfg.ServerlessBasePath),
+			zap.String("engine", cfg.ServerlessEngine),
 			zap.Bool("bootstrap_token", strings.TrimSpace(cfg.ServerlessToken) != ""))
 	}
 

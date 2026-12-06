@@ -143,6 +143,15 @@ type Config struct {
 	// ServerlessBotID is the numeric bot user id bound to ServerlessToken. It is
 	// carried to the runtime and unused by the stub engine.
 	ServerlessBotID int64
+	// ServerlessEngine selects the module runtime: "stub" (no JavaScript, the
+	// default) or "node" (isolated V8 via the embedded Node worker).
+	ServerlessEngine string
+	// ServerlessNodePath is the Node.js executable for the "node" engine; empty
+	// means "node" on PATH.
+	ServerlessNodePath string
+	// ServerlessRuntimeRoot is a directory whose node_modules contains
+	// isolated-vm, resolved by the "node" engine's worker.
+	ServerlessRuntimeRoot string
 	// GramsrvBotChatIDs is the exact private-chat allowlist for the built-in
 	// @gramsrv operator bot. Values are numeric user/chat IDs, never usernames.
 	GramsrvBotChatIDs         []int64
@@ -1221,6 +1230,9 @@ func Load() (Config, error) {
 		ServerlessPublicBaseURL:               strings.TrimSpace(envAllowEmptyOr("TELESRV_SERVERLESS_PUBLIC_BASE_URL", "")),
 		ServerlessToken:                       strings.TrimSpace(envAllowEmptyOr("TELESRV_SERVERLESS_TOKEN", "")),
 		ServerlessBotID:                       envInt64Or("TELESRV_SERVERLESS_BOT_ID", 0),
+		ServerlessEngine:                      envOr("TELESRV_SERVERLESS_ENGINE", "stub"),
+		ServerlessNodePath:                    strings.TrimSpace(envAllowEmptyOr("TELESRV_SERVERLESS_NODE_PATH", "")),
+		ServerlessRuntimeRoot:                 strings.TrimSpace(envAllowEmptyOr("TELESRV_SERVERLESS_RUNTIME_ROOT", "")),
 		GramsrvBotChatIDs:                     gramsrvBotChatIDs,
 		StarGiftCrossCraftUserIDs:             crossCraftUserIDs,
 		AdminAPIAddr:                          envAllowEmptyOr("TELESRV_ADMIN_API_ADDR", ""),
@@ -2170,6 +2182,11 @@ func validateServerlessConfig(cfg Config) error {
 		if _, _, ok := parseServerlessToken(token); !ok {
 			return fmt.Errorf("TELESRV_SERVERLESS_TOKEN must have the form app<id>:<secret>")
 		}
+	}
+	switch cfg.ServerlessEngine {
+	case "stub", "node":
+	default:
+		return fmt.Errorf("TELESRV_SERVERLESS_ENGINE must be stub or node")
 	}
 	return nil
 }

@@ -1,0 +1,100 @@
+package serverless
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fakeHost answers SDK calls for runtime tests: the Bot API echoes the method,
+// fetch succeeds, and the database is unavailable (a later phase).
+type fakeHost struct{}
+
+func (fakeHost) APICall(_ context.Context, _ App, method string, _ json.RawMessage) (json.RawMessage, error) {
+	return json.RawMessage(`{"message_id":99,"method":"` + method + `"}`), nil
+}
+
+func (fakeHost) Fetch(context.Context, App, string, json.RawMessage) (json.RawMessage, error) {
+	return json.RawMessage(`{"ok":true}`), nil
+}
+
+func (fakeHost) DBCall(context.Context, App, json.RawMessage) (json.RawMessage, error) {
+	return nil, ErrHostUnavailable
+}
+
+func newNodeEngineForTest(t *testing.T) *NodeEngine {
+	t.Helper()
+	root := os.Getenv("TELESRV_SERVERLESS_RUNTIME_ROOT")
+	if root == "" {
+		t.Skip("set TELESRV_SERVERLESS_RUNTIME_ROOT to a directory whose node_modules has isolated-vm")
+	}
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skipf("node not found on PATH: %v", err)
+	}
+	engine, err := NewNodeEngine(NodeEngineConfig{
+		NodePath:    os.Getenv("TELESRV_SERVERLESS_NODE_PATH"),
+		RuntimeRoot: root,
+		Host:        fakeHost{},
+		Timeout:     20 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewNodeEngine: %v", err)
+	}
+	t.Cleanup(func() { _ = engine.Close() })
+	return engine
+}
+
+func TestNodeEngineRunsHandlerWithSdkAndConsole(t *testing.T) {
+	engine := newNodeEngineForTest(t)
+	sources := map[string]string{
+		"handlers/message": "import { api } from 'sdk';\n" +
+			"import { greet } from '../lib/greet.js';\n" +
+			"export default async function (message) {\n" +
+			"  console.log('incoming', message.text);\n" +
+			"  const sent = await api.sendMessage({ chat_id: message.chat.id, text: greet(message.text) });\n" +
+			"  return { sent, echoed: greet(message.text) };\n" +
+			"}\n",
+		"lib/greet": "export function greet(text) { return 'hi ' + text; }\n",
+	}
+	result, err := engine.Run(context.Background(), App{ID: "app1"}, "handlers/message", sources,
+		map[string]any{"chat": map[string]any{"id": 1}, "text": "ann"}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(result.Log) != 1 || result.Log[0].Message != "incoming ann" {
+		t.Fatalf("logs = %+v, want one 'incoming ann'", result.Log)
+	}
+	value, ok := result.Result.(map[string]any)
+	if !ok {
+		t.Fatalf("result = %#v", result.Result)
+	}
+	if value["echoed"] != "hi ann" {
+		t.Fatalf("echoed = %#v", value["echoed"])
+	}
+	sent, ok := value["sent"].(map[string]any)
+	if !ok || sent["method"] != "sendMessage" || sent["message_id"] != float64(99) {
+		t.Fatalf("api bridge = %#v", value["sent"])
+	}
+}
+
+func TestNodeEngineSurfacesHandlerAndHostErrors(t *testing.T) {
+	engine := newNodeEngineForTest(t)
+
+	_, err := engine.Run(context.Background(), App{ID: "app1"}, "handlers/message", map[string]string{
+		"handlers/message": "export default async function () { throw new Error('boom'); }\n",
+	}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("throw error = %v, want to contain boom", err)
+	}
+
+	_, err = engine.Run(context.Background(), App{ID: "app1"}, "handlers/message", map[string]string{
+		"handlers/message": "import { db } from 'sdk';\nexport default async function () { return db.run('select 1'); }\n",
+	}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "not available") {
+		t.Fatalf("unavailable-host error = %v, want a host error", err)
+	}
+}
