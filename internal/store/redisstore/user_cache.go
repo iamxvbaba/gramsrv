@@ -61,17 +61,18 @@ type userBaseValue struct {
 	// birthday / personal channel likewise must round-trip through the cache: losing them on
 	// the cache-hit path makes a just-saved birthday / personal channel revert to zero when the
 	// profile is reopened (same pitfall as the bot/premium fields).
-	BirthdayDay                   int   `json:"birthday_day,omitempty"`
-	BirthdayMonth                 int   `json:"birthday_month,omitempty"`
-	BirthdayYear                  int   `json:"birthday_year,omitempty"`
-	PersonalChannelID             int64 `json:"personal_channel_id,omitempty"`
-	ColorSet                      bool  `json:"color_set,omitempty"`
-	Color                         int   `json:"color,omitempty"`
-	ColorBackgroundEmojiID        int64 `json:"color_background_emoji_id,omitempty"`
-	ProfileColorSet               bool  `json:"profile_color_set,omitempty"`
-	ProfileColor                  int   `json:"profile_color,omitempty"`
-	ProfileColorBackgroundEmojiID int64 `json:"profile_color_background_emoji_id,omitempty"`
-	LastSeenAt                    int   `json:"last_seen_at"`
+	BirthdayDay                   int                         `json:"birthday_day,omitempty"`
+	BirthdayMonth                 int                         `json:"birthday_month,omitempty"`
+	BirthdayYear                  int                         `json:"birthday_year,omitempty"`
+	PersonalChannelID             int64                       `json:"personal_channel_id,omitempty"`
+	ColorSet                      bool                        `json:"color_set,omitempty"`
+	Color                         int                         `json:"color,omitempty"`
+	ColorBackgroundEmojiID        int64                       `json:"color_background_emoji_id,omitempty"`
+	ColorCollectible              domain.CollectiblePeerColor `json:"color_collectible,omitzero"`
+	ProfileColorSet               bool                        `json:"profile_color_set,omitempty"`
+	ProfileColor                  int                         `json:"profile_color,omitempty"`
+	ProfileColorBackgroundEmojiID int64                       `json:"profile_color_background_emoji_id,omitempty"`
+	LastSeenAt                    int                         `json:"last_seen_at"`
 	// deleted must round-trip through the cache, the same pitfall as the bot/premium/scam fields
 	// above: the first read after account deletion writes the tombstone into the cache, and if
 	// that bit is lost, every subsequent hit turns the tombstone back into "a live user with an
@@ -110,6 +111,7 @@ func baseValueFromUser(u domain.User) userBaseValue {
 		ColorSet:                      u.Color.HasColor,
 		Color:                         u.Color.Color,
 		ColorBackgroundEmojiID:        u.Color.BackgroundEmojiID,
+		ColorCollectible:              u.Color.Collectible,
 		ProfileColorSet:               u.ProfileColor.HasColor,
 		ProfileColor:                  u.ProfileColor.Color,
 		ProfileColorBackgroundEmojiID: u.ProfileColor.BackgroundEmojiID,
@@ -147,6 +149,7 @@ func (v userBaseValue) user() domain.User {
 			HasColor:          v.ColorSet,
 			Color:             v.Color,
 			BackgroundEmojiID: v.ColorBackgroundEmojiID,
+			Collectible:       v.ColorCollectible,
 		},
 		ProfileColor: domain.PeerColor{
 			HasColor:          v.ProfileColorSet,

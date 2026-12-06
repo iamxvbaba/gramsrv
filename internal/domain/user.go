@@ -14,6 +14,14 @@ type PeerColor struct {
 	HasColor          bool
 	Color             int
 	BackgroundEmojiID int64
+	Collectible       CollectiblePeerColor
+}
+type CollectiblePeerColor struct {
+	ID                int64
+	GiftEmojiID       int64
+	BackgroundEmojiID int64
+	AccentColor       int
+	StripeColors      [3]int
 }
 
 // EmojiStatusCollectible is the immutable projection needed to render a
@@ -85,7 +93,7 @@ func (s UserEmojiStatus) Valid() bool {
 
 // Empty reports whether no explicit color/profile color state is set.
 func (c PeerColor) Empty() bool {
-	return !c.HasColor && c.BackgroundEmojiID == 0
+	return !c.HasColor && c.BackgroundEmojiID == 0 && c.Collectible.ID == 0
 }
 
 // User is an account. Phase one keeps only the fields required by the login path;

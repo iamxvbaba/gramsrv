@@ -2127,7 +2127,13 @@ func tgSavedStarGifts(viewerUserID int64, gifts []domain.SavedStarGift, catalog 
 // later revisions do not affect historical display.
 func tgSavedStarGiftGift(g domain.SavedStarGift, catalog map[int64]domain.StarGift, availability map[int64]domain.StarGiftCollectibleAvailability, now int64) tg.StarGiftClass {
 	if g.Unique != nil {
-		return tgUniqueStarGift(*g.Unique)
+		out := tgUniqueStarGift(*g.Unique)
+		if catalog[g.RevisionID].PeerColorAvailable {
+			if palette := domain.GiftPeerColor(*g.Unique); palette.ID != 0 {
+				out.SetPeerColor(tgCollectiblePeerColor(palette))
+			}
+		}
+		return out
 	}
 	if gift, ok := catalog[g.RevisionID]; ok {
 		if current, ok := availability[g.GiftID]; ok {
