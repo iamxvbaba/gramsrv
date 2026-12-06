@@ -61,6 +61,9 @@ the `seller`, and the contract authenticates the ownership notification's
 `previousOwner` against it. The other sale messages are sent directly to the
 marketplace. The royalty pair is nested in a ref because three addresses plus two
 coins would exceed the 1023-bit cell limit (Acton rejects an oversized body).
+The body is also delivered as a TEP-62 `Either` ref (`^Cell`) rather than inline
+— it is far larger than 1023 bits, so a wallet must ref it, and the contract
+accepts either form.
 
 Sale phases: `waiting` (0) → `active` (1) → `sold` (3) / `cancelled` (5).
 

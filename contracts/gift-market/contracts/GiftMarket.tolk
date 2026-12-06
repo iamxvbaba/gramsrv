@@ -60,10 +60,11 @@ fun onInternalMessage(in: InMessage) {
 fun handleOwnershipAssigned(sender: address, body: slice) {
     val notification = OwnershipAssigned.fromSlice(body);
     val item = sender;
-    val forwardOp = notification.forwardPayload.preloadUint(32);
+    val forward = unpackForwardPayload(notification.forwardPayload);
+    val forwardOp = forward.preloadUint(32);
 
     if (forwardOp == OP_SALE_CREATE) {
-        val create = SaleCreate.fromSlice(notification.forwardPayload);
+        val create = SaleCreate.fromSlice(forward);
         val royalty = create.royalty.load();
         assert (create.item == item) throw ERROR_WRONG_ITEM;
         assert (notification.previousOwner == create.seller) throw ERROR_NOT_OWNER;
@@ -86,7 +87,7 @@ fun handleOwnershipAssigned(sender: address, body: slice) {
     }
 
     if (forwardOp == OP_OFFER_ACCEPT) {
-        val accept = OfferAccept.fromSlice(notification.forwardPayload);
+        val accept = OfferAccept.fromSlice(forward);
         assert (accept.item == item) throw ERROR_WRONG_ITEM;
         assert (notification.previousOwner == accept.seller) throw ERROR_NOT_OWNER;
 

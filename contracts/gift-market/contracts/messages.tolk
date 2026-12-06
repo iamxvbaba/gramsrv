@@ -10,6 +10,16 @@ struct (0x05138d91) OwnershipAssigned {
     forwardPayload: RemainingBitsAndRefs
 }
 
+// TEP-62 forward payload is `Either Cell ^Cell`. An escrow body is far larger
+// than 1023 bits, so a wallet can only deliver it as a ref; accept both forms.
+fun unpackForwardPayload(payload: RemainingBitsAndRefs): slice {
+    var p = payload;
+    if (p.loadUint(1) == 1) {
+        return p.loadRef().beginParse();
+    }
+    return p;
+}
+
 // TEP-62 transfer, used by the contract to move an escrowed item out.
 struct (0x5fcc3d14) NftTransfer {
     queryId: uint64
