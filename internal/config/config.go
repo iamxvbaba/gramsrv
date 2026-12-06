@@ -157,6 +157,9 @@ type Config struct {
 	// ServerlessSiteBasePath is the URL path prefix hosted Mini App sites are
 	// served under, e.g. /app.
 	ServerlessSiteBasePath string
+	// ServerlessStore selects the project store: "memory" (default, resets on
+	// restart) or "postgres".
+	ServerlessStore string
 	// GramsrvBotChatIDs is the exact private-chat allowlist for the built-in
 	// @gramsrv operator bot. Values are numeric user/chat IDs, never usernames.
 	GramsrvBotChatIDs         []int64
@@ -1240,6 +1243,7 @@ func Load() (Config, error) {
 		ServerlessRuntimeRoot:                 strings.TrimSpace(envAllowEmptyOr("TELESRV_SERVERLESS_RUNTIME_ROOT", "")),
 		ServerlessDataDir:                     envOr("TELESRV_SERVERLESS_DATA_DIR", "data/serverless"),
 		ServerlessSiteBasePath:                envOr("TELESRV_SERVERLESS_SITE_BASE_PATH", "/app"),
+		ServerlessStore:                       envOr("TELESRV_SERVERLESS_STORE", "memory"),
 		GramsrvBotChatIDs:                     gramsrvBotChatIDs,
 		StarGiftCrossCraftUserIDs:             crossCraftUserIDs,
 		AdminAPIAddr:                          envAllowEmptyOr("TELESRV_ADMIN_API_ADDR", ""),
@@ -2194,6 +2198,11 @@ func validateServerlessConfig(cfg Config) error {
 	case "stub", "node":
 	default:
 		return fmt.Errorf("TELESRV_SERVERLESS_ENGINE must be stub or node")
+	}
+	switch cfg.ServerlessStore {
+	case "memory", "postgres":
+	default:
+		return fmt.Errorf("TELESRV_SERVERLESS_STORE must be memory or postgres")
 	}
 	return nil
 }

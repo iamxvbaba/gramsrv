@@ -79,6 +79,8 @@ type Store interface {
 	Authenticate(ctx context.Context, token string) (App, bool, error)
 	// Apps lists every registered serverless app.
 	Apps(ctx context.Context) ([]App, error)
+	// RegisterApp binds (or rotates) an app's CLI secret and bot.
+	RegisterApp(ctx context.Context, appID, secret string, botID int64) error
 	// Snapshot returns the deployed state. Unknown apps return ErrAppNotFound.
 	Snapshot(ctx context.Context, appID string) (Snapshot, error)
 	// Deploy applies a batch, enforcing ExpectedRevision.

@@ -1434,9 +1434,13 @@ func run(logger *zap.Logger, opts runOptions) error {
 	accountService := account.NewService(passwordStore, accountOptions...)
 	// The optional Telegram Serverless store is created here so BotFather can mint
 	// CLI access tokens; the management API reuses it later.
-	var serverlessStore *serverless.MemoryStore
+	var serverlessStore serverless.Store
 	if cfg.ServerlessEnabled {
-		serverlessStore = serverless.NewMemoryStore()
+		if cfg.ServerlessStore == "postgres" {
+			serverlessStore = serverless.NewPostgresStore(pool)
+		} else {
+			serverlessStore = serverless.NewMemoryStore()
+		}
 	}
 	botsOptions := []botsapp.Option{
 		botsapp.WithLogger(logger.Named("bots")),
@@ -2695,7 +2699,11 @@ func run(logger *zap.Logger, opts runOptions) error {
 	var serverlessStatic http.Handler
 	if cfg.ServerlessEnabled {
 		if token := strings.TrimSpace(cfg.ServerlessToken); token != "" {
-			if _, err := serverlessStore.RegisterToken(token, cfg.ServerlessBotID); err != nil {
+			appID, secret, ok := serverless.ParseToken(token)
+			if !ok {
+				return fmt.Errorf("serverless bootstrap token: invalid format")
+			}
+			if err := serverlessStore.RegisterApp(ctx, appID, secret, cfg.ServerlessBotID); err != nil {
 				return fmt.Errorf("serverless bootstrap token: %w", err)
 			}
 		}
