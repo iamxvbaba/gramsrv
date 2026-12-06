@@ -1715,6 +1715,7 @@ func run(logger *zap.Logger, opts runOptions) error {
 			SubwalletID:         uint32(cfg.CustomFragmentSubwalletID),
 			AuthorizationTTL:    cfg.CustomFragmentAuthorizationTTL,
 			LiteserverConfigURL: cfg.CustomFragmentLiteserverConfigURL,
+			ABI:                 cfg.CustomFragmentABI,
 			Limiter:             rateLimiter,
 			APIRateLimit:        cfg.ClaimAPIRateLimit,
 			APIRateWindow:       cfg.ClaimAPIRateWindow,

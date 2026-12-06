@@ -153,7 +153,7 @@ func TestIntentBuildsTolkCompatibleSignedPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	opcode, err := slice.LoadUInt(32)
-	if err != nil || opcode != mintOpcode {
+	if err != nil || opcode != mintOpcodeV1 {
 		t.Fatalf("opcode=%x err=%v", opcode, err)
 	}
 	signature, err := slice.LoadSlice(512)
