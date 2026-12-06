@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+
+	"telesrv/internal/domain"
 )
 
 // RegisterFunc registers (or rotates) an app's CLI secret.
@@ -36,7 +38,7 @@ func (p *Provisioner) ProvisionServerless(ctx context.Context, botUserID int64) 
 	if err := p.Register(ctx, appID, secret, botUserID); err != nil {
 		return "", err
 	}
-	return appID + ":" + secret, nil
+	return domain.FormatBotCLIToken(appID, secret), nil
 }
 
 // randomProvisionSecret returns a URL-safe secret whose characters satisfy the

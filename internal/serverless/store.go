@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"telesrv/internal/domain"
 )
 
 // App identifies one bot's serverless project. ID is the public "app<id>" URL
@@ -136,39 +138,14 @@ func (e *RevisionMismatchError) Error() string {
 	return fmt.Sprintf("serverless: revision mismatch (expected %d, current %d)", e.Expected, e.Current)
 }
 
-// ParseToken splits a CLI access token "app<id>:<secret>".
+// ParseToken splits a CLI access token "app<id>:<secret>". The format lives in
+// domain so config validation and the management API cannot drift.
 func ParseToken(token string) (appID, secret string, ok bool) {
-	appID, secret, found := strings.Cut(token, ":")
-	if !found || !validAppID(appID) || secret == "" {
-		return "", "", false
-	}
-	for _, r := range secret {
-		if !isSecretRune(r) {
-			return "", "", false
-		}
-	}
-	return appID, secret, true
-}
-
-func isSecretRune(r rune) bool {
-	switch {
-	case r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '_', r == '-':
-		return true
-	default:
-		return false
-	}
+	return domain.ParseBotCLIToken(token)
 }
 
 func validAppID(s string) bool {
-	if !strings.HasPrefix(s, "app") || len(s) <= 3 {
-		return false
-	}
-	for _, r := range s[3:] {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
+	return domain.ValidBotCLIAppID(s)
 }
 
 // ValidateModuleName enforces the platform's module-space rules: a root file

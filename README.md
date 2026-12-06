@@ -208,8 +208,9 @@ delivery remains durable through Egress.
   and multi-device synchronization.
 - Photos, documents, stickers, GIFs, voice messages, previews, uploads, and
   downloads.
-- Gifts and Stars, Premium flows, bots and mini apps, translation, and AI
-  compose integrations.
+- Gifts and Stars, Premium flows, bots and mini apps, optional Telegram
+  Serverless hosting ([docs/serverless.md](docs/serverless.md)), translation, and
+  AI compose integrations.
 - Private-call signaling, group calls, RTMP live streams, and standalone SFU
   ownership.
 

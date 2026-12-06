@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -125,15 +126,43 @@ func (d *Dispatcher) deliver(ctx context.Context, app App) error {
 		return nil
 	}
 
-	// Lease only when a delivery row exists (the lease row is the webhook row).
+	// Lease only when a delivery row exists (the lease row is the webhook row). A
+	// plain serverless bot has no such row, so it runs without a lease: this
+	// dispatcher then assumes a single active instance (see docs/serverless.md).
 	leased := false
+	var lost atomic.Bool
 	if found {
 		acquired, err := d.fetcher.AcquireBotAPIWebhookLease(ctx, app.BotID, d.owner, dispatcherLeaseTTL)
 		if err != nil || !acquired {
 			return err
 		}
 		leased = true
+		stopKeepalive := make(chan struct{})
+		keepaliveDone := make(chan struct{})
+		go func() {
+			defer close(keepaliveDone)
+			ticker := time.NewTicker(dispatcherLeaseTTL / 3)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopKeepalive:
+					return
+				case <-ticker.C:
+					// Renew on a ticker so a single long run (which may wait on the
+					// shared runtime) cannot outlive the lease.
+					renewCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					renewed, err := d.fetcher.AcquireBotAPIWebhookLease(renewCtx, app.BotID, d.owner, dispatcherLeaseTTL)
+					cancel()
+					if err != nil || !renewed {
+						lost.Store(true)
+						return
+					}
+				}
+			}
+		}()
 		defer func() {
+			close(stopKeepalive)
+			<-keepaliveDone
 			releaseCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			_ = d.fetcher.ReleaseBotAPIWebhookLease(releaseCtx, app.BotID, d.owner)
@@ -156,15 +185,8 @@ func (d *Dispatcher) deliver(ctx context.Context, app App) error {
 		if i >= d.batch {
 			break
 		}
-		if leased {
-			// Renew before each update so the lease outlives a long batch.
-			renewed, err := d.fetcher.AcquireBotAPIWebhookLease(ctx, app.BotID, d.owner, dispatcherLeaseTTL)
-			if err != nil {
-				return err
-			}
-			if !renewed {
-				return nil // lost the lease; stop and let the new owner take over
-			}
+		if leased && lost.Load() {
+			return nil // lost the lease; the new owner takes over
 		}
 		item, kind, ok := d.project(event)
 		if !ok {

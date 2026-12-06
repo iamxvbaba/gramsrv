@@ -2,23 +2,31 @@
 
 gramsrv can host **Telegram Serverless** projects: JavaScript `handlers/`,
 `endpoints/` and `schema.js` deployed by the official
-[`@tgcloud/cli`](https://github.com/iamxvbaba/gramsrv) and executed in isolated
-V8 workers next to a per-bot SQLite database. The feature is **optional and off
-by default**.
+[`@tgcloud/cli`](https://www.npmjs.com/package/@tgcloud/cli) and executed in
+isolated V8 workers next to a per-bot SQLite database. The feature is **optional
+and off by default**.
 
 ## Enabling
 
 ```env
 TELESRV_SERVERLESS_ENABLE=true
 TELESRV_PUBLIC_LINK_WEB_ADDR=127.0.0.1:2401   # required; the API is mounted here
-TELESRV_SERVERLESS_BASE_PATH=/serverless       # TF_CLOUD_API_URL suffix
+TELESRV_SERVERLESS_BASE_PATH=/serverless       # TG_CLOUD_API_URL suffix
 TELESRV_SERVERLESS_ENGINE=node                 # "node" runs JS; "stub" (default) runs nothing
+TELESRV_SERVERLESS_NODE_PATH=/usr/bin/node     # optional; empty means "node" on PATH
 TELESRV_SERVERLESS_RUNTIME_ROOT=/opt/tgcloud   # dir whose node_modules has isolated-vm
 TELESRV_SERVERLESS_DATA_DIR=data/serverless    # per-app SQLite files
 TELESRV_SERVERLESS_SITE_BASE_PATH=/app         # hosted Mini App sites
 TELESRV_SERVERLESS_PUBLIC_BASE_URL=https://example.net
 TELESRV_SERVERLESS_STORE=postgres              # "memory" (default) or "postgres"
+# Optional bootstrap CLI access token (app<id>:<secret>) registered at startup,
+# so the feature can be evaluated before BotFather provisioning; BOT_ID is the bot
+# it belongs to.
+TELESRV_SERVERLESS_TOKEN=
+TELESRV_SERVERLESS_BOT_ID=0
 ```
+
+The full set is documented in `.env.example`.
 
 When disabled, nothing is allocated and no route is mounted.
 
@@ -53,6 +61,12 @@ npx tgcloud run handlers/message '{ chat: { id: 1 }, text: "hi" }'
 
 Deployed bots receive updates through the shared Bot API update queue; a bot that
 has an HTTP webhook configured is left to the webhook delivery loop.
+
+**Single instance only.** When a bot has no webhook row, the dispatcher processes
+its updates without a cross-instance lease (the shared lease lives in the webhook
+row). Run **one** serverless dispatcher per database; with multiple instances,
+such a bot's updates could be delivered twice. Bots that do have a webhook row are
+leased and kept under a renewed lease during a batch.
 
 ## Security model
 

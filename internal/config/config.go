@@ -2207,27 +2207,10 @@ func validateServerlessConfig(cfg Config) error {
 	return nil
 }
 
-// parseServerlessToken splits a CLI access token "app<id>:<secret>" into its
-// app id and secret. It mirrors the official CLI's format check
-// (^app\d+:[A-Za-z0-9_-]+$).
+// parseServerlessToken validates a CLI access token "app<id>:<secret>". The
+// format lives in domain so this and the management API cannot drift.
 func parseServerlessToken(token string) (appID, secret string, ok bool) {
-	appID, secret, found := strings.Cut(token, ":")
-	if !found || !strings.HasPrefix(appID, "app") || len(appID) <= 3 || secret == "" {
-		return "", "", false
-	}
-	for _, r := range appID[3:] {
-		if r < '0' || r > '9' {
-			return "", "", false
-		}
-	}
-	for _, r := range secret {
-		switch {
-		case r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '_', r == '-':
-		default:
-			return "", "", false
-		}
-	}
-	return appID, secret, true
+	return domain.ParseBotCLIToken(token)
 }
 
 func validateTelegramLoginConfig(cfg Config) error {
