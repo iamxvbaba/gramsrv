@@ -21,3 +21,7 @@ throw-requires-errors-enum = "allow"
 [fmt]
 width = 100
 ignore = []
+
+[import-mappings]
+acton = ".acton"
+gen = "gen"

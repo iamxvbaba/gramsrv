@@ -34,7 +34,8 @@ URLs keep resolving.
 
 ## Status
 
-Both contracts build cleanly with Acton 1.2.1 and pass `acton check` with zero
-warnings. There is no dedicated Acton test suite yet; the Go builder in
-`internal/customfragment/mintabi.go` is the source of truth for the wire layout
-and is pinned by tests.
+Both contracts build cleanly with Acton 1.2.1, pass `acton check` with zero
+warnings, and have a `tests/mint.test.tolk` suite covering a signed mint that
+deploys and initializes the item, and the refusal of an authorization for
+another collection. The Go builder in `internal/customfragment/mintabi.go` is the
+source of truth for the wire layout and is pinned by tests.

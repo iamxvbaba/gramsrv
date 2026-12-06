@@ -27,8 +27,8 @@ already-deployed v1 contract keeps its legacy ABI.
 
 ## Status
 
-The contract builds cleanly with Acton 1.2.1 and passes `acton check` with zero
-warnings. There is no dedicated Acton test suite yet; behaviour is currently
-pinned on the Go side. The Go builders and parsers in
-`internal/ton/giftmarket_v2.go` are the source of truth for the wire layout and
-are covered by round-trip tests.
+The contract builds cleanly with Acton 1.2.1, passes `acton check` with zero
+warnings, and has a `tests/giftmarket.test.tolk` suite covering listing,
+repricing, buy, offers and the permissionless expiry refund. The Go builders and
+parsers in `internal/ton/giftmarket_v2.go` remain the source of truth for the
+wire layout and are covered by round-trip tests.

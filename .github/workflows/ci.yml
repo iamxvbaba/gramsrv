@@ -123,7 +123,7 @@ jobs:
           fi
           echo "$HOME/.acton/bin" >> "$GITHUB_PATH"
 
-      - name: Build and lint contracts
+      - name: Build, lint and test contracts
         # Every contracts/*/Acton.toml sets [lint] max-warnings = 0, so
         # `acton check` fails the job on any warning. The Go ABI builders and
         # parsers are pinned separately by the go-test job.
@@ -133,7 +133,7 @@ jobs:
           for pkg in contracts/*/; do
             [ -f "$pkg/Acton.toml" ] || continue
             echo "::group::$pkg"
-            ( cd "$pkg" && acton build && acton check )
+            ( cd "$pkg" && acton build && acton check && acton test )
             echo "::endgroup::"
           done
 
