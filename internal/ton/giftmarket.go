@@ -29,7 +29,13 @@ var (
 	ErrGiftMarketDisabled = errors.New("ton gift market not configured")
 )
 
-// Gift-market opcodes. Each body is op(32) || query_id(64) || item(addr) || ...
+// Legacy gift-market ABI v1. Every constant, builder and parser in this block
+// is frozen: already-deployed contracts speak it and cannot be changed. New
+// deployments use the v2 bodies in giftmarket_v2.go (docs/ton-abi-v2.md).
+//
+// Deprecated: use the GiftV2* build/parse functions for new contracts.
+//
+// Each body is op(32) || query_id(64) || item(addr) || ...
 const (
 	// GiftMarketListOp lists an item at a fixed price.
 	GiftMarketListOp uint32 = 0x474d4c53 // "GMLS"
@@ -89,6 +95,9 @@ type GiftOffer struct {
 	OfferAddress string
 	// Buyer is the offerer's address.
 	Buyer string
+	// Recipient is the address that receives the item on acceptance. Empty
+	// means the buyer; v2 offer bodies carry it explicitly.
+	Recipient string
 	// Amount is the offered price in nanoton.
 	Amount int64
 	// ExpiresAt is the offer expiry in unix seconds.
@@ -125,6 +134,9 @@ type GiftMarketChain interface {
 	// GiftMarketAddress is the marketplace contract address, or empty when no
 	// marketplace is configured.
 	GiftMarketAddress() string
+	// GiftMarketABI is the message set the configured marketplace speaks. The
+	// default (unset) is ABIV1.
+	GiftMarketABI() ABIVersion
 	// GiftSale returns one item's listing, found=false when not listed.
 	GiftSale(ctx context.Context, itemAddress string) (GiftSale, bool, error)
 	// GiftOffer returns one offer by id, found=false when unknown.

@@ -193,7 +193,7 @@ func (r *Router) onPaymentsBuyStarGiftOnchain(ctx context.Context, req *tg.Payme
 	if err != nil {
 		return nil, starGiftOnchainUnavailableErr()
 	}
-	body, err := ton.BuildGiftBuyBody(r.giftMarketQueryID(), item, req.ExpectedAmount)
+	body, err := r.buildGiftMarketBuy(ctx, userID, item, req.ExpectedAmount)
 	if err != nil {
 		return nil, starGiftOnchainUnavailableErr()
 	}
@@ -243,7 +243,7 @@ func (r *Router) onPaymentsUpdateStarGiftOnchainPrice(ctx context.Context, req *
 		return nil, starGiftOnchainUnavailableErr()
 	}
 	if found && sale.Listed {
-		body, err := ton.BuildGiftSaleUpdatePriceBody(r.giftMarketQueryID(), item, req.Amount)
+		body, err := r.buildGiftMarketSaleChangePrice(item, req.Amount)
 		if err != nil {
 			return nil, starGiftOnchainUnavailableErr()
 		}
@@ -253,7 +253,7 @@ func (r *Router) onPaymentsUpdateStarGiftOnchainPrice(ctx context.Context, req *
 			Payload:    body.ToBOC(),
 		}, nil
 	}
-	body, err := ton.BuildGiftSaleListBody(r.giftMarketQueryID(), item, req.Amount, true)
+	body, err := r.buildGiftMarketSaleCreate(ctx, userID, item, req.Amount)
 	if err != nil {
 		return nil, starGiftOnchainUnavailableErr()
 	}
@@ -287,7 +287,7 @@ func (r *Router) onPaymentsCancelStarGiftOnchainSale(ctx context.Context, req *t
 	if err != nil {
 		return nil, starGiftOnchainUnavailableErr()
 	}
-	body, err := ton.BuildGiftSaleCancelBody(r.giftMarketQueryID(), item)
+	body, err := r.buildGiftMarketSaleCancel(ctx, userID, item)
 	if err != nil {
 		return nil, starGiftOnchainUnavailableErr()
 	}
@@ -330,7 +330,7 @@ func (r *Router) onPaymentsSendStarGiftOnchainOffer(ctx context.Context, req *tg
 		return nil, starGiftOnchainUnavailableErr()
 	}
 	offerID := req.RandomID
-	body, err := ton.BuildGiftOfferBody(r.giftMarketQueryID(), item, req.Amount, uint32(req.Duration), offerID)
+	body, err := r.buildGiftMarketOfferCreate(ctx, userID, item, req.Amount, uint32(req.Duration), offerID)
 	if err != nil {
 		return nil, starGiftOnchainUnavailableErr()
 	}
@@ -421,7 +421,7 @@ func (r *Router) onPaymentsGiftOfferAction(ctx context.Context, op uint32, offer
 	if err != nil {
 		return nil, starGiftOnchainUnavailableErr()
 	}
-	body, err := ton.BuildGiftOfferActionBody(op, r.giftMarketQueryID(), item, offer.OfferID)
+	body, err := r.buildGiftMarketOfferAction(ctx, userID, op, item, offer.OfferID)
 	if err != nil {
 		return nil, starGiftOnchainUnavailableErr()
 	}

@@ -202,10 +202,18 @@ balance drops by amount plus fee. `wallet.sendTransfer` still accepts a
 
 ## Layer 234 on-chain gift marketplace
 
-`internal/ton/giftmarket.go` declares telesrv's own marketplace contract (Telegram's
-marketplace ABI is closed, so a self-hosted server needs its own): one escrow
-contract holding listings and offers, with opcodes `GMLS`/`GMUP`/`GMCN`/`GMBY`/
-`GMOF`/`GMOA`/`GMOD`/`GMOC`. With `TELESRV_TON_GIFT_MARKET_ADDRESS` set, the
+`internal/ton/giftmarket.go` declares telesrv's own marketplace contract — a
+self-hosted server needs its own contract, and gramsrv's ABIs are its own work
+([ton-contracts-provenance.md](ton-contracts-provenance.md)). The contract is
+versioned: `internal/ton/giftmarket.go` is the frozen v1 ABI (opcodes
+`GMLS`/`GMUP`/`GMCN`/`GMBY`/`GMOF`/`GMOA`/`GMOD`/`GMOC`), and
+`internal/ton/giftmarket_v2.go` is ABI v2 (specified in
+[ton-abi-v2.md](ton-abi-v2.md)). The two opcode sets are disjoint, so a body is
+classified by its opcode. `TELESRV_TON_GIFT_MARKET_ABI` (`v1` default, `v2`)
+selects the message set `TELESRV_TON_GIFT_MARKET_ADDRESS` speaks; it must match
+the deployed contract — an already-deployed contract cannot change version.
+
+With `TELESRV_TON_GIFT_MARKET_ADDRESS` set, the
 `payments.*StarGiftOnchain*` methods build the signed payloads the calling wallet
 submits:
 
@@ -217,11 +225,12 @@ submits:
 | `acceptStarGiftOnchainOffer` / `cancelStarGiftOnchainOffer` | `payments.starGiftOnchainOfferTx` (offer resolved by its service-message id) |
 | `declineStarGiftOnchainOffer` | `Updates` |
 
-The offline simulator applies the bodies end to end. `starGiftUnique` projects
-`onchain_sale` / `fixed_sale` / `my_sale` / `offer_min_amount` / `fee_bps` from the
-live listing. Without a configured marketplace the methods fail closed with
-`STARGIFT_ONCHAIN_UNAVAILABLE`, and the generic client refuses marketplace reads
-(a deployment layers its own reader, like `NFTChain`).
+The offline simulator applies both versions' bodies end to end (it dispatches on
+the opcode). `starGiftUnique` projects `onchain_sale` / `fixed_sale` / `my_sale` /
+`offer_min_amount` / `fee_bps` from the live listing. Without a configured
+marketplace the methods fail closed with `STARGIFT_ONCHAIN_UNAVAILABLE`, and the
+generic client refuses marketplace reads (a deployment layers its own reader,
+like `NFTChain`).
 
 `payments.withdrawStarsRevenueToWallet` debits the channel's Stars (or TON)
 revenue and credits the creator in one transaction, authenticated by a one-use

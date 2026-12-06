@@ -1381,6 +1381,23 @@ func TestLoadCustomFragmentPublicBaseURL(t *testing.T) {
 	}
 }
 
+func TestLoadCustomFragmentABI(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_CUSTOM_FRAGMENT_ABI", "v2")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.CustomFragmentABI.String(); got != "v2" {
+		t.Fatalf("CustomFragmentABI = %q, want v2", got)
+	}
+
+	t.Setenv("TELESRV_CUSTOM_FRAGMENT_ABI", "nope")
+	if _, err := Load(); err == nil {
+		t.Fatal("unknown CustomFragment ABI was accepted")
+	}
+}
+
 func TestLoadTONDefaultsOffline(t *testing.T) {
 	disableDefaultConfigFile(t)
 	cfg, err := Load()
@@ -1428,6 +1445,25 @@ func TestLoadTONEnabledParsesEverything(t *testing.T) {
 	gas := cfg.TON.Gas
 	if gas.ForwardNanoton != 1_000_000 || gas.SendMode != 1 || gas.Bounce || gas.Expiry != 2*time.Minute || gas.MaxFeeNanoton != 20_000_000 {
 		t.Fatalf("unexpected gas policy: %+v", gas)
+	}
+}
+
+func TestLoadTONGiftMarketABI(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_TON_ENABLE", "1")
+	t.Setenv("TELESRV_WALLET_STATE_DIR", t.TempDir())
+	t.Setenv("TELESRV_TON_GIFT_MARKET_ABI", "v2")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.TON.GiftMarketABI.String(); got != "v2" {
+		t.Fatalf("GiftMarketABI = %q, want v2", got)
+	}
+
+	t.Setenv("TELESRV_TON_GIFT_MARKET_ABI", "nonsense")
+	if _, err := Load(); err == nil {
+		t.Fatal("unknown TON gift market ABI was accepted")
 	}
 }
 
