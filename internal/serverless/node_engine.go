@@ -280,6 +280,102 @@ type nodeMessage struct {
 	Time float64 `json:"time"`
 }
 
+// SchemaEngine is implemented by engines that can evaluate schema.js into a
+// SchemaDescriptor, which the management API diffs for migrations.
+type SchemaEngine interface {
+	Schema(ctx context.Context, app App, sources map[string]string) (SchemaDescriptor, error)
+}
+
+var _ SchemaEngine = (*NodeEngine)(nil)
+
+type schemaMessage struct {
+	ID     int           `json:"id"`
+	Type   string        `json:"type"`
+	OK     bool          `json:"ok"`
+	Tables []SchemaTable `json:"tables"`
+	Error  *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// Schema evaluates schema.js in an isolate and returns the declared tables. It
+// is a no-op when the project has no schema module.
+func (e *NodeEngine) Schema(ctx context.Context, _ App, sources map[string]string) (SchemaDescriptor, error) {
+	if _, ok := sources["schema"]; !ok {
+		return SchemaDescriptor{}, nil
+	}
+	bundle, err := Bundle("schema", sources)
+	if err != nil {
+		return SchemaDescriptor{}, err
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	timeoutCtx, cancel := context.WithTimeout(ctx, e.timeout)
+	defer cancel()
+
+	cmd := exec.Command(e.nodePath, e.workerPath)
+	cmd.Env = os.Environ()
+	if e.runtimeRoot != "" {
+		cmd.Env = append(cmd.Env, "TGCLOUD_RUNTIME_ROOT="+e.runtimeRoot)
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return SchemaDescriptor{}, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return SchemaDescriptor{}, err
+	}
+	stderr := &limitedBuffer{limit: 8 << 10}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		return SchemaDescriptor{}, fmt.Errorf("serverless: start runtime: %w", err)
+	}
+	processDone := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(processDone)
+	}()
+	defer func() {
+		_ = cmd.Process.Kill()
+		<-processDone
+	}()
+
+	if err := json.NewEncoder(stdin).Encode(map[string]any{
+		"id":         1,
+		"type":       "schema",
+		"bundle":     bundle,
+		"memory_mb":  64,
+		"timeout_ms": e.timeout.Milliseconds(),
+	}); err != nil {
+		return SchemaDescriptor{}, err
+	}
+
+	decoder := json.NewDecoder(bufio.NewReader(stdout))
+	for {
+		var msg schemaMessage
+		if err := decoder.Decode(&msg); err != nil {
+			if errors.Is(err, io.EOF) && timeoutCtx.Err() != nil {
+				return SchemaDescriptor{}, timeoutCtx.Err()
+			}
+			return SchemaDescriptor{}, fmt.Errorf("serverless: schema runtime: %w: %s", err, stderr.String())
+		}
+		if msg.Type != "" && msg.Type != "schema" {
+			continue
+		}
+		if !msg.OK {
+			message := "schema evaluation failed"
+			if msg.Error != nil && msg.Error.Message != "" {
+				message = msg.Error.Message
+			}
+			return SchemaDescriptor{}, errors.New(message)
+		}
+		return SchemaDescriptor{Tables: msg.Tables}, nil
+	}
+}
+
 // limitedBuffer is a concurrency-safe byte buffer capped at limit; excess writes
 // are dropped so a noisy child cannot exhaust memory.
 type limitedBuffer struct {

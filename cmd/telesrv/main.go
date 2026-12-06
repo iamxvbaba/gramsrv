@@ -2688,9 +2688,9 @@ func run(logger *zap.Logger, opts runOptions) error {
 			}
 		}
 		var engine serverless.Engine = serverless.NewStubEngine()
+		serverlessDB := serverless.NewDatabase(cfg.ServerlessDataDir)
+		defer func() { _ = serverlessDB.Close() }()
 		if cfg.ServerlessEngine == "node" {
-			serverlessDB := serverless.NewDatabase(cfg.ServerlessDataDir)
-			defer func() { _ = serverlessDB.Close() }()
 			nodeEngine, err := serverless.NewNodeEngine(serverless.NodeEngineConfig{
 				NodePath:    cfg.ServerlessNodePath,
 				RuntimeRoot: cfg.ServerlessRuntimeRoot,
@@ -2706,6 +2706,7 @@ func run(logger *zap.Logger, opts runOptions) error {
 		handler, err := serverless.NewServer(serverless.Config{
 			Store:         serverlessStore,
 			Engine:        engine,
+			Database:      serverlessDB,
 			Logger:        logger.Named("serverless"),
 			PublicBaseURL: cfg.ServerlessPublicBaseURL,
 		})

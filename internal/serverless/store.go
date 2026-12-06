@@ -39,10 +39,6 @@ type StaticPrepare struct {
 	ExpiresAt int64    `json:"expires_at"`
 }
 
-// DBChange is a pending database migration change. The stub store reports none;
-// the field is shaped for the Drizzle-style migration engine that follows.
-type DBChange map[string]any
-
 // DeployInput is one POST /deploy request.
 type DeployInput struct {
 	// Manifest, when non-nil, is the full module set: modules absent from it are

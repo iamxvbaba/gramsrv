@@ -1,11 +1,13 @@
 package serverless
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 
 	"go.uber.org/zap"
 )
@@ -20,6 +22,9 @@ type Config struct {
 	Store Store
 	// Engine executes modules. Nil selects StubEngine.
 	Engine Engine
+	// Database, when set alongside an engine implementing SchemaEngine, enables
+	// schema diffing (deploy) and migrations (migrate).
+	Database *Database
 	// Logger is optional.
 	Logger *zap.Logger
 	// PublicBaseURL is the origin advertised for hosted Mini App static sites.
@@ -34,9 +39,14 @@ type Config struct {
 type Server struct {
 	store         Store
 	engine        Engine
+	database      *Database
+	schemaEngine  SchemaEngine
 	logger        *zap.Logger
 	publicBaseURL string
 	maxBody       int64
+
+	pendingMu sync.Mutex
+	pending   map[string][]DBChange
 }
 
 // NewServer builds a management API server.
@@ -53,13 +63,19 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.MaxBodyBytes <= 0 {
 		cfg.MaxBodyBytes = defaultMaxBodyBytes
 	}
-	return &Server{
+	s := &Server{
 		store:         cfg.Store,
 		engine:        cfg.Engine,
+		database:      cfg.Database,
 		logger:        cfg.Logger,
 		publicBaseURL: strings.TrimRight(strings.TrimSpace(cfg.PublicBaseURL), "/"),
 		maxBody:       cfg.MaxBodyBytes,
-	}, nil
+		pending:       make(map[string][]DBChange),
+	}
+	if schemaEngine, ok := cfg.Engine.(SchemaEngine); ok && cfg.Database != nil {
+		s.schemaEngine = schemaEngine
+	}
+	return s, nil
 }
 
 // ServeHTTP implements http.Handler.
@@ -178,12 +194,13 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request, app App) {
 		s.storeError(w, err)
 		return
 	}
+	dbChanges := s.recomputeChanges(r.Context(), app, result.CanonicalModules)
 	body := map[string]any{
 		"revision":          result.Revision,
 		"canonical_modules": modulesOrEmpty(result.CanonicalModules),
 	}
-	if len(result.DBChanges) > 0 {
-		body["db_changes"] = result.DBChanges
+	if len(dbChanges) > 0 {
+		body["db_changes"] = dbChanges
 	}
 	if result.StaticIncluded {
 		body["static"] = s.siteWithURL(app.ID, result.Static)
@@ -294,14 +311,14 @@ func (s *Server) handleWebhookSync(w http.ResponseWriter, r *http.Request, app A
 }
 
 func (s *Server) handleMigrate(w http.ResponseWriter, r *http.Request, app App) {
+	var req struct {
+		Apply  []string `json:"apply"`
+		Schema string   `json:"schema"`
+		DryRun bool     `json:"dry_run"`
+	}
 	switch r.Method {
 	case http.MethodGet:
 	case http.MethodPost:
-		var req struct {
-			Apply  []string `json:"apply"`
-			Schema string   `json:"schema"`
-			DryRun bool     `json:"dry_run"`
-		}
 		if !s.decodeJSONOptional(w, r, &req) {
 			return
 		}
@@ -309,9 +326,75 @@ func (s *Server) handleMigrate(w http.ResponseWriter, r *http.Request, app App) 
 		s.methodNotAllowed(w, http.MethodGet+", "+http.MethodPost)
 		return
 	}
-	// The stub store keeps no schema, so nothing is ever pending. The shape is
-	// what the CLI's migrate walkthrough consumes.
-	s.writeResult(w, http.StatusOK, map[string]any{"db_changes": []DBChange{}})
+
+	if s.schemaEngine == nil || s.database == nil {
+		// No runtime: nothing can be diffed or applied.
+		s.writeResult(w, http.StatusOK, map[string]any{"db_changes": []DBChange{}})
+		return
+	}
+
+	snapshot, err := s.store.Snapshot(r.Context(), app.ID)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+
+	if !req.DryRun && len(req.Apply) > 0 {
+		ids := make(map[string]bool, len(req.Apply))
+		for _, id := range req.Apply {
+			ids[id] = true
+		}
+		// Apply against the currently pending set so ids resolve to real SQL.
+		pending := s.pendingChanges(r.Context(), app, snapshot.CanonicalModules)
+		if _, err := s.database.ApplyChanges(r.Context(), app, pending, ids); err != nil {
+			s.storeError(w, err)
+			return
+		}
+	}
+
+	changes := s.recomputeChanges(r.Context(), app, snapshot.CanonicalModules)
+	s.writeResult(w, http.StatusOK, map[string]any{"db_changes": changes})
+}
+
+// recomputeChanges diffs the deployed schema against the live database, caches
+// the result, and returns it. It is a no-op without a schema engine and database.
+func (s *Server) recomputeChanges(ctx context.Context, app App, modules map[string]string) []DBChange {
+	if s.schemaEngine == nil || s.database == nil {
+		return nil
+	}
+	if _, ok := modules["schema"]; !ok {
+		s.setPending(app.ID, nil)
+		return nil
+	}
+	descriptor, err := s.schemaEngine.Schema(ctx, app, modules)
+	if err != nil {
+		s.logger.Warn("serverless schema evaluation failed", zap.String("app", app.ID), zap.Error(err))
+		return nil
+	}
+	changes, err := s.database.SchemaChanges(ctx, app, descriptor)
+	if err != nil {
+		s.logger.Warn("serverless schema diff failed", zap.String("app", app.ID), zap.Error(err))
+		return nil
+	}
+	s.setPending(app.ID, changes)
+	return changes
+}
+
+// pendingChanges returns the cached changes, computing them if absent.
+func (s *Server) pendingChanges(ctx context.Context, app App, modules map[string]string) []DBChange {
+	s.pendingMu.Lock()
+	cached, ok := s.pending[app.ID]
+	s.pendingMu.Unlock()
+	if ok {
+		return cached
+	}
+	return s.recomputeChanges(ctx, app, modules)
+}
+
+func (s *Server) setPending(appID string, changes []DBChange) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.pending[appID] = changes
 }
 
 type staticPrepareRequest struct {

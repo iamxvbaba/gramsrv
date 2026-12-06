@@ -136,6 +136,38 @@ func TestNodeEngineRunsHandlerWithDatabase(t *testing.T) {
 	}
 }
 
+func TestNodeEngineSchemaEvaluation(t *testing.T) {
+	engine := newNodeEngineForTest(t)
+	sources := map[string]string{
+		"schema": "import { table, integer, text, sql } from 'sdk/db';\n" +
+			"export const counters = table('counters', {\n" +
+			"  chatId: integer('chat_id').primaryKey(),\n" +
+			"  seen: integer('seen').notNull().default(0),\n" +
+			"  note: text('note'),\n" +
+			"});\n",
+	}
+	descriptor, err := engine.Schema(context.Background(), App{ID: "app1"}, sources)
+	if err != nil {
+		t.Fatalf("Schema: %v", err)
+	}
+	if len(descriptor.Tables) != 1 || descriptor.Tables[0].Name != "counters" {
+		t.Fatalf("descriptor = %+v", descriptor)
+	}
+	columns := descriptor.Tables[0].Columns
+	if len(columns) != 3 {
+		t.Fatalf("columns = %+v", columns)
+	}
+	if columns[0].Name != "chat_id" || !columns[0].PrimaryKey {
+		t.Fatalf("chat_id column = %+v", columns[0])
+	}
+	if columns[1].Name != "seen" || !columns[1].NotNull || string(columns[1].Default) != "0" {
+		t.Fatalf("seen column = %+v (default %s)", columns[1], columns[1].Default)
+	}
+	if columns[2].Type != "TEXT" {
+		t.Fatalf("note column = %+v", columns[2])
+	}
+}
+
 func TestNodeEngineSurfacesHandlerAndSqlErrors(t *testing.T) {
 	engine := newNodeEngineForTest(t)
 

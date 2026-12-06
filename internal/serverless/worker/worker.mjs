@@ -62,6 +62,11 @@ rl.on('line', (line) => {
       writeLine({ id: msg.id, ok: false, log: [], error: { message: String((err && err.message) || err) }, time: 0 });
     });
   }
+  if (msg.type === 'schema') {
+    queue = queue.then(() => handleSchema(msg)).catch((err) => {
+      writeLine({ id: msg.id, type: 'schema', ok: false, tables: [], error: { message: String((err && err.message) || err) } });
+    });
+  }
 });
 
 // bootstrapFactory is serialized and evaluated inside the isolate. It builds the
@@ -590,6 +595,138 @@ function bootstrapFactory() {
     throw new Error('module has no default export function');
   }
   return handler(__args, __ctx || {});
+}
+
+// schemaFactory is serialized and evaluated inside an isolate. It defines just
+// enough of sdk/db to load schema.js and collect the declared tables.
+function schemaFactory() {
+  const tables = [];
+  const frag = (sql, params) => ({ __fragment: true, sql, params: params || [] });
+  const isFrag = (value) => value && typeof value === 'object' && value.__fragment === true;
+  const sqlTag = (strings, ...values) => {
+    const parts = Array.isArray(strings) ? strings : strings.raw;
+    let text = parts[0];
+    const params = [];
+    for (let i = 0; i < values.length; i++) {
+      const value = values[i];
+      if (isFrag(value)) {
+        text += value.sql;
+        params.push(...value.params);
+      } else {
+        text += '?';
+        params.push(value);
+      }
+      text += parts[i + 1];
+    }
+    return frag(text, params);
+  };
+  const columnFactory = (type, baseMode) => (name, options) => {
+    const opts = Object.assign({}, options || {});
+    if (baseMode && !opts.mode) opts.mode = baseMode;
+    const descriptor = { name: name, type: type, mode: opts.mode || '' };
+    const column = { __column: descriptor };
+    column.primaryKey = (o) => {
+      descriptor.primaryKey = true;
+      if (o && o.autoIncrement) descriptor.autoIncrement = true;
+      return column;
+    };
+    column.notNull = () => {
+      descriptor.notNull = true;
+      return column;
+    };
+    column.unique = () => {
+      descriptor.unique = true;
+      return column;
+    };
+    column.default = (value) => {
+      descriptor.default = isFrag(value) ? { sql: value.sql, params: value.params } : value;
+      return column;
+    };
+    column.references = () => {
+      throw new Error('foreign keys are not supported');
+    };
+    column.deprecated = () => {
+      descriptor.deprecated = true;
+      return column;
+    };
+    column.generatedAlwaysAs = () => column;
+    return column;
+  };
+  const constraintBuilder = () => {
+    const c = {};
+    c.on = () => c;
+    c.where = () => c;
+    return c;
+  };
+  const noop = () => ({});
+  const tableBuilder = (name, columns, extras) => {
+    const descriptor = { name: name, columns: Object.keys(columns).map((k) => columns[k].__column), deprecated: false };
+    const t = { __table: name };
+    for (const key of Object.keys(columns)) t[key] = columns[key];
+    t.deprecated = () => {
+      descriptor.deprecated = true;
+      return t;
+    };
+    t.strict = () => t;
+    t.withoutRowid = () => t;
+    if (typeof extras === 'function') extras(t);
+    tables.push(descriptor);
+    return t;
+  };
+  const dbModuleBase = {
+    table: tableBuilder,
+    text: columnFactory('TEXT'),
+    integer: columnFactory('INTEGER'),
+    real: columnFactory('REAL'),
+    float: columnFactory('REAL'),
+    numeric: columnFactory('NUMERIC'),
+    blob: columnFactory('BLOB'),
+    boolean: columnFactory('INTEGER', 'boolean'),
+    json: columnFactory('TEXT', 'json'),
+    sql: sqlTag,
+    index: constraintBuilder,
+    unique: constraintBuilder,
+    uniqueIndex: constraintBuilder,
+    check: () => constraintBuilder(),
+    eq: noop, ne: noop, gt: noop, gte: noop, lt: noop, lte: noop,
+    like: noop, notLike: noop, isNull: noop, isNotNull: noop,
+    and: noop, or: noop, not: noop, between: noop, notBetween: noop,
+    inArray: noop, notInArray: noop, count: noop, sum: noop, avg: noop,
+    min: noop, max: noop, asc: noop, desc: noop,
+  };
+  const dbModule = new Proxy(dbModuleBase, {
+    get: (target, key) => (key in target ? target[key] : noop),
+  });
+  const sdk = new Proxy({ db: {} }, { get: (target, key) => (key in target ? target[key] : noop) });
+  const modules = { sdk: sdk, 'sdk/db': dbModule, 'sdk/api': {}, 'sdk/fetch': {} };
+  const requireShim = (name) => {
+    if (Object.prototype.hasOwnProperty.call(modules, name)) return modules[name];
+    throw new Error("Cannot find module '" + name + "'");
+  };
+  const module = { exports: {} };
+  const run = new Function('require', 'module', 'exports', globalThis.__bundle || '');
+  run(requireShim, module, module.exports);
+  return { tables: tables };
+}
+
+async function handleSchema(msg) {
+  const isolate = new ivm.Isolate({ memoryLimit: msg.memory_mb > 0 ? msg.memory_mb : 64 });
+  let ok = true;
+  let descriptor = { tables: [] };
+  let error;
+  try {
+    const context = await isolate.createContext();
+    await context.global.set('global', context.global.derefInto());
+    await context.global.set('__bundle', new ivm.ExternalCopy(String(msg.bundle || '')).copyInto());
+    const script = '(' + schemaFactory.toString() + ')()';
+    descriptor = await context.eval(script, { copy: true, timeout: msg.timeout_ms > 0 ? msg.timeout_ms : 5000 });
+  } catch (err) {
+    ok = false;
+    error = { message: String((err && err.message) || err) };
+  } finally {
+    isolate.dispose();
+  }
+  writeLine({ id: msg.id, type: 'schema', ok: ok, tables: ok && descriptor ? descriptor.tables : [], error: ok ? undefined : error });
 }
 
 async function handleRun(msg) {
