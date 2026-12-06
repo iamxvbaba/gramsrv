@@ -137,6 +137,46 @@ jobs:
             echo "::endgroup::"
           done
 
+  serverless-runtime:
+    name: Serverless runtime (isolated-vm)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Install isolated-vm and the tgcloud CLI
+        # The runtime tests are opt-in (they skip without these); this job is what
+        # keeps the isolated-vm worker from regressing silently.
+        run: |
+          root="$RUNNER_TEMP/tgcloud-runtime"
+          mkdir -p "$root"
+          cd "$root"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund isolated-vm @tgcloud/cli@0.2.0
+          {
+            echo "TELESRV_SERVERLESS_RUNTIME_ROOT=$root"
+            echo "TELESRV_TGCLOUD_CLI=$root/node_modules/@tgcloud/cli/bin/tgcloud.js"
+          } >> "$GITHUB_ENV"
+
+      - name: Download Go modules
+        run: go mod download
+
+      - name: Test the isolated-vm runtime and the official CLI
+        run: go test ./internal/serverless/... -run 'TestNodeEngine|TestOfficialCLIEndToEnd' -count=1 -timeout=15m
+
   admin-web:
     name: Admin web build
     runs-on: ubuntu-24.04

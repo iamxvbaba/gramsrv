@@ -55,9 +55,9 @@ type Chain struct {
 	bids          map[int64][]ton.AuctionBid
 	nextAuctionID int64
 
-	auctionAddr    string
-	auctionByHash  map[string]*ton.Auction
-	nextAuctionV2  int64
+	auctionAddr   string
+	auctionByHash map[string]*ton.Auction
+	nextAuctionV2 int64
 
 	giftMarketAddr string
 	giftMarketABI  ton.ABIVersion

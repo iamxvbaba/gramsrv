@@ -51,9 +51,20 @@ type Config struct {
 	TonConnectBridge http.Handler
 	// WalletStream is the SSE wallet transaction/account-state stream. Nil leaves
 	// it unmounted.
-	WalletStream      http.Handler
-	MiniApps          http.Handler
-	ModerationAppeals ModerationAppealResolver
+	WalletStream http.Handler
+	MiniApps     http.Handler
+	// Serverless is the optional Telegram Serverless (tgcloud) management API.
+	// Nil leaves it unmounted.
+	Serverless http.Handler
+	// ServerlessBasePath is the URL path prefix Serverless is mounted under; it
+	// must match the CLI's TG_CLOUD_API_URL suffix. Empty means "/serverless".
+	ServerlessBasePath string
+	// ServerlessStatic serves hosted Mini App sites under ServerlessSitePath.
+	ServerlessStatic http.Handler
+	// ServerlessSitePath is the URL path prefix for hosted Mini App sites; empty
+	// means "/app".
+	ServerlessSitePath string
+	ModerationAppeals  ModerationAppealResolver
 	// AllowDevPayments registers the local dev/fiat Stars/Premium checkout
 	// (/payments/dev-stars). Denied by default; enable only in dev/test. The
 	// companion RPC gate (rpc.Config.AllowDevPayments) must be enabled too.
@@ -328,7 +339,42 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 	}
 	mux.HandleFunc("GET /{username}", h.usernameLink)
 	mux.HandleFunc("GET /{username}/{$}", h.usernameLink)
-	return publicSecurityHeaders(mux), nil
+	handler := publicSecurityHeaders(mux)
+	if cfg.Serverless != nil {
+		basePath := strings.TrimRight(strings.TrimSpace(cfg.ServerlessBasePath), "/")
+		if basePath == "" {
+			basePath = "/serverless"
+		}
+		// Intercept before the mux: a subtree mount would collide with the
+		// "/{username}/{$}" wildcard, which net/http rejects as ambiguous.
+		handler = serverlessPrefixHandler(basePath, cfg.Serverless, handler)
+	}
+	if cfg.ServerlessStatic != nil {
+		siteBase := strings.TrimRight(strings.TrimSpace(cfg.ServerlessSitePath), "/")
+		if siteBase == "" {
+			siteBase = "/app"
+		}
+		handler = serverlessPrefixHandler(siteBase, cfg.ServerlessStatic, handler)
+	}
+	return handler, nil
+}
+
+// serverlessPrefixHandler serves the management API from basePath (and below),
+// stripping the prefix, and delegates everything else to next. Without the
+// serverless handler, the mounted subtree simply does not exist.
+func serverlessPrefixHandler(basePath string, serverless http.Handler, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != basePath && !strings.HasPrefix(r.URL.Path, basePath+"/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		clone := r.Clone(r.Context())
+		clone.URL.Path = strings.TrimPrefix(r.URL.Path, basePath)
+		if clone.URL.Path == "" {
+			clone.URL.Path = "/"
+		}
+		serverless.ServeHTTP(w, clone)
+	})
 }
 
 // publicBaseRoutePrefix returns the escaped path used by net/http patterns.

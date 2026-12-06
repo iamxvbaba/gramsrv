@@ -58,8 +58,8 @@ type Config struct {
 	LiteserverConfigURL string
 	// ABI is the mint message set the configured collection speaks. The zero
 	// value (unset) is v1.
-	ABI ton.ABIVersion
-	ModelRenderer       ModelRenderFunc // tests or an alternate production renderer
+	ABI           ton.ABIVersion
+	ModelRenderer ModelRenderFunc // tests or an alternate production renderer
 	// Limiter bounds gift API requests per client IP; nil disables limiting.
 	Limiter Limiter
 	// APIRateLimit is the per-IP budget for intent/confirm requests; <=0 disables.

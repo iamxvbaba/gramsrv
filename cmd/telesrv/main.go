@@ -96,6 +96,7 @@ import (
 	"telesrv/internal/seed/catalog"
 	freezeseed "telesrv/internal/seed/freeze"
 	"telesrv/internal/serverinfo"
+	"telesrv/internal/serverless"
 	"telesrv/internal/sfu"
 	"telesrv/internal/startinggrant"
 	storepkg "telesrv/internal/store"
@@ -1431,7 +1432,17 @@ func run(logger *zap.Logger, opts runOptions) error {
 			account.WithLoginEmailVerification(codeStore, loginEmailSender, cfg.AuthCodeTTL, cfg.AuthCodeMaxAttempts, cfg.LoginEmailCodeLength))
 	}
 	accountService := account.NewService(passwordStore, accountOptions...)
-	botsService := botsapp.NewService(userStore, botStore, messageStore,
+	// The optional Telegram Serverless store is created here so BotFather can mint
+	// CLI access tokens; the management API reuses it later.
+	var serverlessStore serverless.Store
+	if cfg.ServerlessEnabled {
+		if cfg.ServerlessStore == "postgres" {
+			serverlessStore = serverless.NewPostgresStore(pool)
+		} else {
+			serverlessStore = serverless.NewMemoryStore()
+		}
+	}
+	botsOptions := []botsapp.Option{
 		botsapp.WithLogger(logger.Named("bots")),
 		botsapp.WithBlockChecker(contactStore),
 		botsapp.WithPublicChannelUsernameResolver(channelStore),
@@ -1443,7 +1454,12 @@ func run(logger *zap.Logger, opts runOptions) error {
 		botsapp.WithGramsrvOperatorBot(cfg.GramsrvBotChatIDs, adminService),
 		botsapp.WithDialogRateLimiter(rateLimiter, cfg.VerificationBotRateLimit, cfg.VerificationBotRateWindow),
 		botsapp.WithPublicBaseURL(cfg.PublicBaseURL),
-		botsapp.WithBotAPIURL(cfg.BotAPIPublicURL))
+		botsapp.WithBotAPIURL(cfg.BotAPIPublicURL),
+	}
+	if serverlessStore != nil {
+		botsOptions = append(botsOptions, botsapp.WithServerlessProvisioner(serverless.NewProvisioner(serverlessStore.RegisterApp)))
+	}
+	botsService := botsapp.NewService(userStore, botStore, messageStore, botsOptions...)
 	// The built-in ChatBot and StickersBot are seeded with the default product
 	// name in their bio (users.about) and description (bots.description). Align
 	// them with the active branding on startup so the seeded "telesrv" text is
@@ -2657,7 +2673,8 @@ func run(logger *zap.Logger, opts runOptions) error {
 	if cfg.FrozenAccountPolicy == "ban" {
 		botAPIOptions = append(botAPIOptions, botapi.WithFreezeChecker(adminService))
 	}
-	if _, err := botapi.Start(ctx, cfg.BotAPIAddr, botsService, usersService, router, router, router, logger.Named("botapi"), botAPIOptions...); err != nil {
+	botAPIServer, err := botapi.Start(ctx, cfg.BotAPIAddr, botsService, usersService, router, router, router, logger.Named("botapi"), botAPIOptions...)
+	if err != nil {
 		return fmt.Errorf("start bot api: %w", err)
 	}
 	// Scoped tokens carry a bounded permission set; the master token stays
@@ -2678,6 +2695,82 @@ func run(logger *zap.Logger, opts runOptions) error {
 	}, adminService, logger.Named("adminapi")); err != nil {
 		return fmt.Errorf("start admin api: %w", err)
 	}
+
+	var serverlessHandler http.Handler
+	var serverlessStatic http.Handler
+	if cfg.ServerlessEnabled {
+		if token := strings.TrimSpace(cfg.ServerlessToken); token != "" {
+			appID, secret, ok := serverless.ParseToken(token)
+			if !ok {
+				return fmt.Errorf("serverless bootstrap token: invalid format")
+			}
+			if err := serverlessStore.RegisterApp(ctx, appID, secret, cfg.ServerlessBotID); err != nil {
+				return fmt.Errorf("serverless bootstrap token: %w", err)
+			}
+		}
+		var engine serverless.Engine = serverless.NewStubEngine()
+		serverlessDB := serverless.NewDatabase(cfg.ServerlessDataDir)
+		defer func() { _ = serverlessDB.Close() }()
+		if cfg.ServerlessEngine == "node" {
+			host := &serverless.RuntimeHost{
+				DB:     serverlessDB,
+				Client: serverless.NewEgressClient(),
+			}
+			if botAPIServer != nil && botAPIServer.Handler != nil {
+				host.API = &serverless.BotAPIProxy{
+					Handler: botAPIServer.Handler,
+					Token: func(callCtx context.Context, botID int64) (string, error) {
+						return botsService.AdminExportBotToken(callCtx, botID)
+					},
+				}
+			}
+			nodeEngine, err := serverless.NewNodeEngine(serverless.NodeEngineConfig{
+				NodePath:    cfg.ServerlessNodePath,
+				RuntimeRoot: cfg.ServerlessRuntimeRoot,
+				Host:        host,
+				Logger:      logger.Named("serverless-runtime"),
+			})
+			if err != nil {
+				return fmt.Errorf("start serverless runtime: %w", err)
+			}
+			defer func() { _ = nodeEngine.Close() }()
+			engine = nodeEngine
+		}
+		handler, err := serverless.NewServer(serverless.Config{
+			Store:         serverlessStore,
+			Engine:        engine,
+			Database:      serverlessDB,
+			Logger:        logger.Named("serverless"),
+			PublicBaseURL: cfg.ServerlessPublicBaseURL,
+			SiteBasePath:  cfg.ServerlessSiteBasePath,
+		})
+		if err != nil {
+			return fmt.Errorf("start serverless: %w", err)
+		}
+		serverlessHandler = handler
+		serverlessStatic = serverless.NewStaticServer(serverlessStore, logger.Named("serverless-static"))
+		// Dispatch only with a real runtime: the stub engine executes nothing, so
+		// letting it consume the queue would silently drop a bot's updates.
+		if strings.TrimSpace(cfg.BotAPIAddr) != "" && cfg.ServerlessEngine == "node" {
+			dispatcher, err := serverless.NewDispatcher(serverless.DispatcherConfig{
+				Store:   serverlessStore,
+				Engine:  engine,
+				Fetcher: router,
+				Project: botapi.APIUpdate,
+				Logger:  logger.Named("serverless-dispatch"),
+			})
+			if err != nil {
+				return fmt.Errorf("start serverless dispatcher: %w", err)
+			}
+			go dispatcher.Run(ctx)
+			logger.Info("Telegram Serverless update dispatch enabled")
+		}
+		logger.Info("Telegram Serverless management API enabled",
+			zap.String("base_path", cfg.ServerlessBasePath),
+			zap.String("engine", cfg.ServerlessEngine),
+			zap.Bool("bootstrap_token", strings.TrimSpace(cfg.ServerlessToken) != ""))
+	}
+
 	if _, err := web.Start(ctx, web.Config{
 		Addr:               cfg.PublicLinkWebAddr,
 		PublicBaseURL:      cfg.PublicBaseURL,
@@ -2713,10 +2806,14 @@ func run(logger *zap.Logger, opts runOptions) error {
 			CustomTemplatesDir: cfg.CustomDir,
 			Logger:             logger.Named("miniapps"),
 		}),
-		ModerationAppeals: moderationService,
-		TelegramLogin:     telegramLoginHTTPHandler,
-		TonConnectBridge:  tonConnectBridge,
-		WalletStream:      walletStreamHandler,
+		ModerationAppeals:  moderationService,
+		TelegramLogin:      telegramLoginHTTPHandler,
+		TonConnectBridge:   tonConnectBridge,
+		WalletStream:       walletStreamHandler,
+		Serverless:         serverlessHandler,
+		ServerlessBasePath: cfg.ServerlessBasePath,
+		ServerlessStatic:   serverlessStatic,
+		ServerlessSitePath: cfg.ServerlessSiteBasePath,
 	}, logger.Named("public-web")); err != nil {
 		return fmt.Errorf("start public Web: %w", err)
 	}

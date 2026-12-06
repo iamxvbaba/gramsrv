@@ -39,6 +39,7 @@ const (
 	botFatherCmdSetLogin       = "setlogin"
 	botFatherCmdLoginInfo      = "logininfo"
 	botFatherCmdResetLogin     = "resetloginsecret"
+	botFatherCmdServerless     = "serverless"
 	botFatherCmdDone           = "done"
 
 	botFatherStepName     = "name"
@@ -88,6 +89,9 @@ Telegram Login
 /logininfo - show a bot's Telegram Login configuration
 /resetloginsecret - rotate a bot's OIDC Client Secret
 /done - finish the active Telegram Login configuration
+
+Telegram Serverless
+/serverless - get a CLI access token for your bot's serverless project
 
 /cancel - cancel the current operation
 /help - show this message`
@@ -486,7 +490,8 @@ func (s *Service) handleBotFatherCommand(ctx context.Context, userID int64, cmd 
 		botFatherCmdSetName, botFatherCmdSetDescription, botFatherCmdSetAbout,
 		botFatherCmdSetCommands, botFatherCmdSetInline, botFatherCmdSetInlineGeo,
 		botFatherCmdSetJoinGroups, botFatherCmdSetPrivacy,
-		botFatherCmdSetLogin, botFatherCmdLoginInfo, botFatherCmdResetLogin:
+		botFatherCmdSetLogin, botFatherCmdLoginInfo, botFatherCmdResetLogin,
+		botFatherCmdServerless:
 		return s.startBotPicker(ctx, userID, cmd)
 	case "confirm":
 		return s.handleBotFatherConfirmCommand(ctx, userID)
@@ -639,6 +644,18 @@ func (s *Service) applyBotChoice(ctx context.Context, state domain.BotChatState,
 		}
 		head := "You can use this token to access HTTP API:\n"
 		return tokenReply(head, domain.FormatBotToken(chosen.ID, profile.TokenSecret), s.botAPIHint()+"\n\nFor a description of the Bot API, see this page: https://core.telegram.org/bots/api")
+	case botFatherCmdServerless:
+		defer s.clearState(ctx, state.UserID)
+		if s.serverless == nil {
+			return botReply{Text: "Telegram Serverless is not enabled on this server."}
+		}
+		token, err := s.serverless.ProvisionServerless(ctx, chosen.ID)
+		if err != nil {
+			s.log.Error("botfather: provision serverless", zap.Int64("bot_user_id", chosen.ID), zap.Error(err))
+			return internalReply()
+		}
+		head := fmt.Sprintf("Telegram Serverless is on for @%s. Use this CLI access token with the tgcloud CLI:\n", chosen.Username)
+		return tokenReply(head, token, "\n\nPoint the CLI at this server with TG_CLOUD_API_URL, then run \"npx tgcloud push\". Keep the token secret.")
 	case botFatherCmdRevoke:
 		defer s.clearState(ctx, state.UserID)
 		token, err := s.RevokeBotToken(ctx, state.UserID, chosen.ID)
