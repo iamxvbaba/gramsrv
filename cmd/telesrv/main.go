@@ -96,6 +96,7 @@ import (
 	"telesrv/internal/seed/catalog"
 	freezeseed "telesrv/internal/seed/freeze"
 	"telesrv/internal/serverinfo"
+	"telesrv/internal/serverless"
 	"telesrv/internal/sfu"
 	"telesrv/internal/startinggrant"
 	storepkg "telesrv/internal/store"
@@ -2677,6 +2678,29 @@ func run(logger *zap.Logger, opts runOptions) error {
 	}, adminService, logger.Named("adminapi")); err != nil {
 		return fmt.Errorf("start admin api: %w", err)
 	}
+
+	var serverlessHandler http.Handler
+	if cfg.ServerlessEnabled {
+		serverlessStore := serverless.NewMemoryStore()
+		if token := strings.TrimSpace(cfg.ServerlessToken); token != "" {
+			if _, err := serverlessStore.RegisterToken(token, cfg.ServerlessBotID); err != nil {
+				return fmt.Errorf("serverless bootstrap token: %w", err)
+			}
+		}
+		handler, err := serverless.NewServer(serverless.Config{
+			Store:         serverlessStore,
+			Logger:        logger.Named("serverless"),
+			PublicBaseURL: cfg.ServerlessPublicBaseURL,
+		})
+		if err != nil {
+			return fmt.Errorf("start serverless: %w", err)
+		}
+		serverlessHandler = handler
+		logger.Info("Telegram Serverless management API enabled",
+			zap.String("base_path", cfg.ServerlessBasePath),
+			zap.Bool("bootstrap_token", strings.TrimSpace(cfg.ServerlessToken) != ""))
+	}
+
 	if _, err := web.Start(ctx, web.Config{
 		Addr:               cfg.PublicLinkWebAddr,
 		PublicBaseURL:      cfg.PublicBaseURL,
@@ -2712,10 +2736,12 @@ func run(logger *zap.Logger, opts runOptions) error {
 			CustomTemplatesDir: cfg.CustomDir,
 			Logger:             logger.Named("miniapps"),
 		}),
-		ModerationAppeals: moderationService,
-		TelegramLogin:     telegramLoginHTTPHandler,
-		TonConnectBridge:  tonConnectBridge,
-		WalletStream:      walletStreamHandler,
+		ModerationAppeals:  moderationService,
+		TelegramLogin:      telegramLoginHTTPHandler,
+		TonConnectBridge:   tonConnectBridge,
+		WalletStream:       walletStreamHandler,
+		Serverless:         serverlessHandler,
+		ServerlessBasePath: cfg.ServerlessBasePath,
 	}, logger.Named("public-web")); err != nil {
 		return fmt.Errorf("start public Web: %w", err)
 	}
