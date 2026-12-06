@@ -102,6 +102,9 @@ type Config struct {
 	// (Layer 234 payments.*StarGiftOnchain*). Empty disables the on-chain gift
 	// marketplace: the methods fail closed with STARGIFT_ONCHAIN_UNAVAILABLE.
 	GiftMarketAddress string
+	// GiftMarketABI is the message set GiftMarketAddress speaks. The zero value
+	// (unset) is treated as ABIV1 so an existing deployment is unchanged.
+	GiftMarketABI ABIVersion
 	// StakingPoolAddress is telesrv's staking-pool contract (Layer 236
 	// wallet.getStakingInfo / wallet.stake / wallet.unstake). Empty disables the
 	// staking family: the methods fail closed with STAKING_UNAVAILABLE.

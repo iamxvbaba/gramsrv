@@ -26,10 +26,11 @@ not replaced in place (TON contract addresses and storage layouts are
 immutable). A new upstream collection can be deployed for a future relayer
 flow after its admin wallet and collection address are configured.
 
-The contracts in `contracts/customfragment` are an idiomatic typed Tolk rewrite
-of the minting subset of Telegram's GPL-3.0 TeleMint contracts. They use a new
+The contracts in `contracts/customfragment` are gramsrv's own typed Tolk mint
+contracts, written to gramsrv's mint ABI (see
+[ton-contracts-provenance.md](ton-contracts-provenance.md)). They use a new
 storage layout and deterministic item address scheme, so they are not address-
-compatible with the original FunC contracts.
+compatible with any third-party collection.
 
 ```sh
 cd contracts/customfragment
@@ -56,8 +57,10 @@ global `customfragment-deployer` wallet and takes the authority seed only from
 
 Set the `TELESRV_CUSTOM_FRAGMENT_*` variables documented in `.env.example` and
 enable the public Web listener. The collection address must be a TON basechain
-mainnet address. Keep the signing key outside the repository with restrictive
-filesystem permissions.
+mainnet address. `TELESRV_CUSTOM_FRAGMENT_ABI` selects the mint message set the
+collection speaks (`v1` legacy, `v2` gramsrv's own; see
+[ton-abi-v2.md](ton-abi-v2.md)) and must match the deployed collection. Keep the
+signing key outside the repository with restrictive filesystem permissions.
 
 Set `TELESRV_CUSTOM_FRAGMENT_PUBLIC_BASE_URL` to a dedicated HTTPS host served
 by the same Web listener. It must differ from the native client's internal link

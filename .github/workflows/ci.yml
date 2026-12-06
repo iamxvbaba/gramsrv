@@ -94,6 +94,49 @@ jobs:
           TELESRV_TEST_POSTGRES_DSN: postgres://inventory:inventory-test@127.0.0.1:5432/gift_inventory_test?sslmode=disable
         run: go test ./internal/store/postgres -run '^TestChannelMessageIDAllocatorPostgres$' -count=1 -timeout=3m
 
+  ton-contracts:
+    name: TON contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    env:
+      # Must match the acton = "..." pin in each contracts/*/Acton.toml.
+      ACTON_VERSION: 1.2.1
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Cache Acton install
+        uses: actions/cache@v4
+        with:
+          path: ~/.acton
+          key: acton-${{ runner.os }}-${{ env.ACTON_VERSION }}
+
+      - name: Install Acton
+        # Acton ships prebuilt macOS/Linux binaries only (no Windows), so this
+        # runs on the Linux runner. The cache above skips the download on a hit.
+        run: |
+          if [ ! -x "$HOME/.acton/bin/acton" ]; then
+            curl --proto '=https' --tlsv1.2 -LsSf \
+              "https://github.com/ton-blockchain/acton/releases/download/v${ACTON_VERSION}/acton-installer.sh" | sh
+          fi
+          echo "$HOME/.acton/bin" >> "$GITHUB_PATH"
+
+      - name: Build, lint and test contracts
+        # Every contracts/*/Acton.toml sets [lint] max-warnings = 0, so
+        # `acton check` fails the job on any warning. The Go ABI builders and
+        # parsers are pinned separately by the go-test job.
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.acton/bin:$PATH"
+          for pkg in contracts/*/; do
+            [ -f "$pkg/Acton.toml" ] || continue
+            echo "::group::$pkg"
+            ( cd "$pkg" && acton build && acton check && acton test )
+            echo "::endgroup::"
+          done
+
   admin-web:
     name: Admin web build
     runs-on: ubuntu-24.04

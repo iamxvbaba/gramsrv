@@ -1,0 +1,30 @@
+[package]
+name = "gramsrv-mint"
+description = "gramsrv collectible-gift collection and item (mint ABI v2)"
+version = "0.2.0"
+license = "Apache-2.0"
+
+[toolchain]
+acton = "1.2.1"
+
+[contracts.MintCollection]
+src = "contracts/MintCollection.tolk"
+depends = ["MintItem"]
+
+[contracts.MintItem]
+src = "contracts/MintItem.tolk"
+depends = []
+
+[lint]
+max-warnings = 0
+
+[lint.rules]
+throw-requires-errors-enum = "allow"
+
+[fmt]
+width = 100
+ignore = []
+
+[import-mappings]
+acton = ".acton"
+gen = "gen"

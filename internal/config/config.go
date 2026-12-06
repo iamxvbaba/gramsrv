@@ -183,6 +183,9 @@ type Config struct {
 	CustomFragmentSubwalletID         int
 	CustomFragmentAuthorizationTTL    time.Duration
 	CustomFragmentLiteserverConfigURL string
+	// CustomFragmentABI is the mint message set the configured collection
+	// speaks. The zero value (unset) is v1.
+	CustomFragmentABI ton.ABIVersion
 	// StarGiftClaim exposes the @claim Mini App. Telegram init data binds the
 	// Gramsrv profile; TON Proof plus a lite-server read binds the current wallet
 	// and NFT owner before host_id is updated.
@@ -1053,6 +1056,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("TELESRV_CUSTOM_FRAGMENT_PUBLIC_BASE_URL: %w", err)
 	}
+	customFragmentABI, err := ton.ParseABIVersion(envAllowEmptyOr("TELESRV_CUSTOM_FRAGMENT_ABI", ""))
+	if err != nil {
+		return Config{}, fmt.Errorf("TELESRV_CUSTOM_FRAGMENT_ABI: %w", err)
+	}
 	starGiftClaimPublicBaseURL, err := links.ValidateBaseURL(envOr("TELESRV_STAR_GIFT_CLAIM_PUBLIC_BASE_URL", publicBaseURL))
 	if err != nil {
 		return Config{}, fmt.Errorf("TELESRV_STAR_GIFT_CLAIM_PUBLIC_BASE_URL: %w", err)
@@ -1222,6 +1229,7 @@ func Load() (Config, error) {
 		CustomFragmentSubwalletID:             envIntOr("TELESRV_CUSTOM_FRAGMENT_SUBWALLET_ID", 0x4752414d),
 		CustomFragmentAuthorizationTTL:        envDurationOr("TELESRV_CUSTOM_FRAGMENT_AUTHORIZATION_TTL", 5*time.Minute),
 		CustomFragmentLiteserverConfigURL:     envOr("TELESRV_CUSTOM_FRAGMENT_LITESERVER_CONFIG_URL", "https://ton-blockchain.github.io/global.config.json"),
+		CustomFragmentABI:                     customFragmentABI,
 		StarGiftClaimEnabled:                  envBoolOr("TELESRV_STAR_GIFT_CLAIM_ENABLE", false),
 		StarGiftClaimPublicBaseURL:            starGiftClaimPublicBaseURL,
 		StarGiftClaimBotToken:                 envAllowEmptyOr("TELESRV_STAR_GIFT_CLAIM_BOT_TOKEN", ""),
@@ -2206,6 +2214,11 @@ func parseTONConfig(env envSource) (ton.Config, bool, error) {
 	}
 	cfg.GiftMarketAddress = strings.TrimSpace(env.envAllowEmptyOr("TELESRV_TON_GIFT_MARKET_ADDRESS", ""))
 	cfg.StakingPoolAddress = strings.TrimSpace(env.envAllowEmptyOr("TELESRV_TON_STAKING_POOL", ""))
+	abi, err := ton.ParseABIVersion(env.envAllowEmptyOr("TELESRV_TON_GIFT_MARKET_ABI", ""))
+	if err != nil {
+		return ton.Config{}, false, fmt.Errorf("TELESRV_TON_GIFT_MARKET_ABI: %w", err)
+	}
+	cfg.GiftMarketABI = abi
 	if err := cfg.Validate(); err != nil {
 		return ton.Config{}, false, fmt.Errorf("TELESRV_TON_*: %w", err)
 	}

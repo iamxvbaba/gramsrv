@@ -1,0 +1,4 @@
+# Acton build and cache artifacts
+.acton/
+build/
+gen/
