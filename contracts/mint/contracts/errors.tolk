@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// gramsrv mint ABI v2 error codes (docs/ton-abi-v2.md).
+
+const ERROR_NOT_COLLECTION = 401
+const ERROR_ALREADY_INITIALIZED = 402
+const ERROR_NOT_OWNER = 403
+const ERROR_BAD_SIGNATURE = 410
+const ERROR_BAD_SCHEME = 411
+const ERROR_WRONG_COLLECTION = 412
+const ERROR_BAD_SUBWALLET = 413
+const ERROR_EXPIRED = 414
+const ERROR_INDEX_USED = 415
+const ERROR_UNKNOWN_OP = 65535
