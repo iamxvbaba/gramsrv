@@ -59,6 +59,11 @@ type Config struct {
 	// ServerlessBasePath is the URL path prefix Serverless is mounted under; it
 	// must match the CLI's TG_CLOUD_API_URL suffix. Empty means "/serverless".
 	ServerlessBasePath string
+	// ServerlessStatic serves hosted Mini App sites under ServerlessSitePath.
+	ServerlessStatic http.Handler
+	// ServerlessSitePath is the URL path prefix for hosted Mini App sites; empty
+	// means "/app".
+	ServerlessSitePath string
 	ModerationAppeals  ModerationAppealResolver
 	// AllowDevPayments registers the local dev/fiat Stars/Premium checkout
 	// (/payments/dev-stars). Denied by default; enable only in dev/test. The
@@ -343,6 +348,13 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 		// Intercept before the mux: a subtree mount would collide with the
 		// "/{username}/{$}" wildcard, which net/http rejects as ambiguous.
 		handler = serverlessPrefixHandler(basePath, cfg.Serverless, handler)
+	}
+	if cfg.ServerlessStatic != nil {
+		siteBase := strings.TrimRight(strings.TrimSpace(cfg.ServerlessSitePath), "/")
+		if siteBase == "" {
+			siteBase = "/app"
+		}
+		handler = serverlessPrefixHandler(siteBase, cfg.ServerlessStatic, handler)
 	}
 	return handler, nil
 }

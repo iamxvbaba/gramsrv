@@ -2680,6 +2680,7 @@ func run(logger *zap.Logger, opts runOptions) error {
 	}
 
 	var serverlessHandler http.Handler
+	var serverlessStatic http.Handler
 	if cfg.ServerlessEnabled {
 		serverlessStore := serverless.NewMemoryStore()
 		if token := strings.TrimSpace(cfg.ServerlessToken); token != "" {
@@ -2712,11 +2713,13 @@ func run(logger *zap.Logger, opts runOptions) error {
 			Database:      serverlessDB,
 			Logger:        logger.Named("serverless"),
 			PublicBaseURL: cfg.ServerlessPublicBaseURL,
+			SiteBasePath:  cfg.ServerlessSiteBasePath,
 		})
 		if err != nil {
 			return fmt.Errorf("start serverless: %w", err)
 		}
 		serverlessHandler = handler
+		serverlessStatic = serverless.NewStaticServer(serverlessStore, logger.Named("serverless-static"))
 		logger.Info("Telegram Serverless management API enabled",
 			zap.String("base_path", cfg.ServerlessBasePath),
 			zap.String("engine", cfg.ServerlessEngine),
@@ -2764,6 +2767,8 @@ func run(logger *zap.Logger, opts runOptions) error {
 		WalletStream:       walletStreamHandler,
 		Serverless:         serverlessHandler,
 		ServerlessBasePath: cfg.ServerlessBasePath,
+		ServerlessStatic:   serverlessStatic,
+		ServerlessSitePath: cfg.ServerlessSiteBasePath,
 	}, logger.Named("public-web")); err != nil {
 		return fmt.Errorf("start public Web: %w", err)
 	}

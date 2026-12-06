@@ -29,6 +29,9 @@ type Config struct {
 	Logger *zap.Logger
 	// PublicBaseURL is the origin advertised for hosted Mini App static sites.
 	PublicBaseURL string
+	// SiteBasePath is the path prefix hosted Mini App sites are served under;
+	// empty means "/app". It is used to stamp the URL reported to the CLI.
+	SiteBasePath string
 	// MaxBodyBytes bounds request bodies. Zero selects the default.
 	MaxBodyBytes int64
 }
@@ -43,6 +46,7 @@ type Server struct {
 	schemaEngine  SchemaEngine
 	logger        *zap.Logger
 	publicBaseURL string
+	siteBasePath  string
 	maxBody       int64
 
 	pendingMu sync.Mutex
@@ -69,6 +73,7 @@ func NewServer(cfg Config) (*Server, error) {
 		database:      cfg.Database,
 		logger:        cfg.Logger,
 		publicBaseURL: strings.TrimRight(strings.TrimSpace(cfg.PublicBaseURL), "/"),
+		siteBasePath:  siteBasePath(cfg.SiteBasePath),
 		maxBody:       cfg.MaxBodyBytes,
 		pending:       make(map[string][]DBChange),
 	}
@@ -464,9 +469,18 @@ func (s *Server) siteWithURL(appID string, site *StaticSite) *StaticSite {
 	}
 	out := *site
 	if s.publicBaseURL != "" {
-		out.URL = s.publicBaseURL + "/" + appID + "/"
+		out.URL = s.publicBaseURL + s.siteBasePath + "/" + appID + "/"
 	}
 	return &out
+}
+
+// siteBasePath normalizes the configured site prefix to "/name".
+func siteBasePath(raw string) string {
+	base := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if base == "" || !strings.HasPrefix(base, "/") {
+		return "/app"
+	}
+	return base
 }
 
 func webhookStatus(modules map[string]string) map[string]any {

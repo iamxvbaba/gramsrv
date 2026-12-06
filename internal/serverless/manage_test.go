@@ -335,8 +335,8 @@ func TestStaticUploadFlow(t *testing.T) {
 	if err := json.Unmarshal(decodeEnvelope(t, rec).Result, &deployed); err != nil {
 		t.Fatalf("decode deploy: %v", err)
 	}
-	if deployed.Static == nil || deployed.Static.URL != "https://example.test/app1/" {
-		t.Fatalf("static site = %+v, want url https://example.test/app1/", deployed.Static)
+	if deployed.Static == nil || deployed.Static.URL != "https://example.test/app/app1/" {
+		t.Fatalf("static site = %+v, want url https://example.test/app/app1/", deployed.Static)
 	}
 
 	// Re-preparing now that the blob is stored reports nothing missing.

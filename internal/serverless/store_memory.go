@@ -32,6 +32,14 @@ type appState struct {
 	blobs    map[string][]byte
 	site     *StaticSite
 	prepared map[string]time.Time
+	bundles  map[string]preparedBundle
+}
+
+// preparedBundle is a static version's manifest and config, remembered from
+// /static/prepare so the hosted site can be served after deploy.
+type preparedBundle struct {
+	manifest map[string]StaticFile
+	config   json.RawMessage
 }
 
 // NewMemoryStore returns an empty store.
@@ -176,6 +184,9 @@ func (s *MemoryStore) PrepareStatic(_ context.Context, appID string, manifest ma
 	if state.prepared == nil {
 		state.prepared = make(map[string]time.Time)
 	}
+	if state.bundles == nil {
+		state.bundles = make(map[string]preparedBundle)
+	}
 
 	missingSet := make(map[string]struct{})
 	for _, file := range manifest {
@@ -192,6 +203,7 @@ func (s *MemoryStore) PrepareStatic(_ context.Context, appID string, manifest ma
 	bundle := staticBundleHash(manifest, config)
 	expiry := s.now().Add(prepareTTL)
 	state.prepared[bundle] = expiry
+	state.bundles[bundle] = preparedBundle{manifest: copyManifest(manifest), config: config}
 
 	return StaticPrepare{Hash: bundle, Missing: missing, ExpiresAt: expiry.Unix()}, nil
 }
@@ -226,6 +238,47 @@ func (s *appState) snapshot() Snapshot {
 		CanonicalModules: copyModules(s.modules),
 		Static:           copySite(s.site),
 	}
+}
+
+// StaticBundle implements Store.
+func (s *MemoryStore) StaticBundle(_ context.Context, appID string) (StaticBundle, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state, ok := s.apps[appID]
+	if !ok || state.site == nil {
+		return StaticBundle{}, false, nil
+	}
+	bundle := StaticBundle{Site: *state.site}
+	if prepared, ok := state.bundles[state.site.Hash]; ok {
+		bundle.Config = prepared.config
+		bundle.Manifest = copyManifest(prepared.manifest)
+	}
+	return bundle, true, nil
+}
+
+// StaticBlob implements Store.
+func (s *MemoryStore) StaticBlob(_ context.Context, appID, hash string) ([]byte, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state, ok := s.apps[appID]
+	if !ok {
+		return nil, false, nil
+	}
+	data, ok := state.blobs[hash]
+	if !ok {
+		return nil, false, nil
+	}
+	out := make([]byte, len(data))
+	copy(out, data)
+	return out, true, nil
+}
+
+func copyManifest(manifest map[string]StaticFile) map[string]StaticFile {
+	out := make(map[string]StaticFile, len(manifest))
+	for path, file := range manifest {
+		out[path] = file
+	}
+	return out
 }
 
 func copyModules(modules map[string]string) map[string]string {

@@ -154,6 +154,9 @@ type Config struct {
 	ServerlessRuntimeRoot string
 	// ServerlessDataDir holds one SQLite database file per serverless app.
 	ServerlessDataDir string
+	// ServerlessSiteBasePath is the URL path prefix hosted Mini App sites are
+	// served under, e.g. /app.
+	ServerlessSiteBasePath string
 	// GramsrvBotChatIDs is the exact private-chat allowlist for the built-in
 	// @gramsrv operator bot. Values are numeric user/chat IDs, never usernames.
 	GramsrvBotChatIDs         []int64
@@ -1236,6 +1239,7 @@ func Load() (Config, error) {
 		ServerlessNodePath:                    strings.TrimSpace(envAllowEmptyOr("TELESRV_SERVERLESS_NODE_PATH", "")),
 		ServerlessRuntimeRoot:                 strings.TrimSpace(envAllowEmptyOr("TELESRV_SERVERLESS_RUNTIME_ROOT", "")),
 		ServerlessDataDir:                     envOr("TELESRV_SERVERLESS_DATA_DIR", "data/serverless"),
+		ServerlessSiteBasePath:                envOr("TELESRV_SERVERLESS_SITE_BASE_PATH", "/app"),
 		GramsrvBotChatIDs:                     gramsrvBotChatIDs,
 		StarGiftCrossCraftUserIDs:             crossCraftUserIDs,
 		AdminAPIAddr:                          envAllowEmptyOr("TELESRV_ADMIN_API_ADDR", ""),

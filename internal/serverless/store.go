@@ -85,6 +85,10 @@ type Store interface {
 	PrepareStatic(ctx context.Context, appID string, manifest map[string]StaticFile, config json.RawMessage) (StaticPrepare, error)
 	// PutBlob stores one content-addressed static blob, verifying it against hash.
 	PutBlob(ctx context.Context, appID, hash, bundle string, data []byte) error
+	// StaticBundle returns the deployed site's manifest and config, if any.
+	StaticBundle(ctx context.Context, appID string) (StaticBundle, bool, error)
+	// StaticBlob returns a stored static blob by content hash.
+	StaticBlob(ctx context.Context, appID, hash string) ([]byte, bool, error)
 }
 
 // Snapshot is the deployed project state returned by GET /get.
@@ -92,6 +96,14 @@ type Snapshot struct {
 	Revision         int64             `json:"revision"`
 	CanonicalModules map[string]string `json:"canonical_modules"`
 	Static           *StaticSite       `json:"static,omitempty"`
+}
+
+// StaticBundle is the deployed site's file manifest and serving config, used to
+// serve the hosted Mini App front-end.
+type StaticBundle struct {
+	Site     StaticSite
+	Config   json.RawMessage
+	Manifest map[string]StaticFile
 }
 
 // ErrAppNotFound reports an unknown app id after successful authentication.
