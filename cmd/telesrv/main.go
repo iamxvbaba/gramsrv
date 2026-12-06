@@ -2694,8 +2694,11 @@ func run(logger *zap.Logger, opts runOptions) error {
 			nodeEngine, err := serverless.NewNodeEngine(serverless.NodeEngineConfig{
 				NodePath:    cfg.ServerlessNodePath,
 				RuntimeRoot: cfg.ServerlessRuntimeRoot,
-				Host:        &serverless.DatabaseHost{DB: serverlessDB},
-				Logger:      logger.Named("serverless-runtime"),
+				Host: &serverless.RuntimeHost{
+					DB:     serverlessDB,
+					Client: serverless.NewEgressClient(),
+				},
+				Logger: logger.Named("serverless-runtime"),
 			})
 			if err != nil {
 				return fmt.Errorf("start serverless runtime: %w", err)

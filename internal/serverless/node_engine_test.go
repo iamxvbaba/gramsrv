@@ -3,6 +3,8 @@ package serverless
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
@@ -10,28 +12,14 @@ import (
 	"time"
 )
 
-// fakeHost answers Bot API and fetch calls for runtime tests.
-type fakeHost struct{}
+// fakeAPICaller answers Bot API calls for runtime tests.
+type fakeAPICaller struct{}
 
-func (fakeHost) APICall(_ context.Context, _ App, method string, _ json.RawMessage) (json.RawMessage, error) {
+func (fakeAPICaller) Call(_ context.Context, _ App, method string, _ json.RawMessage) (json.RawMessage, error) {
 	return json.RawMessage(`{"message_id":99,"method":"` + method + `"}`), nil
 }
 
-func (fakeHost) Fetch(context.Context, App, string, json.RawMessage) (json.RawMessage, error) {
-	return json.RawMessage(`{"ok":true}`), nil
-}
-
-// runtimeTestHost adds a real per-app SQLite database to the fake API/fetch host.
-type runtimeTestHost struct {
-	fakeHost
-	db *Database
-}
-
-func (h runtimeTestHost) DBCall(ctx context.Context, app App, payload json.RawMessage) (json.RawMessage, error) {
-	return h.db.Execute(ctx, app, payload)
-}
-
-func newNodeEngineForTest(t *testing.T) *NodeEngine {
+func newNodeEngineWithHost(t *testing.T, host Host) *NodeEngine {
 	t.Helper()
 	root := os.Getenv("TELESRV_SERVERLESS_RUNTIME_ROOT")
 	if root == "" {
@@ -40,21 +28,24 @@ func newNodeEngineForTest(t *testing.T) *NodeEngine {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skipf("node not found on PATH: %v", err)
 	}
-	db := NewDatabase("")
 	engine, err := NewNodeEngine(NodeEngineConfig{
 		NodePath:    os.Getenv("TELESRV_SERVERLESS_NODE_PATH"),
 		RuntimeRoot: root,
-		Host:        runtimeTestHost{db: db},
+		Host:        host,
 		Timeout:     20 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("NewNodeEngine: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = engine.Close()
-		_ = db.Close()
-	})
+	t.Cleanup(func() { _ = engine.Close() })
 	return engine
+}
+
+func newNodeEngineForTest(t *testing.T) *NodeEngine {
+	t.Helper()
+	db := NewDatabase("")
+	t.Cleanup(func() { _ = db.Close() })
+	return newNodeEngineWithHost(t, &RuntimeHost{DB: db, API: fakeAPICaller{}})
 }
 
 func TestNodeEngineRunsHandlerWithSdkAndConsole(t *testing.T) {
@@ -136,10 +127,42 @@ func TestNodeEngineRunsHandlerWithDatabase(t *testing.T) {
 	}
 }
 
+func TestNodeEngineFetch(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"value":42}`))
+	}))
+	defer server.Close()
+
+	db := NewDatabase("")
+	t.Cleanup(func() { _ = db.Close() })
+	engine := newNodeEngineWithHost(t, &RuntimeHost{DB: db, API: fakeAPICaller{}, Client: server.Client()})
+
+	sources := map[string]string{
+		"handlers/message": "import { fetch } from 'sdk';\n" +
+			"export default async function () {\n" +
+			"  const res = await fetch('" + server.URL + "');\n" +
+			"  const body = await res.json();\n" +
+			"  return { ok: res.ok, status: res.status, value: body.value };\n" +
+			"}\n",
+	}
+	result, err := engine.Run(context.Background(), App{ID: "app1"}, "handlers/message", sources, nil, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	value, ok := result.Result.(map[string]any)
+	if !ok {
+		t.Fatalf("result = %#v", result.Result)
+	}
+	if value["ok"] != true || value["status"] != float64(200) || value["value"] != float64(42) {
+		t.Fatalf("fetch result = %#v", value)
+	}
+}
+
 func TestNodeEngineSchemaEvaluation(t *testing.T) {
 	engine := newNodeEngineForTest(t)
 	sources := map[string]string{
-		"schema": "import { table, integer, text, sql } from 'sdk/db';\n" +
+		"schema": "import { table, integer, text } from 'sdk/db';\n" +
 			"export const counters = table('counters', {\n" +
 			"  chatId: integer('chat_id').primaryKey(),\n" +
 			"  seen: integer('seen').notNull().default(0),\n" +

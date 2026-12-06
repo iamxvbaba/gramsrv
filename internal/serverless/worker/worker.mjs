@@ -102,7 +102,18 @@ function bootstrapFactory() {
   const api = new Proxy({}, {
     get: (_t, method) => (params) => callHost('api', { method: String(method), params: params === undefined ? null : params }),
   });
-  const fetchShim = (url, init) => callHost('fetch', { url: String(url), init: init || {} });
+  const fetchShim = async (url, init) => {
+    const response = await callHost('fetch', { url: String(url), init: init || {} });
+    const body = (response && response.body) || '';
+    return {
+      ok: Boolean(response && response.ok),
+      status: response ? response.status : 0,
+      statusText: (response && response.statusText) || '',
+      headers: (response && response.headers) || {},
+      text: async () => body,
+      json: async () => JSON.parse(body || 'null'),
+    };
+  };
 
   // ---- sdk/db -------------------------------------------------------------
   const hostDb = (mode, sql, params) => callHost('db', { mode, sql, params: params || [] });
