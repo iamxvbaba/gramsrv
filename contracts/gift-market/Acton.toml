@@ -1,0 +1,27 @@
+[package]
+name = "gramsrv-gift-market"
+description = "gramsrv collectible-gift marketplace escrow (ABI v2)"
+version = "0.2.0"
+license = "Apache-2.0"
+
+[toolchain]
+acton = "1.2.1"
+
+[contracts.GiftMarket]
+src = "contracts/GiftMarket.tolk"
+depends = []
+
+[lint]
+max-warnings = 0
+
+[lint.rules]
+dict-type-use = "allow"
+throw-requires-errors-enum = "allow"
+
+[fmt]
+width = 100
+ignore = []
+
+[import-mappings]
+acton = ".acton"
+gen = "gen"

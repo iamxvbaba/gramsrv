@@ -39,6 +39,25 @@ func (c *Client) GiftMarketAddress() string {
 	return c.cfg.GiftMarketAddress
 }
 
+// SetGiftMarketABI records the message set the configured marketplace speaks.
+func (c *Client) SetGiftMarketABI(v ABIVersion) {
+	if c == nil {
+		return
+	}
+	if v != ABIV2 {
+		v = ABIV1
+	}
+	c.cfg.GiftMarketABI = v
+}
+
+// GiftMarketABI reports the configured marketplace ABI version; unset is v1.
+func (c *Client) GiftMarketABI() ABIVersion {
+	if c == nil || c.cfg.GiftMarketABI != ABIV2 {
+		return ABIV1
+	}
+	return ABIV2
+}
+
 // GiftSale is unavailable on the generic client: reading a telesrv marketplace
 // listing needs the deployment's own contract get-method, which the shared
 // client does not know. A deployment layers its reader on top, like NFTChain.

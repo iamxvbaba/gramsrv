@@ -102,10 +102,21 @@ type Config struct {
 	// (Layer 234 payments.*StarGiftOnchain*). Empty disables the on-chain gift
 	// marketplace: the methods fail closed with STARGIFT_ONCHAIN_UNAVAILABLE.
 	GiftMarketAddress string
+	// GiftMarketABI is the message set GiftMarketAddress speaks. The zero value
+	// (unset) is treated as ABIV1 so an existing deployment is unchanged.
+	GiftMarketABI ABIVersion
 	// StakingPoolAddress is telesrv's staking-pool contract (Layer 236
 	// wallet.getStakingInfo / wallet.stake / wallet.unstake). Empty disables the
 	// staking family: the methods fail closed with STAKING_UNAVAILABLE.
 	StakingPoolAddress string
+	// AuctionAddress is telesrv's name-auction escrow contract (collectible
+	// usernames and +888 numbers). Empty keeps name auctions as server-side
+	// bookkeeping with no on-chain escrow. The contract speaks ABI v2 only (the
+	// legacy v1 auctions were method-only bookkeeping).
+	AuctionAddress string
+	// AuctionOpenValueNanoton is the value attached to an AuctionOpen call so the
+	// contract can process it and hold the auction. Negative is invalid.
+	AuctionOpenValueNanoton int64
 }
 
 // DefaultConfig returns the safe default: mainnet via the official pool, no
@@ -164,6 +175,14 @@ func (c Config) Validate() error {
 		if _, err := ParseAddress(addr); err != nil {
 			return fmt.Errorf("%w: staking pool address %q: %v", ErrConfig, addr, err)
 		}
+	}
+	if addr := strings.TrimSpace(c.AuctionAddress); addr != "" {
+		if _, err := ParseAddress(addr); err != nil {
+			return fmt.Errorf("%w: auction address %q: %v", ErrConfig, addr, err)
+		}
+	}
+	if c.AuctionOpenValueNanoton < 0 {
+		return fmt.Errorf("%w: auction open value must not be negative", ErrConfig)
 	}
 	return c.Gas.Validate()
 }

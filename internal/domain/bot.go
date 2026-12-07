@@ -447,6 +447,43 @@ func FormatBotToken(botUserID int64, secret string) string {
 	return strconv.FormatInt(botUserID, 10) + ":" + secret
 }
 
+// FormatBotCLIToken assembles a serverless CLI access token (app<id>:<secret>).
+func FormatBotCLIToken(appID, secret string) string {
+	return appID + ":" + secret
+}
+
+// ParseBotCLIToken parses a serverless CLI access token of the form
+// app<id>:<secret>, where <id> is decimal and <secret> uses [A-Za-z0-9_-]. It is
+// the single source of truth for the format, shared by config validation and the
+// serverless management API.
+func ParseBotCLIToken(token string) (appID, secret string, ok bool) {
+	appID, secret, found := strings.Cut(token, ":")
+	if !found || !ValidBotCLIAppID(appID) || secret == "" {
+		return "", "", false
+	}
+	for _, r := range secret {
+		switch {
+		case r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '_', r == '-':
+		default:
+			return "", "", false
+		}
+	}
+	return appID, secret, true
+}
+
+// ValidBotCLIAppID reports whether s is a well-formed serverless app id (app<digits>).
+func ValidBotCLIAppID(s string) bool {
+	if !strings.HasPrefix(s, "app") || len(s) <= 3 {
+		return false
+	}
+	for _, r := range s[3:] {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // ParseBotToken parses the full bot token. ok=false on an illegal format (without distinguishing the cause;
 // the caller uniformly returns ACCESS_TOKEN_INVALID to avoid leaking existence).
 func ParseBotToken(token string) (botUserID int64, secret string, ok bool) {

@@ -124,6 +124,42 @@ type Config struct {
 	// BotAPIPublicURL is the client-reachable Bot API base URL that BotFather
 	// shows next to a token; empty shows none.
 	BotAPIPublicURL string
+	// ServerlessEnabled mounts the optional Telegram Serverless (tgcloud)
+	// management API on the public-link listener so the official @tgcloud/cli
+	// can deploy bot projects to this server. Disabled by default; nothing is
+	// mounted and no state is allocated while it is false.
+	ServerlessEnabled bool
+	// ServerlessBasePath is the URL path prefix the management API is served
+	// under. The CLI's TG_CLOUD_API_URL must include it, e.g.
+	// https://example.net/serverless.
+	ServerlessBasePath string
+	// ServerlessPublicBaseURL is advertised to the CLI as the origin of hosted
+	// Mini App static sites (e.g. https://example.net). Empty disables site URLs.
+	ServerlessPublicBaseURL string
+	// ServerlessToken is an optional bootstrap CLI access token of the form
+	// app<id>:<secret>. It pre-registers one serverless app at startup so the
+	// feature can be evaluated before BotFather token provisioning exists.
+	ServerlessToken string
+	// ServerlessBotID is the numeric bot user id bound to ServerlessToken. It is
+	// carried to the runtime and unused by the stub engine.
+	ServerlessBotID int64
+	// ServerlessEngine selects the module runtime: "stub" (no JavaScript, the
+	// default) or "node" (isolated V8 via the embedded Node worker).
+	ServerlessEngine string
+	// ServerlessNodePath is the Node.js executable for the "node" engine; empty
+	// means "node" on PATH.
+	ServerlessNodePath string
+	// ServerlessRuntimeRoot is a directory whose node_modules contains
+	// isolated-vm, resolved by the "node" engine's worker.
+	ServerlessRuntimeRoot string
+	// ServerlessDataDir holds one SQLite database file per serverless app.
+	ServerlessDataDir string
+	// ServerlessSiteBasePath is the URL path prefix hosted Mini App sites are
+	// served under, e.g. /app.
+	ServerlessSiteBasePath string
+	// ServerlessStore selects the project store: "memory" (default, resets on
+	// restart) or "postgres".
+	ServerlessStore string
 	// GramsrvBotChatIDs is the exact private-chat allowlist for the built-in
 	// @gramsrv operator bot. Values are numeric user/chat IDs, never usernames.
 	GramsrvBotChatIDs         []int64
@@ -183,6 +219,9 @@ type Config struct {
 	CustomFragmentSubwalletID         int
 	CustomFragmentAuthorizationTTL    time.Duration
 	CustomFragmentLiteserverConfigURL string
+	// CustomFragmentABI is the mint message set the configured collection
+	// speaks. The zero value (unset) is v1.
+	CustomFragmentABI ton.ABIVersion
 	// StarGiftClaim exposes the @claim Mini App. Telegram init data binds the
 	// Gramsrv profile; TON Proof plus a lite-server read binds the current wallet
 	// and NFT owner before host_id is updated.
@@ -264,6 +303,11 @@ type Config struct {
 	// It is for development and tests: the wallet runs the full path with no
 	// internet connection. Requires TONEnabled.
 	TONOffline bool
+	// TONAuctionOwnerUserID is the account whose custodial wallet owns the
+	// configured name-auction contract (TELESRV_TON_AUCTION_ADDRESS). The
+	// reconciler opens and settles auctions from that wallet, so it must be the
+	// contract's owner. Zero leaves the escrow unmanaged (no on-chain writes).
+	TONAuctionOwnerUserID int64
 	// The admin UI's standalone-process config items are kept in the unified config, and cmd/telesrv-admin reads them under the same env names.
 	AdminUIAddr     string
 	AdminUIPassword string
@@ -1053,6 +1097,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("TELESRV_CUSTOM_FRAGMENT_PUBLIC_BASE_URL: %w", err)
 	}
+	customFragmentABI, err := ton.ParseABIVersion(envAllowEmptyOr("TELESRV_CUSTOM_FRAGMENT_ABI", ""))
+	if err != nil {
+		return Config{}, fmt.Errorf("TELESRV_CUSTOM_FRAGMENT_ABI: %w", err)
+	}
 	starGiftClaimPublicBaseURL, err := links.ValidateBaseURL(envOr("TELESRV_STAR_GIFT_CLAIM_PUBLIC_BASE_URL", publicBaseURL))
 	if err != nil {
 		return Config{}, fmt.Errorf("TELESRV_STAR_GIFT_CLAIM_PUBLIC_BASE_URL: %w", err)
@@ -1151,6 +1199,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	tonAuctionOwnerUserID, err := envInt64Strict(fileEnv, "TELESRV_TON_AUCTION_OWNER_USER_ID", 0)
+	if err != nil {
+		return Config{}, err
+	}
 	onrampProviders, err := parseOnrampProviders(fileEnv)
 	if err != nil {
 		return Config{}, err
@@ -1197,6 +1249,17 @@ func Load() (Config, error) {
 		BotAPIAddr:                            envAllowEmptyOr("TELESRV_BOT_API_ADDR", ""),
 		BotAPIWebhookAllowPrivateNetworks:     envBoolOr("TELESRV_BOT_API_WEBHOOK_ALLOW_PRIVATE_NETWORKS", false),
 		BotAPIPublicURL:                       strings.TrimSpace(envOr("TELESRV_BOT_API_PUBLIC_URL", "")),
+		ServerlessEnabled:                     envBoolOr("TELESRV_SERVERLESS_ENABLE", false),
+		ServerlessBasePath:                    envOr("TELESRV_SERVERLESS_BASE_PATH", "/serverless"),
+		ServerlessPublicBaseURL:               strings.TrimSpace(envAllowEmptyOr("TELESRV_SERVERLESS_PUBLIC_BASE_URL", "")),
+		ServerlessToken:                       strings.TrimSpace(envAllowEmptyOr("TELESRV_SERVERLESS_TOKEN", "")),
+		ServerlessBotID:                       envInt64Or("TELESRV_SERVERLESS_BOT_ID", 0),
+		ServerlessEngine:                      envOr("TELESRV_SERVERLESS_ENGINE", "stub"),
+		ServerlessNodePath:                    strings.TrimSpace(envAllowEmptyOr("TELESRV_SERVERLESS_NODE_PATH", "")),
+		ServerlessRuntimeRoot:                 strings.TrimSpace(envAllowEmptyOr("TELESRV_SERVERLESS_RUNTIME_ROOT", "")),
+		ServerlessDataDir:                     envOr("TELESRV_SERVERLESS_DATA_DIR", "data/serverless"),
+		ServerlessSiteBasePath:                envOr("TELESRV_SERVERLESS_SITE_BASE_PATH", "/app"),
+		ServerlessStore:                       envOr("TELESRV_SERVERLESS_STORE", "memory"),
 		GramsrvBotChatIDs:                     gramsrvBotChatIDs,
 		StarGiftCrossCraftUserIDs:             crossCraftUserIDs,
 		AdminAPIAddr:                          envAllowEmptyOr("TELESRV_ADMIN_API_ADDR", ""),
@@ -1222,6 +1285,7 @@ func Load() (Config, error) {
 		CustomFragmentSubwalletID:             envIntOr("TELESRV_CUSTOM_FRAGMENT_SUBWALLET_ID", 0x4752414d),
 		CustomFragmentAuthorizationTTL:        envDurationOr("TELESRV_CUSTOM_FRAGMENT_AUTHORIZATION_TTL", 5*time.Minute),
 		CustomFragmentLiteserverConfigURL:     envOr("TELESRV_CUSTOM_FRAGMENT_LITESERVER_CONFIG_URL", "https://ton-blockchain.github.io/global.config.json"),
+		CustomFragmentABI:                     customFragmentABI,
 		StarGiftClaimEnabled:                  envBoolOr("TELESRV_STAR_GIFT_CLAIM_ENABLE", false),
 		StarGiftClaimPublicBaseURL:            starGiftClaimPublicBaseURL,
 		StarGiftClaimBotToken:                 envAllowEmptyOr("TELESRV_STAR_GIFT_CLAIM_BOT_TOKEN", ""),
@@ -1252,6 +1316,7 @@ func Load() (Config, error) {
 		TONEnabled:                            tonEnabled,
 		TON:                                   tonConfig,
 		TONOffline:                            tonEnabled && envBoolOr("TELESRV_TON_OFFLINE", false),
+		TONAuctionOwnerUserID:                 tonAuctionOwnerUserID,
 		AdminUIPermissions:                    envListOr("TELESRV_ADMIN_UI_PERMISSIONS", []string{adminPermissionAll}),
 		AdminScopedTokens:                     adminScopedTokens,
 		GeoIPEndpoints:                        envListOr("TELESRV_GEOIP_ENDPOINTS", nil),
@@ -1637,6 +1702,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if err := validateTelegramLoginConfig(cfg); err != nil {
+		return Config{}, err
+	}
+	if err := validateServerlessConfig(cfg); err != nil {
 		return Config{}, err
 	}
 	if err := validateCustomFragmentConfig(cfg); err != nil {
@@ -2113,6 +2181,56 @@ func validateGeoIPConfig(cfg Config) error {
 	return nil
 }
 
+// validateServerlessConfig keeps the optional Telegram Serverless management
+// API from starting in a shape it cannot serve: it needs the public-link
+// listener to be mounted on, a usable path prefix, an origin-shaped public base
+// URL, and a well-formed bootstrap token.
+func validateServerlessConfig(cfg Config) error {
+	if !cfg.ServerlessEnabled {
+		return nil
+	}
+	if strings.TrimSpace(cfg.PublicLinkWebAddr) == "" {
+		return fmt.Errorf("TELESRV_SERVERLESS_ENABLE requires TELESRV_PUBLIC_LINK_WEB_ADDR")
+	}
+	basePath := strings.TrimSpace(cfg.ServerlessBasePath)
+	if basePath == "" || !strings.HasPrefix(basePath, "/") || strings.HasSuffix(basePath, "/") ||
+		strings.ContainsAny(basePath, " \t") || strings.Contains(basePath, "//") {
+		return fmt.Errorf("TELESRV_SERVERLESS_BASE_PATH must be an absolute path without a trailing slash, e.g. /serverless")
+	}
+	if publicBase := strings.TrimSpace(cfg.ServerlessPublicBaseURL); publicBase != "" {
+		u, err := url.Parse(publicBase)
+		if err != nil || u.User != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" ||
+			(u.Path != "" && u.Path != "/") {
+			return fmt.Errorf("TELESRV_SERVERLESS_PUBLIC_BASE_URL must be an absolute origin URL")
+		}
+		if u.Scheme != "https" && u.Scheme != "http" {
+			return fmt.Errorf("TELESRV_SERVERLESS_PUBLIC_BASE_URL must use https or http")
+		}
+	}
+	if token := strings.TrimSpace(cfg.ServerlessToken); token != "" {
+		if _, _, ok := parseServerlessToken(token); !ok {
+			return fmt.Errorf("TELESRV_SERVERLESS_TOKEN must have the form app<id>:<secret>")
+		}
+	}
+	switch cfg.ServerlessEngine {
+	case "stub", "node":
+	default:
+		return fmt.Errorf("TELESRV_SERVERLESS_ENGINE must be stub or node")
+	}
+	switch cfg.ServerlessStore {
+	case "memory", "postgres":
+	default:
+		return fmt.Errorf("TELESRV_SERVERLESS_STORE must be memory or postgres")
+	}
+	return nil
+}
+
+// parseServerlessToken validates a CLI access token "app<id>:<secret>". The
+// format lives in domain so this and the management API cannot drift.
+func parseServerlessToken(token string) (appID, secret string, ok bool) {
+	return domain.ParseBotCLIToken(token)
+}
+
 func validateTelegramLoginConfig(cfg Config) error {
 	if !cfg.TelegramLoginEnabled {
 		return nil
@@ -2206,6 +2324,17 @@ func parseTONConfig(env envSource) (ton.Config, bool, error) {
 	}
 	cfg.GiftMarketAddress = strings.TrimSpace(env.envAllowEmptyOr("TELESRV_TON_GIFT_MARKET_ADDRESS", ""))
 	cfg.StakingPoolAddress = strings.TrimSpace(env.envAllowEmptyOr("TELESRV_TON_STAKING_POOL", ""))
+	abi, err := ton.ParseABIVersion(env.envAllowEmptyOr("TELESRV_TON_GIFT_MARKET_ABI", ""))
+	if err != nil {
+		return ton.Config{}, false, fmt.Errorf("TELESRV_TON_GIFT_MARKET_ABI: %w", err)
+	}
+	cfg.GiftMarketABI = abi
+	cfg.AuctionAddress = strings.TrimSpace(env.envAllowEmptyOr("TELESRV_TON_AUCTION_ADDRESS", ""))
+	auctionOpenValue, err := envInt64Strict(env, "TELESRV_TON_AUCTION_OPEN_VALUE_NANOTON", 50_000_000)
+	if err != nil {
+		return ton.Config{}, false, err
+	}
+	cfg.AuctionOpenValueNanoton = auctionOpenValue
 	if err := cfg.Validate(); err != nil {
 		return ton.Config{}, false, fmt.Errorf("TELESRV_TON_*: %w", err)
 	}

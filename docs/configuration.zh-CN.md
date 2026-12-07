@@ -107,6 +107,7 @@ live expanded buffer 释放后会归还进程内存，但不会返还该 frame �
 | `TELESRV_CUSTOM_FRAGMENT_PUBLIC_BASE_URL` | HTTP(S) URL / `TELESRV_PUBLIC_BASE_URL` | CustomFragment metadata、PNG 海报、原始 `.lottie.json` 和提取链接使用的公开根地址。若原生客户端会把路径识别成内部 app link，生产应使用独立 HTTPS 域名。 |
 | `TELESRV_CUSTOM_FRAGMENT_SIGNING_KEY_FILE` | path / `data/customfragment/mint-authority.key` | Ed25519 mint authority 密钥；禁止入库，重启间保持稳定。 |
 | `TELESRV_CUSTOM_FRAGMENT_GIFT_COLLECTION` | TON basechain address / 空 | CustomFragment 主网 collection 地址；启用功能时必填。 |
+| `TELESRV_CUSTOM_FRAGMENT_ABI` | `v1` / `v2` / `v1` | 已配置 collection 使用的铸造消息集。`v1` 为旧版 ABI（已部署的 collection）；`v2` 为 gramsrv 自有铸造 ABI，将签名绑定到 collection 地址。必须与已部署 collection 一致。 |
 | `TELESRV_TELEGRAM_LOGIN_ENABLE` | bool / `false` | 在 `TELESRV_PUBLIC_LINK_WEB_ADDR` 上挂载自建 Telegram Login/OIDC Provider；启用时必须同时配置该 listener 与下列全部密钥文件。 |
 | `TELESRV_TELEGRAM_LOGIN_ISSUER` | 绝对 origin URL / `TELESRV_PUBLIC_BASE_URL` | discovery 与 token 使用的精确公开 issuer；默认必须 HTTPS，禁止 path、credentials、query、fragment。开启下一项后可直接配置任意 HTTP 域名/IP。 |
 | `TELESRV_TELEGRAM_LOGIN_ALLOW_HTTP` | bool / `false` | 开启后允许任意合法 HTTP issuer、BotFather Web origin、redirect URI 和 native HTTP callback，不限制为 loopback，也不限制 IP 网段或端口。关闭时这些 Web URL 仍必须 HTTPS。 |

@@ -27,10 +27,10 @@ import (
 
 	"telesrv/internal/domain"
 	"telesrv/internal/lottierender"
+	"telesrv/internal/ton"
 )
 
 const (
-	mintOpcode            = uint64(0x4637289b)
 	mainnetChain          = "-239"
 	defaultSubwalletID    = uint32(0x4752414d) // "GRAM"
 	defaultMintAmount     = int64(80_000_000)
@@ -56,7 +56,10 @@ type Config struct {
 	SubwalletID         uint32
 	AuthorizationTTL    time.Duration
 	LiteserverConfigURL string
-	ModelRenderer       ModelRenderFunc // tests or an alternate production renderer
+	// ABI is the mint message set the configured collection speaks. The zero
+	// value (unset) is v1.
+	ABI           ton.ABIVersion
+	ModelRenderer ModelRenderFunc // tests or an alternate production renderer
 	// Limiter bounds gift API requests per client IP; nil disables limiting.
 	Limiter Limiter
 	// APIRateLimit is the per-IP budget for intent/confirm requests; <=0 disables.
@@ -95,6 +98,7 @@ type Service struct {
 	mintAmount     int64
 	subwalletID    uint32
 	authTTL        time.Duration
+	abi            ton.ABIVersion
 	ledger         GiftLedger
 	verifier       Verifier
 	renderModel    ModelRenderFunc
@@ -190,10 +194,14 @@ func New(cfg Config, ledger GiftLedger, verifier Verifier, logger *zap.Logger) (
 		return nil, fmt.Errorf("CustomFragment collection name is too long")
 	}
 	publicKey := privateKey.Public().(ed25519.PublicKey)
+	abi := cfg.ABI
+	if abi != ton.ABIV2 {
+		abi = ton.ABIV1
+	}
 	return &Service{
 		publicBaseURL: strings.TrimRight(base.String(), "/"), appName: appName,
 		privateKey: privateKey, publicKey: publicKey, collection: collection, collectionName: collectionName,
-		mintAmount: mintAmount, subwalletID: subwalletID, authTTL: authTTL,
+		mintAmount: mintAmount, subwalletID: subwalletID, authTTL: authTTL, abi: abi,
 		ledger: ledger, verifier: verifier, logger: logger,
 		renderModel: renderModel,
 		limiter:     cfg.Limiter, apiRateLimit: cfg.APIRateLimit, apiRateWindow: cfg.APIRateWindow,
@@ -247,20 +255,12 @@ func (s *Service) Intent(ctx context.Context, requestID, walletAddress string, n
 	itemIndex := big.NewInt(withdrawal.Gift.ID)
 	metadataURL := s.publicBaseURL + path.Join("/custom-fragment/metadata/gift/", url.PathEscape(withdrawal.Gift.Slug)+".json")
 	content := cell.BeginCell().MustStoreUInt(1, 8).MustStoreStringSnake(metadataURL).EndCell()
-	authorization := cell.BeginCell().
-		MustStoreUInt(uint64(s.subwalletID), 32).
-		MustStoreUInt(uint64(validSince), 32).
-		MustStoreUInt(uint64(validUntil), 32).
-		MustStoreBigUInt(itemIndex, 256).
-		MustStoreAddr(owner).
-		MustStoreRef(content).
-		EndCell()
+	authorization, opcode := buildMintAuthorization(s.abi, s.collection, s.subwalletID, validSince, validUntil, itemIndex, owner, content)
 	signature := ed25519.Sign(s.privateKey, authorization.Hash())
-	body := cell.BeginCell().
-		MustStoreUInt(mintOpcode, 32).
-		MustStoreSlice(signature, 512).
-		MustStoreRef(authorization).
-		EndCell()
+	body := buildMintBody(opcode, signature, authorization)
+	if s.abi == ton.ABIV2 {
+		body = buildMintBodyV2(opcode, signature, authorization)
+	}
 
 	return MintIntent{
 		Network: mainnetChain, CollectionAddress: s.collection.String(),

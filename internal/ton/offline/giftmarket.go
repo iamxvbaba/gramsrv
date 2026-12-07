@@ -37,6 +37,27 @@ func (c *Chain) GiftMarketAddress() string {
 	return c.giftMarketAddr
 }
 
+// SetGiftMarketABI records the message set the configured marketplace speaks.
+// ABIV1 (the default) keeps legacy bodies; ABIV2 selects the v2 bodies.
+func (c *Chain) SetGiftMarketABI(v ton.ABIVersion) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if v != ton.ABIV2 {
+		v = ton.ABIV1
+	}
+	c.giftMarketABI = v
+}
+
+// GiftMarketABI reports the configured marketplace ABI version.
+func (c *Chain) GiftMarketABI() ton.ABIVersion {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.giftMarketABI == ton.ABIV2 {
+		return ton.ABIV2
+	}
+	return ton.ABIV1
+}
+
 // GiftSale returns one item's listing.
 func (c *Chain) GiftSale(_ context.Context, itemAddress string) (ton.GiftSale, bool, error) {
 	key, err := normalizeGiftAddress(itemAddress)
@@ -117,6 +138,14 @@ func (c *Chain) applyGiftMarketLocked(senderKey string, body *cell.Cell) {
 }
 
 func (c *Chain) applyGiftMarketFromLocked(senderKey string, body *cell.Cell) error {
+	// The v1 and v2 opcode prefixes are disjoint, so a body is classified by
+	// its opcode: try v2 first, then fall through to the legacy set.
+	if v2, ok, err := ton.ParseGiftV2Body(body); err != nil {
+		return err
+	} else if ok {
+		c.applyGiftV2FromLocked(senderKey, v2)
+		return nil
+	}
 	msg, ok, err := ton.ParseGiftMarketBody(body)
 	if err != nil {
 		return err

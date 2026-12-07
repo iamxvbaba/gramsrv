@@ -55,7 +55,12 @@ type Chain struct {
 	bids          map[int64][]ton.AuctionBid
 	nextAuctionID int64
 
+	auctionAddr   string
+	auctionByHash map[string]*ton.Auction
+	nextAuctionV2 int64
+
 	giftMarketAddr string
+	giftMarketABI  ton.ABIVersion
 	giftSales      map[string]*ton.GiftSale
 	giftOffers     map[int64]*ton.GiftOffer
 	giftItemOffers map[string][]int64
@@ -72,9 +77,11 @@ func New(network ton.Network) *Chain {
 		nftByAddress:   map[string]string{},
 		auctions:       map[int64]*ton.Auction{},
 		bids:           map[int64][]ton.AuctionBid{},
+		auctionByHash:  map[string]*ton.Auction{},
 		giftSales:      map[string]*ton.GiftSale{},
 		giftOffers:     map[int64]*ton.GiftOffer{},
 		giftItemOffers: map[string][]int64{},
+		giftMarketABI:  ton.ABIV1,
 		staking:        newStakingPool(),
 		now:            time.Now,
 	}
@@ -261,6 +268,12 @@ func (c *Chain) SendExternal(_ context.Context, msg *tlb.ExternalMessage) error 
 	// marketplace body applies the corresponding listing/offer transition.
 	if c.giftMarketAddr != "" && destKey == c.giftMarketAddr && transfer.Body != nil {
 		c.applyGiftMarketLocked(senderKey, transfer.Body)
+	}
+
+	// An internal message to the configured name-auction contract applies the
+	// on-chain auction body.
+	if c.auctionAddr != "" && destKey == c.auctionAddr && transfer.Body != nil {
+		_ = c.applyAuctionV2FromLocked(senderKey, transfer.Body)
 	}
 
 	hash := ""

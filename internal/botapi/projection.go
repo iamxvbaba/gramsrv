@@ -84,6 +84,14 @@ func apiUpdates(events []domain.UpdateEvent, limit int) []map[string]any {
 	return out
 }
 
+// APIUpdate projects an update event into its Bot API update object and returns
+// the object, the update-type key (the handler name), and whether it is
+// projectable. It exposes the webhook dispatcher's projection for the serverless
+// runtime.
+func APIUpdate(event domain.UpdateEvent) (map[string]any, string, bool) {
+	return apiUpdate(event)
+}
+
 func apiUpdate(event domain.UpdateEvent) (map[string]any, string, bool) {
 	updateID := event.BotAPIUpdateID
 	if updateID <= 0 {
