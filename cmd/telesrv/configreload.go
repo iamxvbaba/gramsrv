@@ -94,6 +94,14 @@ func startConfigReloader(ctx context.Context, logger *zap.Logger, base config.Co
 	}
 
 	apply()
+	// Record that this process started at the current revision: any Restart
+	// change up to now has been applied, so its feature stops showing "restart
+	// pending" (spec 512). Best-effort; a failure only delays the badge clear.
+	if version, err := store.CurrentVersion(ctx); err == nil && version > 0 {
+		if err := store.RecordRestartAck(ctx, version, "telesrv", "startup"); err != nil {
+			logger.Warn("config reload: record restart ack", zap.Error(err))
+		}
+	}
 	go func() {
 		ticker := time.NewTicker(configReloadInterval)
 		defer ticker.Stop()
@@ -114,4 +122,27 @@ func configMode() string {
 		return v
 	}
 	return "development"
+}
+
+// loadPersistedOverrides reads the non-secret overrides from server_config so a
+// Restart-class change saved in the UI is applied at startup. It is best-effort:
+// an unavailable database or a missing table yields no overrides.
+func loadPersistedOverrides(ctx context.Context, dsn string) map[string]string {
+	if strings.TrimSpace(dsn) == "" {
+		return nil
+	}
+	pool, err := postgres.Open(ctx, dsn)
+	if err != nil {
+		return nil
+	}
+	defer pool.Close()
+	rows, err := postgres.NewServerConfigStore(pool, config.FeatureFor).ListServerConfig(ctx)
+	if err != nil {
+		return nil
+	}
+	out := make(map[string]string, len(rows))
+	for _, row := range rows {
+		out[row.Key] = row.Value
+	}
+	return out
 }

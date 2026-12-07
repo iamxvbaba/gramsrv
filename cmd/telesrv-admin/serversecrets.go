@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"sync"
@@ -14,6 +15,16 @@ import (
 	"telesrv/internal/store"
 	"telesrv/internal/vault"
 )
+
+// secretRateKey keys the secret limiter by operator and client IP, so both a
+// single account and a single source are bounded (CFG-036).
+func secretRateKey(r *http.Request, actor string) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	return actor + "|" + host
+}
 
 // Configuration Center secret operations (docs/configuration-center.md sections
 // 6.3 and 7). Secrets are written to Vault KV v2 and are never returned by any
@@ -212,12 +223,12 @@ func (s *server) handleDeleteServerSecretAPI(w http.ResponseWriter, r *http.Requ
 			map[string]any{"key": body.Key, "reload_classes": []string{spec.Reload.String()}}))
 		return
 	}
-	if !s.stepUp(r, body.Password) {
-		writeAPIError(w, http.StatusUnauthorized, "re-authentication required to delete a secret")
+	if !s.secretLimiter().allow(secretRateKey(r, meta.Actor)) {
+		writeAPIError(w, http.StatusTooManyRequests, "too many secret operations; try again shortly")
 		return
 	}
-	if !s.secretLimiter().allow(meta.Actor) {
-		writeAPIError(w, http.StatusTooManyRequests, "too many secret operations; try again shortly")
+	if !s.stepUp(r, body.Password) {
+		writeAPIError(w, http.StatusUnauthorized, "re-authentication required to delete a secret")
 		return
 	}
 	store := s.secretStore()
@@ -266,12 +277,14 @@ func (s *server) applySecretWrite(w http.ResponseWriter, r *http.Request, comman
 			map[string]any{"key": key, "reload_classes": reloadClasses}))
 		return
 	}
-	if !s.stepUp(r, password) {
-		writeAPIError(w, http.StatusUnauthorized, "re-authentication required to write a secret")
+	// The rate-limit slot is taken before verifying the password, so a wrong
+	// password cannot be brute-forced through this endpoint (CFG-036).
+	if !s.secretLimiter().allow(secretRateKey(r, meta.Actor)) {
+		writeAPIError(w, http.StatusTooManyRequests, "too many secret operations; try again shortly")
 		return
 	}
-	if !s.secretLimiter().allow(meta.Actor) {
-		writeAPIError(w, http.StatusTooManyRequests, "too many secret operations; try again shortly")
+	if !s.stepUp(r, password) {
+		writeAPIError(w, http.StatusUnauthorized, "re-authentication required to write a secret")
 		return
 	}
 	if rotate {

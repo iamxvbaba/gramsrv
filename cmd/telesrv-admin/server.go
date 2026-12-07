@@ -42,6 +42,7 @@ type server struct {
 	// cfgStore is the Configuration Center persistence, created lazily from the
 	// read pool on first use (see serverconfig.go).
 	cfgStore store.ServerConfigStore
+	cfgOnce  sync.Once
 	// secretStore is the Vault-backed secret backend, created lazily from the
 	// bootstrap environment on first use (see serversecrets.go). It is a
 	// SecretStore (not the concrete client) so tests can inject a fake.

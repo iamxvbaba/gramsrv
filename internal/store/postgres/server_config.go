@@ -283,6 +283,28 @@ func (s *ServerConfigStore) ListRevisionsForFeature(ctx context.Context, feature
 	})
 }
 
+func (s *ServerConfigStore) RecordRestartAck(ctx context.Context, version int64, actor, reason string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := sqlcgen.New(tx)
+	if err := q.InsertRestartAck(ctx, sqlcgen.InsertRestartAckParams{
+		Version: version, Actor: actor, Reason: reason,
+	}); err != nil {
+		return err
+	}
+	if err := q.MarkConfigRevisionsApplied(ctx, version); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *ServerConfigStore) LatestRestartAck(ctx context.Context) (int64, error) {
+	return sqlcgen.New(s.pool).LatestRestartAckVersion(ctx)
+}
+
 func toStoreRevision(r sqlcgen.ConfigRevision) store.ConfigRevision {
 	rev := store.ConfigRevision{
 		Version: r.Version, Snapshot: r.Snapshot, Actor: r.Actor, Reason: r.Reason, CreatedAt: r.CreatedAt.Time,

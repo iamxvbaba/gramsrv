@@ -92,28 +92,38 @@ func formatSpecValue(s Spec) string {
 	if s.Secret {
 		return ""
 	}
-	switch s.Type {
+	return formatValueText(s.Type, s.Default)
+}
+
+// FormatValue renders an arbitrary typed value as its canonical .env text (no
+// redaction). Used by the registry parity test.
+func FormatValue(s Spec, v any) string {
+	return formatValueText(s.Type, v)
+}
+
+func formatValueText(t Type, v any) string {
+	switch t {
 	case TypeBool:
-		if v, ok := s.Default.(bool); ok && v {
+		if b, ok := v.(bool); ok && b {
 			return "true"
 		}
 		return "false"
 	case TypeInt:
-		return strconv.Itoa(toInt(s.Default))
+		return strconv.Itoa(toInt(v))
 	case TypeInt64:
-		return strconv.FormatInt(toInt64(s.Default), 10)
+		return strconv.FormatInt(toInt64(v), 10)
 	case TypeDuration:
-		if d, ok := s.Default.(time.Duration); ok {
+		if d, ok := v.(time.Duration); ok {
 			return d.String()
 		}
 		return "0s"
 	case TypeList:
-		if list, ok := s.Default.([]string); ok {
+		if list, ok := v.([]string); ok {
 			return strings.Join(list, ",")
 		}
 		return ""
 	default:
-		text := fmt.Sprint(s.Default)
+		text := fmt.Sprint(v)
 		if text == "<nil>" {
 			return ""
 		}

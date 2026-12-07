@@ -13,7 +13,7 @@ import (
 func TestMain(m *testing.M) {
 	// Link the registry and the feature catalog and fail loudly on any
 	// cross-cutting violation (CFG-042/043/044/045) before any test runs.
-	sealFeatures()
+	ensureSealed()
 	os.Exit(m.Run())
 }
 

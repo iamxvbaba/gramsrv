@@ -13,8 +13,13 @@ SELECT COALESCE(MAX(version), 0)::bigint AS version FROM config_revisions;
 SELECT nextval('server_config_version_seq')::bigint AS version;
 
 -- name: InsertConfigRevision :exec
-INSERT INTO config_revisions (version, snapshot, actor, reason, applied_at)
-VALUES ($1, $2, $3, $4, now());
+INSERT INTO config_revisions (version, snapshot, actor, reason)
+VALUES ($1, $2, $3, $4);
+
+-- name: MarkConfigRevisionsApplied :exec
+UPDATE config_revisions
+SET applied_at = now()
+WHERE version <= $1 AND applied_at IS NULL;
 
 -- name: InsertConfigChange :exec
 INSERT INTO config_changes (version, feature_id, config_key, action, old_hash, new_hash)
@@ -61,3 +66,9 @@ FROM config_changes
 WHERE feature_id = $1
 ORDER BY version DESC
 LIMIT $2;
+
+-- name: InsertRestartAck :exec
+INSERT INTO config_restart_acks (version, actor, reason) VALUES ($1, $2, $3);
+
+-- name: LatestRestartAckVersion :one
+SELECT COALESCE(MAX(version), 0)::bigint AS version FROM config_restart_acks;

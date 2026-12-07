@@ -17,12 +17,13 @@ import (
 // local-development fallback with the same versioning, optimistic concurrency
 // and hash-only change log as the PostgreSQL implementation.
 type ServerConfigStore struct {
-	mu        sync.Mutex
-	version   int64
-	values    map[string]string
-	revisions []store.ConfigRevision
-	changes   map[int64][]store.ConfigChange
-	featureOf func(key string) string
+	mu         sync.Mutex
+	version    int64
+	values     map[string]string
+	revisions  []store.ConfigRevision
+	changes    map[int64][]store.ConfigChange
+	featureOf  func(key string) string
+	ackVersion int64
 }
 
 // NewServerConfigStore returns an empty in-memory config store. featureOf
@@ -129,7 +130,7 @@ func (s *ServerConfigStore) apply(expectedVersion int64, actor, reason string, m
 	snapshot, _ := json.Marshal(desired)
 	now := time.Now().UTC()
 	s.revisions = append(s.revisions, store.ConfigRevision{
-		Version: version, Snapshot: snapshot, Actor: actor, Reason: reason, CreatedAt: now, AppliedAt: now,
+		Version: version, Snapshot: snapshot, Actor: actor, Reason: reason, CreatedAt: now,
 	})
 	return version, nil
 }
@@ -160,7 +161,7 @@ func (s *ServerConfigStore) RecordSecretChange(_ context.Context, actor, reason 
 	snapshot, _ := json.Marshal(cloneStringMap(s.values))
 	now := time.Now().UTC()
 	s.revisions = append(s.revisions, store.ConfigRevision{
-		Version: version, Snapshot: snapshot, Actor: actor, Reason: reason, CreatedAt: now, AppliedAt: now,
+		Version: version, Snapshot: snapshot, Actor: actor, Reason: reason, CreatedAt: now,
 	})
 	return version, nil
 }
@@ -199,6 +200,27 @@ func (s *ServerConfigStore) ListRevisionsForFeature(_ context.Context, featureID
 		}
 	}
 	return out, nil
+}
+
+func (s *ServerConfigStore) RecordRestartAck(_ context.Context, version int64, _ string, _ string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if version > s.ackVersion {
+		s.ackVersion = version
+	}
+	now := time.Now().UTC()
+	for i := range s.revisions {
+		if s.revisions[i].Version <= version && s.revisions[i].AppliedAt.IsZero() {
+			s.revisions[i].AppliedAt = now
+		}
+	}
+	return nil
+}
+
+func (s *ServerConfigStore) LatestRestartAck(context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ackVersion, nil
 }
 
 func (s *ServerConfigStore) revisionLocked(version int64) (store.ConfigRevision, bool) {

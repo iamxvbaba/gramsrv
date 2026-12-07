@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"telesrv/internal/config"
+	"telesrv/internal/store"
 	"telesrv/internal/store/memory"
 )
 
@@ -222,3 +224,55 @@ func TestServerSecretsMetadataHasNoValues(t *testing.T) {
 }
 
 func jsonNumber(n int64) string { return strconv.FormatInt(n, 10) }
+
+// TestServerConfigApplyRejectsWholeConfigViolation covers spec 4.4: enabling
+// serverless without a public-link listener violates a cross-cutting rule the
+// loader enforces, so the apply must be refused with 422, not persisted.
+func TestServerConfigApplyRejectsWholeConfigViolation(t *testing.T) {
+	srv, _ := configTestServer(t)
+	body := `{"command_id":"","reason":"test","confirm":true,"expected_version":0,"changes":{"TELESRV_SERVERLESS_ENABLE":"true"}}`
+	rec := httptest.NewRecorder()
+	srv.handleApplyServerConfigAPI(rec, httptest.NewRequest(http.MethodPost, "/api/actions/apply-server-config", strings.NewReader(body)))
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestServerConfigApplyRejectsEnableWithMissingSecrets covers CFG-047: enabling
+// a feature that requires secrets is refused server-side while those secrets
+// are not configured (no Vault here).
+func TestServerConfigApplyRejectsEnableWithMissingSecrets(t *testing.T) {
+	srv, _ := configTestServer(t)
+	body := `{"command_id":"","reason":"test","confirm":true,"expected_version":0,"changes":{"TELESRV_DONATIONS_ENABLED":"true"}}`
+	rec := httptest.NewRecorder()
+	srv.handleApplyServerConfigAPI(rec, httptest.NewRequest(http.MethodPost, "/api/actions/apply-server-config", strings.NewReader(body)))
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "secret") {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestRestartPendingClearsAfterAck covers spec 512: a Restart change leaves its
+// feature pending until a start records the applied version.
+func TestRestartPendingClearsAfterAck(t *testing.T) {
+	ctx := context.Background()
+	srv, st := configTestServer(t)
+	if _, err := st.ApplyRevision(ctx, 0, "a", "port", []store.ConfigChangeInput{
+		{Key: "TELESRV_LISTEN", Value: "0.0.0.0:2398", Action: store.ConfigChangeSet, FeatureID: "server-networking"},
+	}); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	pending, err := srv.restartPendingByFeature(ctx, st)
+	if err != nil {
+		t.Fatalf("pending: %v", err)
+	}
+	if !pending["server-networking"] {
+		t.Fatalf("expected server-networking restart pending, got %v", pending)
+	}
+	if err := st.RecordRestartAck(ctx, 1, "telesrv", "startup"); err != nil {
+		t.Fatalf("ack: %v", err)
+	}
+	pending, _ = srv.restartPendingByFeature(ctx, st)
+	if pending["server-networking"] {
+		t.Fatalf("pending not cleared after ack: %v", pending)
+	}
+}

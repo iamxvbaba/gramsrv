@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
@@ -43,8 +44,12 @@ func clampQueryInt(raw string, def, min, max int) int {
 // nil when the process has no database (a configuration-free test or a
 // deployment without Postgres).
 func (s *server) configStore() store.ServerConfigStore {
-	if s.cfgStore == nil && s.read != nil && s.read.pool != nil {
-		s.cfgStore = postgres.NewServerConfigStore(s.read.pool, config.FeatureFor)
+	if s.cfgStore == nil {
+		s.cfgOnce.Do(func() {
+			if s.read != nil && s.read.pool != nil {
+				s.cfgStore = postgres.NewServerConfigStore(s.read.pool, config.FeatureFor)
+			}
+		})
 	}
 	return s.cfgStore
 }
@@ -287,10 +292,112 @@ func (s *server) handlePatchServerConfigAPI(w http.ResponseWriter, r *http.Reque
 		writeAPIError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	if err := s.validateCandidate(ctx, plan); err != nil {
+		writeAPIError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"dry_run": true, "expected_version": body.ExpectedVersion,
 		"affected": plan, "restart_required": anyRestart(plan),
 	})
+}
+
+// validateCandidate validates the complete candidate before it is persisted
+// (spec 4.4): the whole-config loader runs with the proposed overrides applied
+// (cross-cutting rules such as serverless-without-listener are enforced), and
+// enabling a feature with unmet Requires or missing required secrets is refused
+// (CFG-046/047) — server-side, so the API cannot bypass the UI gate.
+func (s *server) validateCandidate(ctx context.Context, plan []configChangePlan) error {
+	st := s.configStore()
+	base := map[string]string{}
+	if st != nil {
+		overrides, _, err := s.effectiveOverrides(ctx, st)
+		if err == nil {
+			base = overrides
+		}
+	}
+	proposed := make(map[string]string, len(base))
+	for k, v := range base {
+		proposed[k] = v
+	}
+	for _, p := range plan {
+		if p.Action == string(store.ConfigChangeDelete) {
+			delete(proposed, p.Key)
+		} else {
+			proposed[p.Key] = p.Value
+		}
+	}
+	if err := config.ValidateOverrides(proposed); err != nil {
+		return err
+	}
+	return s.validateEnablement(ctx, base, proposed)
+}
+
+func (s *server) validateEnablement(ctx context.Context, base, proposed map[string]string) error {
+	byID := map[string]config.FeatureSpec{}
+	for _, f := range config.FeatureCatalog() {
+		byID[f.ID] = f
+	}
+	enabled := func(f config.FeatureSpec, m map[string]string) bool {
+		if f.EnabledKey == "" {
+			return true
+		}
+		spec, ok := config.Lookup(f.EnabledKey)
+		if !ok {
+			return true
+		}
+		raw, present := m[f.EnabledKey]
+		if !present {
+			b, _ := spec.Default.(bool)
+			return b
+		}
+		parsed, err := config.ParseValue(spec, raw)
+		if err != nil {
+			return false
+		}
+		b, _ := parsed.(bool)
+		return b
+	}
+	for _, f := range config.FeatureCatalog() {
+		if f.EnabledKey == "" {
+			continue
+		}
+		// Only a feature being turned ON by this candidate is gated; an
+		// already-enabled feature is not re-litigated by an unrelated change.
+		if !enabled(f, proposed) || enabled(f, base) {
+			continue
+		}
+		for _, dep := range f.Requires {
+			d, ok := byID[dep]
+			if ok && !enabled(d, proposed) {
+				return fmt.Errorf("cannot enable %s: it requires %s, which is not enabled", f.ID, dep)
+			}
+		}
+		if len(f.Secrets) > 0 && !s.secretsConfigured(ctx, f.Secrets) {
+			return fmt.Errorf("cannot enable %s: configure its %d required secret(s) first", f.ID, len(f.Secrets))
+		}
+	}
+	return nil
+}
+
+// secretsConfigured reports whether every named secret is present in Vault.
+func (s *server) secretsConfigured(ctx context.Context, keys []string) bool {
+	store := s.secretStore()
+	if store == nil || !store.Available() {
+		return false
+	}
+	data, _, err := store.Read(ctx)
+	if err != nil {
+		return false
+	}
+	for _, key := range keys {
+		if _, ok := data[key]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func anyRestart(plan []configChangePlan) bool {
@@ -324,6 +431,15 @@ func (s *server) handleApplyServerConfigAPI(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	details := planDetails(plan)
+	{
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		err := s.validateCandidate(ctx, plan)
+		cancel()
+		if err != nil {
+			writeAPIError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+	}
 	if meta.DryRun {
 		writeJSON(w, http.StatusOK, serverCommandResult(meta, "server.apply_config", nil, "configuration validated (dry run)", details))
 		return
@@ -519,24 +635,32 @@ func (s *server) buildFeatureJSON(fs config.FeatureSpec, overrides map[string]st
 	return out
 }
 
-// restartPendingByFeature reports features whose most recent revision changed a
-// Restart-class key.
+// restartPendingByFeature reports features whose latest Restart-class change is
+// newer than the last recorded restart (spec 512). A Hot change to another
+// feature no longer clears the badge, and the badge clears only when a process
+// start records the applied version (see cmd/telesrv's reloader).
 func (s *server) restartPendingByFeature(ctx context.Context, st store.ServerConfigStore) (map[string]bool, error) {
 	out := map[string]bool{}
-	version, err := st.CurrentVersion(ctx)
+	ack, err := st.LatestRestartAck(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if version == 0 {
-		return out, nil
-	}
-	changes, err := st.ListChanges(ctx, version)
+	revisions, _, err := st.ListRevisions(ctx, 200, 0)
 	if err != nil {
 		return nil, err
 	}
-	for _, ch := range changes {
-		if spec, ok := config.Lookup(ch.ConfigKey); ok && spec.Reload == config.ReloadRestart {
-			out[ch.FeatureID] = true
+	for _, rev := range revisions {
+		if rev.Version <= ack {
+			break
+		}
+		changes, err := st.ListChanges(ctx, rev.Version)
+		if err != nil {
+			return nil, err
+		}
+		for _, ch := range changes {
+			if spec, ok := config.Lookup(ch.ConfigKey); ok && spec.Reload == config.ReloadRestart {
+				out[ch.FeatureID] = true
+			}
 		}
 	}
 	return out, nil
@@ -634,7 +758,12 @@ func (s *server) handleTestFeatureAPI(w http.ResponseWriter, r *http.Request) {
 	if fs.SetupCheck != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		if err := fs.SetupCheck(ctx, config.Config{}); err != nil {
+		// Pass the effective configuration so a check can read its settings.
+		cfgArg, err := config.Load()
+		if err != nil {
+			cfgArg = config.Config{}
+		}
+		if err := fs.SetupCheck(ctx, cfgArg); err != nil {
 			status = "error"
 			detail = err.Error()
 		}

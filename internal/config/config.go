@@ -1109,6 +1109,9 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	if err := checkUnknownEnv(configMode); err != nil {
+		return Config{}, err
+	}
 	fileEnv, err := loadConfigEnvMode(configMode)
 	if err != nil {
 		return Config{}, err
@@ -3052,6 +3055,9 @@ func (e envSource) envOr(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
 	}
+	if v, ok := persistentOverride(key); ok && v != "" {
+		return v
+	}
 	if v := e[key]; v != "" {
 		return v
 	}
@@ -3062,6 +3068,9 @@ func (e envSource) envOr(key, def string) string {
 // environment value must override a non-empty config-file value or default.
 func (e envSource) envAllowEmptyOr(key, def string) string {
 	if v, ok := os.LookupEnv(key); ok {
+		return v
+	}
+	if v, ok := persistentOverride(key); ok {
 		return v
 	}
 	if v, ok := e[key]; ok {

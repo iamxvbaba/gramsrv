@@ -87,8 +87,8 @@ func (q *Queries) InsertConfigChange(ctx context.Context, arg InsertConfigChange
 }
 
 const insertConfigRevision = `-- name: InsertConfigRevision :exec
-INSERT INTO config_revisions (version, snapshot, actor, reason, applied_at)
-VALUES ($1, $2, $3, $4, now())
+INSERT INTO config_revisions (version, snapshot, actor, reason)
+VALUES ($1, $2, $3, $4)
 `
 
 type InsertConfigRevisionParams struct {
@@ -106,6 +106,32 @@ func (q *Queries) InsertConfigRevision(ctx context.Context, arg InsertConfigRevi
 		arg.Reason,
 	)
 	return err
+}
+
+const insertRestartAck = `-- name: InsertRestartAck :exec
+INSERT INTO config_restart_acks (version, actor, reason) VALUES ($1, $2, $3)
+`
+
+type InsertRestartAckParams struct {
+	Version int64
+	Actor   string
+	Reason  string
+}
+
+func (q *Queries) InsertRestartAck(ctx context.Context, arg InsertRestartAckParams) error {
+	_, err := q.db.Exec(ctx, insertRestartAck, arg.Version, arg.Actor, arg.Reason)
+	return err
+}
+
+const latestRestartAckVersion = `-- name: LatestRestartAckVersion :one
+SELECT COALESCE(MAX(version), 0)::bigint AS version FROM config_restart_acks
+`
+
+func (q *Queries) LatestRestartAckVersion(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, latestRestartAckVersion)
+	var version int64
+	err := row.Scan(&version)
+	return version, err
 }
 
 const listConfigChangesByVersion = `-- name: ListConfigChangesByVersion :many
@@ -266,6 +292,17 @@ SELECT pg_advisory_xact_lock($1::bigint)
 // so multiple instances converge on the same revision (Phase B exit criteria).
 func (q *Queries) LockServerConfig(ctx context.Context, lockKey int64) error {
 	_, err := q.db.Exec(ctx, lockServerConfig, lockKey)
+	return err
+}
+
+const markConfigRevisionsApplied = `-- name: MarkConfigRevisionsApplied :exec
+UPDATE config_revisions
+SET applied_at = now()
+WHERE version <= $1 AND applied_at IS NULL
+`
+
+func (q *Queries) MarkConfigRevisionsApplied(ctx context.Context, version int64) error {
+	_, err := q.db.Exec(ctx, markConfigRevisionsApplied, version)
 	return err
 }
 

@@ -766,6 +766,20 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 	if opts.customPath != "" {
 		cfg.CustomDir = opts.customPath
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// Apply the persisted non-secret overrides (Configuration Center L1) so a
+	// Restart-class change saved in the UI takes effect on this start. The read
+	// is best-effort: on a fresh database the table may not exist yet, in which
+	// case there is nothing to apply.
+	if overrides := loadPersistedOverrides(ctx, cfg.PostgresDSN); len(overrides) > 0 {
+		merged, mergeErr := config.LoadWithOverrides(overrides)
+		if mergeErr != nil {
+			return fmt.Errorf("apply persisted configuration overrides: %w", mergeErr)
+		}
+		cfg = merged
+		logger.Info("applied persisted configuration overrides", zap.Int("count", len(overrides)))
+	}
 	logConfigDrift(logger)
 	if err := branding.Configure(cfg.Branding); err != nil {
 		return fmt.Errorf("configure branding: %w", err)
@@ -834,8 +848,6 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		zap.Int64("rsa_fingerprint", fingerprint),
 	)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	metricRegistry := obsmetrics.New()
 	metricRegistry.AddGaugeProvider(goRuntimeGaugeSamples)
 

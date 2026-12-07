@@ -1347,6 +1347,14 @@ type ConfigChange struct {
 	NewHash   *string
 }
 
+type ConfigRestartAck struct {
+	ID      int64
+	Version int64
+	Actor   string
+	Reason  string
+	AckedAt pgtype.Timestamptz
+}
+
 type ConfigRevision struct {
 	Version   int64
 	Snapshot  []byte

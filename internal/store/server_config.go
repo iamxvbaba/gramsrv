@@ -102,4 +102,10 @@ type ServerConfigStore interface {
 	ListChanges(ctx context.Context, version int64) ([]ConfigChange, error)
 	// ListRevisionsForFeature returns revision versions that touched a feature.
 	ListRevisionsForFeature(ctx context.Context, featureID string, limit int) ([]int64, error)
+	// RecordRestartAck records that a process started at version (the persisted
+	// configuration up to and including it has been applied). A Restart change
+	// newer than the latest ack keeps its feature "restart pending".
+	RecordRestartAck(ctx context.Context, version int64, actor, reason string) error
+	// LatestRestartAck returns the highest acknowledged version (0 when none).
+	LatestRestartAck(ctx context.Context) (int64, error)
 }

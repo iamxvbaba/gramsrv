@@ -206,9 +206,16 @@ func seal() {
 	registrySealed = true
 }
 
+// sealOnce guards sealFeatures so the registry and feature catalog are linked
+// exactly once, on the first access, in the running process as well as in tests.
+var sealOnce sync.Once
+
+func ensureSealed() { sealOnce.Do(sealFeatures) }
+
 // Registry returns every registered Spec in registration order. The slice is a
 // copy; callers may not mutate the registry through it.
 func Registry() []Spec {
+	ensureSealed()
 	registryMu.Lock()
 	defer registryMu.Unlock()
 	out := make([]Spec, 0, len(registryOrder))
@@ -241,6 +248,7 @@ func registeredKeys() map[string]struct{} {
 // key is not registered. It lets the persistence layer attribute a
 // rollback-derived change to the owning feature (CFG-015).
 func FeatureFor(key string) string {
+	ensureSealed()
 	s, ok := Lookup(key)
 	if !ok {
 		return ""

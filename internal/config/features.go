@@ -189,6 +189,7 @@ func checkFeatureAcyclic() {
 
 // FeatureCatalog returns every FeatureSpec, in declaration order.
 func FeatureCatalog() []FeatureSpec {
+	ensureSealed()
 	out := make([]FeatureSpec, 0, len(featureOrder))
 	for _, id := range featureOrder {
 		out = append(out, *featureByID[id])
@@ -198,6 +199,7 @@ func FeatureCatalog() []FeatureSpec {
 
 // Feature returns one FeatureSpec by id.
 func Feature(id string) (FeatureSpec, bool) {
+	ensureSealed()
 	f, ok := featureByID[id]
 	if !ok {
 		return FeatureSpec{}, false
