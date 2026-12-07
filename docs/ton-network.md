@@ -166,9 +166,11 @@ and the item contract).
 `internal/app/nameauction` runs collectible username and +888 number auctions.
 Bids and settlement are persisted through `store.NameAuctionStore` (Postgres in
 production, in-memory in tests); a live name is unique, overbids and ties are
-refused, and settlement hands the name to the winner through an `Assigner` so
-the ownership registry is updated exactly once. The `ton.AuctionChain` contract
-remains for a future on-chain escrow.
+refused, and settlement hands the name to the winner through the `Assigner` so
+the ownership registry is updated exactly once. When
+`TELESRV_TON_AUCTION_ADDRESS` is set the auction is additionally escrowed on
+chain: `internal/ton/auction_v2.go` builds the ABI v2 bodies and a reconciler
+opens, mirrors and settles them (see [Name-auction escrow](#name-auction-escrow)).
 
 On the gift side, `CompleteStarGiftWithdrawalOnChain` writes the mainnet
 owner/gift addresses that CustomFragment verified, completing the
@@ -185,14 +187,44 @@ it to the registry, so "send this NFT gift to a user" is exercised end to end
 without a network. The same path serves collectible gifts, usernames and +888
 numbers.
 
-Name auctions are **admin bookkeeping**: the admin API drives open/bid/settle and
-stores them in `name_auctions` / `name_auction_bids`; there is no on-chain escrow,
-no payment and no balance movement (the client uses Fragment for a real auction).
-Bids are validated TON addresses; `owner_address` is optional and validated too.
-Settlement marks the auction settled and hands the name to the winner through the
-`Assigner` when one is wired (the production wiring currently has none, so it is
-bookkeeping-only); the `ton.AuctionChain` contract remains for a future on-chain
-escrow.
+Name auctions are **admin bookkeeping first**: the admin API drives open/bid/settle
+and stores them in `name_auctions` / `name_auction_bids`. Bids are validated TON
+addresses; `owner_address` is optional and validated too. Settlement marks the
+auction settled and hands the name to the winner through the `Assigner`: the
+production `RegistryAssigner` resolves the winning wallet address back to its
+account and moves the collectible username or +888 number, keyed by the auction
+id so a retry is a no-op. The optional on-chain escrow is described next.
+
+## Name-auction escrow
+
+`TELESRV_TON_AUCTION_ADDRESS` (with `TELESRV_TON_AUCTION_OWNER_USER_ID`, the
+custody wallet that owns the contract) turns the auction into an escrowed one.
+The ABI is `docs/ton-abi-v2.md`'s name-auction v2 (`contracts/auction`), keyed by
+`sha256(name)` (`ton.AuctionNameHash`).
+
+- **Open** attaches an `AuctionOpen` body from the custody wallet
+  (`wallet.ChainService.TransferBody`) so the auction and its floor exist on
+  chain. **Settle** attaches `AuctionSettle`, releasing the winning bid to the
+  contract owner before the name is handed over. A `ton.ErrAuctionClosed` from
+  the contract is treated as already converged.
+- **Bid mirroring** runs in `nameauction.Reconciler`: it reads the escrow auction
+  through the contract's `auctionData` get-method (`ton.AuctionV2ByHash`) and
+  imports on-chain bids that beat the stored leader. The offline simulator
+  returns the full bid ladder (`AuctionV2Bids`); the live lite-client has no event
+  index, so it falls back to the highest-bid projection.
+- **Reconciliation** is idempotent: a locally created auction absent from the
+  chain is opened, a locally settled one whose escrow is still open is settled,
+  and mirrored bids are deduplicated by amount.
+
+`TELESRV_TON_AUCTION_OPEN_VALUE_NANOTON` (default `50000000`) is the value
+attached to an open call. With no contract configured the whole feature is
+inert, exactly as before.
+
+A contract keeps a settled auction in its map forever, so a given name can be
+auctioned on chain only once. A second auction for the same name cannot be
+opened; `Reconcile` sees the already-settled on-chain entry and leaves the new
+row as server-side bookkeeping instead of re-opening it (which the contract
+rejects).
 
 Gasless is **not available**: telesrv runs no fee relayer, and an on-chain
 transfer's fee is paid from the sender's own custodial wallet. `wallet.getGaslessInfo`
@@ -374,9 +406,9 @@ top-up would be invisible.
   offline chain implements both.
 - **NFT owner indexer**: the lite-server API cannot list NFTs by owner, so the
   live client's `wallet.getNfts` reports an empty collection.
-- **On-chain auction escrow** and a registry `Assigner`: name auctions are
-  server-side bookkeeping today, and `ton.AuctionChain` is kept for a future
-  escrow contract.
+- **Auction escrow bid index**: the live lite-client cannot enumerate an
+  auction's bid ladder, so the reconciler mirrors only the highest bid there; a
+  full ladder needs an indexer layered on top (the offline chain has it).
 - **TON Connect `ton_proof`**: `wallet.tonconnect*` OAuth verifies the wallet's
   Ed25519 signature over the session challenge, not the domain-separated
   `ton-proof-item-v2` digest a stock TON wallet emits.

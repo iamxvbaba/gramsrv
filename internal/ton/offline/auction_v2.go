@@ -3,6 +3,7 @@ package offline
 import (
 	"context"
 	"encoding/hex"
+	"slices"
 	"time"
 
 	"github.com/xssnick/tonutils-go/tvm/cell"
@@ -46,6 +47,26 @@ func (c *Chain) AuctionV2ByHash(ctx context.Context, name string) (ton.Auction, 
 	return *auction, true, nil
 }
 
+// AuctionV2Bids returns the on-chain bids for a name, newest first.
+func (c *Chain) AuctionV2Bids(_ context.Context, name string, limit int) ([]ton.AuctionBid, error) {
+	key := hex.EncodeToString(ton.AuctionNameHash(name))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	auction, ok := c.auctionByHash[key]
+	if !ok {
+		return nil, ton.ErrAuctionNotFound
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+	list := slices.Clone(c.bids[auction.ID])
+	slices.Reverse(list)
+	if len(list) > limit {
+		list = list[:limit]
+	}
+	return list, nil
+}
+
 // ApplyAuctionV2 applies one on-chain auction body from a sender. Public seam
 // for tests; production applies bodies through SendExternal.
 func (c *Chain) ApplyAuctionV2(senderAddress string, body *cell.Cell) error {
@@ -73,6 +94,14 @@ func (c *Chain) applyAuctionV2FromLocked(senderKey string, body *cell.Cell) erro
 	now := c.now()
 	switch msg.Op {
 	case ton.AuctionV2OpenOp:
+		// Mirror the contract's guards: the open must name the sender as owner
+		// and must not already be in the past (applyOpen asserts both).
+		if msg.Owner == nil || msg.Owner.String() != senderKey {
+			return ton.ErrAuctionInputInvalid
+		}
+		if int64(msg.EndsAt) <= now.Unix() {
+			return ton.ErrAuctionInputInvalid
+		}
 		if _, exists := c.auctionByHash[key]; exists {
 			return nil
 		}
@@ -113,3 +142,8 @@ func (c *Chain) applyAuctionV2FromLocked(senderKey string, body *cell.Cell) erro
 	}
 	return nil
 }
+
+var (
+	_ ton.AuctionV2Backend    = (*Chain)(nil)
+	_ ton.AuctionV2Configurer = (*Chain)(nil)
+)

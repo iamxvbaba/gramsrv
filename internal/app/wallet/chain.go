@@ -77,6 +77,23 @@ type NFTTransferRequest struct {
 	Gas            ton.GasOverride
 }
 
+// ChainBodyTransferRequest sends an arbitrary internal message body from a
+// server-custodied wallet. It is how the name-auction escrow submits its
+// AuctionOpen/AuctionSettle bodies to the configured contract, where the
+// attached value is the escrow deposit attached to the contract call.
+type ChainBodyTransferRequest struct {
+	FromUserID int64
+	ToAddress  string
+	// AmountNanoton is the value attached to the internal message. It is the
+	// escrow deposit for an open body and may be zero for a settle body.
+	AmountNanoton int64
+	// Body is the internal message body. It must be non-nil.
+	Body *cell.Cell
+	// Bounce requests a bounced message if the destination rejects the body.
+	Bounce bool
+	Gas    ton.GasOverride
+}
+
 // ChainKeyStore is the narrow slice of wallet storage the chain service needs:
 // the sealed custody key of a server-generated wallet.
 type ChainKeyStore interface {
@@ -114,6 +131,48 @@ func (s *ChainService) Account(ctx context.Context, address string) (ton.Account
 		return ton.Account{}, ErrChainDisabled
 	}
 	return s.chain.Account(ctx, address)
+}
+
+// CustodyAddress reports the on-chain address of the custodial wallet that signs
+// for userID. The name-auction escrow compares it with the auction contract's
+// configured owner, so the open body names the address that will actually send
+// it. It fails closed for an imported (keyless) wallet.
+func (s *ChainService) CustodyAddress(ctx context.Context, userID int64) (string, bool, error) {
+	if s == nil || s.keys == nil || s.store == nil {
+		return "", false, ErrChainDisabled
+	}
+	if userID <= 0 {
+		return "", false, ErrChainInvalidRequest
+	}
+	record, found, err := s.store.WalletKey(ctx, userID)
+	if err != nil {
+		return "", false, err
+	}
+	if !found || record == nil {
+		return "", false, nil
+	}
+	ciphertext, err := base64.RawStdEncoding.DecodeString(record.Ciphertext)
+	if err != nil {
+		return "", false, ErrChainKeyMissing
+	}
+	nonce, err := base64.RawStdEncoding.DecodeString(record.Nonce)
+	if err != nil {
+		return "", false, ErrChainKeyMissing
+	}
+	private, err := s.keys.Open(ciphertext, nonce)
+	if err != nil {
+		return "", false, ErrWalletKeyFile
+	}
+	defer clear(private)
+	if len(private) != ed25519.PrivateKeySize {
+		return "", false, ErrChainKeyMissing
+	}
+	public := ed25519.PrivateKey(private).Public().(ed25519.PublicKey)
+	_, sender, err := EngineAccount(public, s.testnet)
+	if err != nil {
+		return "", false, err
+	}
+	return sender.String(), true, nil
 }
 
 // Gas returns the deployment policy, so a caller can render the fee ceiling
@@ -318,6 +377,90 @@ func (s *ChainService) TransferNFT(ctx context.Context, req NFTTransferRequest) 
 		return ChainTransferResult{}, err
 	}
 	return ChainTransferResult{Network: s.chain.Network(), SenderAddress: sender.String(), Seqno: seqno, TotalDebitNanoton: forward}, nil
+}
+
+// TransferBody builds, signs and submits one internal message carrying an
+// arbitrary body from the sender's custodial wallet. The name-auction escrow
+// uses it to call its contract (open/settle); it fails closed like Transfer.
+func (s *ChainService) TransferBody(ctx context.Context, req ChainBodyTransferRequest) (ChainTransferResult, error) {
+	if s == nil || s.chain == nil || s.keys == nil || s.store == nil {
+		return ChainTransferResult{}, ErrChainDisabled
+	}
+	if req.FromUserID <= 0 || req.ToAddress == "" || req.Body == nil || req.AmountNanoton < 0 {
+		return ChainTransferResult{}, ErrChainInvalidRequest
+	}
+	dst, err := ton.ParseAddress(req.ToAddress)
+	if err != nil {
+		return ChainTransferResult{}, ErrChainInvalidRequest
+	}
+	gas, err := s.gas.Apply(req.Gas)
+	if err != nil {
+		return ChainTransferResult{}, ErrChainInvalidRequest
+	}
+
+	record, found, err := s.store.WalletKey(ctx, req.FromUserID)
+	if err != nil {
+		return ChainTransferResult{}, err
+	}
+	if !found || record == nil {
+		return ChainTransferResult{}, ErrChainKeyMissing
+	}
+	ciphertext, err := base64.RawStdEncoding.DecodeString(record.Ciphertext)
+	if err != nil {
+		return ChainTransferResult{}, ErrChainKeyMissing
+	}
+	nonce, err := base64.RawStdEncoding.DecodeString(record.Nonce)
+	if err != nil {
+		return ChainTransferResult{}, ErrChainKeyMissing
+	}
+	private, err := s.keys.Open(ciphertext, nonce)
+	if err != nil {
+		return ChainTransferResult{}, ErrWalletKeyFile
+	}
+	defer clear(private)
+	if len(private) != ed25519.PrivateKeySize {
+		return ChainTransferResult{}, ErrChainKeyMissing
+	}
+	public := ed25519.PrivateKey(private).Public().(ed25519.PublicKey)
+	stateInit, sender, err := EngineAccount(public, s.testnet)
+	if err != nil {
+		return ChainTransferResult{}, err
+	}
+	account, err := s.chain.Account(ctx, sender.String())
+	if err != nil {
+		return ChainTransferResult{}, err
+	}
+	required := req.AmountNanoton
+	if gas.MaxFeeNanoton > 0 {
+		if required > math.MaxInt64-gas.MaxFeeNanoton {
+			return ChainTransferResult{}, ErrChainInsufficient
+		}
+		required += gas.MaxFeeNanoton
+	}
+	if account.BalanceNanoton < required {
+		return ChainTransferResult{}, ErrChainInsufficient
+	}
+	var seqno uint32
+	if account.Active {
+		if seqno, err = s.chain.Seqno(ctx, sender.String()); err != nil {
+			return ChainTransferResult{}, err
+		}
+	}
+	expiry := uint32(s.now().Add(gas.Expiry).Unix())
+	body, err := ton.BuildWalletEngineTransferBodyWithBody(dst, req.AmountNanoton, req.Body, seqno, expiry, gas.SendMode, req.Bounce, s.testnet)
+	if err != nil {
+		return ChainTransferResult{}, err
+	}
+	signature := ed25519.Sign(ed25519.PrivateKey(private), body.Hash())
+	signed := cell.BeginCell().MustStoreSlice(signature, 512).MustStoreRef(body).EndCell()
+	ext := &tlb.ExternalMessage{DstAddr: sender, Body: signed}
+	if !account.Active {
+		ext.StateInit = stateInit
+	}
+	if err := s.chain.SendExternal(ctx, ext); err != nil {
+		return ChainTransferResult{}, err
+	}
+	return ChainTransferResult{Network: s.chain.Network(), SenderAddress: sender.String(), Seqno: seqno, TotalDebitNanoton: req.AmountNanoton}, nil
 }
 
 // chainBalanceSource answers a wallet's balance from the real chain instead of

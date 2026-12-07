@@ -24,6 +24,7 @@ import (
 	"github.com/iamxvbaba/td/clock"
 	"github.com/iamxvbaba/td/exchange"
 	"github.com/iamxvbaba/td/tg"
+	"github.com/xssnick/tonutils-go/tvm/cell"
 
 	adminapp "telesrv/internal/admin"
 	"telesrv/internal/adminapi"
@@ -141,6 +142,23 @@ func main() {
 		_ = logger.Sync() // os.Exit skips defers; buffered writes need an explicit flush of the error log
 		os.Exit(1)
 	}
+}
+
+// auctionEscrowSender submits name-auction escrow bodies from the custody wallet
+// that owns the configured auction contract, through the wallet chain service.
+type auctionEscrowSender struct {
+	chain *walletapp.ChainService
+	owner int64
+}
+
+func (a auctionEscrowSender) SendAuctionBody(ctx context.Context, toAddress string, amountNanoton int64, body *cell.Cell) error {
+	if a.chain == nil {
+		return walletapp.ErrChainDisabled
+	}
+	_, err := a.chain.TransferBody(ctx, walletapp.ChainBodyTransferRequest{
+		FromUserID: a.owner, ToAddress: toAddress, AmountNanoton: amountNanoton, Body: body, Bounce: true,
+	})
+	return err
 }
 
 // runOptions carries process-level flags that override loaded config values.
@@ -2144,6 +2162,11 @@ func run(logger *zap.Logger, opts runOptions) error {
 		chainTransactions   storepkg.WalletChainTransactionStore
 		giftMarket          ton.GiftMarketChain
 		onrampService       rpc.OnrampService
+		// Hoisted so the name-auction escrow (built later, near the admin wiring)
+		// can reuse the live chain, the custody send path and the wallet bindings.
+		tonChain           ton.Chain
+		tonChainService    *walletapp.ChainService
+		walletAddrResolver func(context.Context, string) (int64, bool, error)
 	)
 	// Wallet on-ramp: the RPC surface is served from the configured gateways.
 	// createOnrampSession opens a wallet_topup payment intent through the
@@ -2181,6 +2204,10 @@ func run(logger *zap.Logger, opts runOptions) error {
 		if err := walletStore.ValidateKeyCipher(walletKeys); err != nil {
 			return fmt.Errorf("validate wallet custody keys: %w", err)
 		}
+		// Wallet bindings are available whenever the wallet store is, so the
+		// name-auction assigner can resolve a winner address even with the chain
+		// read-only. The escrow itself is wired only under cfg.TONEnabled.
+		walletAddrResolver = walletStore.WalletUserByAddress
 		// The balance source is the real chain when TON is enabled, and the
 		// local ledger otherwise. Either way the rest of the wallet is unchanged.
 		walletBalance := walletapp.TONLedgerBalanceSource(starGiftLifecycleStore.TonBalance)
@@ -2226,6 +2253,8 @@ func run(logger *zap.Logger, opts runOptions) error {
 			if err != nil {
 				return fmt.Errorf("configure ton chain service: %w", err)
 			}
+			tonChain = chain
+			tonChainService = chainService
 			// The Layer 234 on-chain gift marketplace is enabled only when its
 			// contract is configured; otherwise the methods fail closed.
 			if market, ok := chain.(ton.GiftMarketConfigurer); ok && cfg.TON.GiftMarketAddress != "" {
@@ -2244,6 +2273,12 @@ func run(logger *zap.Logger, opts runOptions) error {
 			}
 			if staking, ok := chain.(ton.StakingBackend); ok && staking.StakingPoolAddress() != "" {
 				walletOpts = append(walletOpts, walletapp.WithStaking(staking))
+			}
+			// The name-auction escrow contract is enabled only when its address is
+			// configured; otherwise auctions stay server-side bookkeeping.
+			if auction, ok := chain.(ton.AuctionV2Configurer); ok && cfg.TON.AuctionAddress != "" {
+				auction.SetAuctionAddress(cfg.TON.AuctionAddress)
+				logger.Info("ton name-auction contract configured", zap.String("address", cfg.TON.AuctionAddress))
 			}
 			walletBalance = walletapp.TONChainBalanceSource(chain, walletStore.WalletLinks)
 			chainAccountBalance := func(ctx context.Context, address string) (int64, error) {
@@ -2437,6 +2472,53 @@ func run(logger *zap.Logger, opts runOptions) error {
 	}, logger.Named("store").Named("read-model-listener"))
 	go readModelListener.Run(ctx)
 	activeSessions.SetLifecycleObserver(router)
+	// Collectible name auctions. The on-chain escrow is wired only when the
+	// contract and the custody wallet that owns it are both configured; otherwise
+	// the auction stays server-side bookkeeping (the Assigner still hands a
+	// settled name to the winner when a wallet binding resolves it).
+	var auctionEscrow *nameauctionapp.Escrow
+	if tonChain != nil && tonChainService != nil && cfg.TON.AuctionAddress != "" && cfg.TONAuctionOwnerUserID > 0 {
+		if backend, ok := tonChain.(ton.AuctionV2Backend); ok {
+			ownerAddr, bound, aerr := tonChainService.CustodyAddress(ctx, cfg.TONAuctionOwnerUserID)
+			switch {
+			case aerr != nil:
+				logger.Warn("name-auction escrow not enabled: cannot derive the owner wallet address", zap.Error(aerr))
+			case !bound:
+				logger.Warn("name-auction escrow not enabled: TELESRV_TON_AUCTION_OWNER_USER_ID has no custodial wallet",
+					zap.Int64("owner_user_id", cfg.TONAuctionOwnerUserID))
+			default:
+				auctionEscrow = nameauctionapp.NewEscrow(backend,
+					auctionEscrowSender{chain: tonChainService, owner: cfg.TONAuctionOwnerUserID},
+					ownerAddr, cfg.TON.AuctionOpenValueNanoton)
+				logger.Info("name-auction on-chain escrow enabled",
+					zap.String("address", cfg.TON.AuctionAddress), zap.Int64("owner_user_id", cfg.TONAuctionOwnerUserID))
+			}
+		}
+	}
+	// Build the assigner from whatever registries are wired; a phone-only or
+	// username-only deployment still gets one.
+	var (
+		usernameRegistry nameauctionapp.UsernameRegistry
+		phoneRegistry    nameauctionapp.PhoneRegistry
+	)
+	if usernamesService != nil {
+		usernameRegistry = usernamesService
+	}
+	if collectiblePhoneStore != nil {
+		phoneRegistry = collectiblePhoneStore
+	}
+	var nameAuctionAssigner nameauctionapp.Assigner
+	if walletAddrResolver != nil && (usernameRegistry != nil || phoneRegistry != nil) {
+		nameAuctionAssigner = nameauctionapp.NewRegistryAssigner(walletAddrResolver, usernameRegistry, phoneRegistry, "name-auction")
+	}
+	nameAuctionService := nameauctionapp.NewService(
+		nameauctionapp.WithStore(postgres.NewNameAuctionStore(pool)),
+		nameauctionapp.WithAssigner(nameAuctionAssigner),
+		nameauctionapp.WithEscrow(auctionEscrow),
+	)
+	if auctionEscrow != nil && auctionEscrow.Configured() {
+		go nameauctionapp.NewReconciler(nameAuctionService, 0, 0, logger.Named("nameauction").Named("reconcile")).Run(ctx)
+	}
 	adminService.Configure(adminapp.Dependencies{
 		Auth:                    authService,
 		Revoker:                 router,
@@ -2466,7 +2548,7 @@ func run(logger *zap.Logger, opts runOptions) error {
 		GifCatalog:              filesService,
 		Moderation:              moderationService,
 		Usernames:               usernamesService,
-		NameAuctions:            nameauctionapp.NewService(nameauctionapp.WithStore(postgres.NewNameAuctionStore(pool))),
+		NameAuctions:            nameAuctionService,
 		CollectiblePhones:       collectiblePhoneStore,
 		Rating:                  ratingService,
 		Verification:            verificationService,
