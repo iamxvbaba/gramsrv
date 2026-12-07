@@ -3503,6 +3503,7 @@ type User struct {
 	Scam                          bool
 	Fake                          bool
 	PremiumUpdatedAt              pgtype.Timestamptz
+	ColorCollectible              []byte
 }
 
 type UserBusinessProfile struct {

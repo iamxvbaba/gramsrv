@@ -94,3 +94,18 @@ func assertPostgresPeerColor(t *testing.T, got domain.PeerColor, hasColor bool, 
 		t.Fatalf("peer color = %+v, want has=%v color=%d bg=%d", got, hasColor, color, backgroundEmojiID)
 	}
 }
+func TestPeerColorFromModelCollectible(t *testing.T) {
+	raw := []byte(`{"collectible_id":1,"gift_emoji_id":2,"background_emoji_id":3,"accent_color":0,"stripe_colors":[0,1,16777215]}`)
+	if got := peerColorFromModel(false, 0, 0, raw); !got.Collectible.Valid() || got.Collectible.StripeColors[2] != 0xffffff {
+		t.Fatalf("decoded palette = %+v", got)
+	}
+	for _, raw := range []string{
+		`{"collectible_id":1,"gift_emoji_id":2,"background_emoji_id":3,"accent_color":-1}`,
+		`{"collectible_id":1,"gift_emoji_id":2,"background_emoji_id":3,"accent_color":"bad"}`,
+	} {
+		got := peerColorFromModel(true, 4, 5, []byte(raw))
+		if got.Collectible.ID != 0 || !got.HasColor || got.Color != 4 || got.BackgroundEmojiID != 5 {
+			t.Fatalf("fallback color = %+v", got)
+		}
+	}
+}

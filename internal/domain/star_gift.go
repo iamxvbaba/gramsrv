@@ -352,6 +352,17 @@ func CollectibleEmojiStatus(g UniqueStarGift) (EmojiStatusCollectible, bool) {
 	return status, status.Valid()
 }
 
+func GiftPeerColor(g UniqueStarGift) CollectiblePeerColor {
+	if g.ID <= 0 || g.Burned || g.Model.Document == nil || g.Model.Document.ID <= 0 || g.Pattern.Document == nil || g.Pattern.Document.ID <= 0 {
+		return CollectiblePeerColor{}
+	}
+	return CollectiblePeerColor{
+		ID: g.ID, GiftEmojiID: g.Model.Document.ID, BackgroundEmojiID: g.Pattern.Document.ID,
+		AccentColor:  g.Backdrop.CenterColor,
+		StripeColors: [3]int{g.Backdrop.CenterColor, g.Backdrop.PatternColor, g.Backdrop.EdgeColor},
+	}
+}
+
 type StarGiftCurrency string
 
 const (

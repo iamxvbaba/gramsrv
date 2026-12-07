@@ -186,7 +186,7 @@ func (s *UserStore) Search(ctx context.Context, currentUserID int64, query, phon
 			EmojiStatusDocumentID:  row.EmojiStatusDocumentID,
 			EmojiStatusUntil:       int(row.EmojiStatusUntil),
 			EmojiStatusCollectible: collectible,
-			Color:                  peerColorFromModel(row.ColorSet, row.Color, row.ColorBackgroundEmojiID),
+			Color:                  peerColorFromModel(row.ColorSet, row.Color, row.ColorBackgroundEmojiID, row.ColorCollectible),
 			ProfileColor:           peerColorFromModel(row.ProfileColorSet, row.ProfileColor, row.ProfileColorBackgroundEmojiID),
 			LinkedCommunityID:      row.LinkedCommunityID,
 			LastSeenAt:             int(row.LastSeenAt),
@@ -937,7 +937,12 @@ func (s *UserStore) UpdateColor(ctx context.Context, userID int64, forProfile bo
 		}
 		return userFromModel(row), nil
 	}
+	palette, err := json.Marshal(color.Collectible)
+	if err != nil {
+		return domain.User{}, err
+	}
 	row, err := s.q.UpdateUserColor(ctx, sqlcgen.UpdateUserColorParams{
+		ColorCollectible:  palette,
 		ID:                userID,
 		ColorSet:          color.HasColor,
 		Color:             int32(color.Color),
@@ -1004,7 +1009,7 @@ func userFromModel(r sqlcgen.User) domain.User {
 		Birthday:               domain.Birthday{Day: int(r.BirthdayDay), Month: int(r.BirthdayMonth), Year: int(r.BirthdayYear)},
 		PersonalChannelID:      r.PersonalChannelID,
 		LinkedCommunityID:      r.LinkedCommunityID,
-		Color:                  peerColorFromModel(r.ColorSet, r.Color, r.ColorBackgroundEmojiID),
+		Color:                  peerColorFromModel(r.ColorSet, r.Color, r.ColorBackgroundEmojiID, r.ColorCollectible),
 		ProfileColor:           peerColorFromModel(r.ProfileColorSet, r.ProfileColor, r.ProfileColorBackgroundEmojiID),
 		LastSeenAt:             int(r.LastSeenAt),
 		Deleted:                r.DeletedAt.Valid,
@@ -1052,8 +1057,15 @@ func mustDecodeEmojiStatusCollectible(id *int64, raw []byte) domain.EmojiStatusC
 	return collectible
 }
 
-func peerColorFromModel(hasColor bool, color int32, backgroundEmojiID int64) domain.PeerColor {
+func peerColorFromModel(hasColor bool, color int32, backgroundEmojiID int64, raw ...[]byte) domain.PeerColor {
+	var palette domain.CollectiblePeerColor
+	if len(raw) != 0 {
+		if err := json.Unmarshal(raw[0], &palette); err != nil || !palette.Valid() {
+			palette = domain.CollectiblePeerColor{}
+		}
+	}
 	return domain.PeerColor{
+		Collectible:       palette,
 		HasColor:          hasColor,
 		Color:             int(color),
 		BackgroundEmojiID: backgroundEmojiID,
