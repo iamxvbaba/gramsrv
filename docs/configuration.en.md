@@ -6,7 +6,7 @@
 
 Chinese version: [configuration.zh-CN.md](configuration.zh-CN.md)
 
-This document describes every setting loaded by `internal/config`. Defaults and validation behavior in `internal/config/config.go` are authoritative. All settings require a process restart; telesrv does not hot-reload configuration.
+This document describes every setting loaded by `internal/config`. Defaults and validation behavior in `internal/config/config.go` are authoritative. Most settings still require a process restart. With the [Configuration Center](configuration-center.md), a setting's registry `Reload` class decides how a change is applied: `Hot` swaps the value into the running process on the next access (for example `TELESRV_LOG_LEVEL`), `Rebuild` swaps it and rebuilds the affected resource, and `Restart` is persisted but only takes effect after a restart.
 
 ## 1. Loading, syntax, and precedence
 

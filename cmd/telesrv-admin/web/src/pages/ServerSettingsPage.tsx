@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import { createPortal } from "react-dom";
 import { api, errorMessage } from "../api";
 import { ActionButton } from "../components/ActionButton";
+import { ConfigFeatures, ConfigHistory, ConfigSecrets } from "../components/config";
 import { Alert, LoadingSurface, PageFrame, SectionHead } from "../components/ui";
 import { useI18n } from "../i18n";
 import type { DockerService, EnvGroup, ServerIdentity, ServerStatus } from "../types";
@@ -11,7 +12,7 @@ import { withBase } from "../lib/base";
 // Server Settings: a single settings screen (owpengram layout) — a section
 // list on the left plus a search across every .env field, one section on the
 // right. Deep-linkable with ?tab or &focus.
-type SettingsSection = "status" | "identity" | "messages" | `env:${string}`;
+type SettingsSection = "status" | "identity" | "messages" | "features" | "secrets" | "history" | `env:${string}`;
 
 export function ServerSettingsPage({ search }: { search?: URLSearchParams }) {
   const { t } = useI18n();
@@ -46,6 +47,15 @@ export function ServerSettingsPage({ search }: { search?: URLSearchParams }) {
     if (focus === "identity") setSection("identity");
     else if (focus === "login") setSection("messages");
   }, [focus]);
+  // ?section=features (or ?feature=<id>) opens the Configuration Center.
+  const deepSection = search?.get("section");
+  const deepFeature = search?.get("feature");
+  useEffect(() => {
+    if (deepFeature) setSection("features");
+    else if (deepSection === "features" || deepSection === "secrets" || deepSection === "history") {
+      setSection(deepSection);
+    }
+  }, [deepSection, deepFeature]);
   // ?focus=env lands on the first .env group once they are loaded. The jump is
   // applied once, so picking another section afterwards (Status included)
   // sticks while the URL still says ?focus=env.
@@ -94,6 +104,10 @@ export function ServerSettingsPage({ search }: { search?: URLSearchParams }) {
               <SettingsNavItem label={t("serverSettings.statusLabel")} active={section === "status"} onClick={() => setSection("status")} />
               <SettingsNavItem label={t("serverSettings.identityTitle")} active={section === "identity"} onClick={() => setSection("identity")} />
               <SettingsNavItem label={t("nav.loginMessages")} active={section === "messages"} onClick={() => setSection("messages")} />
+              <div className="settings-nav-label">{t("config.navLabel")}</div>
+              <SettingsNavItem label={t("config.navFeatures")} active={section === "features"} onClick={() => setSection("features")} />
+              <SettingsNavItem label={t("config.navSecrets")} active={section === "secrets"} onClick={() => setSection("secrets")} />
+              <SettingsNavItem label={t("config.navHistory")} active={section === "history"} onClick={() => setSection("history")} />
               {groups.length > 0 && <div className="settings-nav-label">{t("nav.configuration")}</div>}
               {groups.map((group) => (
                 <SettingsNavItem
@@ -123,6 +137,12 @@ export function ServerSettingsPage({ search }: { search?: URLSearchParams }) {
             <IdentitySection />
           ) : section === "messages" ? (
             <LoginNotificationsSection />
+          ) : section === "features" ? (
+            <ConfigFeatures search={search} />
+          ) : section === "secrets" ? (
+            <ConfigSecrets />
+          ) : section === "history" ? (
+            <ConfigHistory />
           ) : activeGroup ? (
             <EnvGroupPanel group={activeGroup} values={values} setValues={setValues} onSaved={() => undefined} />
           ) : (

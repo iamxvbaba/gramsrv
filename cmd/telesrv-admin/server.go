@@ -15,13 +15,17 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"telesrv/internal/admin"
+	"telesrv/internal/config"
 	"telesrv/internal/domain"
 	"telesrv/internal/hoststats"
 	"telesrv/internal/identity"
 	"telesrv/internal/procctl"
+	"telesrv/internal/store"
+	"telesrv/internal/vault"
 )
 
 //go:embed web/dist
@@ -35,6 +39,16 @@ type server struct {
 	webServer http.Handler
 	identity  *identity.Store
 	envCtl    *procctl.Manager
+	// cfgStore is the Configuration Center persistence, created lazily from the
+	// read pool on first use (see serverconfig.go).
+	cfgStore store.ServerConfigStore
+	// secretStore is the Vault-backed secret backend, created lazily from the
+	// bootstrap environment on first use (see serversecrets.go). It is a
+	// SecretStore (not the concrete client) so tests can inject a fake.
+	vaultOnce  sync.Once
+	vaultStore vault.SecretStore
+	// secretLimit rate-limits secret writes per operator (CFG-036).
+	secretLimit *fixedWindowLimiter
 }
 
 func newServer(cfg uiConfig, read *readStore, hostStats *hoststats.Poller) (*server, error) {
@@ -43,13 +57,14 @@ func newServer(cfg uiConfig, read *readStore, hostStats *hoststats.Poller) (*ser
 		return nil, err
 	}
 	return &server{
-		cfg:       cfg,
-		read:      read,
-		hostStats: hostStats,
-		web:       web,
-		webServer: http.FileServer(http.FS(web)),
-		identity:  identity.NewStore(cfg.IdentityDir),
-		envCtl:    procctl.NewManager(cfg.RepoRoot),
+		cfg:         cfg,
+		read:        read,
+		hostStats:   hostStats,
+		web:         web,
+		webServer:   http.FileServer(http.FS(web)),
+		identity:    identity.NewStore(cfg.IdentityDir),
+		envCtl:      procctl.NewManager(cfg.RepoRoot),
+		secretLimit: newFixedWindowLimiter(10, time.Minute),
 	}, nil
 }
 
@@ -273,6 +288,23 @@ func (s *server) routes() http.Handler {
 	mux.Handle("GET /api/server/env", s.serverManage(s.handleServerEnvAPI))
 	mux.Handle("POST /api/actions/update-server-env", s.serverManage(s.handleUpdateServerEnvAPI))
 	mux.Handle("GET /api/server/status", s.serverManage(s.handleServerStatusAPI))
+
+	// Configuration Center (see docs/configuration-center.md). Reads accept
+	// server.read OR server.manage; edits need server.manage; secret writes need
+	// server.secrets.write AND server.manage.
+	mux.Handle("GET /api/server/config", s.serverRead(s.handleServerConfigAPI))
+	mux.Handle("PATCH /api/server/config", s.serverManage(s.handlePatchServerConfigAPI))
+	mux.Handle("GET /api/server/config/history", s.serverRead(s.handleServerConfigHistoryAPI))
+	mux.Handle("GET /api/server/config/export", s.serverRead(s.handleServerConfigExportAPI))
+	mux.Handle("POST /api/actions/apply-server-config", s.serverManage(s.handleApplyServerConfigAPI))
+	mux.Handle("POST /api/actions/rollback-server-config", s.serverManage(s.handleRollbackServerConfigAPI))
+	mux.Handle("GET /api/server/features", s.serverRead(s.handleServerFeaturesAPI))
+	mux.Handle("GET /api/server/features/{id}", s.serverRead(s.handleServerFeatureAPI))
+	mux.Handle("POST /api/actions/test-feature", s.serverManage(s.handleTestFeatureAPI))
+	mux.Handle("GET /api/server/secrets", s.serverRead(s.handleServerSecretsAPI))
+	mux.Handle("POST /api/actions/write-server-secret", s.serverSecretsWrite(s.handleWriteServerSecretAPI))
+	mux.Handle("POST /api/actions/rotate-server-secret", s.serverSecretsWrite(s.handleRotateServerSecretAPI))
+	mux.Handle("POST /api/actions/delete-server-secret", s.serverSecretsWrite(s.handleDeleteServerSecretAPI))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeAPIError(w, http.StatusNotFound, "api route not found")
 	})
@@ -529,7 +561,22 @@ func (s *server) handleSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"actor":       actorFromContext(r.Context()),
 		"permissions": permissionsFromContext(r.Context()).List(),
+		"config_mode": s.configMode(),
 	})
+}
+
+// configMode is the effective configuration mode, defaulting to development.
+func (s *server) configMode() string {
+	if strings.TrimSpace(s.cfg.ConfigMode) == "" {
+		return config.ConfigModeDevelopment
+	}
+	return s.cfg.ConfigMode
+}
+
+// productionMode reports whether the panel runs in production configuration
+// mode, where the .env editor is hidden and refused.
+func (s *server) productionMode() bool {
+	return s.configMode() == config.ConfigModeProduction
 }
 
 func (s *server) handleStarGiftsAPI(w http.ResponseWriter, r *http.Request) {

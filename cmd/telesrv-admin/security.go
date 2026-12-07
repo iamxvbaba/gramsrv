@@ -47,11 +47,11 @@ const (
 	// permissionPricesManage gates the shop pricing page: the effective
 	// product prices, the product kill switches and the stars rate the bot
 	// bills star purchases at.
-	permissionPricesManage       = "prices.manage"
+	permissionPricesManage = "prices.manage"
 	// permissionPaymentsManage gates the external payment-provider surface:
 	// viewing configured providers and checkout intents, and triggering a
 	// reconciliation sweep. It never reveals provider credentials.
-	permissionPaymentsManage = "payments.manage"
+	permissionPaymentsManage     = "payments.manage"
 	permissionBotTokenRead       = "bots.token.read"
 	permissionVerificationReview = "verification.review"
 	permissionVerificationRevoke = "verification.revoke"
@@ -114,13 +114,27 @@ const (
 	permissionStarsRead     = "stars.read"
 	permissionDashboardRead = "dashboard.read"
 
-	// permissionServerManage gates the whole Server Settings surface: reading
-	// and editing the server identity (name/description/icon), the 777000
-	// login-notification templates, the .env file, and the status page. One
-	// right rather than a read/manage pair because the section is small and
-	// every screen mixes read and write -- splitting them would just be two
-	// buttons the operator has to tick to get one section working.
+	// permissionServerManage gates the writable Server Settings surface:
+	// editing the server identity (name/description/icon), the 777000
+	// login-notification templates, the .env file, and the Configuration
+	// Center's apply/rollback actions. See permissionServerRead for the
+	// read-only half and permissionServerSecretsWrite for secret writes.
 	permissionServerManage = "server.manage"
+
+	// permissionServerRead gates the read-only Configuration Center surface:
+	// the registry metadata, effective values, history, feature catalog and
+	// secret metadata. It exists so an operator can inspect the configuration
+	// without being able to change it. During the migration, server.manage
+	// implies server.read (see newPanelPermissions), so adding the split never
+	// removes a section from a session that already had manage.
+	permissionServerRead = "server.read"
+
+	// permissionServerSecretsWrite gates writing and rotating secrets. It is a
+	// separate grant from server.manage because handing out "edit config" must
+	// not implicitly hand out credentials. A secret write additionally requires
+	// server.manage (see the route wiring), so it is never the only right a
+	// session needs.
+	permissionServerSecretsWrite = "server.secrets.write"
 
 	// permissionSessionOnly marks the handful of routes that need a session but
 	// no right: reading who you are, and signing out. It is not a grantable
@@ -175,6 +189,8 @@ func assignablePermissions() []string {
 		permissionAuditRead,
 		permissionAdminsManage,
 		permissionServerManage,
+		permissionServerRead,
+		permissionServerSecretsWrite,
 	}
 }
 
@@ -232,6 +248,33 @@ func (s *server) scopedRouteAll(permissions []string, handler http.Handler) http
 		wrapped = s.requirePermission(permissions[i], wrapped)
 	}
 	return s.requireAuthAPI(wrapped)
+}
+
+// scopedRouteAny is scopedRoute for a route any of several rights may open.
+// It exists for the read side of a split section: the read/manage split must
+// not narrow access, so a read endpoint accepts server.read OR server.manage.
+func (s *server) scopedRouteAny(permissions []string, handler http.Handler) http.Handler {
+	if len(permissions) == 0 {
+		panic("scopedRouteAny: no permissions given")
+	}
+	return s.requireAuthAPI(s.requireAnyPermission(permissions, handler))
+}
+
+func (s *server) requireAnyPermission(permissions []string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		held := permissionsFromContext(r.Context())
+		for _, permission := range permissions {
+			if held.Has(permission) {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error":      "permission " + strings.Join(permissions, " or ") + " is required",
+			"code":       "FORBIDDEN",
+			"permission": permissions[0],
+		})
+	})
 }
 
 type permissionsKey struct{}
@@ -402,6 +445,16 @@ func newPanelPermissions(permissions []string) panelPermissions {
 		}
 		set.names[permission] = struct{}{}
 		set.list = append(set.list, permission)
+	}
+	// Migration shim: server.manage implies server.read, so introducing the
+	// read/manage split never removes the Server Settings section from a
+	// session that already held manage. server.secrets.write is deliberately
+	// NOT implied by manage (that would hand out credentials with "edit config").
+	if _, manage := set.names[permissionServerManage]; manage {
+		if _, read := set.names[permissionServerRead]; !read {
+			set.names[permissionServerRead] = struct{}{}
+			set.list = append(set.list, permissionServerRead)
+		}
 	}
 	return set
 }

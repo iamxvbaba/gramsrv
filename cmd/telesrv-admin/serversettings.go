@@ -29,6 +29,19 @@ func (s *server) serverManage(handler http.HandlerFunc) http.Handler {
 	return s.requireAuthAPI(s.requirePermission(permissionServerManage, handler))
 }
 
+// serverRead gates the read-only Configuration Center surface. It accepts
+// server.read OR server.manage, so the split never narrows access.
+func (s *server) serverRead(handler http.HandlerFunc) http.Handler {
+	return s.scopedRouteAny([]string{permissionServerRead, permissionServerManage}, handler)
+}
+
+// serverSecretsWrite gates writing/rotating/deleting secrets. It requires both
+// server.secrets.write and server.manage, so "edit config" alone never writes a
+// credential.
+func (s *server) serverSecretsWrite(handler http.HandlerFunc) http.Handler {
+	return s.scopedRouteAll([]string{permissionServerSecretsWrite, permissionServerManage}, handler)
+}
+
 // serverCommandResult builds the same admin.CommandResult shape every other
 // action returns, without going through internal/admin's runCommand +
 // Postgres audit log: everything in this file operates on local files (the
@@ -328,6 +341,12 @@ func (s *server) handleRemoveServerIconAPI(w http.ResponseWriter, r *http.Reques
 // --- .env editing --------------------------------------------------------
 
 func (s *server) handleServerEnvAPI(w http.ResponseWriter, r *http.Request) {
+	// In production mode the .env file is not the configuration source, so the
+	// editor is hidden and reports no groups (docs/configuration-center.md §4.1).
+	if s.productionMode() {
+		writeJSON(w, http.StatusOK, []procctl.EnvGroup{})
+		return
+	}
 	groups, err := s.envCtl.ReadEnvGroups()
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, err.Error())
@@ -352,6 +371,10 @@ type updateServerEnvAPIRequest struct {
 // untouched .env value), then tells the operator the server needs a restart
 // to pick them up -- telesrv loads its config once at startup.
 func (s *server) handleUpdateServerEnvAPI(w http.ResponseWriter, r *http.Request) {
+	if s.productionMode() {
+		writeAPIError(w, http.StatusForbidden, "the .env editor is disabled in production mode")
+		return
+	}
 	var body updateServerEnvAPIRequest
 	if !decodeAction(w, r, &body) {
 		return

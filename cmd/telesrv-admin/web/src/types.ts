@@ -1475,3 +1475,103 @@ export type PaymentProvidersResponse = { providers: PaymentProviderInfo[] };
 export type PaymentIntentsResponse = { intents: PaymentIntentRow[] };
 export type PaymentReconcileResponse = { settled: number };
 
+// --- Configuration Center (docs/configuration-center.md) -------------------
+
+export type ConfigReload = "hot" | "rebuild" | "restart";
+export type ConfigSource = "default" | "ui" | "env" | "vault";
+export type ConfigFeatureStatus = "enabled" | "disabled" | "restart_pending" | "needs_setup";
+export type ConfigDanger = "normal" | "elevated" | "critical";
+
+export type ConfigField = {
+  key: string;
+  group: string;
+  feature: string;
+  type: "string" | "int" | "int64" | "bool" | "duration" | "enum" | "json" | "list";
+  label: string;
+  description: string;
+  secret: boolean;
+  reload: ConfigReload;
+  bootstrap: boolean;
+  default: string;
+  value: string;
+  configured: boolean;
+  source: ConfigSource;
+  changed: boolean;
+  enum?: string[];
+};
+
+export type ConfigResponse = {
+  version: number;
+  fields: ConfigField[];
+};
+
+export type ConfigExport = {
+  version: number;
+  values: Record<string, string>;
+};
+
+export type ConfigFeature = {
+  id: string;
+  title: string;
+  description: string;
+  category: string;
+  owner: string;
+  docs?: string;
+  enabled_key?: string;
+  always_on: boolean;
+  enabled: boolean;
+  disable_mode: string;
+  danger: ConfigDanger;
+  requires?: string[];
+  conflicts?: string[];
+  status: ConfigFeatureStatus;
+  restart_pending: boolean;
+  key_count: number;
+  changed_count: number;
+  secret_count: number;
+  keys: string[];
+};
+
+export type ConfigFeaturesResponse = { features: ConfigFeature[] };
+
+export type ConfigSecretMeta = {
+  key: string;
+  feature: string;
+  configured: boolean;
+  vault_available: boolean;
+  version: number;
+  rotated_at?: string | null;
+};
+
+export type ConfigSecretsResponse = { secrets: ConfigSecretMeta[]; vault_available: boolean };
+
+export type ConfigChange = {
+  key: string;
+  feature: string;
+  action: "set" | "delete";
+  old_hash?: string;
+  new_hash?: string;
+  reload?: ConfigReload;
+  secret: boolean;
+  restart_required: boolean;
+};
+
+export type ConfigRevision = {
+  version: number;
+  actor: string;
+  reason: string;
+  created_at: string;
+  applied_at?: string;
+  changes: ConfigChange[];
+};
+
+export type ConfigHistoryResponse = { revisions: ConfigRevision[]; has_more: boolean };
+
+export type ConfigFeatureDetail = {
+  feature: ConfigFeature;
+  fields: ConfigField[];
+  secrets: ConfigSecretMeta[];
+  history: number[];
+};
+
+

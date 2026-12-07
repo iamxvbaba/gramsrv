@@ -63,6 +63,13 @@ export const permissionDashboardRead = "dashboard.read";
 // the repo/code, and the actions are deliberately small and audited by reason.
 // It is not implied by anything else, like the console-self rights below.
 export const permissionServerManage = "server.manage";
+// Read-only Configuration Center: registry metadata, effective values,
+// history, feature catalog and secret metadata. server.manage implies it during
+// the migration, so adding the split never hides the section.
+export const permissionServerRead = "server.read";
+// Writing/rotating/deleting secrets. Separate from server.manage on purpose;
+// a secret write also requires server.manage.
+export const permissionServerSecretsWrite = "server.secrets.write";
 
 // GET /api/session is read once at boot; the panel keeps the answer here so a
 // section the session may not use is hidden instead of rendered into a 403. This
@@ -172,6 +179,8 @@ const permissionLabels: Record<string, { title: string; hint: string }> = {
   "admins.manage": { title: "Manage operators", hint: "Create operators and decide what everyone can do" },
   "audit.read": { title: "View the audit log", hint: "See who did what across the console" },
   "server.manage": { title: "Manage server settings", hint: "Edit the server identity, login-notification templates and .env, and view service status" },
+  "server.read": { title: "View server configuration", hint: "Read the configuration, feature catalog, history and secret metadata without changing anything" },
+  "server.secrets.write": { title: "Write secrets", hint: "Write, rotate and delete secrets (requires Manage server settings too)" },
   "*": { title: "Full access", hint: "Every right, including future ones" }
 };
 
@@ -233,7 +242,7 @@ export const permissionGroups: { title: string; hint: string; permissions: strin
   {
     title: "The console itself",
     hint: "The rights that can hand out every other right or review the trail",
-    permissions: ["admins.manage", "audit.read", "server.manage"]
+    permissions: ["admins.manage", "audit.read", "server.read", "server.manage", "server.secrets.write"]
   }
 ];
 

@@ -1337,6 +1337,25 @@ type CommunityUserState struct {
 	UpdatedAt   pgtype.Timestamptz
 }
 
+type ConfigChange struct {
+	ID        int64
+	Version   int64
+	FeatureID string
+	ConfigKey string
+	Action    string
+	OldHash   *string
+	NewHash   *string
+}
+
+type ConfigRevision struct {
+	Version   int64
+	Snapshot  []byte
+	Actor     string
+	Reason    string
+	CreatedAt pgtype.Timestamptz
+	AppliedAt pgtype.Timestamptz
+}
+
 type Contact struct {
 	UserID            int64
 	ContactUserID     int64
@@ -2081,6 +2100,7 @@ type PaymentIntent struct {
 	SettleAttempts      int32
 	NeedsAttention      bool
 	CryptoAmountNanoton int64
+	QrPayload           string
 }
 
 type PeerMainTab struct {
@@ -2487,6 +2507,43 @@ type SeedState struct {
 	Key         string
 	ContentHash string
 	UpdatedAt   pgtype.Timestamptz
+}
+
+type ServerConfig struct {
+	Key       string
+	Value     string
+	Version   int64
+	UpdatedBy string
+	UpdatedAt pgtype.Timestamptz
+}
+
+type ServerlessApp struct {
+	AppID     string
+	BotID     int64
+	Secret    string
+	Revision  int64
+	SiteHash  *string
+	UpdatedAt pgtype.Timestamptz
+}
+
+type ServerlessBlob struct {
+	AppID string
+	Hash  string
+	Data  []byte
+}
+
+type ServerlessBundle struct {
+	AppID     string
+	Hash      string
+	Manifest  []byte
+	Config    []byte
+	ExpiresAt pgtype.Timestamptz
+}
+
+type ServerlessModule struct {
+	AppID  string
+	Name   string
+	Source string
 }
 
 type ShopSetting struct {

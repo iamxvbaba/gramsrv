@@ -27,6 +27,30 @@ const (
 	defaultCountryCode = "CN"
 )
 
+// Configuration modes selected by TELESRV_CONFIG_MODE (docs/configuration-center.md §4.1).
+const (
+	// ConfigModeDevelopment keeps the legacy behaviour: `.env` is read and the
+	// .env editor is available.
+	ConfigModeDevelopment = "development"
+	// ConfigModeProduction ignores `.env`, requires secrets to be delivered by
+	// the platform (Vault Agent/VSO), and hides the .env editor.
+	ConfigModeProduction = "production"
+)
+
+// configModeFromEnv validates TELESRV_CONFIG_MODE. An unset value defaults to
+// development; any value outside the two modes fails startup.
+func configModeFromEnv() (string, error) {
+	raw := strings.TrimSpace(os.Getenv("TELESRV_CONFIG_MODE"))
+	switch raw {
+	case "":
+		return ConfigModeDevelopment, nil
+	case ConfigModeDevelopment, ConfigModeProduction:
+		return raw, nil
+	default:
+		return "", fmt.Errorf("TELESRV_CONFIG_MODE must be %q or %q, got %q", ConfigModeDevelopment, ConfigModeProduction, raw)
+	}
+}
+
 // OnrampProviderConfig declares one wallet on-ramp gateway. It is parsed from
 // the TELESRV_ONRAMP_PROVIDERS JSON array. It carries only gateway metadata plus
 // the server-side TON price; createOnrampSession opens a wallet_topup payment
@@ -70,6 +94,13 @@ type Config struct {
 	// partitioning auth keys, sessions, or business state. See
 	// mtprotoedge.Options.StrictDC for the optional strict behavior.
 	StrictDCCheck bool
+	// LogLevel is the zap level of the process logger (debug|info|warn|error).
+	// It is a Hot setting: a change is applied to the live logger without a
+	// restart (see cmd/telesrv's config reloader).
+	LogLevel string
+	// ConfigMode is TELESRV_CONFIG_MODE: development (default) keeps the .env
+	// loader; production ignores .env and expects platform-delivered secrets.
+	ConfigMode string
 	// CheckNumberFormat requires ordinary phone numbers to pass assigned-range validation. Off by default,
 	// so a 4-32 digit, non-zero-leading number a national numbering plan cannot describe may still be used as
 	// a login identity. +888 virtual numbers and reserved system numbers keep their own separate rules.
@@ -1074,7 +1105,11 @@ type AIProviderConfig struct {
 
 // Load reads configuration from environment variables and an optional config file and fills in defaults. Environment variables take precedence over the config file.
 func Load() (Config, error) {
-	fileEnv, err := loadConfigEnv()
+	configMode, err := configModeFromEnv()
+	if err != nil {
+		return Config{}, err
+	}
+	fileEnv, err := loadConfigEnvMode(configMode)
 	if err != nil {
 		return Config{}, err
 	}
@@ -1222,6 +1257,8 @@ func Load() (Config, error) {
 		DC:                                envIntOr("TELESRV_DC", 2),
 		DefaultCountryCode:                countryCode,
 		StrictDCCheck:                     envBoolOr("TELESRV_STRICT_DC_CHECK", false),
+		LogLevel:                          envOr("TELESRV_LOG_LEVEL", "info"),
+		ConfigMode:                        configMode,
 		CheckNumberFormat:                 envBoolOr("TELESRV_CHECK_NUMBER_FORMAT", false),
 		MTProtoMaxConnections:             envIntOr("TELESRV_MTPROTO_MAX_CONNECTIONS", 200000),
 		MTProtoMaxConnectionsPerIP:        envIntOr("TELESRV_MTPROTO_MAX_CONNECTIONS_PER_IP", 4096),
@@ -2891,6 +2928,17 @@ func defaultAIProviderAPIKey(env envSource, name string) string {
 type envSource map[string]string
 
 func loadConfigEnv() (envSource, error) {
+	return loadConfigEnvMode(os.Getenv("TELESRV_CONFIG_MODE"))
+}
+
+// loadConfigEnvMode loads the .env file unless the configuration mode is
+// production (CFG: in production `.env` MUST be ignored, secrets come from
+// Vault delivery). The mode is read from the process environment only, because
+// it decides whether `.env` is consulted at all.
+func loadConfigEnvMode(mode string) (envSource, error) {
+	if strings.TrimSpace(mode) == ConfigModeProduction {
+		return nil, nil
+	}
 	path, explicit := configFilePath()
 	if path == "" {
 		return nil, nil
