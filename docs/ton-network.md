@@ -205,8 +205,12 @@ The ABI is `docs/ton-abi-v2.md`'s name-auction v2 (`contracts/auction`), keyed b
 - **Open** attaches an `AuctionOpen` body from the custody wallet
   (`wallet.ChainService.TransferBody`) so the auction and its floor exist on
   chain. **Settle** attaches `AuctionSettle`, releasing the winning bid to the
-  contract owner before the name is handed over. A `ton.ErrAuctionClosed` from
-  the contract is treated as already converged.
+  contract owner before the name is handed over. The custody send only submits
+  the external message; it does not observe the contract's exit code, so the
+  convergence signal is the `auctionData` read below: `Settle` skips the release
+  when the contract already reports the auction settled, and reconciliation
+  retries until it does. Only the offline simulator surfaces
+  `ton.ErrAuctionClosed` directly.
 - **Bid mirroring** runs in `nameauction.Reconciler`: it reads the escrow auction
   through the contract's `auctionData` get-method (`ton.AuctionV2ByHash`) and
   imports on-chain bids that beat the stored leader. The offline simulator
