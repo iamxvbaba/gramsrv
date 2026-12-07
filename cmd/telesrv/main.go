@@ -114,7 +114,7 @@ import (
 )
 
 func main() {
-	logger, err := newLogger()
+	logger, level, err := newLogger()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "init logger:", err)
 		os.Exit(1)
@@ -137,7 +137,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	if err := run(logger, opts); err != nil {
+	if err := run(logger, level, opts); err != nil {
 		logger.Error("telesrv exiting", zap.Error(err))
 		_ = logger.Sync() // os.Exit skips defers; buffered writes need an explicit flush of the error log
 		os.Exit(1)
@@ -232,23 +232,26 @@ func runEmbedded(args []string) error {
 //     contention in zap writes). Buffering batches writes, cutting lock hold time from
 //     "one system call per line" to "flush once per batch". FlushInterval controls the upper
 //     bound on log visibility latency.
-func newLogger() (*zap.Logger, error) {
+func newLogger() (*zap.Logger, zap.AtomicLevel, error) {
 	level := zapcore.InfoLevel
 	if v := strings.TrimSpace(os.Getenv("TELESRV_LOG_LEVEL")); v != "" {
 		if err := level.UnmarshalText([]byte(strings.ToLower(v))); err != nil {
-			return nil, fmt.Errorf("parse TELESRV_LOG_LEVEL %q: %w", v, err)
+			return nil, zap.AtomicLevel{}, fmt.Errorf("parse TELESRV_LOG_LEVEL %q: %w", v, err)
 		}
 	}
 	ws := &zapcore.BufferedWriteSyncer{
 		WS:            zapcore.AddSync(os.Stderr),
 		FlushInterval: 500 * time.Millisecond,
 	}
-	core := zapcore.NewCore(zapcore.NewConsoleEncoder(zap.NewDevelopmentEncoderConfig()), ws, level)
+	// An atomic level lets a Hot configuration change (TELESRV_LOG_LEVEL) take
+	// effect without a restart (see configreload.go).
+	atomic := zap.NewAtomicLevelAt(level)
+	core := zapcore.NewCore(zapcore.NewConsoleEncoder(zap.NewDevelopmentEncoderConfig()), ws, atomic)
 	return zap.New(core,
 		zap.AddCaller(),
 		zap.AddStacktrace(zapcore.ErrorLevel),
 		zap.ErrorOutput(zapcore.AddSync(os.Stderr)),
-	), nil
+	), atomic, nil
 }
 
 func localStarGiftWithdrawalOption(publicBaseURL, publicLinkWebAddr string, logger *zap.Logger) (stargifts.Option, error) {
@@ -755,13 +758,27 @@ func logConfigDrift(logger *zap.Logger) {
 	}
 }
 
-func run(logger *zap.Logger, opts runOptions) error {
+func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
 	if opts.customPath != "" {
 		cfg.CustomDir = opts.customPath
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// Apply the persisted non-secret overrides (Configuration Center L1) so a
+	// Restart-class change saved in the UI takes effect on this start. The read
+	// is best-effort: on a fresh database the table may not exist yet, in which
+	// case there is nothing to apply.
+	if overrides := loadPersistedOverrides(ctx, cfg.PostgresDSN); len(overrides) > 0 {
+		merged, mergeErr := config.LoadWithOverrides(overrides)
+		if mergeErr != nil {
+			return fmt.Errorf("apply persisted configuration overrides: %w", mergeErr)
+		}
+		cfg = merged
+		logger.Info("applied persisted configuration overrides", zap.Int("count", len(overrides)))
 	}
 	logConfigDrift(logger)
 	if err := branding.Configure(cfg.Branding); err != nil {
@@ -831,8 +848,6 @@ func run(logger *zap.Logger, opts runOptions) error {
 		zap.Int64("rsa_fingerprint", fingerprint),
 	)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	metricRegistry := obsmetrics.New()
 	metricRegistry.AddGaugeProvider(goRuntimeGaugeSamples)
 
@@ -873,6 +888,11 @@ func run(logger *zap.Logger, opts runOptions) error {
 		return fmt.Errorf("connect postgres: %w", err)
 	}
 	defer pool.Close()
+	// Configuration Center hot reload (docs/configuration-center.md): build the
+	// snapshot manager, register the log-level subscriber, and poll Postgres for
+	// new revisions so a Hot change takes effect without a restart. Non-secret
+	// overrides live in server_config; secrets go through Vault.
+	startConfigReloader(ctx, logger, cfg, level, postgres.NewServerConfigStore(pool, config.FeatureFor))
 	metricRegistry.AddGaugeProvider(func() []obsmetrics.GaugeSample {
 		stat := pool.Stat()
 		return []obsmetrics.GaugeSample{

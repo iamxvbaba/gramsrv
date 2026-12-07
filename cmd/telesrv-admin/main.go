@@ -125,6 +125,9 @@ type uiConfig struct {
 	// dialed from 127.0.0.1 by the Services status page to report whether the
 	// core server is up.
 	ServerPort int
+	// ConfigMode is TELESRV_CONFIG_MODE. In production the .env editor is hidden
+	// and its endpoints refuse (docs/configuration-center.md §4.1).
+	ConfigMode string
 }
 
 // loadConfig loads the .env config file and environment variables via
@@ -184,6 +187,7 @@ func loadConfig() (uiConfig, error) {
 		RedisPassword:              appCfg.RedisPassword,
 		RedisDB:                    appCfg.RedisDB,
 		ServerPort:                 serverPort,
+		ConfigMode:                 appCfg.ConfigMode,
 	}, nil
 }
 

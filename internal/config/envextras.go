@@ -1,0 +1,91 @@
+package config
+
+// envGroupExtras holds template content that is not backed by registry keys:
+// documentation of dynamic key families (payment gateways, AI providers) and
+// commented examples that must survive regeneration. The generator appends the
+// matching block at the end of its group.
+//
+// Keep this English-only: it lives in Go source and the translation guard in
+// internal/translation rejects CJK/Cyrillic here.
+var envGroupExtras = map[string]string{
+	"Payment providers": `
+# Per-gateway settings (uncomment and fill). Every field is
+# TELESRV_PAYMENT_<NAME>_<FIELD>; only NAME needs to be in
+# TELESRV_PAYMENT_PROVIDERS above (the default list already includes them all).
+#
+# cryptobot:  API_TOKEN, BASE_URL, TESTNET, ASSETS, EXPIRES_HOURS
+# heleket:    MERCHANT_ID, API_KEY, BASE_URL, DEFAULT_CURRENCY, NETWORK, LIFETIME_SECONDS
+# platega:    MERCHANT_ID, SECRET, BASE_URL, API_VERSION, CURRENCY, METHODS
+# stripe:     SECRET_KEY, WEBHOOK_SECRET, BASE_URL, CURRENCY
+# yookassa:   SHOP_ID, SECRET_KEY, BASE_URL, RETURN_URL
+# tribute:    DONATE_LINK, API_KEY
+# mulenpay:   API_KEY, SHOP_ID, SECRET_KEY, BASE_URL
+# pal24:      API_TOKEN, SHOP_ID, BASE_URL, SIGNATURE_TOKEN
+# wata:       ACCESS_TOKEN, PUBLIC_KEY (PEM), BASE_URL
+# cloudpayments: PUBLIC_ID, API_SECRET, BASE_URL, CURRENCY
+# freekassa:  SHOP_ID, API_KEY, SECRET_WORD_2, BASE_URL, CURRENCY, PAYMENT_SYSTEM_ID, EMAIL, IP
+# kassa_ai:   SHOP_ID, API_KEY, SECRET_WORD_2, BASE_URL, CURRENCY, PAYMENT_SYSTEM_ID
+# riopay:     API_TOKEN, WEBHOOK_SECRET, BASE_URL
+# severpay:   MID, TOKEN, BASE_URL, CURRENCY
+# rollypay:   API_KEY, SECRET_KEY, BASE_URL
+# overpay:    USERNAME, PASSWORD, PROJECT_ID, BASE_URL, CURRENCY
+# aurapay:    API_KEY, SHOP_ID, SECRET_KEY, BASE_URL
+# etoplatezhi: PROJECT_ID, SECRET_KEY, BASE_URL, CURRENCY
+# antilopay:  PROJECT_ID, SECRET_ID, PRIVATE_KEY, PUBLIC_KEY, BASE_URL, CURRENCY, PRODUCT_NAME, PRODUCT_TYPE
+# jupiter:    TOKEN, SECRET, BASE_URL, CURRENCY, METHOD_ID, FALLBACK_EMAIL, FALLBACK_PHONE, FALLBACK_NAME
+# cispay:     SHOP_ID, API_KEY, BASE_URL
+# tabpay:     API_KEY, WEBHOOK_SECRET, BASE_URL
+# anore:      API_KEY, SECRET_KEY, SHOP_ID, API_URL
+# payhot:     API_KEY, WEBHOOK_SECRET, PREVIOUS_WEBHOOK_SECRET, BASE_URL, METHOD
+# paritypay:  SHOP_ID, SECRET_KEY, CALLBACK_SECRET, BASE_URL
+# donut:      TOKEN, SECRET, BASE_URL, CURRENCY, METHOD_ID
+# lava:       SHOP_ID, SECRET_KEY, WEBHOOK_SECRET, BASE_URL, CURRENCY
+# cashera:    API_KEY, API_SECRET, BASE_URL
+# 2328:       PROJECT_UUID, API_KEY, BASE_URL, CURRENCY, TO_CURRENCY, NETWORK, TTL_SECONDS, USER_AGENT
+# paypal:     CLIENT_ID, SECRET, WEBHOOK_ID, BASE_URL, CURRENCY, BRAND_NAME
+# mollie:     API_KEY, BASE_URL, CURRENCY
+# adyen:      API_KEY, MERCHANT_ACCOUNT, HMAC_KEY, BASE_URL, CURRENCY
+# checkoutcom: SECRET_KEY, SIGNATURE_KEY, BASE_URL, CURRENCY
+# square:     ACCESS_TOKEN, LOCATION_ID, SIGNATURE_KEY, WEBHOOK_URL, BASE_URL, CURRENCY
+# cryptomus:  MERCHANT_ID, API_KEY, BASE_URL, CURRENCY
+# coingate:   API_TOKEN, WEBHOOK_SECRET, BASE_URL, CURRENCY
+# nowpayments: API_KEY, IPN_SECRET, BASE_URL, CURRENCY
+# opennode:   API_KEY, BASE_URL, CURRENCY
+# alipay:     APP_ID, PRIVATE_KEY (PEM), ALIPAY_PUBLIC_KEY (PEM), GATEWAY_URL, CURRENCY, SUBJECT
+# wechatpay:  MCH_ID, APP_ID, SERIAL_NO, PRIVATE_KEY (PEM), API_V3_KEY (32 bytes), PLATFORM_CERT (PEM), BASE_URL, CURRENCY
+#
+# Example:
+# TELESRV_PAYMENT_YOOKASSA_SHOP_ID=
+# TELESRV_PAYMENT_YOOKASSA_SECRET_KEY=
+# TELESRV_PAYMENT_STRIPE_SECRET_KEY=
+# TELESRV_PAYMENT_STRIPE_WEBHOOK_SECRET=
+`,
+	"AI & Translation": `
+# External providers are optional. Keep API keys in TELESRV_* variables here;
+# the loader rejects non-TELESRV keys from .env files by design.
+# TELESRV_AI_OPENAI_KIND=openai_responses
+# TELESRV_AI_OPENAI_API_KEY=
+# TELESRV_AI_OPENAI_MODEL=
+# TELESRV_AI_OPENAI_BASE_URL=
+# TELESRV_AI_OPENAI_MAX_OUTPUT_TOKENS=1024
+# TELESRV_AI_OPENAI_TEMPERATURE=0.2
+# TELESRV_AI_OPENAI_OMIT_TEMPERATURE=false
+# TELESRV_AI_OPENAI_THINKING=
+# TELESRV_AI_GEMINI_KIND=gemini
+# TELESRV_AI_GEMINI_API_KEY=
+# TELESRV_AI_GEMINI_MODEL=
+# TELESRV_AI_GEMINI_TEMPERATURE=0.2
+# TELESRV_AI_ANTHROPIC_KIND=anthropic
+# TELESRV_AI_ANTHROPIC_API_KEY=
+# TELESRV_AI_ANTHROPIC_MODEL=
+#
+# Kimi/Moonshot can be used as an OpenAI-compatible Chat Completions provider.
+# TELESRV_AI_PROVIDERS=kimi,local
+# TELESRV_AI_KIMI_KIND=openai_chat
+# TELESRV_AI_KIMI_API_KEY=
+# TELESRV_AI_KIMI_BASE_URL=https://api.moonshot.cn/v1
+# TELESRV_AI_KIMI_MODEL=kimi-k2.6
+# TELESRV_AI_KIMI_THINKING=disabled
+# TELESRV_AI_KIMI_TEMPERATURE=0.6
+`,
+}

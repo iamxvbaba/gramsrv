@@ -94,7 +94,9 @@ to a named operator account.
 | **The console itself** | |
 | `admins.manage` | Manage operators — Create operators and decide what everyone can do |
 | `audit.read` | View the audit log — See who did what across the console |
+| `server.read` | View server configuration — Read the configuration, feature catalog, history and secret metadata without changing anything |
 | `server.manage` | Manage server settings — Edit the server identity, login-notification templates and .env, and view service status |
+| `server.secrets.write` | Write secrets — Write, rotate and delete secrets (requires Manage server settings too) |
 | `*` | Every right, including ones added later (wildcard). |
 <!-- END GENERATED:permissions -->
 
@@ -221,7 +223,7 @@ and the old URL still lands there rather than 404ing on a bookmark.
 | NFT items | NFT Numbers | `/collectible-phones` | `phones.read` |
 | NFT items | NFT Gifts | `/nft-gifts` | `gifts.read` |
 | NFT items | Name Auctions | `/name-auctions` | `usernames.read` |
-| Server | Server Settings | `/server-settings` | `server.manage` |
+| Server | Server Settings | `/server-settings` | `server.read` |
 | Server | Storage | `/storage` | `storage.read` |
 | Server | Operators | `/admin-users` | `admins.manage` |
 | Server | Audit log | `/audit-log` | `audit.read` |

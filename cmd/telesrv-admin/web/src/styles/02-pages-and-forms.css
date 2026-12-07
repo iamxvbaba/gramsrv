@@ -1505,3 +1505,160 @@ textarea:focus {
   border: 2px solid var(--danger);
   border-radius: 999px;
 }
+
+/* --- Configuration Center (docs/configuration-center.md) ----------------- */
+
+.config-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.config-select {
+  min-width: 10rem;
+}
+
+.config-check,
+.config-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
+  user-select: none;
+}
+
+.config-category {
+  margin-bottom: 1.25rem;
+}
+
+.config-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
+  gap: 0.75rem;
+}
+
+.config-card {
+  border: 1px solid var(--border, #2a2f3a);
+  border-radius: 0.6rem;
+  padding: 0.85rem 0.95rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.config-card.changed {
+  border-color: var(--warn, #b8860b);
+}
+
+.config-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.config-card-head h3 {
+  margin: 0;
+  font-size: 0.98rem;
+}
+
+.config-card-head p {
+  margin: 0.15rem 0 0;
+  font-size: 0.85rem;
+  opacity: 0.8;
+}
+
+.config-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  font-size: 0.8rem;
+  opacity: 0.85;
+}
+
+.config-danger {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--danger, #c0392b);
+}
+
+.config-card-deps {
+  font-size: 0.8rem;
+  opacity: 0.85;
+}
+
+.config-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: auto;
+}
+
+.config-staged-bar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.6rem 0.9rem;
+  background: var(--surface, #1b1f27);
+  border-top: 1px solid var(--border, #2a2f3a);
+  z-index: 5;
+}
+
+.config-detail-meta,
+.config-detail-block {
+  margin: 0.75rem 0;
+}
+
+.config-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  font-size: 0.85rem;
+}
+
+.config-list {
+  margin: 0.4rem 0 0;
+  padding-left: 1.1rem;
+}
+
+.config-field-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.config-field-badges {
+  display: inline-flex;
+  gap: 0.35rem;
+}
+
+.config-field-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.config-revision {
+  border-bottom: 1px solid var(--border, #2a2f3a);
+  padding: 0.6rem 0;
+}
+
+.config-revision-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+}
+
+.config-wizard-steps {
+  margin: 0 0 0.5rem;
+  padding-left: 1.1rem;
+}

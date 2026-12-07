@@ -67,7 +67,13 @@ import type {
   LivePeerNames,
   PaymentIntentsResponse,
   PaymentProvidersResponse,
-  PaymentReconcileResponse
+  PaymentReconcileResponse,
+  ConfigResponse,
+  ConfigExport,
+  ConfigHistoryResponse,
+  ConfigFeaturesResponse,
+  ConfigFeatureDetail,
+  ConfigSecretsResponse
 } from "./types";
 
 export class APIError extends Error {
@@ -354,6 +360,25 @@ export const api = {
   serverIdentity: () => request<ServerIdentity>("/api/server/identity"),
   serverEnv: () => request<EnvGroup[]>("/api/server/env"),
   serverStatus: () => request<ServerStatus>("/api/server/status"),
+  // Configuration Center. Writes go through the generic action() below so they
+  // use the same reason + dry_run + confirm flow as every other audited command.
+  serverConfig: () => request<ConfigResponse>("/api/server/config"),
+  serverConfigExport: () => request<ConfigExport>("/api/server/config/export"),
+  serverConfigHistory: (params: URLSearchParams) =>
+    request<ConfigHistoryResponse>(`/api/server/config/history?${params.toString()}`),
+  patchServerConfig: (payload: { expected_version: number; changes: Record<string, string | null> }) =>
+    request<{ dry_run: boolean; affected: unknown[]; restart_required: boolean }>("/api/server/config", {
+      method: "PATCH",
+      body: JSON.stringify(payload)
+    }),
+  serverFeatures: () => request<ConfigFeaturesResponse>("/api/server/features"),
+  serverFeature: (id: string) => request<ConfigFeatureDetail>(`/api/server/features/${encodeURIComponent(id)}`),
+  serverSecrets: () => request<ConfigSecretsResponse>("/api/server/secrets"),
+  testFeature: (feature: string) =>
+    request<{ feature: string; status: string; detail: string }>("/api/actions/test-feature", {
+      method: "POST",
+      body: JSON.stringify({ feature })
+    }),
   serverIconURL: (bust = 0) => withBase(`/api/server/icon?_=${bust}`),
   // The login screen renders before a session exists, so it cannot read the
   // server.manage-gated icon route. This one is public and serves the same

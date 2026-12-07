@@ -36,7 +36,7 @@ import {
   permissionPremiumManage,
   permissionPricesManage,
   permissionRatingsRead,
-  permissionServerManage,
+  permissionServerRead,
   permissionStarsRead,
   permissionStorageRead,
   permissionUsernamesRead,
@@ -174,7 +174,7 @@ export const navSections: NavSection[] = [
     labelKey: "nav.server",
     icon: Settings,
     tabs: [
-      { path: "/server-settings", labelKey: "layout.serverSettings", permission: permissionServerManage },
+      { path: "/server-settings", labelKey: "layout.serverSettings", permission: permissionServerRead },
       { path: "/storage", labelKey: "layout.storage", permission: permissionStorageRead },
       { path: "/admin-users", labelKey: "layout.adminUsers", permission: permissionAdminsManage },
       { path: "/audit-log", labelKey: "layout.auditLog", permission: permissionAuditRead }
@@ -262,7 +262,7 @@ const routePermissions: { prefix: string; permission: string }[] = [
   { prefix: "/donations", permission: permissionDonationsManage },
   { prefix: "/payments", permission: permissionPaymentsManage },
   { prefix: "/prices", permission: permissionPricesManage },
-  { prefix: "/server-settings", permission: permissionServerManage },
+  { prefix: "/server-settings", permission: permissionServerRead },
   { prefix: "/stars", permission: permissionStarsRead },
   { prefix: "/storage", permission: permissionStorageRead },
   { prefix: "/account-ratings", permission: permissionRatingsRead },
