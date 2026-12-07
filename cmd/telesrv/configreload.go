@@ -48,11 +48,11 @@ func startConfigReloader(ctx context.Context, logger *zap.Logger, base config.Co
 	mgr := config.NewManager()
 	mgr.Subscribe(logLevelSubscriber{level: level})
 
-	apply := func() {
+	applyOnce := func() bool {
 		rows, err := store.ListServerConfig(ctx)
 		if err != nil {
 			logger.Warn("config reload: read overrides", zap.Error(err))
-			return
+			return false
 		}
 		overrides := make(map[string]string, len(rows))
 		for _, row := range rows {
@@ -61,7 +61,7 @@ func startConfigReloader(ctx context.Context, logger *zap.Logger, base config.Co
 		version, err := store.CurrentVersion(ctx)
 		if err != nil {
 			logger.Warn("config reload: read version", zap.Error(err))
-			return
+			return false
 		}
 		origin := "default"
 		if len(overrides) > 0 {
@@ -70,15 +70,17 @@ func startConfigReloader(ctx context.Context, logger *zap.Logger, base config.Co
 		snap, err := config.BuildSnapshot(base, overrides, uint64(version), config.BuildOptions{Mode: configMode(), Origin: origin})
 		if err != nil {
 			logger.Error("config reload: build snapshot", zap.Error(err))
-			return
+			return false
 		}
 		result, err := mgr.Apply(ctx, snap)
 		if err != nil {
 			logger.Error("config reload: apply", zap.Error(err))
-			return
+			return false
 		}
 		if !result.Applied {
-			return
+			// An identical snapshot is still "the current revision is applied",
+			// so the boot record below is still valid; but do not log an apply.
+			return true
 		}
 		// Observable apply line (section 11). No secret value is ever logged.
 		logger.Info("config applied",
@@ -91,15 +93,20 @@ func startConfigReloader(ctx context.Context, logger *zap.Logger, base config.Co
 		if result.Degraded {
 			logger.Warn("config applied in degraded state", zap.Strings("errors", result.Errors))
 		}
+		return true
 	}
 
-	apply()
-	// Record that this process started at the current revision: any Restart
-	// change up to now has been applied, so its feature stops showing "restart
-	// pending" (spec 512). Best-effort; a failure only delays the badge clear.
-	if version, err := store.CurrentVersion(ctx); err == nil && version > 0 {
-		if err := store.RecordRestartAck(ctx, version, "telesrv", "startup"); err != nil {
-			logger.Warn("config reload: record restart ack", zap.Error(err))
+	// Record the restart only when the boot snapshot built and applied cleanly:
+	// a validation failure must not clear the "restart pending" badge for a
+	// configuration the process did not actually adopt. Note this is a shared
+	// record: the first instance to start clears the badge for all, which is
+	// fine while every instance reads the same revision; per-instance acks are a
+	// follow-up for heterogeneous fleets.
+	if applyOnce() {
+		if version, err := store.CurrentVersion(ctx); err == nil && version > 0 {
+			if err := store.RecordRestartAck(ctx, version, "telesrv", "startup"); err != nil {
+				logger.Warn("config reload: record restart ack", zap.Error(err))
+			}
 		}
 	}
 	go func() {
@@ -110,7 +117,7 @@ func startConfigReloader(ctx context.Context, logger *zap.Logger, base config.Co
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				apply()
+				applyOnce()
 			}
 		}
 	}()

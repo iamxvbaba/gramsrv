@@ -474,21 +474,29 @@ function ConfigFieldRow({
   const current = stagedValue === undefined || stagedValue === null ? field.value : stagedValue;
   const differs = stagedValue !== undefined ? stagedValue !== field.default : field.changed;
   const booleanValue = current === "true" || current === "1";
+  const envPinned = field.source === "environment";
 
   return (
     <div className="form-field env-field config-field">
       <span className="config-field-head">
         <span className="mono">{field.key}</span>
         <span className="config-field-badges">
-          <Badge tone={field.source === "ui" ? "good" : "neutral"}>{t(`config.source.${field.source}`)}</Badge>
+          <Badge tone={field.source === "ui" ? "good" : envPinned ? "warn" : "neutral"}>{t(`config.source.${field.source}`)}</Badge>
           <Badge tone={reloadTone(field.reload)}>{t(`config.reload.${field.reload}`)}</Badge>
         </span>
       </span>
       {field.description && <span className="env-field-desc">{field.description}</span>}
-      {renderFieldEditor(field, current, booleanValue, onChange)}
+      {envPinned ? (
+        <>
+          <input value={current} readOnly disabled />
+          <span className="field-warning">{t("config.envPinned")}</span>
+        </>
+      ) : (
+        renderFieldEditor(field, current, booleanValue, onChange)
+      )}
       <span className="config-field-foot">
         <span className="env-field-desc">{t("config.default")}: <code className="mono">{field.default || "—"}</code></span>
-        {differs && (
+        {differs && !envPinned && (
           <button className="btn compact-btn icon-text" type="button" onClick={onReset}>
             <RotateCcw size={13} /> {t("config.resetToDefault")}
           </button>

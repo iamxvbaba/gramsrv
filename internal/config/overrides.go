@@ -30,6 +30,12 @@ func persistentOverride(key string) (string, bool) {
 // layered between the process environment and the .env file. It is not safe to
 // call concurrently with itself; it is used at startup and on the single
 // apply/validate path.
+//
+// NOTE: the override set is process-global for the duration of the call, so a
+// plain Load() running on another goroutine could observe a candidate mid-
+// validation. Callers that validate candidates (the admin) therefore route
+// every load through this function so they serialise on overrideLoadMu; the
+// startup Load() is single-threaded.
 func LoadWithOverrides(overrides map[string]string) (Config, error) {
 	overrideLoadMu.Lock()
 	defer overrideLoadMu.Unlock()

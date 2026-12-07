@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -112,6 +113,16 @@ func buildConfigField(spec config.Spec, override string, hasOverride bool) confi
 		f.Source = "vault"
 		return f
 	}
+	// The process environment outranks an override, so surface it: an operator
+	// who saves a value must not be told it is applied while an environment
+	// variable silently wins (the loader uses the same precedence).
+	if envVal, ok := os.LookupEnv(spec.Key); ok && strings.TrimSpace(envVal) != "" {
+		f.Value = envVal
+		f.Source = "environment"
+		f.Configured = true
+		f.Changed = envVal != def
+		return f
+	}
 	switch {
 	case hasOverride:
 		f.Value = override
@@ -162,6 +173,10 @@ func (s *server) handleServerConfigExportAPI(w http.ResponseWriter, r *http.Requ
 	for _, spec := range config.Registry() {
 		if spec.Secret {
 			values[spec.Key] = "[REDACTED]" // CFG-033
+			continue
+		}
+		if envVal, ok := os.LookupEnv(spec.Key); ok && strings.TrimSpace(envVal) != "" {
+			values[spec.Key] = envVal
 			continue
 		}
 		if ov, ok := overrides[spec.Key]; ok {
@@ -376,7 +391,7 @@ func (s *server) validateEnablement(ctx context.Context, base, proposed map[stri
 			}
 		}
 		if len(f.Secrets) > 0 && !s.secretsConfigured(ctx, f.Secrets) {
-			return fmt.Errorf("cannot enable %s: configure its %d required secret(s) first", f.ID, len(f.Secrets))
+			return fmt.Errorf("cannot enable %s: its %d required secret(s) are not configured (Vault is unavailable or empty); configure them first", f.ID, len(f.Secrets))
 		}
 	}
 	return nil
@@ -758,9 +773,10 @@ func (s *server) handleTestFeatureAPI(w http.ResponseWriter, r *http.Request) {
 	if fs.SetupCheck != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		// Pass the effective configuration so a check can read its settings.
-		cfgArg, err := config.Load()
-		if err != nil {
+		// Pass the effective configuration (env + persisted overrides) so a check
+		// agrees with what the running process actually uses.
+		cfgArg, ok := s.effectiveAppConfig(ctx)
+		if !ok {
 			cfgArg = config.Config{}
 		}
 		if err := fs.SetupCheck(ctx, cfgArg); err != nil {
@@ -769,4 +785,21 @@ func (s *server) handleTestFeatureAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"feature": fs.ID, "status": status, "detail": detail})
+}
+
+// effectiveAppConfig loads the configuration the running process uses: the
+// process environment plus the persisted non-secret overrides. It returns
+// ok=false when the loader fails.
+func (s *server) effectiveAppConfig(ctx context.Context) (config.Config, bool) {
+	if st := s.configStore(); st != nil {
+		if overrides, _, err := s.effectiveOverrides(ctx, st); err == nil {
+			if loaded, err := config.LoadWithOverrides(overrides); err == nil {
+				return loaded, true
+			}
+		}
+	}
+	if loaded, err := config.Load(); err == nil {
+		return loaded, true
+	}
+	return config.Config{}, false
 }

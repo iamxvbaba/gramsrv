@@ -225,6 +225,21 @@ func TestServerSecretsMetadataHasNoValues(t *testing.T) {
 
 func jsonNumber(n int64) string { return strconv.FormatInt(n, 10) }
 
+// TestBuildConfigFieldEnvironmentPinned proves the UI surfaces the environment
+// value when it outranks a saved override, instead of pretending the override
+// is in effect.
+func TestBuildConfigFieldEnvironmentPinned(t *testing.T) {
+	t.Setenv("TELESRV_LISTEN", "10.0.0.1:9999")
+	spec, ok := config.Lookup("TELESRV_LISTEN")
+	if !ok {
+		t.Fatal("TELESRV_LISTEN not registered")
+	}
+	field := buildConfigField(spec, "0.0.0.0:2398", true)
+	if field.Source != "environment" || field.Value != "10.0.0.1:9999" {
+		t.Fatalf("field = %+v, want environment/10.0.0.1:9999", field)
+	}
+}
+
 // TestServerConfigApplyRejectsWholeConfigViolation covers spec 4.4: enabling
 // serverless without a public-link listener violates a cross-cutting rule the
 // loader enforces, so the apply must be refused with 422, not persisted.

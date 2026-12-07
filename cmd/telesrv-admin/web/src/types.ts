@@ -1478,7 +1478,7 @@ export type PaymentReconcileResponse = { settled: number };
 // --- Configuration Center (docs/configuration-center.md) -------------------
 
 export type ConfigReload = "hot" | "rebuild" | "restart";
-export type ConfigSource = "default" | "ui" | "env" | "vault";
+export type ConfigSource = "default" | "ui" | "env" | "environment" | "vault";
 export type ConfigFeatureStatus = "enabled" | "disabled" | "restart_pending" | "needs_setup";
 export type ConfigDanger = "normal" | "elevated" | "critical";
 
