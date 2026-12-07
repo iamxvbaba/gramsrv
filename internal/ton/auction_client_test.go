@@ -18,14 +18,17 @@ func addrSlice(seed byte) *cell.Slice {
 	return slice
 }
 
+// TestParseAuctionV2Tuple pins the contract's AuctionState field order
+// (owner, min_bid, highest_bid, highest_bidder, ends_at, settled), matching
+// contracts/auction/contracts/Auction.tolk's `auctionData` getter.
 func TestParseAuctionV2Tuple(t *testing.T) {
 	tuple := []any{
-		big.NewInt(1_000_000_000),
-		big.NewInt(1_700_000_000),
-		addrSlice(1),
-		big.NewInt(2_000_000_000),
-		addrSlice(2),
-		big.NewInt(0),
+		addrSlice(1),              // owner
+		big.NewInt(1_000_000_000), // minBid
+		big.NewInt(2_000_000_000), // highestBid
+		addrSlice(2),              // highestBidder
+		big.NewInt(1_700_000_000), // endsAt
+		big.NewInt(0),             // settled
 	}
 	auction, ok, err := parseAuctionV2Tuple(tuple, "durov")
 	if err != nil || !ok {
@@ -45,14 +48,37 @@ func TestParseAuctionV2Tuple(t *testing.T) {
 	}
 }
 
-func TestParseAuctionV2TupleEmptyIsNotFound(t *testing.T) {
+// TestParseAuctionV2TupleNullBidder covers an auction with no bid yet: the
+// nullable highestBidder field is a null stack entry.
+func TestParseAuctionV2TupleNullBidder(t *testing.T) {
+	tuple := []any{
+		addrSlice(1),
+		big.NewInt(1_000_000),
+		big.NewInt(0),
+		nil, // highestBidder
+		big.NewInt(1_700_000_000),
+		big.NewInt(-1), // settled = true
+	}
+	auction, ok, err := parseAuctionV2Tuple(tuple, "durov")
+	if err != nil || !ok {
+		t.Fatalf("parse: ok=%v err=%v", ok, err)
+	}
+	if auction.HighestBidder != "" || !auction.Settled {
+		t.Fatalf("auction = %+v", auction)
+	}
+}
+
+func TestParseAuctionV2TupleNullIsNotFound(t *testing.T) {
+	if _, ok, err := parseAuctionV2Tuple([]any{nil}, "durov"); ok || err != nil {
+		t.Fatalf("null tuple: ok=%v err=%v, want not found", ok, err)
+	}
 	if _, ok, err := parseAuctionV2Tuple(nil, "durov"); ok || err != nil {
 		t.Fatalf("empty tuple: ok=%v err=%v, want not found", ok, err)
 	}
 }
 
 func TestParseAuctionV2TupleShortIsError(t *testing.T) {
-	if _, _, err := parseAuctionV2Tuple([]any{big.NewInt(1)}, "durov"); err == nil {
+	if _, _, err := parseAuctionV2Tuple([]any{addrSlice(1), big.NewInt(1)}, "durov"); err == nil {
 		t.Fatal("short tuple should be an error, not fabricated state")
 	}
 }

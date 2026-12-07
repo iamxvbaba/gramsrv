@@ -76,12 +76,25 @@ func (c *Client) AuctionV2Bids(context.Context, string, int) ([]AuctionBid, erro
 	return nil, fmt.Errorf("%w: auction bid enumeration requires an indexer", ErrUnavailable)
 }
 
-// parseAuctionV2Tuple maps the AuctionV2GetMethod stack into an Auction. An
-// empty tuple means the name has no auction; a malformed one (a contract that
-// does not implement the ABI) is an error rather than a fabricated state.
+// parseAuctionV2Tuple maps the AuctionV2GetMethod stack into an Auction. The
+// contract returns a nullable AuctionState, so the stack is either a single null
+// (no auction) or the fields flattened as
+// (owner, min_bid, highest_bid, highest_bidder, ends_at, settled). A malformed
+// result (a contract that does not implement the ABI) is an error rather than a
+// fabricated state.
 func parseAuctionV2Tuple(tuple []any, name string) (Auction, bool, error) {
 	if len(tuple) == 0 {
 		return Auction{}, false, nil
+	}
+	// Unwrap the nullable/bool forms: a missing auction is a single null; a
+	// boxed tuple is unwrapped defensively.
+	if len(tuple) == 1 {
+		switch v := tuple[0].(type) {
+		case nil:
+			return Auction{}, false, nil
+		case []any:
+			tuple = v
+		}
 	}
 	if len(tuple) < 6 {
 		return Auction{}, false, fmt.Errorf("%w: auction get-method returned %d values, want 6", ErrUnavailable, len(tuple))
@@ -93,23 +106,23 @@ func parseAuctionV2Tuple(tuple []any, name string) (Auction, bool, error) {
 		}
 		return n.Int64(), nil
 	}
-	minBid, err := intAt(0)
+	owner, err := tupleAddressValue(tuple[0])
 	if err != nil {
 		return Auction{}, false, err
 	}
-	endsAt, err := intAt(1)
+	minBid, err := intAt(1)
 	if err != nil {
 		return Auction{}, false, err
 	}
-	owner, err := tupleAddressValue(tuple[2])
+	highest, err := intAt(2)
 	if err != nil {
 		return Auction{}, false, err
 	}
-	highest, err := intAt(3)
+	bidder, err := tupleAddressValue(tuple[3])
 	if err != nil {
 		return Auction{}, false, err
 	}
-	bidder, err := tupleAddressValue(tuple[4])
+	endsAt, err := intAt(4)
 	if err != nil {
 		return Auction{}, false, err
 	}

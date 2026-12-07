@@ -2330,11 +2330,6 @@ func parseTONConfig(env envSource) (ton.Config, bool, error) {
 	}
 	cfg.GiftMarketABI = abi
 	cfg.AuctionAddress = strings.TrimSpace(env.envAllowEmptyOr("TELESRV_TON_AUCTION_ADDRESS", ""))
-	auctionABI, err := ton.ParseABIVersion(env.envOr("TELESRV_TON_AUCTION_ABI", "v2"))
-	if err != nil {
-		return ton.Config{}, false, fmt.Errorf("TELESRV_TON_AUCTION_ABI: %w", err)
-	}
-	cfg.AuctionABI = auctionABI
 	auctionOpenValue, err := envInt64Strict(env, "TELESRV_TON_AUCTION_OPEN_VALUE_NANOTON", 50_000_000)
 	if err != nil {
 		return ton.Config{}, false, err

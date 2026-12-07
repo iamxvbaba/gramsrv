@@ -133,6 +133,48 @@ func (s *ChainService) Account(ctx context.Context, address string) (ton.Account
 	return s.chain.Account(ctx, address)
 }
 
+// CustodyAddress reports the on-chain address of the custodial wallet that signs
+// for userID. The name-auction escrow compares it with the auction contract's
+// configured owner, so the open body names the address that will actually send
+// it. It fails closed for an imported (keyless) wallet.
+func (s *ChainService) CustodyAddress(ctx context.Context, userID int64) (string, bool, error) {
+	if s == nil || s.keys == nil || s.store == nil {
+		return "", false, ErrChainDisabled
+	}
+	if userID <= 0 {
+		return "", false, ErrChainInvalidRequest
+	}
+	record, found, err := s.store.WalletKey(ctx, userID)
+	if err != nil {
+		return "", false, err
+	}
+	if !found || record == nil {
+		return "", false, nil
+	}
+	ciphertext, err := base64.RawStdEncoding.DecodeString(record.Ciphertext)
+	if err != nil {
+		return "", false, ErrChainKeyMissing
+	}
+	nonce, err := base64.RawStdEncoding.DecodeString(record.Nonce)
+	if err != nil {
+		return "", false, ErrChainKeyMissing
+	}
+	private, err := s.keys.Open(ciphertext, nonce)
+	if err != nil {
+		return "", false, ErrWalletKeyFile
+	}
+	defer clear(private)
+	if len(private) != ed25519.PrivateKeySize {
+		return "", false, ErrChainKeyMissing
+	}
+	public := ed25519.PrivateKey(private).Public().(ed25519.PublicKey)
+	_, sender, err := EngineAccount(public, s.testnet)
+	if err != nil {
+		return "", false, err
+	}
+	return sender.String(), true, nil
+}
+
 // Gas returns the deployment policy, so a caller can render the fee ceiling
 // without re-reading configuration.
 func (s *ChainService) Gas() ton.GasPolicy {

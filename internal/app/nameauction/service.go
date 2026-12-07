@@ -154,30 +154,60 @@ func (s *Service) Bid(ctx context.Context, auctionID int64, bidderAddress string
 }
 
 // Settle finalizes an auction, settles its on-chain escrow when configured, and
-// assigns the name to the winner.
+// assigns the name to the winner. It is resumable: a retry after a failed chain
+// release or assignment finds the row already settled and still reaches both
+// steps, so the winner is never stranded.
 func (s *Service) Settle(ctx context.Context, auctionID int64) (domain.NameAuction, error) {
 	if s == nil || s.store == nil {
 		return domain.NameAuction{}, domain.ErrNameAuctionInvalid
 	}
 	auction, err := s.store.SettleNameAuction(ctx, domain.NameAuctionSettleRequest{AuctionID: auctionID, Date: s.now()})
 	if err != nil {
+		if !errors.Is(err, domain.ErrNameAuctionClosed) {
+			return domain.NameAuction{}, err
+		}
+		// Already settled (a resumed retry), or not yet ended. Reload: only a
+		// settled row continues to the escrow release and the assignment.
+		current, found, ferr := s.store.NameAuction(ctx, auctionID)
+		if ferr != nil {
+			return domain.NameAuction{}, ferr
+		}
+		if !found || !current.Settled {
+			return domain.NameAuction{}, err
+		}
+		auction = current
+	}
+	return s.finalize(ctx, auction)
+}
+
+// finalize releases the on-chain escrow and hands the name to the winner. It is
+// safe to run more than once: the escrow release is skipped when the auction is
+// already settled on chain, and the registry transfer is keyed by auction id.
+func (s *Service) finalize(ctx context.Context, auction domain.NameAuction) (domain.NameAuction, error) {
+	if s.escrow.Configured() {
+		onchain, exists, err := s.escrow.Read(ctx, auction.Name)
+		if err != nil {
+			return domain.NameAuction{}, err
+		}
+		if exists && !onchain.Settled {
+			if err := s.escrow.Settle(ctx, auction); err != nil && !errors.Is(err, ton.ErrAuctionClosed) {
+				return domain.NameAuction{}, err
+			}
+		}
+	}
+	if err := s.assign(ctx, auction); err != nil {
 		return domain.NameAuction{}, err
 	}
-	// Release the escrowed bid on chain before the name is handed over. A
-	// contract that reports the auction already closed (settled elsewhere, or not
-	// yet ended) is treated as converged; any other failure stops the assign so a
-	// name is never handed out before its escrow is released.
-	if s.escrow.Configured() {
-		if err := s.escrow.Settle(ctx, auction); err != nil && !errors.Is(err, ton.ErrAuctionClosed) {
-			return domain.NameAuction{}, err
-		}
-	}
-	if auction.HighestBidder != "" && s.assigner != nil {
-		if err := s.assigner.AssignName(ctx, auction); err != nil {
-			return domain.NameAuction{}, err
-		}
-	}
 	return auction, nil
+}
+
+// assign hands the settled name to its winner when both a winner and an
+// assigner exist.
+func (s *Service) assign(ctx context.Context, auction domain.NameAuction) error {
+	if auction.HighestBidder == "" || s.assigner == nil {
+		return nil
+	}
+	return s.assigner.AssignName(ctx, auction)
 }
 
 // Info returns one auction.
@@ -233,13 +263,29 @@ func (s *Service) Reconcile(ctx context.Context, auctionID int64) (domain.NameAu
 	}
 	if !exists {
 		if auction.Settled {
-			// A locally settled auction with no chain escrow has nothing to
-			// release (it was opened before the contract was configured).
+			// No chain escrow (opened before the contract was configured); still
+			// hand the name over so the winner is not stranded.
+			if err := s.assign(ctx, auction); err != nil {
+				return auction, err
+			}
+			return auction, nil
+		}
+		if !auction.Open(s.now()) {
+			// The contract requires ends_at > now at open, so an auction that
+			// ended before the escrow was configured can never be opened. Stop
+			// re-sending the body (which would only be rejected, burning fees).
 			return auction, nil
 		}
 		if err := s.escrow.Open(ctx, auction); err != nil {
 			return auction, err
 		}
+		return auction, nil
+	}
+	// A settled on-chain auction under a locally open row means the name was
+	// re-auctioned: the contract keeps settled auctions forever, so a second
+	// auction for the same name cannot be opened on chain and degrades to
+	// server-side bookkeeping (see docs/ton-network.md).
+	if onchain.Settled && !auction.Settled {
 		return auction, nil
 	}
 	// Mirror on-chain bids that beat the local leader, but only while the auction
@@ -249,8 +295,13 @@ func (s *Service) Reconcile(ctx context.Context, auctionID int64) (domain.NameAu
 			return auction, err
 		}
 	}
-	if auction.Settled && !onchain.Settled {
-		if err := s.escrow.Settle(ctx, auction); err != nil && !errors.Is(err, ton.ErrAuctionClosed) {
+	if auction.Settled {
+		if !onchain.Settled {
+			if err := s.escrow.Settle(ctx, auction); err != nil && !errors.Is(err, ton.ErrAuctionClosed) {
+				return auction, err
+			}
+		}
+		if err := s.assign(ctx, auction); err != nil {
 			return auction, err
 		}
 	}

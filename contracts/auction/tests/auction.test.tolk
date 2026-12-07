@@ -35,9 +35,14 @@ get fun `test auction open bid settle lifecycle`() {
     val afterOpen = auction.auctionData(nameHash);
     expect(afterOpen == null).toBeFalse();
     val opened = afterOpen!;
+    // Pin the full AuctionState shape the Go reader parses:
+    // (owner, minBid, highestBid, highestBidder, endsAt, settled).
+    expect(opened.owner).toEqual(owner.address);
     expect(opened.minBid).toEqual(grams("10"));
-    expect(opened.settled).toBeFalse();
+    expect(opened.highestBid).toEqual(grams("0"));
     expect(opened.highestBidder == null).toBeTrue();
+    expect(opened.endsAt).toEqual(now + 3600);
+    expect(opened.settled).toBeFalse();
 
     // A bid below the minimum is refused.
     val low = auction.sendAuctionBid(bidder.address, 2, nameHash, grams("5"), { value: grams("5") });

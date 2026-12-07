@@ -178,12 +178,12 @@ usernames/+888 asset, so the contract only releases the funds. Go
 builders/parser: `internal/ton/auction_v2.go`; the offline simulator applies the
 bodies via `Chain.ApplyAuctionV2`.
 
-telesrv reads an auction's escrow state through the `get_auction` get-method
-(`ton.AuctionV2GetMethod`, tuple `(min_bid, ends_at, owner, highest_bid,
-highest_bidder, settled)`). `internal/app/nameauction` wires the open/settle
-bodies and a reconciler that mirrors on-chain bids and converges drift when
-`TELESRV_TON_AUCTION_ADDRESS` is configured; without it the auction stays
-server-side bookkeeping.
+telesrv reads an auction's escrow state through the contract's `auctionData`
+get-method (`ton.AuctionV2GetMethod`, nullable `AuctionState` with fields
+`(owner, min_bid, highest_bid, highest_bidder, ends_at, settled)`).
+`internal/app/nameauction` wires the open/settle bodies and a reconciler that
+mirrors on-chain bids and converges drift when `TELESRV_TON_AUCTION_ADDRESS` is
+configured; without it the auction stays server-side bookkeeping.
 
 ## Staking
 

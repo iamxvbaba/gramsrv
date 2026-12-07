@@ -94,6 +94,14 @@ func (c *Chain) applyAuctionV2FromLocked(senderKey string, body *cell.Cell) erro
 	now := c.now()
 	switch msg.Op {
 	case ton.AuctionV2OpenOp:
+		// Mirror the contract's guards: the open must name the sender as owner
+		// and must not already be in the past (applyOpen asserts both).
+		if msg.Owner == nil || msg.Owner.String() != senderKey {
+			return ton.ErrAuctionInputInvalid
+		}
+		if int64(msg.EndsAt) <= now.Unix() {
+			return ton.ErrAuctionInputInvalid
+		}
 		if _, exists := c.auctionByHash[key]; exists {
 			return nil
 		}

@@ -111,11 +111,9 @@ type Config struct {
 	StakingPoolAddress string
 	// AuctionAddress is telesrv's name-auction escrow contract (collectible
 	// usernames and +888 numbers). Empty keeps name auctions as server-side
-	// bookkeeping with no on-chain escrow.
+	// bookkeeping with no on-chain escrow. The contract speaks ABI v2 only (the
+	// legacy v1 auctions were method-only bookkeeping).
 	AuctionAddress string
-	// AuctionABI is the message set AuctionAddress speaks. The zero value
-	// (unset) is treated as ABIV2: the auction escrow ABI only exists as v2.
-	AuctionABI ABIVersion
 	// AuctionOpenValueNanoton is the value attached to an AuctionOpen call so the
 	// contract can process it and hold the auction. Negative is invalid.
 	AuctionOpenValueNanoton int64

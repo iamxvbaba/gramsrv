@@ -9,14 +9,15 @@ import "context"
 
 // AuctionV2GetMethod is the name-auction contract get-method that reports the
 // escrow state of an auction, keyed by the name's 256-bit hash. It returns the
-// tuple
+// nullable `AuctionState` the Tolk contract exposes
+// (`contracts/auction/contracts/Auction.tolk`), whose fields are ordered
 //
-//	(min_bid, ends_at, owner, highest_bid, highest_bidder, settled)
+//	(owner, min_bid, highest_bid, highest_bidder, ends_at, settled)
 //
-// mirroring the AuctionOpen body fields. A contract that does not implement it
-// (or returns a different shape) reports the read as unavailable rather than
-// inventing state.
-const AuctionV2GetMethod = "get_auction"
+// A null return means the name has no auction; a different shape (a contract
+// that does not implement the ABI) is reported as unavailable rather than a
+// fabricated state.
+const AuctionV2GetMethod = "auctionData"
 
 // AuctionV2Backend is the read side of the configured name-auction escrow
 // contract. The in-memory simulator and the live lite-client both implement it;

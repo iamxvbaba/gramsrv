@@ -208,10 +208,10 @@ The ABI is `docs/ton-abi-v2.md`'s name-auction v2 (`contracts/auction`), keyed b
   contract owner before the name is handed over. A `ton.ErrAuctionClosed` from
   the contract is treated as already converged.
 - **Bid mirroring** runs in `nameauction.Reconciler`: it reads the escrow auction
-  through the `get_auction` get-method (`ton.AuctionV2ByHash`) and imports
-  on-chain bids that beat the stored leader. The offline simulator returns the
-  full bid ladder (`AuctionV2Bids`); the live lite-client has no event index, so
-  it falls back to the highest-bid projection.
+  through the contract's `auctionData` get-method (`ton.AuctionV2ByHash`) and
+  imports on-chain bids that beat the stored leader. The offline simulator
+  returns the full bid ladder (`AuctionV2Bids`); the live lite-client has no event
+  index, so it falls back to the highest-bid projection.
 - **Reconciliation** is idempotent: a locally created auction absent from the
   chain is opened, a locally settled one whose escrow is still open is settled,
   and mirrored bids are deduplicated by amount.
@@ -219,6 +219,12 @@ The ABI is `docs/ton-abi-v2.md`'s name-auction v2 (`contracts/auction`), keyed b
 `TELESRV_TON_AUCTION_OPEN_VALUE_NANOTON` (default `50000000`) is the value
 attached to an open call. With no contract configured the whole feature is
 inert, exactly as before.
+
+A contract keeps a settled auction in its map forever, so a given name can be
+auctioned on chain only once. A second auction for the same name cannot be
+opened; `Reconcile` sees the already-settled on-chain entry and leaves the new
+row as server-side bookkeeping instead of re-opening it (which the contract
+rejects).
 
 Gasless is **not available**: telesrv runs no fee relayer, and an on-chain
 transfer's fee is paid from the sender's own custodial wallet. `wallet.getGaslessInfo`

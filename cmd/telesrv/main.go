@@ -2167,7 +2167,6 @@ func run(logger *zap.Logger, opts runOptions) error {
 		tonChain           ton.Chain
 		tonChainService    *walletapp.ChainService
 		walletAddrResolver func(context.Context, string) (int64, bool, error)
-		walletAddressOf    func(context.Context, int64) (string, bool)
 	)
 	// Wallet on-ramp: the RPC surface is served from the configured gateways.
 	// createOnrampSession opens a wallet_topup payment intent through the
@@ -2256,13 +2255,6 @@ func run(logger *zap.Logger, opts runOptions) error {
 			}
 			tonChain = chain
 			tonChainService = chainService
-			walletAddressOf = func(ctx context.Context, userID int64) (string, bool) {
-				links, err := walletStore.WalletLinks(ctx, []int64{userID})
-				if err != nil || len(links) == 0 {
-					return "", false
-				}
-				return links[0].Address, strings.TrimSpace(links[0].Address) != ""
-			}
 			// The Layer 234 on-chain gift marketplace is enabled only when its
 			// contract is configured; otherwise the methods fail closed.
 			if market, ok := chain.(ton.GiftMarketConfigurer); ok && cfg.TON.GiftMarketAddress != "" {
@@ -2487,21 +2479,37 @@ func run(logger *zap.Logger, opts runOptions) error {
 	var auctionEscrow *nameauctionapp.Escrow
 	if tonChain != nil && tonChainService != nil && cfg.TON.AuctionAddress != "" && cfg.TONAuctionOwnerUserID > 0 {
 		if backend, ok := tonChain.(ton.AuctionV2Backend); ok {
-			if ownerAddr, bound := walletAddressOf(ctx, cfg.TONAuctionOwnerUserID); bound {
+			ownerAddr, bound, aerr := tonChainService.CustodyAddress(ctx, cfg.TONAuctionOwnerUserID)
+			switch {
+			case aerr != nil:
+				logger.Warn("name-auction escrow not enabled: cannot derive the owner wallet address", zap.Error(aerr))
+			case !bound:
+				logger.Warn("name-auction escrow not enabled: TELESRV_TON_AUCTION_OWNER_USER_ID has no custodial wallet",
+					zap.Int64("owner_user_id", cfg.TONAuctionOwnerUserID))
+			default:
 				auctionEscrow = nameauctionapp.NewEscrow(backend,
 					auctionEscrowSender{chain: tonChainService, owner: cfg.TONAuctionOwnerUserID},
 					ownerAddr, cfg.TON.AuctionOpenValueNanoton)
 				logger.Info("name-auction on-chain escrow enabled",
 					zap.String("address", cfg.TON.AuctionAddress), zap.Int64("owner_user_id", cfg.TONAuctionOwnerUserID))
-			} else {
-				logger.Warn("name-auction escrow not enabled: TELESRV_TON_AUCTION_OWNER_USER_ID has no bound wallet address",
-					zap.Int64("owner_user_id", cfg.TONAuctionOwnerUserID))
 			}
 		}
 	}
+	// Build the assigner from whatever registries are wired; a phone-only or
+	// username-only deployment still gets one.
+	var (
+		usernameRegistry nameauctionapp.UsernameRegistry
+		phoneRegistry    nameauctionapp.PhoneRegistry
+	)
+	if usernamesService != nil {
+		usernameRegistry = usernamesService
+	}
+	if collectiblePhoneStore != nil {
+		phoneRegistry = collectiblePhoneStore
+	}
 	var nameAuctionAssigner nameauctionapp.Assigner
-	if walletAddrResolver != nil && usernamesService != nil {
-		nameAuctionAssigner = nameauctionapp.NewRegistryAssigner(walletAddrResolver, usernamesService, collectiblePhoneStore, "name-auction")
+	if walletAddrResolver != nil && (usernameRegistry != nil || phoneRegistry != nil) {
+		nameAuctionAssigner = nameauctionapp.NewRegistryAssigner(walletAddrResolver, usernameRegistry, phoneRegistry, "name-auction")
 	}
 	nameAuctionService := nameauctionapp.NewService(
 		nameauctionapp.WithStore(postgres.NewNameAuctionStore(pool)),

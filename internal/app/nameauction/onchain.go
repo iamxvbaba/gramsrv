@@ -60,7 +60,9 @@ func (e *Escrow) Configured() bool {
 }
 
 // Open submits the AuctionOpen body for an auction. It fails closed when the
-// escrow is unconfigured so a caller never believes a row was escrowed.
+// escrow is unconfigured, but a successful send is not contract finality: the
+// custody path submits the external message without observing the contract's
+// exit code, so the reconciler's get-method read is the convergence signal.
 func (e *Escrow) Open(ctx context.Context, a domain.NameAuction) error {
 	if !e.Configured() {
 		return ton.ErrAuctionInputInvalid
@@ -76,9 +78,9 @@ func (e *Escrow) Open(ctx context.Context, a domain.NameAuction) error {
 	return e.sender.SendAuctionBody(ctx, e.chain.AuctionAddress(), e.openValueNanoton, body)
 }
 
-// Settle submits the AuctionSettle body for an ended auction. ton.ErrAuctionClosed
-// from the contract (already settled, or not yet ended) is reported to the caller
-// so the reconciler can treat it as converged.
+// Settle submits the AuctionSettle body for an ended auction. Like Open it only
+// submits; the reconciler confirms the outcome by reading the contract, and a
+// contract rejection is not reported back to this call.
 func (e *Escrow) Settle(ctx context.Context, a domain.NameAuction) error {
 	if !e.Configured() {
 		return ton.ErrAuctionInputInvalid

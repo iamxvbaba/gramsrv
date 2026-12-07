@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xssnick/tonutils-go/address"
 	"github.com/xssnick/tonutils-go/tvm/cell"
 
 	"telesrv/internal/domain"
@@ -15,13 +16,16 @@ import (
 )
 
 // offlineSender submits auction bodies straight into the simulator through its
-// public seam, standing in for the custody-wallet send path.
+// public seam, standing in for the custody-wallet send path. calls counts the
+// bodies submitted so a test can assert an auction was (not) opened.
 type offlineSender struct {
 	chain *offline.Chain
 	owner string
+	calls int
 }
 
 func (s *offlineSender) SendAuctionBody(_ context.Context, _ string, _ int64, body *cell.Cell) error {
+	s.calls++
 	return s.chain.ApplyAuctionV2(s.owner, body)
 }
 
@@ -193,4 +197,131 @@ func TestRegistryAssignerMovesToWinner(t *testing.T) {
 	}); !errors.Is(err, ErrWinnerUnbound) {
 		t.Fatalf("unbound winner err = %v, want ErrWinnerUnbound", err)
 	}
+}
+
+type flakyAssigner struct {
+	calls     int
+	failFirst bool
+}
+
+func (a *flakyAssigner) AssignName(_ context.Context, _ domain.NameAuction) error {
+	a.calls++
+	if a.failFirst && a.calls == 1 {
+		return errors.New("transient assign failure")
+	}
+	return nil
+}
+
+// TestSettleResumesAfterAssignerFailure proves a failed assignment does not
+// strand the winner: the store row is settled, and a retry reaches the escrow
+// release and the assigner again.
+func TestSettleResumesAfterAssignerFailure(t *testing.T) {
+	contract := addr(9)
+	owner := addr(1)
+	bidder := addr(2)
+	now := time.Unix(1_700_000_000, 0).UTC()
+
+	chain := offline.New(ton.NetworkMainnet)
+	chain.SetAuctionAddress(contract)
+	chain.SetClock(func() time.Time { return now })
+
+	escrow := NewEscrow(chain, &offlineSender{chain: chain, owner: owner}, owner, 0)
+	assigner := &flakyAssigner{failFirst: true}
+	svc := NewService(WithStore(memory.NewNameAuctionStore()), WithEscrow(escrow), WithAssigner(assigner))
+	svc.now = func() time.Time { return now }
+
+	auction, err := svc.Open(context.Background(), OpenRequest{Name: "durov", Kind: KindUsername, MinBidNanoton: 1_000, OwnerAddress: owner, Duration: time.Hour})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := svc.Bid(context.Background(), auction.ID, bidder, 2_000); err != nil {
+		t.Fatalf("bid: %v", err)
+	}
+	now = now.Add(2 * time.Hour)
+
+	if _, err := svc.Settle(context.Background(), auction.ID); err == nil {
+		t.Fatal("settle should surface the assigner failure")
+	}
+	if assigner.calls != 1 {
+		t.Fatalf("assigner calls = %d, want 1", assigner.calls)
+	}
+
+	// The retry reaches the assigner again even though the store is already
+	// settled: settlement is resumable.
+	if _, err := svc.Settle(context.Background(), auction.ID); err != nil {
+		t.Fatalf("settle retry: %v", err)
+	}
+	if assigner.calls != 2 {
+		t.Fatalf("assigner calls = %d, want 2", assigner.calls)
+	}
+}
+
+// TestReconcileSkipsEndedUnescrowedAuction proves Reconcile does not keep
+// re-sending an AuctionOpen the contract would reject (ends_at <= now).
+func TestReconcileSkipsEndedUnescrowedAuction(t *testing.T) {
+	contract := addr(9)
+	owner := addr(1)
+	now := time.Unix(1_700_000_000, 0).UTC()
+
+	chain := offline.New(ton.NetworkMainnet)
+	chain.SetAuctionAddress(contract)
+	chain.SetClock(func() time.Time { return now })
+
+	store := memory.NewNameAuctionStore()
+	auction, err := store.CreateNameAuction(context.Background(), domain.NameAuctionCreateRequest{
+		Kind: KindUsername, Name: "durov", MinBidNanoton: 100, EndsAt: now.Add(-time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender := &offlineSender{chain: chain, owner: owner}
+	svc := NewService(WithStore(store), WithEscrow(NewEscrow(chain, sender, owner, 0)))
+	svc.now = func() time.Time { return now }
+
+	if _, err := svc.Reconcile(context.Background(), auction.ID); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if sender.calls != 0 {
+		t.Fatalf("reconcile sent %d bodies the contract would reject", sender.calls)
+	}
+	if _, ok, _ := chain.AuctionV2ByHash(context.Background(), "durov"); ok {
+		t.Fatal("an ended auction must not be opened on chain")
+	}
+}
+
+// TestOfflineOpenMirrorsContractGuards pins the offline simulator's open guards
+// to the contract's (owner-sender and a future ends_at).
+func TestOfflineOpenMirrorsContractGuards(t *testing.T) {
+	contract := addr(9)
+	owner := addr(1)
+	now := time.Unix(1_700_000_000, 0).UTC()
+
+	chain := offline.New(ton.NetworkMainnet)
+	chain.SetAuctionAddress(contract)
+	chain.SetClock(func() time.Time { return now })
+
+	past, err := ton.BuildAuctionOpenBody(1, ton.AuctionNameHash("durov"), 1, uint32(now.Add(-time.Hour).Unix()), mustAddr(t, owner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chain.ApplyAuctionV2(owner, past); !errors.Is(err, ton.ErrAuctionInputInvalid) {
+		t.Fatalf("past open err = %v, want ErrAuctionInputInvalid", err)
+	}
+
+	foreign, err := ton.BuildAuctionOpenBody(2, ton.AuctionNameHash("durov"), 1, uint32(now.Add(time.Hour).Unix()), mustAddr(t, addr(2)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chain.ApplyAuctionV2(owner, foreign); !errors.Is(err, ton.ErrAuctionInputInvalid) {
+		t.Fatalf("foreign-owner open err = %v, want ErrAuctionInputInvalid", err)
+	}
+}
+
+func mustAddr(t *testing.T, raw string) *address.Address {
+	t.Helper()
+	parsed, err := ton.ParseAddress(raw)
+	if err != nil {
+		t.Fatalf("parse address %q: %v", raw, err)
+	}
+	return parsed
 }
