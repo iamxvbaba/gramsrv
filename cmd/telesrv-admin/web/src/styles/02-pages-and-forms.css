@@ -1519,15 +1519,6 @@ textarea:focus {
   min-width: 10rem;
 }
 
-.config-check,
-.config-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  cursor: pointer;
-  user-select: none;
-}
-
 .config-category {
   margin-bottom: 1.25rem;
 }
