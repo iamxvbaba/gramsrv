@@ -48,6 +48,7 @@ type server struct {
 	// SecretStore (not the concrete client) so tests can inject a fake.
 	vaultOnce  sync.Once
 	vaultStore vault.SecretStore
+	vaultErr   string
 	// secretLimit rate-limits secret writes per operator (CFG-036).
 	secretLimit *fixedWindowLimiter
 }

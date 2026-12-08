@@ -245,6 +245,20 @@ func canonicalValue(s Spec, v any) string {
 	return fmt.Sprint(v)
 }
 
+// TestFeaturesExposeEmptyArrays guards the admin UI: a keyless feature must
+// serialize Keys/Secrets as [] (not null), or the Features tab throws on
+// feature.keys.some(...).
+func TestFeaturesExposeEmptyArrays(t *testing.T) {
+	for _, f := range FeatureCatalog() {
+		if f.Keys == nil {
+			t.Errorf("feature %s Keys is nil (would serialize as null)", f.ID)
+		}
+		if f.Secrets == nil {
+			t.Errorf("feature %s Secrets is nil (would serialize as null)", f.ID)
+		}
+	}
+}
+
 // repoRootForTest finds the module root (the directory containing go.mod) by
 // walking up from the test's working directory.
 func repoRootForTest(t *testing.T) string {

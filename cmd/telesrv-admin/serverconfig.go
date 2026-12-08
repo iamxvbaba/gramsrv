@@ -580,7 +580,7 @@ func (s *server) handleServerConfigHistoryAPI(w http.ResponseWriter, r *http.Req
 			writeAPIError(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
-		item := revisionJSON{Version: rev.Version, Actor: rev.Actor, Reason: rev.Reason, CreatedAt: rev.CreatedAt, AppliedAt: rev.AppliedAt}
+		item := revisionJSON{Version: rev.Version, Actor: rev.Actor, Reason: rev.Reason, CreatedAt: rev.CreatedAt, AppliedAt: rev.AppliedAt, Changes: make([]configChangeJSON, 0, len(changes))}
 		for _, ch := range changes {
 			item.Changes = append(item.Changes, buildChangeJSON(ch))
 		}
@@ -740,6 +740,9 @@ func (s *server) handleServerFeatureAPI(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		writeAPIError(w, http.StatusServiceUnavailable, err.Error())
 		return
+	}
+	if history == nil {
+		history = []int64{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"feature": s.buildFeatureJSON(fs, overrides, pending),

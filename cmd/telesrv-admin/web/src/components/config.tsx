@@ -112,7 +112,7 @@ export function ConfigFeatures({ search }: { search?: URLSearchParams }) {
       if (filter === "dangerous" && feature.danger === "normal") return false;
       if (!q) return true;
       if (feature.title.toLowerCase().includes(q) || feature.id.includes(q) || feature.description.toLowerCase().includes(q)) return true;
-      return feature.keys.some((key) => key.toLowerCase().includes(q));
+      return (feature.keys ?? []).some((key) => key.toLowerCase().includes(q));
     });
   }, [features, filter, changedOnly, q, staged]);
 
@@ -241,7 +241,7 @@ export function ConfigFeatures({ search }: { search?: URLSearchParams }) {
 
 // featureChangedByStaged reports whether a pending edit touches this feature.
 function featureChangedByStaged(feature: ConfigFeature, staged: Staged): boolean {
-  return feature.keys.some((key) => key in staged) || (feature.enabled_key ? feature.enabled_key in staged : false);
+  return (feature.keys ?? []).some((key) => key in staged) || (feature.enabled_key ? feature.enabled_key in staged : false);
 }
 
 // enableGate returns a reason string when a feature cannot be enabled yet, or
@@ -425,11 +425,11 @@ function ConfigFeatureDetailView({
       {detail && (
         <div className="config-detail-block">
           <h4>{t("config.featureHistory")}</h4>
-          {detail.history.length === 0 ? (
+          {(detail.history ?? []).length === 0 ? (
             <p className="muted-lead">{t("config.noHistory")}</p>
           ) : (
             <ul className="config-list">
-              {detail.history.map((revision) => (
+              {(detail.history ?? []).map((revision) => (
                 <li key={revision} className="mono">v{revision}</li>
               ))}
             </ul>
@@ -810,6 +810,7 @@ export function ConfigSecrets() {
   const { t } = useI18n();
   const [secrets, setSecrets] = useState<ConfigSecretMeta[]>([]);
   const [vaultAvailable, setVaultAvailable] = useState(false);
+  const [vaultHint, setVaultHint] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
@@ -820,6 +821,7 @@ export function ConfigSecrets() {
       .then((response) => {
         setSecrets(response.secrets);
         setVaultAvailable(response.vault_available);
+        setVaultHint(response.vault_hint ?? "");
       })
       .catch((err) => setError(errorMessage(err)))
       .finally(() => setLoading(false));
@@ -833,7 +835,7 @@ export function ConfigSecrets() {
     <section className="section-block settings-panel">
       <SectionHead title={t("config.secretsTitle")} text={t("config.secretsHint")} />
       {error && <Alert>{error}</Alert>}
-      {!vaultAvailable && <Alert>{t("config.vaultUnavailable")}</Alert>}
+      {!vaultAvailable && <Alert>{t("config.vaultUnavailable")}{vaultHint ? ` — ${vaultHint}` : ""}</Alert>}
       {loading ? <LoadingSurface label={t("common.loading")} /> : <SecretList secrets={secrets} onChanged={load} />}
     </section>
   );
@@ -895,7 +897,7 @@ export function ConfigHistory() {
               )}
             </div>
             <ul className="config-list">
-              {revision.changes.map((change) => (
+              {(revision.changes ?? []).map((change) => (
                 <li key={change.key} className="mono">
                   {change.key}
                   {" — "}
