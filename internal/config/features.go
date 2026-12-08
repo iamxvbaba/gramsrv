@@ -132,6 +132,12 @@ func sealFeatures() {
 	}
 	for id, f := range featureByID {
 		f.Keys = keys[id]
+		if f.Keys == nil {
+			f.Keys = []string{}
+		}
+		if f.Secrets == nil {
+			f.Secrets = []string{}
+		}
 		sort.Strings(f.Secrets)
 	}
 	// EnabledKey must be a real key owned by this feature.

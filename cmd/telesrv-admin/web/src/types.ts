@@ -1543,7 +1543,7 @@ export type ConfigSecretMeta = {
   rotated_at?: string | null;
 };
 
-export type ConfigSecretsResponse = { secrets: ConfigSecretMeta[]; vault_available: boolean };
+export type ConfigSecretsResponse = { secrets: ConfigSecretMeta[]; vault_available: boolean; vault_hint?: string };
 
 export type ConfigChange = {
   key: string;

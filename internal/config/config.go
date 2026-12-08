@@ -101,6 +101,17 @@ type Config struct {
 	// ConfigMode is TELESRV_CONFIG_MODE: development (default) keeps the .env
 	// loader; production ignores .env and expects platform-delivered secrets.
 	ConfigMode string
+	// Vault bootstrap (L0) for the Configuration Center's secret store. These
+	// are read the same way as every other setting (process env, then .env in
+	// development) so a deployment can inject them either way.
+	VaultAddr       string
+	VaultRole       string
+	VaultNamespace  string
+	VaultCACert     string
+	VaultAuthMount  string
+	VaultToken      string
+	VaultTokenFile  string
+	VaultSecretPath string
 	// CheckNumberFormat requires ordinary phone numbers to pass assigned-range validation. Off by default,
 	// so a 4-32 digit, non-zero-leading number a national numbering plan cannot describe may still be used as
 	// a login identity. +888 virtual numbers and reserved system numbers keep their own separate rules.
@@ -1262,6 +1273,14 @@ func Load() (Config, error) {
 		StrictDCCheck:                     envBoolOr("TELESRV_STRICT_DC_CHECK", false),
 		LogLevel:                          envOr("TELESRV_LOG_LEVEL", "info"),
 		ConfigMode:                        configMode,
+		VaultAddr:                         envAllowEmptyOr("TELESRV_VAULT_ADDR", ""),
+		VaultRole:                         envAllowEmptyOr("TELESRV_VAULT_ROLE", ""),
+		VaultNamespace:                    envAllowEmptyOr("TELESRV_VAULT_NAMESPACE", ""),
+		VaultCACert:                       envAllowEmptyOr("TELESRV_VAULT_CACERT", ""),
+		VaultAuthMount:                    envOr("TELESRV_VAULT_AUTH_MOUNT", "kubernetes"),
+		VaultToken:                        envAllowEmptyOr("TELESRV_VAULT_TOKEN", ""),
+		VaultTokenFile:                    envAllowEmptyOr("TELESRV_VAULT_TOKEN_FILE", ""),
+		VaultSecretPath:                   envOr("TELESRV_VAULT_SECRET_PATH", "telesrv/config"),
 		CheckNumberFormat:                 envBoolOr("TELESRV_CHECK_NUMBER_FORMAT", false),
 		MTProtoMaxConnections:             envIntOr("TELESRV_MTPROTO_MAX_CONNECTIONS", 200000),
 		MTProtoMaxConnectionsPerIP:        envIntOr("TELESRV_MTPROTO_MAX_CONNECTIONS_PER_IP", 4096),

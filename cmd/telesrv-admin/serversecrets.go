@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"os"
 	"sync"
 	"time"
 
@@ -70,25 +69,40 @@ func (l *fixedWindowLimiter) allow(key string) bool {
 func (s *server) secretStore() vault.SecretStore {
 	s.vaultOnce.Do(func() {
 		cfg := vault.Config{
-			Addr:       os.Getenv("TELESRV_VAULT_ADDR"),
-			Namespace:  os.Getenv("TELESRV_VAULT_NAMESPACE"),
-			CACertPath: os.Getenv("TELESRV_VAULT_CACERT"),
-			AuthMount:  os.Getenv("TELESRV_VAULT_AUTH_MOUNT"),
-			Role:       os.Getenv("TELESRV_VAULT_ROLE"),
-			Token:      os.Getenv("TELESRV_VAULT_TOKEN"),
-			TokenFile:  os.Getenv("TELESRV_VAULT_TOKEN_FILE"),
-			SecretPath: os.Getenv("TELESRV_VAULT_SECRET_PATH"),
+			Addr:       s.cfg.VaultAddr,
+			Namespace:  s.cfg.VaultNamespace,
+			CACertPath: s.cfg.VaultCACert,
+			AuthMount:  s.cfg.VaultAuthMount,
+			Role:       s.cfg.VaultRole,
+			Token:      s.cfg.VaultToken,
+			TokenFile:  s.cfg.VaultTokenFile,
+			SecretPath: s.cfg.VaultSecretPath,
 		}
 		client, err := vault.New(context.Background(), cfg)
 		if err != nil {
 			// A broken bootstrap does not crash the panel: the secret surface
 			// simply reports Vault as unavailable.
+			s.vaultErr = err.Error()
 			s.vaultStore = &vault.Client{}
 			return
 		}
 		s.vaultStore = client
 	})
 	return s.vaultStore
+}
+
+// vaultHint explains, without secrets, why the secret store is unavailable.
+func (s *server) vaultHint() string {
+	if s.cfg.VaultAddr == "" {
+		return "TELESRV_VAULT_ADDR is not configured for the admin panel"
+	}
+	if s.vaultErr != "" {
+		return "Vault bootstrap failed: " + s.vaultErr
+	}
+	if s.cfg.VaultToken == "" && s.cfg.VaultTokenFile == "" && s.cfg.VaultRole == "" {
+		return "no Vault credential: set TELESRV_VAULT_TOKEN, TELESRV_VAULT_TOKEN_FILE or TELESRV_VAULT_ROLE"
+	}
+	return "Vault is configured but not reachable"
 }
 
 // secretMetadataList returns per-key metadata (configured/version/rotation) for
@@ -139,7 +153,11 @@ func (s *server) handleServerSecretsAPI(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	secrets, available := s.secretMetadataList(ctx, keys)
-	writeJSON(w, http.StatusOK, map[string]any{"secrets": secrets, "vault_available": available})
+	resp := map[string]any{"secrets": secrets, "vault_available": available}
+	if !available {
+		resp["vault_hint"] = s.vaultHint()
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // stepUp verifies the current operator's login credential again (CFG-022). It
