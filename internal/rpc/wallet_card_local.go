@@ -1,0 +1,169 @@
+package rpc
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tgerr"
+)
+
+const localWalletGiftPrefix = "gramsrv:"
+
+type localWalletCardLayout struct {
+	Stickers   []tg.InputWalletCardSticker
+	Background string
+}
+
+func (r *Router) localWalletCard(ctx context.Context, uid int64, address string, balance int64) tg.WalletCard {
+	card := tg.WalletCard{Address: address, Balance: balance}
+	if r.deps.LocalWalletCards == nil {
+		return card
+	}
+	raw, err := r.deps.LocalWalletCards.CardLayout(uid, address)
+	var layout localWalletCardLayout
+	if err != nil || len(raw) == 0 || json.Unmarshal(raw, &layout) != nil || len(layout.Stickers) > 10 {
+		return card
+	}
+	_ = r.renderLocalWalletCard(ctx, uid, &card, layout)
+	return card
+}
+func validWalletCardCoordinates(c tg.MediaAreaCoordinates) bool {
+	inRange := func(v, min, max float64) bool { return v >= min && v <= max }
+	radius, hasRadius := c.GetRadius()
+	return inRange(c.X, 0, 100) && inRange(c.Y, 0, 100) && c.W > 0 && c.W <= 100 && c.H > 0 && c.H <= 100 &&
+		!math.IsNaN(c.Rotation) && !math.IsInf(c.Rotation, 0) && (!hasRadius || inRange(radius, 0, 100))
+}
+func (r *Router) setLocalWalletCard(ctx context.Context, uid int64, address string, balance int64, req *tg.WalletSetCardStickersRequest) (*tg.WalletCard, error) {
+	if len(req.Stickers) > 10 {
+		return nil, tgerr.New(400, "WALLET_STICKER_LIMIT_EXCEEDED")
+	}
+	seen := make(map[string]bool, len(req.Stickers))
+	for _, item := range req.Stickers {
+		if !strings.HasPrefix(item.NftAddress, localWalletGiftPrefix) || len(item.NftAddress) > 256 || !validWalletCardCoordinates(item.Coordinates) {
+			return nil, tgerr.New(400, "WALLET_STICKER_INVALID")
+		}
+		if seen[item.NftAddress] {
+			return nil, tgerr.New(400, "WALLET_STICKER_DUPLICATE")
+		}
+		seen[item.NftAddress] = true
+	}
+	background, _ := req.GetBgNftAddress()
+	if background != "" && !seen[background] {
+		return nil, tgerr.New(400, "WALLET_CARD_BG_NOT_ALLOWED")
+	}
+	card := &tg.WalletCard{Address: address, Balance: balance}
+	layout := localWalletCardLayout{Stickers: req.Stickers, Background: background}
+	if err := r.renderLocalWalletCard(ctx, uid, card, layout); err != nil {
+		return nil, internalErr()
+	}
+	if len(card.Stickers) != len(req.Stickers) {
+		return nil, tgerr.New(400, "WALLET_NFT_NOT_OWNED")
+	}
+	data, err := json.Marshal(layout)
+	if err != nil {
+		return nil, internalErr()
+	}
+	if err := r.deps.LocalWalletCards.SetCardLayout(uid, address, data); err != nil {
+		return nil, internalErr()
+	}
+	return card, nil
+}
+func (r *Router) renderLocalWalletCard(ctx context.Context, uid int64, card *tg.WalletCard, layout localWalletCardLayout) error {
+	if len(layout.Stickers) == 0 {
+		return nil
+	}
+	slugs := make([]string, 0, len(layout.Stickers))
+	for _, item := range layout.Stickers {
+		slugs = append(slugs, strings.TrimPrefix(item.NftAddress, localWalletGiftPrefix))
+	}
+	items, _, err := r.localWalletCardItems(ctx, uid, card.Address, slugs, 0, len(slugs))
+	if err != nil {
+		return err
+	}
+	owned := make(map[string]tg.WalletNftItem, len(items))
+	for _, item := range items {
+		owned[item.Address] = item
+	}
+	stickers := make([]tg.WalletCardSticker, 0, len(items))
+	for _, input := range layout.Stickers {
+		item, ok := owned[input.NftAddress]
+		if !ok {
+			continue
+		}
+		stickers = append(stickers, tg.WalletCardSticker{Coordinates: input.Coordinates, Nft: item})
+		if input.NftAddress == layout.Background {
+			card.SetBgNftItem(item)
+		}
+	}
+	if len(stickers) > 0 {
+		card.SetStickers(stickers)
+	}
+	return nil
+}
+func (r *Router) localWalletCardItems(ctx context.Context, uid int64, address string, slugs []string, after int64, limit int) ([]tg.WalletNftItem, string, error) {
+	items := []tg.WalletNftItem{}
+	if r.deps.Gifts == nil || r.deps.LocalWalletCardGifts == nil {
+		return items, "", nil
+	}
+	ids, err := r.deps.LocalWalletCardGifts.LocalWalletCardGiftIDs(ctx, uid, address, slugs, after, limit+1)
+	if err != nil {
+		return nil, "", err
+	}
+	var next string
+	if len(ids) > limit {
+		ids = ids[:limit]
+		next = strconv.FormatInt(ids[limit-1], 10)
+	}
+	if len(ids) == 0 {
+		return items, next, nil
+	}
+	gifts, err := r.deps.Gifts.UniqueByIDs(ctx, ids)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, id := range ids {
+		gift, ok := gifts[id]
+		if !ok || gift.Burned || gift.OwnerAddress != address || gift.GiftAddress != "" {
+			continue
+		}
+		item := tg.WalletNftItem{Address: localWalletGiftPrefix + gift.Slug, OwnerAddress: address, Index: strconv.Itoa(gift.Num)}
+		item.SetName(gift.Title)
+		item.SetGift(tgUniqueStarGift(gift))
+		items = append(items, item)
+	}
+	return items, next, nil
+}
+func (r *Router) listLocalWalletCardGifts(ctx context.Context, uid int64, req *tg.WalletGetNftsRequest) (*tg.WalletNftItems, error) {
+	link, _, linked, err := r.deps.Wallet.State(ctx, uid)
+	if err != nil {
+		return nil, walletRPCError(err)
+	}
+	out := &tg.WalletNftItems{Items: []tg.WalletNftItem{}}
+	if !linked || link.Address == "" {
+		return out, nil
+	}
+	var after int64
+	if req.Offset != "" {
+		after, err = strconv.ParseInt(req.Offset, 10, 64)
+		if err != nil || after <= 0 {
+			return nil, inputRequestInvalidErr()
+		}
+	}
+	limit := req.Limit
+	if limit == 0 {
+		limit = 50
+	}
+	items, next, err := r.localWalletCardItems(ctx, uid, link.Address, nil, after, limit)
+	if err != nil {
+		return nil, internalErr()
+	}
+	out.Items = items
+	if next != "" {
+		out.SetNextOffset(next)
+	}
+	return out, nil
+}

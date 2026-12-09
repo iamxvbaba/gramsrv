@@ -45,11 +45,13 @@ type storedChallenge struct {
 }
 
 type walletRecord struct {
-	Version    int                        `json:"version"`
-	Link       *domain.WalletLink         `json:"link,omitempty"`
-	Key        *StoredWalletKey           `json:"key,omitempty"`
-	Backup     *domain.WalletBackup       `json:"backup,omitempty"`
-	Challenges map[string]storedChallenge `json:"challenges"`
+	CardAddress string                     `json:"card_address,omitempty"`
+	CardLayout  json.RawMessage            `json:"card_layout,omitempty"`
+	Version     int                        `json:"version"`
+	Link        *domain.WalletLink         `json:"link,omitempty"`
+	Key         *StoredWalletKey           `json:"key,omitempty"`
+	Backup      *domain.WalletBackup       `json:"backup,omitempty"`
+	Challenges  map[string]storedChallenge `json:"challenges"`
 }
 
 // StoredWalletKey is telesrv's custody of a wallet it generated itself. Only
@@ -529,4 +531,27 @@ func (s *FileStore) ValidateKeyCipher(keys *KeyCipher) error {
 			return nil
 		}
 	}
+}
+
+func (s *FileStore) CardLayout(userID int64, address string) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record, err := s.read(userID)
+	if err != nil || record.Link == nil || record.Link.Address != address || record.CardAddress != address {
+		return nil, err
+	}
+	return record.CardLayout, nil
+}
+func (s *FileStore) SetCardLayout(userID int64, address string, layout []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record, err := s.read(userID)
+	if err != nil {
+		return err
+	}
+	if record.Link == nil || record.Link.Address != address {
+		return ErrWalletStore
+	}
+	record.CardAddress, record.CardLayout = address, layout
+	return s.write(userID, record)
 }

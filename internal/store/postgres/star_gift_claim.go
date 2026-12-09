@@ -467,3 +467,25 @@ VALUES($1,'release',$2,'',$3,$4,$5,$6,$7,$8)`,
 	}
 	return gift, nil
 }
+
+func (s *StarGiftClaimStore) LocalWalletCardGiftIDs(ctx context.Context, userID int64, address string, slugs []string, after int64, limit int) ([]int64, error) {
+	rows, err := s.db.Query(ctx, `SELECT g.id FROM unique_star_gifts g
+JOIN peer_star_gifts p ON p.unique_gift_id=g.id
+WHERE g.id>$4 AND g.owner_address=$2 AND g.gift_address='' AND NOT g.burned
+AND p.owner_peer_type='user' AND p.owner_peer_id=$1 AND p.lifecycle_status='exported'
+AND ($3::text[] IS NULL OR g.slug=ANY($3))
+ORDER BY g.id LIMIT $5`, userID, address, slugs, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]int64, 0, limit)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}

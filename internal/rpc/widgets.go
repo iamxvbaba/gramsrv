@@ -633,7 +633,7 @@ func (r *Router) widgetWalletCard(ctx context.Context, userID int64) (tg.WalletC
 	if err != nil || !ok || link.Address == "" {
 		return tg.WalletCard{}, false
 	}
-	return tg.WalletCard{Address: link.Address, Balance: balance}, true
+	return r.localWalletCard(ctx, userID, link.Address, balance), true
 }
 
 func widgetQueryAnswerResult(ans domain.BotWidgetQueryAnswer) *tg.MessagesBotWidgetQueryAnswer {

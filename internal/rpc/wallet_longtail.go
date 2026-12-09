@@ -227,6 +227,9 @@ func (r *Router) registerWalletLongtail(d *tlprofile.Dispatcher) {
 		if !ok {
 			return &tg.WalletCard{}, nil
 		}
+		if r.deps.LocalWalletCards != nil {
+			return r.setLocalWalletCard(ctx, uid, link.Address, balance, req)
+		}
 		return &tg.WalletCard{Address: link.Address, Balance: balance}, nil
 	})
 
