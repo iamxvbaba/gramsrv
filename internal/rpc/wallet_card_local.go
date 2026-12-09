@@ -9,6 +9,7 @@ import (
 
 	"github.com/iamxvbaba/td/tg"
 	"github.com/iamxvbaba/td/tgerr"
+	"telesrv/internal/domain"
 )
 
 const localWalletGiftPrefix = "gramsrv:"
@@ -166,4 +167,16 @@ func (r *Router) listLocalWalletCardGifts(ctx context.Context, uid int64, req *t
 		out.SetNextOffset(next)
 	}
 	return out, nil
+}
+func (r *Router) ownsLocalWalletStatusGift(ctx context.Context, userID int64, gift domain.UniqueStarGift) (bool, error) {
+	if r.deps.LocalWalletCards == nil || r.deps.LocalWalletCardGifts == nil || r.deps.Wallet == nil ||
+		gift.ID <= 0 || gift.Burned || gift.GiftAddress != "" || gift.OwnerAddress == "" {
+		return false, nil
+	}
+	links, err := r.deps.Wallet.Links(ctx, []int64{userID})
+	if err != nil || len(links) != 1 || links[0].UserID != userID || links[0].Address != gift.OwnerAddress {
+		return false, err
+	}
+	ids, err := r.deps.LocalWalletCardGifts.LocalWalletCardGiftIDs(ctx, userID, links[0].Address, []string{gift.Slug}, 0, 1)
+	return len(ids) == 1 && ids[0] == gift.ID, err
 }
