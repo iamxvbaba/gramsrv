@@ -63,7 +63,8 @@ const (
 	ipapiISBogonBody = `{"ip":"203.0.113.7","is_bogon":true,"company":null,"asn":null,"city":null,` +
 		`"region":null,"country":null,"lat":null,"lon":null,"timezone":null}`
 	// ip2locationIOBody is the measured keyless api.ip2location.io response. time_zone is a
-	// UTC offset, not a zone name; the generic parser prefers city_name over it.
+	// UTC offset, not a zone name; in this response city_name is set and comes before
+	// time_zone in genericRegionFields, so the offset is not used as the region.
 	ip2locationIOBody = `{"ip":"8.8.8.8","country_code":"US","country_name":"United States of America",` +
 		`"region_name":"California","city_name":"Mountain View","latitude":37.38605,"longitude":-122.08385,` +
 		`"zip_code":"94043","time_zone":"-08:00","asn":"15169","as":"Google LLC","is_proxy":false}`
@@ -142,7 +143,10 @@ func TestIP2LocationIOThroughGenericParser(t *testing.T) {
 	if outcome != parseOK {
 		t.Fatalf("outcome = %v, want parseOK", outcome)
 	}
-	// city_name comes before time_zone, so the UTC offset is never shown as a place.
+	// city_name is set here ("Mountain View") and comes before time_zone in
+	// genericRegionFields, so the region is the city rather than the UTC offset
+	// ("-08:00"). If city_name and region_name were both empty, the generic parser
+	// could fall back to time_zone.
 	if got.Country != "United States of America" || got.Region != "Mountain View" {
 		t.Fatalf("location = %+v, want United States of America/Mountain View", got)
 	}
@@ -157,9 +161,10 @@ func TestIP2LocationIOThroughGenericParser(t *testing.T) {
 // kind: the same TELESRV_GEOIP_ENDPOINTS should work for all four free services.
 // Unrecognized hosts (self-hosted MaxMind proxies, etc.) use generic parsing.
 func TestParserForHostSelectsProviderByHostname(t *testing.T) {
-	// Each provider gets a response body only it recognizes: generic parsing
-	// returns parseNotFound here, so probeOK=true is equivalent to "the
-	// dedicated parser really was selected".
+	// probeOK=true means the parser chosen for that host, dedicated or generic,
+	// read the body. The dedicated-parser rows use bodies that generic parsing
+	// returns parseNotFound for, so there probeOK=true shows the dedicated parser
+	// was selected. api.ip2location.io is a generic-parser row.
 	cases := []struct {
 		host     string
 		body     string
