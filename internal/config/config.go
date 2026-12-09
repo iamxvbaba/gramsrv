@@ -2096,7 +2096,7 @@ var knownPaymentProviders = []string{
 	"paritypay", "donut", "lava", "cashera", "2328", "paypal",
 	"mollie", "adyen", "checkoutcom", "square",
 	"cryptomus", "coingate", "nowpayments", "opennode",
-	"alipay", "wechatpay",
+	"alipay", "wechatpay", "nano",
 }
 
 // loadPaymentProviderConfigs resolves each enabled provider's settings from the
