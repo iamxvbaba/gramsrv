@@ -1519,15 +1519,6 @@ textarea:focus {
   min-width: 10rem;
 }
 
-.config-check,
-.config-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  cursor: pointer;
-  user-select: none;
-}
-
 .config-category {
   margin-bottom: 1.25rem;
 }
@@ -1661,4 +1652,11 @@ textarea:focus {
 .config-wizard-steps {
   margin: 0 0 0.5rem;
   padding-left: 1.1rem;
+}
+
+/* Alerts inside Server Settings sections need vertical breathing room; the
+   base .alert carries no margin, so the Vault warning sat flush against the
+   table beneath it. */
+.settings-panel .alert {
+  margin: 0.75rem 0;
 }

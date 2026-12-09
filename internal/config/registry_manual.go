@@ -82,6 +82,29 @@ func init() {
 		Description: "KV v2 path (inside the mount) that holds the secret key/value map. Defaults to telesrv/config.",
 		Type:        TypeString, Default: "telesrv/config", Reload: ReloadRestart, Bootstrap: true, EnabledByDefault: false,
 	})
+
+	// Standalone update CDN settings (cmd/telesrv-update). They are read by that
+	// binary directly rather than by internal/config, but they are .env.example
+	// keys and must be registered so CFG-003 does not reject a deployment that
+	// sets them.
+	register(Spec{
+		Key: "TELESRV_UPDATE_LISTEN", Group: "Client Updates", Feature: "client-updates",
+		Label:       "update service listen",
+		Description: "Listen address of the standalone update CDN (cmd/telesrv-update). Consumed by that separate process, so a change here takes effect when it is restarted, not when telesrv restarts.",
+		Type:        TypeString, Default: "127.0.0.1:2402", Reload: ReloadRestart, EnabledByDefault: true,
+	})
+	register(Spec{
+		Key: "TELESRV_UPDATE_MANIFEST", Group: "Client Updates", Feature: "client-updates",
+		Label:       "update manifest path",
+		Description: "Path to the update manifest JSON served by cmd/telesrv-update. Consumed by that separate process, not by telesrv.",
+		Type:        TypeString, Default: "data/updates/manifest.json", Reload: ReloadRestart, EnabledByDefault: true,
+	})
+	register(Spec{
+		Key: "TELESRV_UPDATE_FILES_DIR", Group: "Client Updates", Feature: "client-updates",
+		Label:       "update files directory",
+		Description: "Directory of update artifacts served by cmd/telesrv-update. Consumed by that separate process, not by telesrv.",
+		Type:        TypeString, Default: "data/updates/files", Reload: ReloadRestart, EnabledByDefault: true,
+	})
 }
 
 // ParseValue converts a raw string (as stored in Postgres or Vault) into the

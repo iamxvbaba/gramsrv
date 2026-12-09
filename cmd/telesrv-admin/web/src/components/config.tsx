@@ -168,9 +168,10 @@ export function ConfigFeatures({ search }: { search?: URLSearchParams }) {
                 <option value="secrets">{t("config.filterSecrets")}</option>
                 <option value="dangerous">{t("config.filterDangerous")}</option>
               </select>
-              <label className="config-check">
+              <label className="gift-switch">
                 <input type="checkbox" checked={changedOnly} onChange={(event) => setChangedOnly(event.target.checked)} />
-                {t("config.changedOnly")}
+                <span className="gift-switch-track" aria-hidden="true"><span /></span>
+                <span>{t("config.changedOnly")}</span>
               </label>
             </div>
           }
@@ -302,8 +303,9 @@ function FeatureCard({
         {feature.always_on ? (
           <span className="badge">{t("config.alwaysOn")}</span>
         ) : (
-          <label className="config-switch">
+          <label className="gift-switch">
             <input type="checkbox" checked={stagedEnabled} onChange={(event) => onToggle(event.target.checked)} />
+            <span className="gift-switch-track" aria-hidden="true"><span /></span>
             <span>{stagedEnabled ? t("common.enabled") : t("common.disabled")}</span>
           </label>
         )}
@@ -509,8 +511,9 @@ function ConfigFieldRow({
 function renderFieldEditor(field: ConfigField, current: string, booleanValue: boolean, onChange: (value: string) => void) {
   if (field.type === "bool") {
     return (
-      <label className="config-switch">
+      <label className="gift-switch">
         <input type="checkbox" checked={booleanValue} onChange={(event) => onChange(event.target.checked ? "true" : "false")} />
+        <span className="gift-switch-track" aria-hidden="true"><span /></span>
         <span>{booleanValue ? "true" : "false"}</span>
       </label>
     );
@@ -570,16 +573,18 @@ function SecretList({
                 <td>{secret.configured ? <Badge tone="good">{t("common.yes")}</Badge> : <Badge>{t("common.no")}</Badge>}</td>
                 <td>{secret.version || "—"}</td>
                 {canWrite && (
-                  <td className="config-secret-actions">
-                    <button className="btn compact-btn icon-text" type="button" onClick={() => setEditor({ secret, mode: "write" })}>
-                      <KeyRound size={13} /> {t("config.secretWrite")}
-                    </button>
-                    <button className="btn compact-btn" type="button" onClick={() => setEditor({ secret, mode: "rotate" })} disabled={!secret.configured}>
-                      {t("config.secretRotate")}
-                    </button>
-                    <button className="btn danger compact-btn icon-text" type="button" onClick={() => setEditor({ secret, mode: "delete" })} disabled={!secret.configured}>
-                      <Trash2 size={13} /> {t("config.secretDelete")}
-                    </button>
+                  <td>
+                    <div className="gift-table-actions">
+                      <button className="btn compact-btn icon-text" type="button" onClick={() => setEditor({ secret, mode: "write" })}>
+                        <KeyRound size={13} /> {t("config.secretWrite")}
+                      </button>
+                      <button className="btn compact-btn" type="button" onClick={() => setEditor({ secret, mode: "rotate" })} disabled={!secret.configured}>
+                        {t("config.secretRotate")}
+                      </button>
+                      <button className="btn danger compact-btn icon-text" type="button" onClick={() => setEditor({ secret, mode: "delete" })} disabled={!secret.configured}>
+                        <Trash2 size={13} /> {t("config.secretDelete")}
+                      </button>
+                    </div>
                   </td>
                 )}
               </tr>
