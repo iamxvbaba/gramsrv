@@ -163,10 +163,13 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	filterIDs := []int{req.FilterID}
 	if sourceSettings, ok := req.GetSettings(); ok {
 		if ids, ok := sourceSettings.GetFilterIDs(); ok && len(ids) > 0 {
-			if len(ids) > domain.MaxFeedInterestCategories {
+			if len(ids) > domain.MaxFeedSourceFolders {
 				return nil, limitInvalidErr()
 			}
 			filterIDs = canonicalSourceFilterIDs(ids)
+			if len(filterIDs) > domain.MaxFeedSourceFolders {
+				return nil, limitInvalidErr()
+			}
 		}
 	}
 	hiddenIDs := r.feedHiddenChannelIDs(ctx, userID)
@@ -200,8 +203,13 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	var channelByID map[int64]domain.Channel
 	var senderIDs []int64
 	if settings.OpenAdded {
-		newsChannels, _ := r.feedNewsCandidateChannels(ctx, userID)
-		posts, channelByID, senderIDs = r.feedCollectChannelPosts(ctx, userID, newsChannels, perChannel)
+		if newsChannels, found := r.feedNewsCandidateChannels(ctx, userID); found {
+			posts, channelByID, senderIDs = r.feedCollectChannelPosts(ctx, userID, newsChannels, perChannel)
+		} else {
+			// Added selected but no resolvable News channels: fall back to the
+			// regular feed rather than serving an empty page.
+			posts, channelByID, senderIDs = r.feedCollectPosts(ctx, userID, filterIDs, perChannel)
+		}
 	} else {
 		posts, channelByID, senderIDs = r.feedCollectPosts(ctx, userID, filterIDs, perChannel)
 	}
@@ -337,7 +345,22 @@ func (r *Router) onFeedGetForYou(ctx context.Context, req *tg.FeedGetForYouReque
 		return nil, limitInvalidErr()
 	}
 
-	posts, channelByID, senderIDs := r.feedForYouPosts(ctx, userID, limit, query)
+	// Layer 235 feedItemInterestCategories: prompt the viewer to pick interest
+	// categories at the top of For-You until they have selected any. A
+	// query-filtered request is a targeted search and carries no prompt. The
+	// prompt counts against the item limit, so one post slot is reserved.
+	promptInterest := false
+	if query == "" && r.deps.Feed != nil {
+		if selected, err := r.deps.Feed.GetFeedInterestCategories(ctx, userID); err == nil && len(selected) == 0 {
+			promptInterest = true
+		}
+	}
+	fetchLimit := limit
+	if promptInterest {
+		fetchLimit = limit - 1
+	}
+
+	posts, channelByID, senderIDs := r.feedForYouPosts(ctx, userID, fetchLimit, query)
 	channelIDs := make([]int64, 0, len(channelByID))
 	for id := range channelByID {
 		channelIDs = append(channelIDs, id)
@@ -379,12 +402,10 @@ func (r *Router) onFeedGetForYou(ctx context.Context, req *tg.FeedGetForYouReque
 	}
 
 	// Layer 235 feedItemInterestCategories: prompt the viewer to pick interest
-	// categories at the top of For-You until they have selected any. A
-	// query-filtered request is a targeted search and carries no prompt.
-	if query == "" && r.deps.Feed != nil {
-		if selected, err := r.deps.Feed.GetFeedInterestCategories(ctx, userID); err == nil && len(selected) == 0 {
-			items = append([]tg.FeedItemClass{&tg.FeedItemInterestCategories{}}, items...)
-		}
+	// categories at the top of For-You until they have selected any (the slot was
+	// reserved before the page fetch, so the total stays within the limit).
+	if promptInterest {
+		items = append([]tg.FeedItemClass{&tg.FeedItemInterestCategories{}}, items...)
 	}
 
 	out := &tg.FeedForYouFeed{
@@ -696,6 +717,9 @@ func (r *Router) feedNewsCandidateChannels(ctx context.Context, userID int64) ([
 			continue
 		}
 		channels = append(channels, view.Channel)
+	}
+	if len(channels) == 0 {
+		return nil, false
 	}
 	return channels, true
 }

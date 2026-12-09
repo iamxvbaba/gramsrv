@@ -339,3 +339,41 @@ func TestLayer237SimBindPrimaryAuthKeyRecorded(t *testing.T) {
 		t.Fatalf("simBindPrimaryAuthKey = %q, want ab00000000000000", got)
 	}
 }
+
+// A getFeed request cannot name an unbounded number of source folders (each would
+// cost a dialog query).
+func TestLayer237FeedSourceFoldersBounded(t *testing.T) {
+	f := newFeedFixture(t)
+	channel := f.broadcast(f.viewer.ID, "", "Source Bounded")
+	f.post(channel.ID, f.viewer.ID, 1, "one", 1700000100)
+	req := &tg.FeedGetFeedRequest{Limit: 10}
+	ids := make([]int, 0, domain.MaxFeedSourceFolders+1)
+	for i := 1; i <= domain.MaxFeedSourceFolders+1; i++ {
+		ids = append(ids, i)
+	}
+	source := tg.FeedSourcesSettings{}
+	source.SetFilterIDs(ids)
+	req.SetSettings(source)
+	if _, err := f.router.onFeedGetFeed(f.viewerCtx(), req); !tgerr.Is(err, "LIMIT_INVALID") {
+		t.Fatalf("too many source folders err = %v, want LIMIT_INVALID", err)
+	}
+}
+
+// The interest-category prompt counts against the For-You limit instead of
+// pushing the page one item past it.
+func TestLayer237ForYouPromptWithinLimit(t *testing.T) {
+	f := newFeedFixture(t)
+	channel := f.broadcast(f.owner.ID, "foryou_prompt_public", "ForYou Prompt")
+	f.post(channel.ID, f.owner.ID, 1, "a", 1700000100)
+	f.post(channel.ID, f.owner.ID, 2, "b", 1700000200)
+	result, err := f.router.onFeedGetForYou(f.viewerCtx(), &tg.FeedGetForYouRequest{Limit: 2})
+	if err != nil {
+		t.Fatalf("getForYou: %v", err)
+	}
+	if len(result.Items) > 2 {
+		t.Fatalf("getForYou items = %d, want <= 2", len(result.Items))
+	}
+	if _, ok := result.Items[0].(*tg.FeedItemInterestCategories); !ok {
+		t.Fatalf("getForYou first item = %T, want the interest-categories prompt", result.Items[0])
+	}
+}

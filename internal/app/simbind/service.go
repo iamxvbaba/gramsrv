@@ -8,6 +8,7 @@ package simbind
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"time"
 
@@ -56,6 +57,12 @@ func (s *Service) randomHex(n int) (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
+// constantTimeEqual compares two secrets without leaking length-independent
+// timing beyond the length check.
+func constantTimeEqual(a, b string) bool {
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
 // GetState returns the account's SIM-bind state, defaulting to unbound.
 func (s *Service) GetState(ctx context.Context, userID int64) (domain.SIMBindState, error) {
 	state, found, err := s.store.GetSIMBindState(ctx, userID)
@@ -100,14 +107,14 @@ func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phon
 	if err != nil {
 		return domain.SIMBindState{}, err
 	}
-	if !found || challenge.PhoneCodeHash == "" || challenge.PhoneCodeHash != phoneCodeHash {
+	if !found || challenge.PhoneCodeHash == "" || !constantTimeEqual(challenge.PhoneCodeHash, phoneCodeHash) {
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
 	if challenge.Expires != 0 && challenge.Expires < s.now() {
 		_ = s.store.DeleteSIMBindChallenge(ctx, userID)
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
-	if challenge.Code == "" || challenge.Code != phoneCode {
+	if challenge.Code == "" || !constantTimeEqual(challenge.Code, phoneCode) {
 		return domain.SIMBindState{}, domain.ErrSIMBindCodeInvalid
 	}
 	state, err := s.GetState(ctx, userID)
@@ -153,7 +160,7 @@ func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token strin
 	if err != nil {
 		return domain.SIMBindState{}, err
 	}
-	if !found || challenge.Token == "" || challenge.Token != token {
+	if !found || challenge.Token == "" || !constantTimeEqual(challenge.Token, token) {
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
 	if challenge.Expires != 0 && challenge.Expires < s.now() {

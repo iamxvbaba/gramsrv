@@ -214,3 +214,12 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   legacy filter_id watermark).
 - `authorization.sim_bind_primary` now marks the session that completed the bind
   (`SIMBindState.PrimaryAuthKey`), not whichever session queries.
+- The `FeedSourcesSettings.filter_ids` vector is capped at
+  `domain.MaxFeedSourceFolders` (8), so one `getFeed` cannot force one dialog
+  query per requested folder.
+- The SIM-bind challenge hash, code and outbound token are compared with
+  `subtle.ConstantTimeCompare`.
+- The For-You interest-category prompt reserves a slot before the page fetch, so
+  the response never exceeds `domain.MaxForYouItems`.
+- An Added tab whose News channels are all unresolvable falls back to the regular
+  feed instead of serving an empty page.

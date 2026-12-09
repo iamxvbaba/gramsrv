@@ -56,6 +56,9 @@ const (
 	MaxForYouChannels = 50
 	// MaxForYouItems bounds the For-You feed item count.
 	MaxForYouItems = 100
+	// MaxFeedSourceFolders bounds the FeedSourcesSettings.filter_ids vector so a
+	// single getFeed cannot force one dialog query per requested folder.
+	MaxFeedSourceFolders = 8
 )
 
 // ErrFeedInvalid reports malformed or out-of-range feed input.
