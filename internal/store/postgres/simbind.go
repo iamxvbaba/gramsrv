@@ -127,14 +127,24 @@ WHERE user_id=$1 RETURNING attempts`, userID).Scan(&attempts)
 	return attempts, true, nil
 }
 
-func (s *SIMBindStore) ConsumeSIMBindChallenge(ctx context.Context, userID int64) (domain.SIMBindChallenge, bool, error) {
+func (s *SIMBindStore) ConsumeSIMBindChallenge(ctx context.Context, userID int64, match store.SIMBindChallengeMatch, value string) (domain.SIMBindChallenge, bool, error) {
 	if s == nil || s.db == nil || userID == 0 {
 		return domain.SIMBindChallenge{}, false, domain.ErrSIMBindStateInvalid
 	}
+	var query string
+	switch match {
+	case store.SIMBindMatchPhoneCodeHash:
+		query = `DELETE FROM sim_bind_challenge WHERE user_id=$1 AND phone_code_hash=$2
+RETURNING user_id,token,phone_code_hash,code,expires,numbers,attempts`
+	case store.SIMBindMatchToken:
+		query = `DELETE FROM sim_bind_challenge WHERE user_id=$1 AND token=$2
+RETURNING user_id,token,phone_code_hash,code,expires,numbers,attempts`
+	default:
+		return domain.SIMBindChallenge{}, false, nil
+	}
 	var challenge domain.SIMBindChallenge
 	var numbers []string
-	err := s.db.QueryRow(ctx, `DELETE FROM sim_bind_challenge WHERE user_id=$1
-RETURNING user_id,token,phone_code_hash,code,expires,numbers,attempts`, userID).
+	err := s.db.QueryRow(ctx, query, userID, value).
 		Scan(&challenge.UserID, &challenge.Token, &challenge.PhoneCodeHash, &challenge.Code, &challenge.Expires, &numbers, &challenge.Attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.SIMBindChallenge{}, false, nil
@@ -161,18 +171,24 @@ WHERE user_id=$1 AND bound = true`, userID); err != nil {
 }
 
 // MarkSIMBindBound atomically sets only the bind fields, preserving a concurrent
-// weak/required/restricted/until_date update.
+// weak/required/restricted/until_date update. primary_auth_key is only
+// (re)assigned when primary is true, so a non-primary outbound confirm cannot
+// steal the sim_bind_primary projection.
 func (s *SIMBindStore) MarkSIMBindBound(ctx context.Context, userID int64, primary bool, primaryAuthKey string) error {
 	if s == nil || s.db == nil || userID == 0 {
 		return domain.ErrSIMBindStateInvalid
 	}
+	var authKeyArg *string
+	if primary && primaryAuthKey != "" {
+		authKeyArg = &primaryAuthKey
+	}
 	_, err := s.db.Exec(ctx, `INSERT INTO sim_bind_state (user_id,bound,primary_sim,primary_auth_key,updated_at)
-VALUES($1,true,$2,$3,now())
+VALUES($1,true,$2,COALESCE($3,''),now())
 ON CONFLICT (user_id) DO UPDATE SET
 bound = true,
 primary_sim = sim_bind_state.primary_sim OR EXCLUDED.primary_sim,
-primary_auth_key = EXCLUDED.primary_auth_key,
-updated_at = now()`, userID, primary, primaryAuthKey)
+primary_auth_key = CASE WHEN $2 AND $3 IS NOT NULL THEN $3 ELSE sim_bind_state.primary_auth_key END,
+updated_at = now()`, userID, primary, authKeyArg)
 	if err != nil {
 		return fmt.Errorf("mark sim bind bound: %w", err)
 	}

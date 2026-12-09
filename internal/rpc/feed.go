@@ -200,8 +200,8 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	// The News "Added" feed is served only when the viewer has selected the Added
 	// tab (feed.setSelectedTab(open_added)). Otherwise the regular feed is
 	// assembled from the joined channels, so adding a channel to News never
-	// collapses the main feed. Selecting Added with no added channels yields an
-	// empty page.
+	// collapses the main feed. Selecting Added with no resolvable News channels
+	// falls back to the regular feed.
 	var posts []domain.ChannelMessage
 	var channelByID map[int64]domain.Channel
 	var senderIDs []int64

@@ -440,14 +440,26 @@ func (r *Router) onChannelsJoinChannelForNews(ctx context.Context, input tg.Inpu
 			channelID = id
 		}
 	}
+	var newsErr error
 	if channelID != 0 {
-		if err := r.addFeedNewsChannelBounded(ctx, userID, channelID, now); err != nil {
-			r.log.Warn("record news channel after join failed",
-				zap.Int64("user_id", userID), zap.Int64("channel_id", channelID), zap.Error(err))
-		}
+		newsErr = r.addFeedNewsChannelBounded(ctx, userID, channelID, now)
 	}
 	if !alreadyMember {
+		// For a fresh join the membership is already committed, so only log a
+		// News bookkeeping failure rather than reporting the join as failed.
+		if newsErr != nil {
+			r.log.Warn("record news channel after join failed",
+				zap.Int64("user_id", userID), zap.Int64("channel_id", channelID), zap.Error(newsErr))
+		}
 		return result, nil
+	}
+	// Already a member: the only requested side effect is adding to News, so a
+	// failure must be surfaced instead of a false success.
+	if newsErr != nil {
+		if errors.Is(newsErr, domain.ErrFeedInvalid) {
+			return nil, limitInvalidErr()
+		}
+		return nil, internalErr()
 	}
 	// Already a member: nothing changed membership-wise, but the client still
 	// needs the channel's updates alongside the News addition.

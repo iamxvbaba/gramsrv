@@ -11,3 +11,7 @@ CREATE TABLE IF NOT EXISTS feed_news_channels (
 
 CREATE INDEX IF NOT EXISTS feed_news_channels_user_added_at_idx
     ON feed_news_channels (user_id, added_at DESC);
+
+-- Channel deletion removes a channel from every viewer's News list by channel_id.
+CREATE INDEX IF NOT EXISTS feed_news_channels_channel_id_idx
+    ON feed_news_channels (channel_id);

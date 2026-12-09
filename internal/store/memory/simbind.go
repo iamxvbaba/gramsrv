@@ -70,11 +70,23 @@ func (s *SIMBindStore) IncrementSIMBindChallengeAttempts(_ context.Context, user
 	return challenge.Attempts, true, nil
 }
 
-func (s *SIMBindStore) ConsumeSIMBindChallenge(_ context.Context, userID int64) (domain.SIMBindChallenge, bool, error) {
+func (s *SIMBindStore) ConsumeSIMBindChallenge(_ context.Context, userID int64, match store.SIMBindChallengeMatch, value string) (domain.SIMBindChallenge, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	challenge, ok := s.challenges[userID]
 	if !ok {
+		return domain.SIMBindChallenge{}, false, nil
+	}
+	switch match {
+	case store.SIMBindMatchPhoneCodeHash:
+		if challenge.PhoneCodeHash != value {
+			return domain.SIMBindChallenge{}, false, nil
+		}
+	case store.SIMBindMatchToken:
+		if challenge.Token != value {
+			return domain.SIMBindChallenge{}, false, nil
+		}
+	default:
 		return domain.SIMBindChallenge{}, false, nil
 	}
 	delete(s.challenges, userID)
@@ -99,11 +111,13 @@ func (s *SIMBindStore) MarkSIMBindBound(_ context.Context, userID int64, primary
 	state := s.states[userID]
 	state.UserID = userID
 	state.Bound = true
+	// Only the primary bind records the binding session, so a non-primary outbound
+	// confirm cannot overwrite the recorded primary auth key.
 	if primary {
 		state.Primary = true
-	}
-	if primaryAuthKey != "" {
-		state.PrimaryAuthKey = primaryAuthKey
+		if primaryAuthKey != "" {
+			state.PrimaryAuthKey = primaryAuthKey
+		}
 	}
 	s.states[userID] = state
 	return nil

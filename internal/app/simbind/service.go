@@ -122,7 +122,7 @@ func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phon
 		_ = s.recordFailedAttempt(ctx, userID)
 		return domain.SIMBindState{}, domain.ErrSIMBindCodeInvalid
 	}
-	consumed, ok, err := s.store.ConsumeSIMBindChallenge(ctx, userID)
+	consumed, ok, err := s.store.ConsumeSIMBindChallenge(ctx, userID, store.SIMBindMatchPhoneCodeHash, phoneCodeHash)
 	if err != nil {
 		return domain.SIMBindState{}, err
 	}
@@ -168,7 +168,7 @@ func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token strin
 		_ = s.store.DeleteSIMBindChallenge(ctx, userID)
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
-	consumed, ok, err := s.store.ConsumeSIMBindChallenge(ctx, userID)
+	consumed, ok, err := s.store.ConsumeSIMBindChallenge(ctx, userID, store.SIMBindMatchToken, token)
 	if err != nil {
 		return domain.SIMBindState{}, err
 	}

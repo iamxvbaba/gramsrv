@@ -6,6 +6,17 @@ import (
 	"telesrv/internal/domain"
 )
 
+// SIMBindChallengeMatch selects which challenge secret ConsumeSIMBindChallenge
+// matches on.
+type SIMBindChallengeMatch string
+
+const (
+	// SIMBindMatchPhoneCodeHash matches the incoming requestSimBind challenge.
+	SIMBindMatchPhoneCodeHash SIMBindChallengeMatch = "phone_code_hash"
+	// SIMBindMatchToken matches the outbound challenge.
+	SIMBindMatchToken SIMBindChallengeMatch = "token"
+)
+
 // SIMBindStore persists the Layer 237 account SIM-bind state and the in-flight
 // challenge. It stores only per-account bookkeeping; there is no telephony
 // backend in this deployment.
@@ -24,9 +35,11 @@ type SIMBindStore interface {
 	// failed-attempt counter and returns the new value. found=false means the
 	// challenge is gone.
 	IncrementSIMBindChallengeAttempts(ctx context.Context, userID int64) (int, bool, error)
-	// ConsumeSIMBindChallenge atomically deletes and returns the challenge, so
-	// only one concurrent confirm can win it. found=false means it is gone.
-	ConsumeSIMBindChallenge(ctx context.Context, userID int64) (domain.SIMBindChallenge, bool, error)
+	// ConsumeSIMBindChallenge atomically deletes and returns the challenge
+	// identified by the given field/value, so only the confirm that read that
+	// exact challenge can win and a concurrently reissued challenge is not
+	// consumed. found=false means no matching challenge.
+	ConsumeSIMBindChallenge(ctx context.Context, userID int64, match SIMBindChallengeMatch, value string) (domain.SIMBindChallenge, bool, error)
 	// DeleteSIMBindChallenge clears the account's in-flight challenge.
 	DeleteSIMBindChallenge(ctx context.Context, userID int64) error
 
@@ -35,8 +48,9 @@ type SIMBindStore interface {
 	// change cannot clobber a concurrent bind.
 	MarkSIMBindWeak(ctx context.Context, userID int64) error
 
-	// MarkSIMBindBound atomically sets the bind fields (bound, primary and the
-	// binding auth key) without touching Weak/Required/Restricted/UntilDate, so a
-	// concurrent MarkSIMBindWeak is preserved.
+	// MarkSIMBindBound atomically sets the bind fields without touching
+	// Weak/Required/Restricted/UntilDate. primary_auth_key is only (re)assigned
+	// when primary is true, so a non-primary confirm cannot steal the
+	// sim_bind_primary projection from the session that performed the primary bind.
 	MarkSIMBindBound(ctx context.Context, userID int64, primary bool, primaryAuthKey string) error
 }

@@ -263,3 +263,15 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   (`SetFeedOpenAdded`/`SetFeedExpandedView`/`SetFeedForYouSettings`), removing the
   read-modify-write.
 - `feed.getSponsoredMessages` is now behind the News feed gate.
+
+### Fifth review follow-ups
+
+- `ConsumeSIMBindChallenge` is identity-matched (`SIMBindMatchPhoneCodeHash` /
+  `SIMBindMatchToken`), so confirming a stale hash/token cannot consume a
+  challenge that was reissued in the meantime.
+- `MarkSIMBindBound` only (re)assigns `primary_auth_key` when `primary` is true,
+  so a non-primary outbound confirm cannot steal the `sim_bind_primary`
+  projection from the session that performed the primary bind.
+- `feed_news_channels` gains a `channel_id` index for the channel-deletion delete.
+- An already-member `for_news` join now surfaces a News-write failure
+  (`LIMIT_INVALID`/`INTERNAL`) instead of reporting a false success.

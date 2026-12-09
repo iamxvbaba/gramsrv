@@ -75,6 +75,44 @@ func TestConfirmLocksAfterMaxAttempts(t *testing.T) {
 	}
 }
 
+// Confirming a stale challenge hash must not consume a challenge that was
+// reissued in the meantime (the consume is identity-matched).
+func TestConfirmDoesNotConsumeReissuedChallenge(t *testing.T) {
+	ctx := context.Background()
+	counter := 0
+	randFn := func(buf []byte) (int, error) {
+		counter++
+		for i := range buf {
+			buf[i] = byte(counter)
+		}
+		return len(buf), nil
+	}
+	service := New(Config{
+		Store: memory.NewSIMBindStore(),
+		Code:  "12345",
+		Clock: func() time.Time { return time.Unix(1_700_000_000, 0) },
+		Rand:  randFn,
+	})
+	first, err := service.Request(ctx, 7)
+	if err != nil {
+		t.Fatalf("first Request: %v", err)
+	}
+	second, err := service.Request(ctx, 7)
+	if err != nil {
+		t.Fatalf("second Request: %v", err)
+	}
+	if first.PhoneCodeHash == second.PhoneCodeHash {
+		t.Fatal("test rand did not produce distinct challenges")
+	}
+	// The stale hash must be rejected without consuming the reissued challenge.
+	if _, err := service.Confirm(ctx, 7, first.PhoneCodeHash, "12345", [8]byte{1}); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
+		t.Fatalf("stale hash err = %v, want ErrSIMBindChallengeInvalid", err)
+	}
+	if _, err := service.Confirm(ctx, 7, second.PhoneCodeHash, "12345", [8]byte{1}); err != nil {
+		t.Fatalf("reissued challenge was consumed: %v", err)
+	}
+}
+
 func TestConfirmRejectsUnknownHash(t *testing.T) {
 	service, _ := newTestService(t)
 	if _, err := service.Confirm(context.Background(), 7, "nope", "12345", [8]byte{1}); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {

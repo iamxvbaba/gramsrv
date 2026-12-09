@@ -130,11 +130,16 @@ func TestTL237FeedSettingsSimBindStoresPostgres(t *testing.T) {
 	if attempts, found, err := simb.IncrementSIMBindChallengeAttempts(ctx, simbUser); err != nil || !found || attempts != 1 {
 		t.Fatalf("IncrementSIMBindChallengeAttempts = %d found=%v err=%v", attempts, found, err)
 	}
-	consumed, found, err := simb.ConsumeSIMBindChallenge(ctx, simbUser)
+	// A wrong match must not consume the challenge, and a matching one consumes it
+	// exactly once.
+	if _, found, err := simb.ConsumeSIMBindChallenge(ctx, simbUser, store.SIMBindMatchToken, "wrong"); err != nil || found {
+		t.Fatalf("consume wrong token = found=%v err=%v, want false", found, err)
+	}
+	consumed, found, err := simb.ConsumeSIMBindChallenge(ctx, simbUser, store.SIMBindMatchToken, "tok")
 	if err != nil || !found || consumed.Token != "tok" || consumed.Attempts != 1 {
 		t.Fatalf("ConsumeSIMBindChallenge = %+v found=%v err=%v", consumed, found, err)
 	}
-	if _, found, _ := simb.ConsumeSIMBindChallenge(ctx, simbUser); found {
+	if _, found, _ := simb.ConsumeSIMBindChallenge(ctx, simbUser, store.SIMBindMatchToken, "tok"); found {
 		t.Fatal("challenge consumed twice")
 	}
 	if err := simb.DeleteSIMBindChallenge(ctx, simbUser); err != nil {
@@ -150,5 +155,15 @@ func TestTL237FeedSettingsSimBindStoresPostgres(t *testing.T) {
 	}
 	if got, found, err := simb.GetSIMBindState(ctx, simbUser); err != nil || !found || !got.Weak || !got.Bound || !got.Primary || got.UntilDate != 42 {
 		t.Fatalf("GetSIMBindState after weak = %+v found=%v err=%v", got, found, err)
+	}
+	// A non-primary bind must not overwrite the recorded primary auth key.
+	if err := simb.MarkSIMBindBound(ctx, simbUser, true, "aa"); err != nil {
+		t.Fatalf("MarkSIMBindBound(primary): %v", err)
+	}
+	if err := simb.MarkSIMBindBound(ctx, simbUser, false, "bb"); err != nil {
+		t.Fatalf("MarkSIMBindBound(non-primary): %v", err)
+	}
+	if got, _, _ := simb.GetSIMBindState(ctx, simbUser); got.PrimaryAuthKey != "aa" || !got.Primary {
+		t.Fatalf("non-primary bind overwrote primary auth key: %+v", got)
 	}
 }
