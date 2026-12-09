@@ -56,6 +56,25 @@ func TestConfirmBindsPrimary(t *testing.T) {
 	}
 }
 
+func TestConfirmLocksAfterMaxAttempts(t *testing.T) {
+	ctx := context.Background()
+	service, _ := newTestService(t)
+	sent, err := service.Request(ctx, 7)
+	if err != nil {
+		t.Fatalf("Request: %v", err)
+	}
+	for i := 0; i < domain.MaxSIMBindAttempts; i++ {
+		if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "00000", [8]byte{1}); !errors.Is(err, domain.ErrSIMBindCodeInvalid) {
+			t.Fatalf("attempt %d err = %v, want ErrSIMBindCodeInvalid", i, err)
+		}
+	}
+	// The challenge is invalidated at the threshold, so even the correct code
+	// now fails with the challenge error.
+	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345", [8]byte{1}); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
+		t.Fatalf("after max attempts err = %v, want ErrSIMBindChallengeInvalid", err)
+	}
+}
+
 func TestConfirmRejectsUnknownHash(t *testing.T) {
 	service, _ := newTestService(t)
 	if _, err := service.Confirm(context.Background(), 7, "nope", "12345", [8]byte{1}); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {

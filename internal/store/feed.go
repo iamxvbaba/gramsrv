@@ -83,9 +83,9 @@ type FeedStore interface {
 	// SetFeedSettings replaces the viewer's feed settings.
 	SetFeedSettings(ctx context.Context, settings FeedSettings) error
 
-	// ListFeedHiddenChannels lists the channels the viewer has hidden from the
-	// feed, newest first.
-	ListFeedHiddenChannels(ctx context.Context, userID int64) ([]FeedHiddenChannel, error)
+	// ListFeedHiddenChannels lists up to limit of the channels the viewer has
+	// hidden from the feed, newest first.
+	ListFeedHiddenChannels(ctx context.Context, userID int64, limit int) ([]FeedHiddenChannel, error)
 	// SetFeedHiddenChannel hides a channel from the feed, upserting hiddenAt.
 	SetFeedHiddenChannel(ctx context.Context, userID int64, peer domain.Peer, hiddenAt int) error
 	// DeleteFeedHiddenChannel unhides a channel from the feed (idempotent).

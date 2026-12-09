@@ -58,6 +58,41 @@ func (s *SIMBindStore) SetSIMBindChallenge(_ context.Context, challenge domain.S
 	return nil
 }
 
+func (s *SIMBindStore) IncrementSIMBindChallengeAttempts(_ context.Context, userID int64) (int, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	challenge, ok := s.challenges[userID]
+	if !ok {
+		return 0, false, nil
+	}
+	challenge.Attempts++
+	s.challenges[userID] = challenge
+	return challenge.Attempts, true, nil
+}
+
+func (s *SIMBindStore) ConsumeSIMBindChallenge(_ context.Context, userID int64) (domain.SIMBindChallenge, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	challenge, ok := s.challenges[userID]
+	if !ok {
+		return domain.SIMBindChallenge{}, false, nil
+	}
+	delete(s.challenges, userID)
+	return challenge, true, nil
+}
+
+func (s *SIMBindStore) MarkSIMBindWeak(_ context.Context, userID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state, ok := s.states[userID]
+	if !ok || !state.Bound {
+		return nil
+	}
+	state.Weak = true
+	s.states[userID] = state
+	return nil
+}
+
 func (s *SIMBindStore) DeleteSIMBindChallenge(_ context.Context, userID int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

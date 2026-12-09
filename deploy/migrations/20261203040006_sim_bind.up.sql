@@ -20,5 +20,6 @@ CREATE TABLE IF NOT EXISTS sim_bind_challenge (
     code text NOT NULL DEFAULT '',
     expires integer NOT NULL DEFAULT 0,
     numbers text[] NOT NULL DEFAULT '{}',
+    attempts integer NOT NULL DEFAULT 0,
     updated_at timestamptz NOT NULL DEFAULT now()
 );

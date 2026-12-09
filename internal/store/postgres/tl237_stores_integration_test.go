@@ -67,14 +67,14 @@ func TestTL237FeedSettingsSimBindStoresPostgres(t *testing.T) {
 	if err := feed.SetFeedHiddenChannel(ctx, feedUser, peer, 200); err != nil {
 		t.Fatalf("update hidden channel: %v", err)
 	}
-	hidden, err := feed.ListFeedHiddenChannels(ctx, feedUser)
+	hidden, err := feed.ListFeedHiddenChannels(ctx, feedUser, 100)
 	if err != nil || len(hidden) != 1 || hidden[0].HiddenAt != 200 {
 		t.Fatalf("ListFeedHiddenChannels = %+v err=%v", hidden, err)
 	}
 	if err := feed.DeleteFeedHiddenChannel(ctx, feedUser, peer); err != nil {
 		t.Fatalf("DeleteFeedHiddenChannel: %v", err)
 	}
-	if hidden, _ := feed.ListFeedHiddenChannels(ctx, feedUser); len(hidden) != 0 {
+	if hidden, _ := feed.ListFeedHiddenChannels(ctx, feedUser, 100); len(hidden) != 0 {
 		t.Fatalf("hidden channels after delete = %+v", hidden)
 	}
 
@@ -126,10 +126,29 @@ func TestTL237FeedSettingsSimBindStoresPostgres(t *testing.T) {
 	if got, found, err := simb.GetSIMBindChallenge(ctx, simbUser); err != nil || !found || got.Token != "tok" || got.Code != "12345" || len(got.Numbers) != 1 {
 		t.Fatalf("GetSIMBindChallenge = %+v found=%v err=%v", got, found, err)
 	}
+	// Failed attempts increment atomically; the challenge can be consumed once.
+	if attempts, found, err := simb.IncrementSIMBindChallengeAttempts(ctx, simbUser); err != nil || !found || attempts != 1 {
+		t.Fatalf("IncrementSIMBindChallengeAttempts = %d found=%v err=%v", attempts, found, err)
+	}
+	consumed, found, err := simb.ConsumeSIMBindChallenge(ctx, simbUser)
+	if err != nil || !found || consumed.Token != "tok" || consumed.Attempts != 1 {
+		t.Fatalf("ConsumeSIMBindChallenge = %+v found=%v err=%v", consumed, found, err)
+	}
+	if _, found, _ := simb.ConsumeSIMBindChallenge(ctx, simbUser); found {
+		t.Fatal("challenge consumed twice")
+	}
 	if err := simb.DeleteSIMBindChallenge(ctx, simbUser); err != nil {
 		t.Fatalf("DeleteSIMBindChallenge: %v", err)
 	}
 	if _, found, _ := simb.GetSIMBindChallenge(ctx, simbUser); found {
 		t.Fatal("challenge still present after delete")
+	}
+	// A client-reported SIM change weakens the bound state without touching the
+	// bind fields.
+	if err := simb.MarkSIMBindWeak(ctx, simbUser); err != nil {
+		t.Fatalf("MarkSIMBindWeak: %v", err)
+	}
+	if got, found, err := simb.GetSIMBindState(ctx, simbUser); err != nil || !found || !got.Weak || !got.Bound || !got.Primary || got.UntilDate != 42 {
+		t.Fatalf("GetSIMBindState after weak = %+v found=%v err=%v", got, found, err)
 	}
 }

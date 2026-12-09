@@ -101,13 +101,17 @@ func (s *Service) Request(ctx context.Context, userID int64) (domain.SIMBindSent
 
 // Confirm verifies the submitted code and marks the SIM bound as primary. The
 // auth key that completed the bind is recorded so authorization.sim_bind_primary
-// can be projected onto that session.
+// can be projected onto that session. Failed attempts are counted and the
+// challenge is consumed atomically so two concurrent confirms cannot both win.
 func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phoneCode string, authKeyID [8]byte) (domain.SIMBindState, error) {
 	challenge, found, err := s.store.GetSIMBindChallenge(ctx, userID)
 	if err != nil {
 		return domain.SIMBindState{}, err
 	}
 	if !found || challenge.PhoneCodeHash == "" || !constantTimeEqual(challenge.PhoneCodeHash, phoneCodeHash) {
+		if found {
+			_ = s.recordFailedAttempt(ctx, userID)
+		}
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
 	if challenge.Expires != 0 && challenge.Expires < s.now() {
@@ -115,24 +119,17 @@ func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phon
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
 	if challenge.Code == "" || !constantTimeEqual(challenge.Code, phoneCode) {
+		_ = s.recordFailedAttempt(ctx, userID)
 		return domain.SIMBindState{}, domain.ErrSIMBindCodeInvalid
 	}
-	state, err := s.GetState(ctx, userID)
+	consumed, ok, err := s.store.ConsumeSIMBindChallenge(ctx, userID)
 	if err != nil {
 		return domain.SIMBindState{}, err
 	}
-	state.Bound = true
-	state.Primary = true
-	if authKeyID != ([8]byte{}) {
-		state.PrimaryAuthKey = hex.EncodeToString(authKeyID[:])
+	if !ok || !constantTimeEqual(consumed.Code, phoneCode) || !constantTimeEqual(consumed.PhoneCodeHash, phoneCodeHash) {
+		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
-	if err := s.store.SetSIMBindState(ctx, state); err != nil {
-		return domain.SIMBindState{}, err
-	}
-	if err := s.store.DeleteSIMBindChallenge(ctx, userID); err != nil {
-		return domain.SIMBindState{}, err
-	}
-	return state, nil
+	return s.bind(ctx, userID, authKeyID, true)
 }
 
 // RequestOutbound issues the outbound challenge (token + expiry) the client
@@ -154,53 +151,75 @@ func (s *Service) RequestOutbound(ctx context.Context, userID int64) (domain.SIM
 	return challenge, nil
 }
 
-// ConfirmOutbound verifies the outbound token and marks the SIM bound.
+// ConfirmOutbound verifies the outbound token and marks the SIM bound. The
+// challenge is consumed atomically so a replay or concurrent confirm is rejected.
 func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token string, authKeyID [8]byte) (domain.SIMBindState, error) {
 	challenge, found, err := s.store.GetSIMBindChallenge(ctx, userID)
 	if err != nil {
 		return domain.SIMBindState{}, err
 	}
 	if !found || challenge.Token == "" || !constantTimeEqual(challenge.Token, token) {
+		if found {
+			_ = s.recordFailedAttempt(ctx, userID)
+		}
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
 	if challenge.Expires != 0 && challenge.Expires < s.now() {
 		_ = s.store.DeleteSIMBindChallenge(ctx, userID)
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
+	consumed, ok, err := s.store.ConsumeSIMBindChallenge(ctx, userID)
+	if err != nil {
+		return domain.SIMBindState{}, err
+	}
+	if !ok || !constantTimeEqual(consumed.Token, token) {
+		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
+	}
+	return s.bind(ctx, userID, authKeyID, false)
+}
+
+// bind persists a successful bind. Only the challenge winner reaches here.
+func (s *Service) bind(ctx context.Context, userID int64, authKeyID [8]byte, primary bool) (domain.SIMBindState, error) {
 	state, err := s.GetState(ctx, userID)
 	if err != nil {
 		return domain.SIMBindState{}, err
 	}
 	state.Bound = true
+	if primary {
+		state.Primary = true
+	}
 	if authKeyID != ([8]byte{}) {
 		state.PrimaryAuthKey = hex.EncodeToString(authKeyID[:])
 	}
 	if err := s.store.SetSIMBindState(ctx, state); err != nil {
 		return domain.SIMBindState{}, err
 	}
-	if err := s.store.DeleteSIMBindChallenge(ctx, userID); err != nil {
-		return domain.SIMBindState{}, err
-	}
 	return state, nil
 }
 
-// ReportState records a client-reported SIM presence/change and returns the
-// resulting state. A reported change weakens a previously primary binding.
-func (s *Service) ReportState(ctx context.Context, userID int64, simPresent, simChanged bool) (domain.SIMBindState, error) {
-	state, err := s.GetState(ctx, userID)
+// recordFailedAttempt increments the challenge's failure counter and invalidates
+// it once MaxSIMBindAttempts is reached, bounding brute-force guesses.
+func (s *Service) recordFailedAttempt(ctx context.Context, userID int64) error {
+	attempts, found, err := s.store.IncrementSIMBindChallengeAttempts(ctx, userID)
 	if err != nil {
-		return domain.SIMBindState{}, err
+		return err
 	}
-	if simChanged && state.Bound {
-		state.Weak = true
+	if found && attempts >= domain.MaxSIMBindAttempts {
+		return s.store.DeleteSIMBindChallenge(ctx, userID)
 	}
-	if !simPresent && state.Bound {
-		state.Weak = true
+	return nil
+}
+
+// ReportState records a client-reported SIM presence/change and returns the
+// resulting state. A reported change weakens a bound state atomically, so it
+// cannot clobber a concurrent bind.
+func (s *Service) ReportState(ctx context.Context, userID int64, simPresent, simChanged bool) (domain.SIMBindState, error) {
+	if simChanged || !simPresent {
+		if err := s.store.MarkSIMBindWeak(ctx, userID); err != nil {
+			return domain.SIMBindState{}, err
+		}
 	}
-	if err := s.store.SetSIMBindState(ctx, state); err != nil {
-		return domain.SIMBindState{}, err
-	}
-	return state, nil
+	return s.GetState(ctx, userID)
 }
 
 // ReportDiagnostics accepts a bounded batch of client diagnostics and returns the

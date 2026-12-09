@@ -114,7 +114,7 @@ func (s *FeedStore) SetFeedSettings(_ context.Context, settings store.FeedSettin
 	return nil
 }
 
-func (s *FeedStore) ListFeedHiddenChannels(_ context.Context, userID int64) ([]store.FeedHiddenChannel, error) {
+func (s *FeedStore) ListFeedHiddenChannels(_ context.Context, userID int64, limit int) ([]store.FeedHiddenChannel, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	byPeer := s.hidden[userID]
@@ -123,6 +123,9 @@ func (s *FeedStore) ListFeedHiddenChannels(_ context.Context, userID int64) ([]s
 		out = append(out, entry)
 	}
 	sortFeedHiddenChannels(out)
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
 	return out, nil
 }
 

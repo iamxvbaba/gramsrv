@@ -69,9 +69,9 @@ func (s *SIMBindStore) GetSIMBindChallenge(ctx context.Context, userID int64) (d
 	}
 	var challenge domain.SIMBindChallenge
 	var numbers []string
-	err := s.db.QueryRow(ctx, `SELECT user_id,token,phone_code_hash,code,expires,numbers
+	err := s.db.QueryRow(ctx, `SELECT user_id,token,phone_code_hash,code,expires,numbers,attempts
 FROM sim_bind_challenge WHERE user_id=$1`, userID).
-		Scan(&challenge.UserID, &challenge.Token, &challenge.PhoneCodeHash, &challenge.Code, &challenge.Expires, &numbers)
+		Scan(&challenge.UserID, &challenge.Token, &challenge.PhoneCodeHash, &challenge.Code, &challenge.Expires, &numbers, &challenge.Attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.SIMBindChallenge{}, false, nil
 	}
@@ -94,18 +94,68 @@ func (s *SIMBindStore) SetSIMBindChallenge(ctx context.Context, challenge domain
 		numbers = []string{}
 	}
 	_, err := s.db.Exec(ctx, `INSERT INTO sim_bind_challenge
-(user_id,token,phone_code_hash,code,expires,numbers,updated_at)
-VALUES($1,$2,$3,$4,$5,$6,now())
+(user_id,token,phone_code_hash,code,expires,numbers,attempts,updated_at)
+VALUES($1,$2,$3,$4,$5,$6,$7,now())
 ON CONFLICT (user_id) DO UPDATE SET
 token=EXCLUDED.token,
 phone_code_hash=EXCLUDED.phone_code_hash,
 code=EXCLUDED.code,
 expires=EXCLUDED.expires,
 numbers=EXCLUDED.numbers,
+attempts=EXCLUDED.attempts,
 updated_at=now()`,
-		challenge.UserID, challenge.Token, challenge.PhoneCodeHash, challenge.Code, challenge.Expires, numbers)
+		challenge.UserID, challenge.Token, challenge.PhoneCodeHash, challenge.Code, challenge.Expires, numbers, challenge.Attempts)
 	if err != nil {
 		return fmt.Errorf("set sim bind challenge: %w", err)
+	}
+	return nil
+}
+
+func (s *SIMBindStore) IncrementSIMBindChallengeAttempts(ctx context.Context, userID int64) (int, bool, error) {
+	if s == nil || s.db == nil || userID == 0 {
+		return 0, false, domain.ErrSIMBindStateInvalid
+	}
+	var attempts int
+	err := s.db.QueryRow(ctx, `UPDATE sim_bind_challenge SET attempts = attempts + 1, updated_at = now()
+WHERE user_id=$1 RETURNING attempts`, userID).Scan(&attempts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("increment sim bind challenge attempts: %w", err)
+	}
+	return attempts, true, nil
+}
+
+func (s *SIMBindStore) ConsumeSIMBindChallenge(ctx context.Context, userID int64) (domain.SIMBindChallenge, bool, error) {
+	if s == nil || s.db == nil || userID == 0 {
+		return domain.SIMBindChallenge{}, false, domain.ErrSIMBindStateInvalid
+	}
+	var challenge domain.SIMBindChallenge
+	var numbers []string
+	err := s.db.QueryRow(ctx, `DELETE FROM sim_bind_challenge WHERE user_id=$1
+RETURNING user_id,token,phone_code_hash,code,expires,numbers,attempts`, userID).
+		Scan(&challenge.UserID, &challenge.Token, &challenge.PhoneCodeHash, &challenge.Code, &challenge.Expires, &numbers, &challenge.Attempts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.SIMBindChallenge{}, false, nil
+	}
+	if err != nil {
+		return domain.SIMBindChallenge{}, false, fmt.Errorf("consume sim bind challenge: %w", err)
+	}
+	challenge.Numbers = append([]string(nil), numbers...)
+	return challenge, true, nil
+}
+
+// MarkSIMBindWeak atomically sets weak on a bound state without touching
+// Bound/Primary/PrimaryAuthKey, so a client-reported change cannot clobber a
+// concurrent bind.
+func (s *SIMBindStore) MarkSIMBindWeak(ctx context.Context, userID int64) error {
+	if s == nil || s.db == nil || userID == 0 {
+		return domain.ErrSIMBindStateInvalid
+	}
+	if _, err := s.db.Exec(ctx, `UPDATE sim_bind_state SET weak = true, updated_at = now()
+WHERE user_id=$1 AND bound = true`, userID); err != nil {
+		return fmt.Errorf("mark sim bind weak: %w", err)
 	}
 	return nil
 }

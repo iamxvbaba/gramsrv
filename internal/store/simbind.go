@@ -20,6 +20,18 @@ type SIMBindStore interface {
 	GetSIMBindChallenge(ctx context.Context, userID int64) (domain.SIMBindChallenge, bool, error)
 	// SetSIMBindChallenge upserts the account's in-flight challenge.
 	SetSIMBindChallenge(ctx context.Context, challenge domain.SIMBindChallenge) error
+	// IncrementSIMBindChallengeAttempts atomically increments the challenge's
+	// failed-attempt counter and returns the new value. found=false means the
+	// challenge is gone.
+	IncrementSIMBindChallengeAttempts(ctx context.Context, userID int64) (int, bool, error)
+	// ConsumeSIMBindChallenge atomically deletes and returns the challenge, so
+	// only one concurrent confirm can win it. found=false means it is gone.
+	ConsumeSIMBindChallenge(ctx context.Context, userID int64) (domain.SIMBindChallenge, bool, error)
 	// DeleteSIMBindChallenge clears the account's in-flight challenge.
 	DeleteSIMBindChallenge(ctx context.Context, userID int64) error
+
+	// MarkSIMBindWeak atomically weakens a bound state (weak = weak OR bound)
+	// without touching Bound/Primary/PrimaryAuthKey, so a client-reported SIM
+	// change cannot clobber a concurrent bind.
+	MarkSIMBindWeak(ctx context.Context, userID int64) error
 }

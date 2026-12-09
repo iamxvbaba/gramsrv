@@ -426,27 +426,59 @@ func (r *Router) onChannelsJoinChannelForNews(ctx context.Context, input tg.Inpu
 	now := int(r.clock.Now().Unix())
 
 	result, joinErr := r.onChannelsJoinChannel(ctx, input)
-	if joinErr != nil && !tgerr.Is(joinErr, "USER_ALREADY_PARTICIPANT") {
+	alreadyMember := tgerr.Is(joinErr, "USER_ALREADY_PARTICIPANT")
+	if joinErr != nil && !alreadyMember {
 		return nil, joinErr
 	}
-	channelID, err := r.channelIDFromInput(ctx, userID, input)
-	if err != nil {
-		return nil, err
+	// Membership is already committed (and updates fanned out) at this point, so
+	// a failure to record the News entry must not turn a successful join into a
+	// reported failure. Resolve the channel id from the join result first, then
+	// fall back to the input.
+	channelID := joinResultChannelID(result)
+	if channelID == 0 {
+		if id, err := r.channelIDFromInput(ctx, userID, input); err == nil {
+			channelID = id
+		}
 	}
-	if err := r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, now); err != nil {
-		return nil, internalErr()
+	if channelID != 0 {
+		if err := r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, now); err != nil {
+			r.log.Warn("record news channel after join failed",
+				zap.Int64("user_id", userID), zap.Int64("channel_id", channelID), zap.Error(err))
+		}
 	}
-	if joinErr == nil {
+	if !alreadyMember {
 		return result, nil
 	}
 	// Already a member: nothing changed membership-wise, but the client still
 	// needs the channel's updates alongside the News addition.
+	if channelID == 0 {
+		return nil, internalErr()
+	}
 	view, err := r.deps.Channels.GetChannel(ctx, userID, channelID)
 	if err != nil {
 		return nil, channelInvalidErr(err)
 	}
 	updates := r.channelOperationUpdates(ctx, userID, domain.CreateChannelResult{Channel: view.Channel})
 	return &tg.MessagesChatInviteJoinResultOk{Updates: updates}, nil
+}
+
+// joinResultChannelID extracts the joined channel id from a chatInviteJoinResult,
+// or 0 when it is absent.
+func joinResultChannelID(result tg.MessagesChatInviteJoinResultClass) int64 {
+	ok, isOk := result.(*tg.MessagesChatInviteJoinResultOk)
+	if !isOk {
+		return 0
+	}
+	updates, isUpdates := ok.Updates.(*tg.Updates)
+	if !isUpdates {
+		return 0
+	}
+	for _, chat := range updates.Chats {
+		if channel, isChannel := chat.(*tg.Channel); isChannel && channel.ID != 0 {
+			return channel.ID
+		}
+	}
+	return 0
 }
 
 func (r *Router) onChannelsLeaveChannel(ctx context.Context, input tg.InputChannelClass) (tg.UpdatesClass, error) {

@@ -346,18 +346,56 @@ func (s *Service) loadAppConfig(ctx context.Context) domain.AppConfig {
 			return
 		}
 		cfg, found, err := s.appConfigs.GetAppConfig(ctx, tdesktopClient)
-		// The DB row may be overridden by operators, but a hash behind the code default is
-		// treated as stale (leftover from an old seed) and the default wins — otherwise newly
-		// added config keys are forever shadowed by the old row (this once caused
-		// emojies_send_dice not to be sent). A read failure also falls back to the default
-		// (the default is always valid), so a single transient DB blip never poisons the cache
-		// for the whole process lifetime.
+		// The DB row may be overridden by operators, but a hash behind the code
+		// default is treated as stale (leftover from an old seed) and the default
+		// wins — otherwise newly added config keys are forever shadowed by the old
+		// row (this once caused emojies_send_dice not to be sent). A read failure
+		// also falls back to the default (the default is always valid), so a
+		// single transient DB blip never poisons the cache for the whole process
+		// lifetime. The news_feed key is then merged into whichever config won, so
+		// the published mode always matches the server-side gate below.
 		if err != nil || !found || cfg.Hash < defaultAppConfigHash {
 			cfg = defaultCfg
 		}
-		s.appConfigCache = cfg
+		s.appConfigCache = ensureNewsFeed(cfg, s.newsFeed)
 	})
 	return s.appConfigCache
+}
+
+// ensureNewsFeed merges the deployment's news_feed mode into a served app config.
+// It is a no-op when the key already matches, so a stable config keeps its hash;
+// when it changes, the hash is recomputed so caching clients refetch.
+func ensureNewsFeed(cfg domain.AppConfig, mode domain.NewsFeedMode) domain.AppConfig {
+	desired, ok := domain.ParseNewsFeedMode(string(mode))
+	if !ok {
+		desired = domain.NewsFeedEnabled
+	}
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(cfg.JSON, &values); err != nil {
+		return cfg
+	}
+	current := ""
+	if raw, exists := values["news_feed"]; exists {
+		_ = json.Unmarshal(raw, &current)
+	}
+	if current == string(desired) {
+		return cfg
+	}
+	raw, err := json.Marshal(string(desired))
+	if err != nil {
+		return cfg
+	}
+	values["news_feed"] = raw
+	body, err := json.Marshal(values)
+	if err != nil {
+		return cfg
+	}
+	hashInput := append([]byte(strconv.Itoa(cfg.Hash)+"\x00"), body...)
+	hash := int(crc32.ChecksumIEEE(hashInput) & 0x7fffffff)
+	if hash == 0 || hash == cfg.Hash {
+		hash = cfg.Hash + 1
+	}
+	return domain.AppConfig{Client: cfg.Client, Hash: hash, JSON: body}
 }
 
 // GetCountries returns the country dialing-code catalog, or notModified on a hash hit. It is loaded once and cached on first call.

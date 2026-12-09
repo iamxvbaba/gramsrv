@@ -37,7 +37,7 @@ type SIMBindSentCode struct {
 }
 
 // SIMBindChallenge is the protocol-neutral account.simBindChallenge issued by
-// account.requestSimBindOutbound.
+// account.requestSimBindOutbound (and the incoming requestSimBind code).
 type SIMBindChallenge struct {
 	UserID        int64
 	Token         string
@@ -45,6 +45,8 @@ type SIMBindChallenge struct {
 	Code          string
 	Expires       int
 	Numbers       []string
+	// Attempts counts failed verifications for the code/token.
+	Attempts int
 }
 
 // SIMBindDiagnosticEventCount bounds the diagnostics payload accepted by
@@ -53,3 +55,7 @@ const SIMBindDiagnosticEventCount = 64
 
 // SIMBindChallengeTTLSeconds is the outbound challenge lifetime.
 const SIMBindChallengeTTLSeconds = 300
+
+// MaxSIMBindAttempts bounds failed code/token verifications before the challenge
+// is invalidated, matching the login code path's attempt limit.
+const MaxSIMBindAttempts = 5

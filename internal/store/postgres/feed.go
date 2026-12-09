@@ -191,12 +191,18 @@ updated_at=now()`,
 	return nil
 }
 
-func (s *FeedStore) ListFeedHiddenChannels(ctx context.Context, userID int64) ([]store.FeedHiddenChannel, error) {
+func (s *FeedStore) ListFeedHiddenChannels(ctx context.Context, userID int64, limit int) ([]store.FeedHiddenChannel, error) {
 	if s == nil || s.db == nil || userID == 0 {
 		return nil, domain.ErrFeedInvalid
 	}
-	rows, err := s.db.Query(ctx, `SELECT peer_type,peer_id,hidden_at FROM feed_hidden_channels
-WHERE user_id=$1 ORDER BY hidden_at DESC, peer_type, peer_id`, userID)
+	query := `SELECT peer_type,peer_id,hidden_at FROM feed_hidden_channels
+WHERE user_id=$1 ORDER BY hidden_at DESC, peer_type, peer_id`
+	args := []any{userID}
+	if limit > 0 {
+		query += fmt.Sprintf(" LIMIT $%d", len(args)+1)
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list feed hidden channels: %w", err)
 	}

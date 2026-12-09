@@ -172,7 +172,10 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 			}
 		}
 	}
-	hiddenIDs := r.feedHiddenChannelIDs(ctx, userID)
+	hiddenIDs, err := r.feedHiddenChannelIDs(ctx, userID)
+	if err != nil {
+		return nil, internalErr()
+	}
 
 	// The read watermark is keyed by the client's filter_id (the same key
 	// feed.readFeed writes), not by the per-request FeedSourcesSettings source
@@ -953,14 +956,18 @@ func feedInterestCategoriesHash(selected []int) int64 {
 }
 
 // feedHiddenChannelIDs returns the viewer's hidden-from-feed channel ids. A nil
-// store means nothing is hidden.
-func (r *Router) feedHiddenChannelIDs(ctx context.Context, userID int64) map[int64]struct{} {
+// store means nothing is hidden. A store error is returned so a transient
+// failure cannot silently un-hide channels the viewer hid.
+func (r *Router) feedHiddenChannelIDs(ctx context.Context, userID int64) (map[int64]struct{}, error) {
 	if r.deps.Feed == nil {
-		return nil
+		return nil, nil
 	}
-	entries, err := r.deps.Feed.ListFeedHiddenChannels(ctx, userID)
-	if err != nil || len(entries) == 0 {
-		return nil
+	entries, err := r.deps.Feed.ListFeedHiddenChannels(ctx, userID, domain.MaxFeedChannels)
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) == 0 {
+		return nil, nil
 	}
 	out := make(map[int64]struct{}, len(entries))
 	for _, entry := range entries {
@@ -968,7 +975,7 @@ func (r *Router) feedHiddenChannelIDs(ctx context.Context, userID int64) map[int
 			out[entry.Peer.ID] = struct{}{}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // canonicalSourceFilterIDs de-duplicates and sorts the FeedSourcesSettings filter

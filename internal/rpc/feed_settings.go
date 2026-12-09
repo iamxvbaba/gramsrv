@@ -103,6 +103,9 @@ func (r *Router) onFeedGetSettings(ctx context.Context, req *tg.FeedGetSettingsR
 }
 
 func (r *Router) onFeedSetSelectedTab(ctx context.Context, req *tg.FeedSetSelectedTabRequest) (*tg.FeedSettings, error) {
+	if req == nil {
+		return nil, inputRequestInvalidErr()
+	}
 	userID, _, err := r.currentUserID(ctx)
 	if err != nil {
 		return nil, internalErr()
@@ -119,6 +122,9 @@ func (r *Router) onFeedSetSelectedTab(ctx context.Context, req *tg.FeedSetSelect
 }
 
 func (r *Router) onFeedSetExpandedView(ctx context.Context, req *tg.FeedSetExpandedViewRequest) (*tg.FeedSettings, error) {
+	if req == nil {
+		return nil, inputRequestInvalidErr()
+	}
 	userID, _, err := r.currentUserID(ctx)
 	if err != nil {
 		return nil, internalErr()
@@ -135,6 +141,9 @@ func (r *Router) onFeedSetExpandedView(ctx context.Context, req *tg.FeedSetExpan
 }
 
 func (r *Router) onFeedSetForYouSettings(ctx context.Context, req *tg.FeedSetForYouSettingsRequest) (*tg.FeedSettings, error) {
+	if req == nil {
+		return nil, inputRequestInvalidErr()
+	}
 	userID, _, err := r.currentUserID(ctx)
 	if err != nil {
 		return nil, internalErr()
@@ -175,6 +184,9 @@ func (r *Router) onFeedSetForYouSettings(ctx context.Context, req *tg.FeedSetFor
 }
 
 func (r *Router) onFeedGetHiddenChannels(ctx context.Context, req *tg.FeedGetHiddenChannelsRequest) (*tg.FeedHiddenChannels, error) {
+	if req == nil {
+		return nil, inputRequestInvalidErr()
+	}
 	userID, _, err := r.currentUserID(ctx)
 	if err != nil {
 		return nil, internalErr()
@@ -197,7 +209,7 @@ func (r *Router) onFeedGetHiddenChannels(ctx context.Context, req *tg.FeedGetHid
 
 	entries := []store.FeedHiddenChannel{}
 	if r.deps.Feed != nil {
-		stored, err := r.deps.Feed.ListFeedHiddenChannels(ctx, userID)
+		stored, err := r.deps.Feed.ListFeedHiddenChannels(ctx, userID, domain.MaxFeedChannels)
 		if err != nil {
 			return nil, internalErr()
 		}
@@ -281,6 +293,9 @@ func (r *Router) onFeedGetHiddenChannels(ctx context.Context, req *tg.FeedGetHid
 }
 
 func (r *Router) onFeedSetChannelHidden(ctx context.Context, req *tg.FeedSetChannelHiddenRequest) (bool, error) {
+	if req == nil {
+		return false, inputRequestInvalidErr()
+	}
 	userID, _, err := r.currentUserID(ctx)
 	if err != nil {
 		return false, internalErr()
@@ -294,6 +309,22 @@ func (r *Router) onFeedSetChannelHidden(ctx context.Context, req *tg.FeedSetChan
 	}
 	peer := domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}
 	if req.Hidden {
+		// Bound the hidden set so getFeed/getHiddenChannels stay bounded; a
+		// re-hide of an already-hidden channel is still allowed.
+		existing, err := r.deps.Feed.ListFeedHiddenChannels(ctx, userID, domain.MaxFeedChannels+1)
+		if err != nil {
+			return false, internalErr()
+		}
+		already := false
+		for _, entry := range existing {
+			if entry.Peer.Type == domain.PeerTypeChannel && entry.Peer.ID == channelID {
+				already = true
+				break
+			}
+		}
+		if !already && len(existing) >= domain.MaxFeedChannels {
+			return false, limitInvalidErr()
+		}
 		if err := r.deps.Feed.SetFeedHiddenChannel(ctx, userID, peer, int(r.clock.Now().Unix())); err != nil {
 			return false, internalErr()
 		}

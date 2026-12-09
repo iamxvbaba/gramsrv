@@ -223,3 +223,22 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   the response never exceeds `domain.MaxForYouItems`.
 - An Added tab whose News channels are all unresolvable falls back to the regular
   feed instead of serving an empty page.
+
+### Third review follow-ups
+
+- SIM-bind `Confirm`/`ConfirmOutbound` now count failed attempts
+  (`domain.MaxSIMBindAttempts`) and invalidate the challenge at the threshold, and
+  consume it atomically (`IncrementSIMBindChallengeAttempts` /
+  `ConsumeSIMBindChallenge`) so a replay or concurrent confirm cannot both win.
+- `ReportState` weakens a bound state with an atomic `MarkSIMBindWeak`
+  (`weak = weak OR bound`) and never writes the whole state, so it cannot clobber a
+  concurrent bind.
+- `for_news` resolves the channel id from the join result and treats the News
+  bookkeeping as best-effort after a completed join, so the two states cannot
+  diverge into a reported failure.
+- `feedHiddenChannelIDs` propagates a store error instead of silently un-hiding
+  channels, the hidden set is bounded by `domain.MaxFeedChannels`, and
+  `ListFeedHiddenChannels` takes a limit.
+- The configured `news_feed` mode is merged into any served app config
+  (`ensureNewsFeed`), so a DB row can no longer shadow a non-default mode.
+- The feed settings handlers return `INPUT_REQUEST_INVALID` on a nil request.

@@ -38,3 +38,16 @@ func TestInternalWalletTransfersAreExplicitAndPreserveOperatorConfig(t *testing.
 		t.Fatal("operator configuration overwritten")
 	}
 }
+
+// The configured news_feed mode is merged into a served operator config even when
+// that row predates (or omits) the key, so the published mode matches the gate.
+func TestNewsFeedModeMergedIntoOperatorConfig(t *testing.T) {
+	custom := walletOperatorConfig{domain.AppConfig{Client: "tdesktop", Hash: defaultAppConfigHash + 100, JSON: []byte(`{"operator_key":"keep"}`)}}
+	values := walletConfigValues(t, NewService(custom, nil, WithNewsFeed(domain.NewsFeedDisabled)))
+	if values["news_feed"] != "disabled" {
+		t.Fatalf("news_feed = %v, want disabled", values["news_feed"])
+	}
+	if values["operator_key"] != "keep" {
+		t.Fatalf("operator configuration overwritten: %v", values)
+	}
+}
