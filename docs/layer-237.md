@@ -239,6 +239,8 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - `feedHiddenChannelIDs` propagates a store error instead of silently un-hiding
   channels, the hidden set is bounded by `domain.MaxFeedChannels`, and
   `ListFeedHiddenChannels` takes a limit.
-- The configured `news_feed` mode is merged into any served app config
-  (`ensureNewsFeed`), so a DB row can no longer shadow a non-default mode.
+- The code-default staleness floor now folds in the `news_feed` mode (computed
+  before the wallet internal-transfer CRC rewrite), so a stale seed row at the
+  plain constant hash cannot shadow a non-default mode; a row at or above the
+  floor is still served verbatim (operator configs stay authoritative).
 - The feed settings handlers return `INPUT_REQUEST_INVALID` on a nil request.
