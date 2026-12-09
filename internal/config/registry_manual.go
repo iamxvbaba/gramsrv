@@ -90,19 +90,19 @@ func init() {
 	register(Spec{
 		Key: "TELESRV_UPDATE_LISTEN", Group: "Client Updates", Feature: "client-updates",
 		Label:       "update service listen",
-		Description: "Listen address of the standalone update CDN (cmd/telesrv-update).",
+		Description: "Listen address of the standalone update CDN (cmd/telesrv-update). Consumed by that separate process, so a change here takes effect when it is restarted, not when telesrv restarts.",
 		Type:        TypeString, Default: "127.0.0.1:2402", Reload: ReloadRestart, EnabledByDefault: true,
 	})
 	register(Spec{
 		Key: "TELESRV_UPDATE_MANIFEST", Group: "Client Updates", Feature: "client-updates",
 		Label:       "update manifest path",
-		Description: "Path to the update manifest JSON served by cmd/telesrv-update.",
+		Description: "Path to the update manifest JSON served by cmd/telesrv-update. Consumed by that separate process, not by telesrv.",
 		Type:        TypeString, Default: "data/updates/manifest.json", Reload: ReloadRestart, EnabledByDefault: true,
 	})
 	register(Spec{
 		Key: "TELESRV_UPDATE_FILES_DIR", Group: "Client Updates", Feature: "client-updates",
 		Label:       "update files directory",
-		Description: "Directory of update artifacts served by cmd/telesrv-update.",
+		Description: "Directory of update artifacts served by cmd/telesrv-update. Consumed by that separate process, not by telesrv.",
 		Type:        TypeString, Default: "data/updates/files", Reload: ReloadRestart, EnabledByDefault: true,
 	})
 }
