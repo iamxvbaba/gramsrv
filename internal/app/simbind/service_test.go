@@ -37,25 +37,28 @@ func TestConfirmBindsPrimary(t *testing.T) {
 	if err != nil || sent.PhoneCodeHash == "" || sent.Length != 5 {
 		t.Fatalf("Request = %#v, %v", sent, err)
 	}
-	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "00000"); !errors.Is(err, domain.ErrSIMBindCodeInvalid) {
+	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "00000", [8]byte{1}); !errors.Is(err, domain.ErrSIMBindCodeInvalid) {
 		t.Fatalf("wrong code err = %v, want ErrSIMBindCodeInvalid", err)
 	}
-	state, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345")
+	state, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345", [8]byte{1})
 	if err != nil {
 		t.Fatalf("Confirm: %v", err)
 	}
 	if !state.Bound || !state.Primary {
 		t.Fatalf("state = %#v, want bound primary", state)
 	}
+	if state.PrimaryAuthKey == "" {
+		t.Fatal("PrimaryAuthKey not recorded")
+	}
 	// The challenge is consumed, so a replay fails.
-	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345"); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
+	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345", [8]byte{1}); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
 		t.Fatalf("replay err = %v, want ErrSIMBindChallengeInvalid", err)
 	}
 }
 
 func TestConfirmRejectsUnknownHash(t *testing.T) {
 	service, _ := newTestService(t)
-	if _, err := service.Confirm(context.Background(), 7, "nope", "12345"); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
+	if _, err := service.Confirm(context.Background(), 7, "nope", "12345", [8]byte{1}); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
 		t.Fatalf("err = %v, want ErrSIMBindChallengeInvalid", err)
 	}
 }
@@ -68,7 +71,7 @@ func TestConfirmRejectsExpiredChallenge(t *testing.T) {
 		t.Fatalf("Request: %v", err)
 	}
 	*now = now.Add(time.Duration(domain.SIMBindChallengeTTLSeconds+1) * time.Second)
-	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345"); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
+	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345", [8]byte{1}); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
 		t.Fatalf("expired err = %v, want ErrSIMBindChallengeInvalid", err)
 	}
 }
@@ -81,10 +84,10 @@ func TestOutboundRoundTrip(t *testing.T) {
 	if err != nil || challenge.Token == "" || challenge.Numbers == nil {
 		t.Fatalf("RequestOutbound = %#v, %v", challenge, err)
 	}
-	if _, err := service.ConfirmOutbound(ctx, 9, "wrong"); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
+	if _, err := service.ConfirmOutbound(ctx, 9, "wrong", [8]byte{1}); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
 		t.Fatalf("bad token err = %v", err)
 	}
-	state, err := service.ConfirmOutbound(ctx, 9, challenge.Token)
+	state, err := service.ConfirmOutbound(ctx, 9, challenge.Token, [8]byte{1})
 	if err != nil || !state.Bound {
 		t.Fatalf("ConfirmOutbound = %#v, %v", state, err)
 	}
@@ -94,7 +97,7 @@ func TestReportStateWeakensBound(t *testing.T) {
 	ctx := context.Background()
 	service, _ := newTestService(t)
 	sent, _ := service.Request(ctx, 7)
-	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345"); err != nil {
+	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345", [8]byte{1}); err != nil {
 		t.Fatalf("Confirm: %v", err)
 	}
 	state, err := service.ReportState(ctx, 7, true, true)

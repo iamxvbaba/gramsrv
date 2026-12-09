@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS sim_bind_state (
     required boolean NOT NULL DEFAULT false,
     restricted boolean NOT NULL DEFAULT false,
     until_date integer NOT NULL DEFAULT 0,
+    primary_auth_key text NOT NULL DEFAULT '',
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 

@@ -160,7 +160,7 @@ func (r *Router) onFeedSetForYouSettings(ctx context.Context, req *tg.FeedSetFor
 				return nil, limitInvalidErr()
 			}
 		}
-		settings.ForYouDoNotTranslateLangs = append([]string(nil), langs...)
+		settings.ForYouDoNotTranslateLangs = append(make([]string, 0, len(langs)), langs...)
 	}
 	if err := r.saveFeedSettings(ctx, settings); err != nil {
 		return nil, err

@@ -28,9 +28,9 @@ func (s *SIMBindStore) GetSIMBindState(ctx context.Context, userID int64) (domai
 		return domain.SIMBindState{}, false, domain.ErrSIMBindStateInvalid
 	}
 	var state domain.SIMBindState
-	err := s.db.QueryRow(ctx, `SELECT user_id,bound,primary_sim,weak,required,restricted,until_date
+	err := s.db.QueryRow(ctx, `SELECT user_id,bound,primary_sim,weak,required,restricted,until_date,primary_auth_key
 FROM sim_bind_state WHERE user_id=$1`, userID).
-		Scan(&state.UserID, &state.Bound, &state.Primary, &state.Weak, &state.Required, &state.Restricted, &state.UntilDate)
+		Scan(&state.UserID, &state.Bound, &state.Primary, &state.Weak, &state.Required, &state.Restricted, &state.UntilDate, &state.PrimaryAuthKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.SIMBindState{}, false, nil
 	}
@@ -45,8 +45,8 @@ func (s *SIMBindStore) SetSIMBindState(ctx context.Context, state domain.SIMBind
 		return domain.ErrSIMBindStateInvalid
 	}
 	_, err := s.db.Exec(ctx, `INSERT INTO sim_bind_state
-(user_id,bound,primary_sim,weak,required,restricted,until_date,updated_at)
-VALUES($1,$2,$3,$4,$5,$6,$7,now())
+(user_id,bound,primary_sim,weak,required,restricted,until_date,primary_auth_key,updated_at)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,now())
 ON CONFLICT (user_id) DO UPDATE SET
 bound=EXCLUDED.bound,
 primary_sim=EXCLUDED.primary_sim,
@@ -54,8 +54,9 @@ weak=EXCLUDED.weak,
 required=EXCLUDED.required,
 restricted=EXCLUDED.restricted,
 until_date=EXCLUDED.until_date,
+primary_auth_key=EXCLUDED.primary_auth_key,
 updated_at=now()`,
-		state.UserID, state.Bound, state.Primary, state.Weak, state.Required, state.Restricted, state.UntilDate)
+		state.UserID, state.Bound, state.Primary, state.Weak, state.Required, state.Restricted, state.UntilDate, state.PrimaryAuthKey)
 	if err != nil {
 		return fmt.Errorf("set sim bind state: %w", err)
 	}
@@ -85,6 +86,13 @@ func (s *SIMBindStore) SetSIMBindChallenge(ctx context.Context, challenge domain
 	if s == nil || s.db == nil || challenge.UserID == 0 {
 		return domain.ErrSIMBindStateInvalid
 	}
+	// numbers is text[] NOT NULL: a nil slice encodes as SQL NULL and the column
+	// rejects it, so normalize to an empty array (the incoming request flow
+	// leaves Numbers unset).
+	numbers := challenge.Numbers
+	if numbers == nil {
+		numbers = []string{}
+	}
 	_, err := s.db.Exec(ctx, `INSERT INTO sim_bind_challenge
 (user_id,token,phone_code_hash,code,expires,numbers,updated_at)
 VALUES($1,$2,$3,$4,$5,$6,now())
@@ -95,7 +103,7 @@ code=EXCLUDED.code,
 expires=EXCLUDED.expires,
 numbers=EXCLUDED.numbers,
 updated_at=now()`,
-		challenge.UserID, challenge.Token, challenge.PhoneCodeHash, challenge.Code, challenge.Expires, challenge.Numbers)
+		challenge.UserID, challenge.Token, challenge.PhoneCodeHash, challenge.Code, challenge.Expires, numbers)
 	if err != nil {
 		return fmt.Errorf("set sim bind challenge: %w", err)
 	}

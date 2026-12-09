@@ -51,6 +51,14 @@ func TestTL237FeedSettingsSimBindStoresPostgres(t *testing.T) {
 		len(got.FilterIDs) != 2 || got.ForYouTranslateToLang != "en" || len(got.ForYouDoNotTranslateLangs) != 2 {
 		t.Fatalf("settings round-trip = %+v", got)
 	}
+	// A brand-new user's default settings carry a nil do-not-translate list; the
+	// write must not push SQL NULL into the NOT NULL text[] column.
+	if err := feed.SetFeedSettings(ctx, store.FeedSettings{UserID: feedUser, FilterIDs: []int{}}); err != nil {
+		t.Fatalf("SetFeedSettings(nil langs): %v", err)
+	}
+	if got, found, err := feed.GetFeedSettings(ctx, feedUser); err != nil || !found || len(got.ForYouDoNotTranslateLangs) != 0 {
+		t.Fatalf("GetFeedSettings(nil langs) = %+v found=%v err=%v", got, found, err)
+	}
 
 	peer := domain.Peer{Type: domain.PeerTypeChannel, ID: 555}
 	if err := feed.SetFeedHiddenChannel(ctx, feedUser, peer, 100); err != nil {
@@ -105,6 +113,15 @@ func TestTL237FeedSettingsSimBindStoresPostgres(t *testing.T) {
 	challenge := domain.SIMBindChallenge{UserID: simbUser, Token: "tok", PhoneCodeHash: "hash", Code: "12345", Expires: 99, Numbers: []string{"1"}}
 	if err := simb.SetSIMBindChallenge(ctx, challenge); err != nil {
 		t.Fatalf("SetSIMBindChallenge: %v", err)
+	}
+	// The incoming requestSimBind flow leaves Numbers nil; the write must not
+	// push SQL NULL into the NOT NULL text[] column.
+	if err := simb.SetSIMBindChallenge(ctx, domain.SIMBindChallenge{UserID: simbUser, PhoneCodeHash: "hash2", Code: "12345", Expires: 99}); err != nil {
+		t.Fatalf("SetSIMBindChallenge(nil numbers): %v", err)
+	}
+	challenge.Numbers = []string{"1"}
+	if err := simb.SetSIMBindChallenge(ctx, challenge); err != nil {
+		t.Fatalf("re-set SIMBindChallenge: %v", err)
 	}
 	if got, found, err := simb.GetSIMBindChallenge(ctx, simbUser); err != nil || !found || got.Token != "tok" || got.Code != "12345" || len(got.Numbers) != 1 {
 		t.Fatalf("GetSIMBindChallenge = %+v found=%v err=%v", got, found, err)

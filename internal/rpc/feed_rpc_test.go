@@ -213,7 +213,7 @@ func TestFeedGetFeedNotModified(t *testing.T) {
 			id:       msg.ID,
 		})
 	}
-	hash := feedResponseHash(0, positions, feedPos{}, false, store.FeedSettings{})
+	hash := feedResponseHash(0, positions, feedPos{}, false, store.FeedSettings{}, []int{0})
 	result, err := f.router.onFeedGetFeed(f.viewerCtx(), &tg.FeedGetFeedRequest{Limit: 10, Hash: hash})
 	if err != nil {
 		t.Fatalf("getFeed with hash: %v", err)

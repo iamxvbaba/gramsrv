@@ -229,9 +229,34 @@ func TestLayer237FeedTranslatePostsText(t *testing.T) {
 	}
 }
 
-// feed.getFeed is the News "Added" feed: once the viewer has added channels, the
-// page is restricted to those channels.
+// feed.getFeed serves the News "Added" feed only when the Added tab is selected
+// (feed.setSelectedTab(open_added)); it is restricted to the added channels.
 func TestLayer237FeedUsesAddedNewsChannels(t *testing.T) {
+	f := newFeedFixture(t)
+	added := f.broadcast(f.viewer.ID, "", "Added News")
+	other := f.broadcast(f.viewer.ID, "", "Other Channel")
+	f.post(added.ID, f.viewer.ID, 1, "in news", 1700000100)
+	f.post(other.ID, f.viewer.ID, 2, "not in news", 1700000200)
+	if err := f.feed.AddFeedNewsChannel(f.ctx, f.viewer.ID, added.ID, 1700000000); err != nil {
+		t.Fatalf("AddFeedNewsChannel: %v", err)
+	}
+	if _, err := f.router.onFeedSetSelectedTab(f.viewerCtx(), &tg.FeedSetSelectedTabRequest{OpenAdded: true}); err != nil {
+		t.Fatalf("setSelectedTab: %v", err)
+	}
+	page, err := f.router.onFeedGetFeed(f.viewerCtx(), &tg.FeedGetFeedRequest{Limit: 10})
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	messages := page.(*tg.FeedFeedMessages).Messages
+	if len(messages) != 1 || messages[0].(*tg.Message).Message != "in news" {
+		t.Fatalf("Added feed = %#v, want only the added channel's post", messages)
+	}
+}
+
+// Adding a channel to News must not collapse the regular feed while the Added
+// tab is not selected: with open_added=false the feed still includes the other
+// joined channels.
+func TestLayer237FeedNotCollapsedByNewsChannels(t *testing.T) {
 	f := newFeedFixture(t)
 	added := f.broadcast(f.viewer.ID, "", "Added News")
 	other := f.broadcast(f.viewer.ID, "", "Other Channel")
@@ -244,9 +269,12 @@ func TestLayer237FeedUsesAddedNewsChannels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getFeed: %v", err)
 	}
-	messages := page.(*tg.FeedFeedMessages).Messages
-	if len(messages) != 1 || messages[0].(*tg.Message).Message != "in news" {
-		t.Fatalf("news feed = %#v, want only the added channel's post", messages)
+	seen := map[string]bool{}
+	for _, message := range page.(*tg.FeedFeedMessages).Messages {
+		seen[message.(*tg.Message).Message] = true
+	}
+	if !seen["in news"] || !seen["not in news"] {
+		t.Fatalf("regular feed = %v, want both channels' posts", seen)
 	}
 }
 
@@ -288,5 +316,26 @@ func TestLayer237NewsFeedPremiumGate(t *testing.T) {
 	}
 	if err := r.gateNewsFeed(WithUserID(ctx, premium.ID)); err != nil {
 		t.Fatalf("premium user gate = %v, want nil", err)
+	}
+}
+
+// The session that completes the bind is recorded so authorization.sim_bind_primary
+// is projected onto it (and only it).
+func TestLayer237SimBindPrimaryAuthKeyRecorded(t *testing.T) {
+	service := simbindapp.New(simbindapp.Config{Store: memory.NewSIMBindStore(), Code: "12345", Clock: clock.System.Now})
+	r := New(Config{}, Deps{SIMBind: service}, zaptest.NewLogger(t), clock.System)
+	authKeyID := [8]byte{0xAB}
+	ctx := WithAuthKeyID(WithUserID(context.Background(), 7), authKeyID)
+
+	sent, err := r.onAccountRequestSimBind(ctx, &tg.AccountRequestSimBindRequest{})
+	if err != nil {
+		t.Fatalf("requestSimBind: %v", err)
+	}
+	code := sent.(*tg.AuthSentCode)
+	if _, err := r.onAccountConfirmSimBind(ctx, &tg.AccountConfirmSimBindRequest{PhoneCodeHash: code.PhoneCodeHash, PhoneCode: "12345"}); err != nil {
+		t.Fatalf("confirmSimBind: %v", err)
+	}
+	if got := r.simBindPrimaryAuthKey(ctx, 7); got != "ab00000000000000" {
+		t.Fatalf("simBindPrimaryAuthKey = %q, want ab00000000000000", got)
 	}
 }

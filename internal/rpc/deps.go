@@ -745,9 +745,9 @@ type TranslationService interface {
 type SIMBindService interface {
 	GetState(ctx context.Context, userID int64) (domain.SIMBindState, error)
 	Request(ctx context.Context, userID int64) (domain.SIMBindSentCode, error)
-	Confirm(ctx context.Context, userID int64, phoneCodeHash, phoneCode string) (domain.SIMBindState, error)
+	Confirm(ctx context.Context, userID int64, phoneCodeHash, phoneCode string, authKeyID [8]byte) (domain.SIMBindState, error)
 	RequestOutbound(ctx context.Context, userID int64) (domain.SIMBindChallenge, error)
-	ConfirmOutbound(ctx context.Context, userID int64, token string) (domain.SIMBindState, error)
+	ConfirmOutbound(ctx context.Context, userID int64, token string, authKeyID [8]byte) (domain.SIMBindState, error)
 	ReportState(ctx context.Context, userID int64, simPresent, simChanged bool) (domain.SIMBindState, error)
 	ReportDiagnostics(ctx context.Context, userID int64, events int) (domain.SIMBindState, error)
 }

@@ -80,8 +80,11 @@ profiles, plus four required-field obligations), and no key becomes stale.
   the chats vector and paginates with an opaque index offset.
 - **`feed.getFeed`** (`internal/rpc/feed.go`): the result now carries the required
   `settings` (in both `feedMessages` and `feedMessagesNotModified`), the response
-  hash covers the settings, the optional `FeedSourcesSettings.filter_ids` selects
-  the source folders, and hidden channels are excluded from the feed.
+  hash covers the settings and the effective source set, the optional
+  `FeedSourcesSettings.filter_ids` selects the source folders, and hidden channels
+  are excluded. The News "Added" feed is served only while the Added tab is
+  selected (`settings.OpenAdded`); otherwise the regular joined-channel feed is
+  served, so adding a channel to News never collapses it.
 - **`feed.translatePosts`** reuses the `TranslationService`: caller text goes
   through `Texts`, `(peer, msg_id)` posts through `Peer`/`IDs`; the batch is
   bounded by `domain.MaxTranslationTexts` (20) and the result is a
@@ -106,8 +109,9 @@ state machine** rather than a stub:
   is wired the whole family fails closed with `SIM_BIND_UNAVAILABLE`; a bad code
   yields `PHONE_CODE_INVALID`, a bad/expired token `SIM_BIND_CHALLENGE_INVALID`.
 - **`authorization.sim_bind_primary`** (same-ID optional flag) is a projection:
-  wire it where `account.getAuthorizations` builds each authorization when the
-  account's `SIMBindState.Primary` is set (the schema drops it for 225–236).
+  the auth key that completed the bind is stored on `SIMBindState.PrimaryAuthKey`
+  and `account.getAuthorizations` sets the flag on that session only (the schema
+  drops it for 225–236).
 - Wired in `cmd/telesrv/main.go` (`simbindapp.New(...)`, `Deps.SIMBind`).
 
 ## 6. News feed (client gating + server enforcement)
@@ -133,9 +137,10 @@ enforced at the RPC boundary by `internal/rpc/news.go`:
 `channels.joinChannel` with `for_news` (previously `NOT_IMPLEMENTED`) now joins
 the channel and records it in the caller's per-user News list
 (`feed_news_channels`, `store.FeedStore.AddFeedNewsChannel`). `feed.getFeed`
-assembles the "Added" page from that list when the viewer has added channels, and
-falls back to the joined-channel feed otherwise. `channel.in_news`
-(`channels.editChannelNews`) remains the channel-wide "is a news source" flag.
+serves the "Added" page from that list only while the viewer has selected the
+Added tab (`feed.setSelectedTab(open_added)`); otherwise it serves the regular
+joined-channel feed. `channel.in_news` (`channels.editChannelNews`) remains the
+channel-wide "is a news source" flag.
 
 ## 7. Verification
 
@@ -188,6 +193,24 @@ Verified as intentional (not gaps):
   `inputMessageReadMetric` recommendation fields, `authorization.sim_bind_primary`,
   and the `feed` settings fields.
 
-Out of reach in this environment: a full client app-config-key checklist (the
-Telegram docs host is blocked here); `news_feed` was the only such key identified
-for these layers, and it is now served.
+Out of reach: the published Telegram API docs (core.telegram.org) lag at Layer
+225, so the newest method/constructor pages and the `news_feed` config key are
+not documented there; the client-source keys could not be enumerated beyond
+`news_feed`, which is now served. The protocol surface was instead verified
+against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
+
+### PR review follow-ups (changes requested)
+
+- Postgres `SetFeedSettings` and `SetSIMBindChallenge` normalize a nil slice to an
+  empty array so the `NOT NULL text[]` columns never receive SQL NULL (the
+  incoming `requestSimBind` flow leaves `Numbers` unset; a new user's settings
+  leave `for_you_do_not_translate_langs` unset). Covered by
+  `tl237_stores_integration_test.go`.
+- `feed.getFeed` serves the News "Added" feed only while the Added tab is
+  selected (`settings.OpenAdded`), so adding a channel to News no longer collapses
+  the regular feed (`TestLayer237FeedNotCollapsedByNewsChannels`).
+- The response hash now folds in the effective source filter set, and the read
+  watermark's `filter_id` key is documented (multi-source requests read the
+  legacy filter_id watermark).
+- `authorization.sim_bind_primary` now marks the session that completed the bind
+  (`SIMBindState.PrimaryAuthKey`), not whichever session queries.

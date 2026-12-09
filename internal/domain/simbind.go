@@ -24,6 +24,9 @@ type SIMBindState struct {
 	Required   bool
 	Restricted bool
 	UntilDate  int
+	// PrimaryAuthKey is the hex auth-key id of the session that completed the
+	// bind; authorization.sim_bind_primary is projected onto that session only.
+	PrimaryAuthKey string
 }
 
 // SIMBindSentCode is the protocol-neutral result of account.requestSimBind: the

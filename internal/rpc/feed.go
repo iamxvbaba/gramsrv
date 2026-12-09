@@ -171,6 +171,11 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	}
 	hiddenIDs := r.feedHiddenChannelIDs(ctx, userID)
 
+	// The read watermark is keyed by the client's filter_id (the same key
+	// feed.readFeed writes), not by the per-request FeedSourcesSettings source
+	// set; a multi-source request therefore reads the legacy filter_id watermark.
+	// The effective source set is folded into the response hash below so two
+	// requests over different sources cannot answer notModified for each other.
 	readState, readFound, err := r.feedReadState(ctx, userID, req.FilterID)
 	if err != nil {
 		return nil, internalErr()
@@ -186,12 +191,16 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	// request plus any cursor skip; it is bounded so a viewer following hundreds
 	// of channels cannot make one getFeed unbounded.
 	perChannel := min(limit+req.AddOffset+1, domain.MaxFeedLimit)
-	// The News "Added" feed is assembled from the viewer's for_news channels when
-	// they have added any; otherwise the joined-channel feed is served.
+	// The News "Added" feed is served only when the viewer has selected the Added
+	// tab (feed.setSelectedTab(open_added)). Otherwise the regular feed is
+	// assembled from the joined channels, so adding a channel to News never
+	// collapses the main feed. Selecting Added with no added channels yields an
+	// empty page.
 	var posts []domain.ChannelMessage
 	var channelByID map[int64]domain.Channel
 	var senderIDs []int64
-	if newsChannels, hasNews := r.feedNewsCandidateChannels(ctx, userID); hasNews {
+	if settings.OpenAdded {
+		newsChannels, _ := r.feedNewsCandidateChannels(ctx, userID)
 		posts, channelByID, senderIDs = r.feedCollectChannelPosts(ctx, userID, newsChannels, perChannel)
 	} else {
 		posts, channelByID, senderIDs = r.feedCollectPosts(ctx, userID, filterIDs, perChannel)
@@ -255,7 +264,7 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	if readFound {
 		readFeedPos = feedReadStatePosition(readState)
 	}
-	hash := feedResponseHash(req.FilterID, positions, readFeedPos, readFound, settings)
+	hash := feedResponseHash(req.FilterID, positions, readFeedPos, readFound, settings, filterIDs)
 	tgSettings := *tgFeedSettingsFromStore(settings)
 	if req.Hash != 0 && req.Hash == hash {
 		return &tg.FeedFeedMessagesNotModified{Settings: tgSettings}, nil
@@ -816,9 +825,11 @@ func keysSorted(values map[int64]struct{}) []int64 {
 }
 
 // feedResponseHash is the stable content hash used for the feedMessagesNotModified
-// short-circuit. It covers the page positions and the read watermark, so a
-// client that already holds this exact page is not re-sent it.
-func feedResponseHash(filterID int, positions []feedPos, read feedPos, readSet bool, settings store.FeedSettings) int64 {
+// short-circuit. It covers the page positions, the read watermark, the returned
+// settings and the effective source filter set, so a client that already holds
+// this exact page is not re-sent it and two requests over different sources
+// cannot answer notModified for each other.
+func feedResponseHash(filterID int, positions []feedPos, read feedPos, readSet bool, settings store.FeedSettings, sourceFilterIDs []int) int64 {
 	h := fnv.New64a()
 	var buf [8]byte
 	writeInt := func(value int64) {
@@ -835,6 +846,12 @@ func feedResponseHash(filterID int, positions []feedPos, read feedPos, readSet b
 		writeInt(int64(id))
 	}
 	writeInt(0x5eed) // settings terminator, separating them from the positions
+	// The effective source set (from FeedSourcesSettings.filter_ids, or the
+	// legacy filter_id) also selects the content, so hash it too.
+	for _, id := range sourceFilterIDs {
+		writeInt(int64(id))
+	}
+	writeInt(0x5eef) // source terminator
 	if readSet {
 		writeInt(1)
 		writeInt(int64(read.date))

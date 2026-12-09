@@ -165,6 +165,13 @@ func (s *FeedStore) SetFeedSettings(ctx context.Context, settings store.FeedSett
 	for i, id := range settings.FilterIDs {
 		filterIDs[i] = int32(id)
 	}
+	// for_you_do_not_translate_langs is text[] NOT NULL: pgx encodes a nil slice
+	// as SQL NULL, which a NOT NULL column rejects, so normalize it to an empty
+	// array (the column default never applies to an explicit NULL).
+	langs := settings.ForYouDoNotTranslateLangs
+	if langs == nil {
+		langs = []string{}
+	}
 	_, err := s.db.Exec(ctx, `INSERT INTO feed_settings
 (user_id,exclude_archive,open_added,expanded_view,filter_ids,for_you_translate_to_lang,for_you_do_not_translate_langs,updated_at)
 VALUES($1,$2,$3,$4,$5,$6,$7,now())
@@ -177,7 +184,7 @@ for_you_translate_to_lang=EXCLUDED.for_you_translate_to_lang,
 for_you_do_not_translate_langs=EXCLUDED.for_you_do_not_translate_langs,
 updated_at=now()`,
 		settings.UserID, settings.ExcludeArchive, settings.OpenAdded, settings.ExpandedView,
-		filterIDs, settings.ForYouTranslateToLang, settings.ForYouDoNotTranslateLangs)
+		filterIDs, settings.ForYouTranslateToLang, langs)
 	if err != nil {
 		return fmt.Errorf("set feed settings: %w", err)
 	}

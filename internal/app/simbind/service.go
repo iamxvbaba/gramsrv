@@ -80,6 +80,7 @@ func (s *Service) Request(ctx context.Context, userID int64) (domain.SIMBindSent
 		PhoneCodeHash: hash,
 		Code:          s.code,
 		Expires:       s.now() + domain.SIMBindChallengeTTLSeconds,
+		Numbers:       []string{},
 	}
 	if err := s.store.SetSIMBindChallenge(ctx, challenge); err != nil {
 		return domain.SIMBindSentCode{}, err
@@ -91,8 +92,10 @@ func (s *Service) Request(ctx context.Context, userID int64) (domain.SIMBindSent
 	return domain.SIMBindSentCode{PhoneCodeHash: hash, Length: length}, nil
 }
 
-// Confirm verifies the submitted code and marks the SIM bound as primary.
-func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phoneCode string) (domain.SIMBindState, error) {
+// Confirm verifies the submitted code and marks the SIM bound as primary. The
+// auth key that completed the bind is recorded so authorization.sim_bind_primary
+// can be projected onto that session.
+func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phoneCode string, authKeyID [8]byte) (domain.SIMBindState, error) {
 	challenge, found, err := s.store.GetSIMBindChallenge(ctx, userID)
 	if err != nil {
 		return domain.SIMBindState{}, err
@@ -113,6 +116,9 @@ func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phon
 	}
 	state.Bound = true
 	state.Primary = true
+	if authKeyID != ([8]byte{}) {
+		state.PrimaryAuthKey = hex.EncodeToString(authKeyID[:])
+	}
 	if err := s.store.SetSIMBindState(ctx, state); err != nil {
 		return domain.SIMBindState{}, err
 	}
@@ -142,7 +148,7 @@ func (s *Service) RequestOutbound(ctx context.Context, userID int64) (domain.SIM
 }
 
 // ConfirmOutbound verifies the outbound token and marks the SIM bound.
-func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token string) (domain.SIMBindState, error) {
+func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token string, authKeyID [8]byte) (domain.SIMBindState, error) {
 	challenge, found, err := s.store.GetSIMBindChallenge(ctx, userID)
 	if err != nil {
 		return domain.SIMBindState{}, err
@@ -159,6 +165,9 @@ func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token strin
 		return domain.SIMBindState{}, err
 	}
 	state.Bound = true
+	if authKeyID != ([8]byte{}) {
+		state.PrimaryAuthKey = hex.EncodeToString(authKeyID[:])
+	}
 	if err := s.store.SetSIMBindState(ctx, state); err != nil {
 		return domain.SIMBindState{}, err
 	}

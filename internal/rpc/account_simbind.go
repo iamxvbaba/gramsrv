@@ -83,7 +83,8 @@ func (r *Router) onAccountConfirmSimBind(ctx context.Context, req *tg.AccountCon
 	if err != nil {
 		return nil, err
 	}
-	state, err := service.Confirm(ctx, userID, req.PhoneCodeHash, req.PhoneCode)
+	authKeyID, _ := AuthKeyIDFrom(ctx)
+	state, err := service.Confirm(ctx, userID, req.PhoneCodeHash, req.PhoneCode, authKeyID)
 	if err != nil {
 		return nil, simBindRPCError(err)
 	}
@@ -122,7 +123,8 @@ func (r *Router) onAccountConfirmSimBindOutbound(ctx context.Context, req *tg.Ac
 	if err != nil {
 		return nil, err
 	}
-	state, err := service.ConfirmOutbound(ctx, userID, req.Token)
+	authKeyID, _ := AuthKeyIDFrom(ctx)
+	state, err := service.ConfirmOutbound(ctx, userID, req.Token, authKeyID)
 	if err != nil {
 		return nil, simBindRPCError(err)
 	}
