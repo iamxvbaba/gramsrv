@@ -28,28 +28,28 @@ import (
 // idempotent bookkeeping.
 
 func (r *Router) registerFeed(d *tlprofile.Dispatcher) {
-	registerRPC[*tg.FeedGetFeedRequest](d, tlprofile.SemanticMethodFeedGetFeed, func(ctx context.Context, req *tg.FeedGetFeedRequest) (any, error) {
+	gateFeedHandler(r, d, tlprofile.SemanticMethodFeedGetFeed, func(ctx context.Context, req *tg.FeedGetFeedRequest) (any, error) {
 		return r.onFeedGetFeed(ctx, req)
 	})
-	registerRPC[*tg.FeedReadFeedRequest](d, tlprofile.SemanticMethodFeedReadFeed, func(ctx context.Context, req *tg.FeedReadFeedRequest) (any, error) {
+	gateFeedHandler(r, d, tlprofile.SemanticMethodFeedReadFeed, func(ctx context.Context, req *tg.FeedReadFeedRequest) (any, error) {
 		return r.onFeedReadFeed(ctx, req)
 	})
-	registerRPC[*tg.FeedGetForYouRequest](d, tlprofile.SemanticMethodFeedGetForYou, func(ctx context.Context, req *tg.FeedGetForYouRequest) (any, error) {
+	gateFeedHandler(r, d, tlprofile.SemanticMethodFeedGetForYou, func(ctx context.Context, req *tg.FeedGetForYouRequest) (any, error) {
 		return r.onFeedGetForYou(ctx, req)
 	})
-	registerRPC[*tg.FeedGetInterestCategoriesRequest](d, tlprofile.SemanticMethodFeedGetInterestCategories, func(ctx context.Context, req *tg.FeedGetInterestCategoriesRequest) (any, error) {
+	gateFeedHandler(r, d, tlprofile.SemanticMethodFeedGetInterestCategories, func(ctx context.Context, req *tg.FeedGetInterestCategoriesRequest) (any, error) {
 		return r.onFeedGetInterestCategories(ctx, req)
 	})
-	registerRPC[*tg.FeedSetInterestCategoriesRequest](d, tlprofile.SemanticMethodFeedSetInterestCategories, func(ctx context.Context, req *tg.FeedSetInterestCategoriesRequest) (any, error) {
+	gateFeedHandler(r, d, tlprofile.SemanticMethodFeedSetInterestCategories, func(ctx context.Context, req *tg.FeedSetInterestCategoriesRequest) (any, error) {
 		return r.onFeedSetInterestCategories(ctx, req)
 	})
-	registerRPC[*tg.FeedLikePostRequest](d, tlprofile.SemanticMethodFeedLikePost, func(ctx context.Context, req *tg.FeedLikePostRequest) (any, error) {
+	gateFeedHandler(r, d, tlprofile.SemanticMethodFeedLikePost, func(ctx context.Context, req *tg.FeedLikePostRequest) (any, error) {
 		return r.onFeedLikePost(ctx, req)
 	})
-	registerRPC[*tg.FeedDislikePostRequest](d, tlprofile.SemanticMethodFeedDislikePost, func(ctx context.Context, req *tg.FeedDislikePostRequest) (any, error) {
+	gateFeedHandler(r, d, tlprofile.SemanticMethodFeedDislikePost, func(ctx context.Context, req *tg.FeedDislikePostRequest) (any, error) {
 		return r.onFeedDislikePost(ctx, req)
 	})
-	registerRPC[*tg.MessagesReportFeedEventsRequest](d, tlprofile.SemanticMethodMessagesReportFeedEvents, func(ctx context.Context, req *tg.MessagesReportFeedEventsRequest) (any, error) {
+	gateFeedHandler(r, d, tlprofile.SemanticMethodMessagesReportFeedEvents, func(ctx context.Context, req *tg.MessagesReportFeedEventsRequest) (any, error) {
 		return r.onMessagesReportFeedEvents(ctx, req)
 	})
 }
@@ -154,6 +154,23 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 		return nil, limitInvalidErr()
 	}
 
+	settings, err := r.feedSettings(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	// The optional FeedSourcesSettings selects the source folders; when absent
+	// the legacy single filter_id applies.
+	filterIDs := []int{req.FilterID}
+	if sourceSettings, ok := req.GetSettings(); ok {
+		if ids, ok := sourceSettings.GetFilterIDs(); ok && len(ids) > 0 {
+			if len(ids) > domain.MaxFeedInterestCategories {
+				return nil, limitInvalidErr()
+			}
+			filterIDs = canonicalSourceFilterIDs(ids)
+		}
+	}
+	hiddenIDs := r.feedHiddenChannelIDs(ctx, userID)
+
 	readState, readFound, err := r.feedReadState(ctx, userID, req.FilterID)
 	if err != nil {
 		return nil, internalErr()
@@ -169,7 +186,16 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	// request plus any cursor skip; it is bounded so a viewer following hundreds
 	// of channels cannot make one getFeed unbounded.
 	perChannel := min(limit+req.AddOffset+1, domain.MaxFeedLimit)
-	posts, channelByID, senderIDs := r.feedCollectPosts(ctx, userID, req.FilterID, perChannel)
+	// The News "Added" feed is assembled from the viewer's for_news channels when
+	// they have added any; otherwise the joined-channel feed is served.
+	var posts []domain.ChannelMessage
+	var channelByID map[int64]domain.Channel
+	var senderIDs []int64
+	if newsChannels, hasNews := r.feedNewsCandidateChannels(ctx, userID); hasNews {
+		posts, channelByID, senderIDs = r.feedCollectChannelPosts(ctx, userID, newsChannels, perChannel)
+	} else {
+		posts, channelByID, senderIDs = r.feedCollectPosts(ctx, userID, filterIDs, perChannel)
+	}
 
 	// Newest first by (date, channel, id), de-duplicated by (channel, id).
 	sort.SliceStable(posts, func(i, j int) bool {
@@ -182,6 +208,11 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 		pos := channelMessageFeedPos(post)
 		if _, dup := seen[pos]; dup {
 			continue
+		}
+		if post.ChannelID != 0 {
+			if _, hidden := hiddenIDs[post.ChannelID]; hidden {
+				continue
+			}
 		}
 		seen[pos] = struct{}{}
 		if hasMax && compareFeedPos(pos, feedPosFromTL(maxPosition)) >= 0 {
@@ -224,14 +255,16 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	if readFound {
 		readFeedPos = feedReadStatePosition(readState)
 	}
-	hash := feedResponseHash(req.FilterID, positions, readFeedPos, readFound)
+	hash := feedResponseHash(req.FilterID, positions, readFeedPos, readFound, settings)
+	tgSettings := *tgFeedSettingsFromStore(settings)
 	if req.Hash != 0 && req.Hash == hash {
-		return &tg.FeedFeedMessagesNotModified{}, nil
+		return &tg.FeedFeedMessagesNotModified{Settings: tgSettings}, nil
 	}
 
 	chats := tgChannels(userID, sortedChannels(channelByID))
 	users := r.feedUsers(ctx, userID, senderIDs)
 	out := &tg.FeedFeedMessages{
+		Settings: tgSettings,
 		Messages: messages,
 		Chats:    chats,
 		Users:    users,
@@ -333,6 +366,15 @@ func (r *Router) onFeedGetForYou(ctx context.Context, req *tg.FeedGetForYouReque
 			items = append(items, &tg.FeedItemMessage{Message: messages[0]})
 		case len(messages) > 1:
 			items = append(items, &tg.FeedItemMessageGroup{Messages: messages})
+		}
+	}
+
+	// Layer 235 feedItemInterestCategories: prompt the viewer to pick interest
+	// categories at the top of For-You until they have selected any. A
+	// query-filtered request is a targeted search and carries no prompt.
+	if query == "" && r.deps.Feed != nil {
+		if selected, err := r.deps.Feed.GetFeedInterestCategories(ctx, userID); err == nil && len(selected) == 0 {
+			items = append([]tg.FeedItemClass{&tg.FeedItemInterestCategories{}}, items...)
 		}
 	}
 
@@ -541,8 +583,30 @@ func feedReadStatePosition(s store.FeedReadState) feedPos {
 // feedCollectPosts reads the newest posts of the viewer's joined channels for
 // one filter. Errors of a single channel are skipped so a transient failure does
 // not blank the whole feed.
-func (r *Router) feedCollectPosts(ctx context.Context, userID int64, filterID, perChannel int) ([]domain.ChannelMessage, map[int64]domain.Channel, []int64) {
-	channels := r.feedCandidateChannels(ctx, userID, filterID)
+func (r *Router) feedCollectPosts(ctx context.Context, userID int64, filterIDs []int, perChannel int) ([]domain.ChannelMessage, map[int64]domain.Channel, []int64) {
+	channels := make([]domain.Channel, 0)
+	seenChannel := make(map[int64]struct{})
+	for _, filterID := range filterIDs {
+		for _, channel := range r.feedCandidateChannels(ctx, userID, filterID) {
+			if _, dup := seenChannel[channel.ID]; dup {
+				continue
+			}
+			seenChannel[channel.ID] = struct{}{}
+			channels = append(channels, channel)
+			if len(channels) >= domain.MaxFeedChannels {
+				break
+			}
+		}
+		if len(channels) >= domain.MaxFeedChannels {
+			break
+		}
+	}
+	return r.feedCollectChannelPosts(ctx, userID, channels, perChannel)
+}
+
+// feedCollectChannelPosts reads the newest posts of the given channels. Errors of
+// a single channel are skipped so a transient failure does not blank the feed.
+func (r *Router) feedCollectChannelPosts(ctx context.Context, userID int64, channels []domain.Channel, perChannel int) ([]domain.ChannelMessage, map[int64]domain.Channel, []int64) {
 	posts := make([]domain.ChannelMessage, 0, len(channels)*perChannel)
 	channelByID := make(map[int64]domain.Channel, len(channels))
 	senderIDs := make(map[int64]struct{})
@@ -579,6 +643,52 @@ func (r *Router) feedCollectPosts(ctx context.Context, userID int64, filterID, p
 		}
 	}
 	return posts, channelByID, keysSorted(senderIDs)
+}
+
+// feedNewsCandidateChannels resolves the viewer's News "Added" channels (the ones
+// added via channels.joinChannel for_news). found=false means the viewer has
+// added none, and the caller falls back to the joined-channel feed.
+func (r *Router) feedNewsCandidateChannels(ctx context.Context, userID int64) ([]domain.Channel, bool) {
+	if r.deps.Feed == nil {
+		return nil, false
+	}
+	entries, err := r.deps.Feed.ListFeedNewsChannels(ctx, userID)
+	if err != nil || len(entries) == 0 {
+		return nil, false
+	}
+	if r.deps.Channels == nil {
+		return nil, false
+	}
+	ids := make([]int64, 0, len(entries))
+	seen := make(map[int64]struct{}, len(entries))
+	for _, entry := range entries {
+		if entry.ChannelID == 0 {
+			continue
+		}
+		if _, dup := seen[entry.ChannelID]; dup {
+			continue
+		}
+		seen[entry.ChannelID] = struct{}{}
+		ids = append(ids, entry.ChannelID)
+		if len(ids) >= domain.MaxFeedChannels {
+			break
+		}
+	}
+	if len(ids) == 0 {
+		return nil, false
+	}
+	views, err := r.deps.Channels.GetChannels(ctx, userID, ids)
+	if err != nil {
+		return nil, false
+	}
+	channels := make([]domain.Channel, 0, len(views))
+	for _, view := range views {
+		if view.Channel.ID == 0 || view.Channel.Deleted {
+			continue
+		}
+		channels = append(channels, view.Channel)
+	}
+	return channels, true
 }
 
 // feedCandidateChannels lists the channels the viewer is a member of, optionally
@@ -708,7 +818,7 @@ func keysSorted(values map[int64]struct{}) []int64 {
 // feedResponseHash is the stable content hash used for the feedMessagesNotModified
 // short-circuit. It covers the page positions and the read watermark, so a
 // client that already holds this exact page is not re-sent it.
-func feedResponseHash(filterID int, positions []feedPos, read feedPos, readSet bool) int64 {
+func feedResponseHash(filterID int, positions []feedPos, read feedPos, readSet bool, settings store.FeedSettings) int64 {
 	h := fnv.New64a()
 	var buf [8]byte
 	writeInt := func(value int64) {
@@ -716,6 +826,15 @@ func feedResponseHash(filterID int, positions []feedPos, read feedPos, readSet b
 		_, _ = h.Write(buf[:])
 	}
 	writeInt(int64(filterID))
+	// The required settings field is part of the returned page, so a settings
+	// change must invalidate a cached (hash-matching) response.
+	writeInt(boolInt(settings.ExcludeArchive))
+	writeInt(boolInt(settings.OpenAdded))
+	writeInt(boolInt(settings.ExpandedView))
+	for _, id := range settings.FilterIDs {
+		writeInt(int64(id))
+	}
+	writeInt(0x5eed) // settings terminator, separating them from the positions
 	if readSet {
 		writeInt(1)
 		writeInt(int64(read.date))
@@ -790,6 +909,51 @@ func feedInterestCategoriesHash(selected []int) int64 {
 		fmt.Fprintf(h, "s%d\n", id)
 	}
 	return int64(h.Sum64())
+}
+
+// feedHiddenChannelIDs returns the viewer's hidden-from-feed channel ids. A nil
+// store means nothing is hidden.
+func (r *Router) feedHiddenChannelIDs(ctx context.Context, userID int64) map[int64]struct{} {
+	if r.deps.Feed == nil {
+		return nil
+	}
+	entries, err := r.deps.Feed.ListFeedHiddenChannels(ctx, userID)
+	if err != nil || len(entries) == 0 {
+		return nil
+	}
+	out := make(map[int64]struct{}, len(entries))
+	for _, entry := range entries {
+		if entry.Peer.Type == domain.PeerTypeChannel && entry.Peer.ID != 0 {
+			out[entry.Peer.ID] = struct{}{}
+		}
+	}
+	return out
+}
+
+// canonicalSourceFilterIDs de-duplicates and sorts the FeedSourcesSettings filter
+// ids, dropping negatives. The main folder (0) is a valid source.
+func canonicalSourceFilterIDs(ids []int) []int {
+	seen := make(map[int]struct{}, len(ids))
+	out := make([]int, 0, len(ids))
+	for _, id := range ids {
+		if id < 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	sort.Ints(out)
+	return out
+}
+
+func boolInt(value bool) int64 {
+	if value {
+		return 1
+	}
+	return 0
 }
 
 // feedRecommendationID builds a stable, non-zero recommendation id for one

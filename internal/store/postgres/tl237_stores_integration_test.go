@@ -1,0 +1,118 @@
+package postgres
+
+import (
+	"context"
+	"testing"
+
+	"telesrv/internal/domain"
+	"telesrv/internal/store"
+)
+
+// TestTL237FeedSettingsSimBindStoresPostgres exercises the Layer 237 Postgres
+// store paths: the feed settings/hidden-channel bookkeeping and the account
+// SIM-bind state plus in-flight challenge.
+func TestTL237FeedSettingsSimBindStoresPostgres(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+
+	const (
+		feedUser = int64(991237001)
+		simbUser = int64(991237002)
+	)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM feed_settings WHERE user_id=$1`, feedUser)
+		_, _ = pool.Exec(ctx, `DELETE FROM feed_hidden_channels WHERE user_id=$1`, feedUser)
+		_, _ = pool.Exec(ctx, `DELETE FROM feed_news_channels WHERE user_id=$1`, feedUser)
+		_, _ = pool.Exec(ctx, `DELETE FROM sim_bind_state WHERE user_id=$1`, simbUser)
+		_, _ = pool.Exec(ctx, `DELETE FROM sim_bind_challenge WHERE user_id=$1`, simbUser)
+	})
+
+	feed := NewFeedStore(pool)
+	if _, found, err := feed.GetFeedSettings(ctx, feedUser); err != nil || found {
+		t.Fatalf("empty GetFeedSettings = found=%v err=%v", found, err)
+	}
+	settings := store.FeedSettings{
+		UserID:                    feedUser,
+		ExcludeArchive:            true,
+		OpenAdded:                 true,
+		ExpandedView:              true,
+		FilterIDs:                 []int{2, 4},
+		ForYouTranslateToLang:     "en",
+		ForYouDoNotTranslateLangs: []string{"de", "fr"},
+	}
+	if err := feed.SetFeedSettings(ctx, settings); err != nil {
+		t.Fatalf("SetFeedSettings: %v", err)
+	}
+	got, found, err := feed.GetFeedSettings(ctx, feedUser)
+	if err != nil || !found {
+		t.Fatalf("GetFeedSettings = found=%v err=%v", found, err)
+	}
+	if got.ExcludeArchive != true || !got.OpenAdded || !got.ExpandedView ||
+		len(got.FilterIDs) != 2 || got.ForYouTranslateToLang != "en" || len(got.ForYouDoNotTranslateLangs) != 2 {
+		t.Fatalf("settings round-trip = %+v", got)
+	}
+
+	peer := domain.Peer{Type: domain.PeerTypeChannel, ID: 555}
+	if err := feed.SetFeedHiddenChannel(ctx, feedUser, peer, 100); err != nil {
+		t.Fatalf("SetFeedHiddenChannel: %v", err)
+	}
+	if err := feed.SetFeedHiddenChannel(ctx, feedUser, peer, 200); err != nil {
+		t.Fatalf("update hidden channel: %v", err)
+	}
+	hidden, err := feed.ListFeedHiddenChannels(ctx, feedUser)
+	if err != nil || len(hidden) != 1 || hidden[0].HiddenAt != 200 {
+		t.Fatalf("ListFeedHiddenChannels = %+v err=%v", hidden, err)
+	}
+	if err := feed.DeleteFeedHiddenChannel(ctx, feedUser, peer); err != nil {
+		t.Fatalf("DeleteFeedHiddenChannel: %v", err)
+	}
+	if hidden, _ := feed.ListFeedHiddenChannels(ctx, feedUser); len(hidden) != 0 {
+		t.Fatalf("hidden channels after delete = %+v", hidden)
+	}
+
+	if err := feed.AddFeedNewsChannel(ctx, feedUser, 777, 100); err != nil {
+		t.Fatalf("AddFeedNewsChannel: %v", err)
+	}
+	if err := feed.AddFeedNewsChannel(ctx, feedUser, 777, 200); err != nil {
+		t.Fatalf("update feed news channel: %v", err)
+	}
+	news, err := feed.ListFeedNewsChannels(ctx, feedUser)
+	if err != nil || len(news) != 1 || news[0].ChannelID != 777 || news[0].AddedAt != 200 {
+		t.Fatalf("ListFeedNewsChannels = %+v err=%v", news, err)
+	}
+	if added, err := feed.IsFeedNewsChannel(ctx, feedUser, 777); err != nil || !added {
+		t.Fatalf("IsFeedNewsChannel = %v err=%v", added, err)
+	}
+	if err := feed.RemoveFeedNewsChannel(ctx, feedUser, 777); err != nil {
+		t.Fatalf("RemoveFeedNewsChannel: %v", err)
+	}
+	if news, _ := feed.ListFeedNewsChannels(ctx, feedUser); len(news) != 0 {
+		t.Fatalf("news channels after remove = %+v", news)
+	}
+
+	simb := NewSIMBindStore(pool)
+	if _, found, err := simb.GetSIMBindState(ctx, simbUser); err != nil || found {
+		t.Fatalf("empty GetSIMBindState = found=%v err=%v", found, err)
+	}
+	state := domain.SIMBindState{UserID: simbUser, Bound: true, Primary: true, UntilDate: 42}
+	if err := simb.SetSIMBindState(ctx, state); err != nil {
+		t.Fatalf("SetSIMBindState: %v", err)
+	}
+	if got, found, err := simb.GetSIMBindState(ctx, simbUser); err != nil || !found || !got.Bound || !got.Primary || got.UntilDate != 42 {
+		t.Fatalf("GetSIMBindState = %+v found=%v err=%v", got, found, err)
+	}
+
+	challenge := domain.SIMBindChallenge{UserID: simbUser, Token: "tok", PhoneCodeHash: "hash", Code: "12345", Expires: 99, Numbers: []string{"1"}}
+	if err := simb.SetSIMBindChallenge(ctx, challenge); err != nil {
+		t.Fatalf("SetSIMBindChallenge: %v", err)
+	}
+	if got, found, err := simb.GetSIMBindChallenge(ctx, simbUser); err != nil || !found || got.Token != "tok" || got.Code != "12345" || len(got.Numbers) != 1 {
+		t.Fatalf("GetSIMBindChallenge = %+v found=%v err=%v", got, found, err)
+	}
+	if err := simb.DeleteSIMBindChallenge(ctx, simbUser); err != nil {
+		t.Fatalf("DeleteSIMBindChallenge: %v", err)
+	}
+	if _, found, _ := simb.GetSIMBindChallenge(ctx, simbUser); found {
+		t.Fatal("challenge still present after delete")
+	}
+}

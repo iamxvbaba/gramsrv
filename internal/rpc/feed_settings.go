@@ -1,0 +1,379 @@
+package rpc
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tlprofile"
+
+	"telesrv/internal/domain"
+	"telesrv/internal/store"
+)
+
+// The Layer 237 feed additions: the per-user feed settings projection
+// (getSettings/setSelectedTab/setExpandedView/setForYouSettings), the
+// hidden-from-feed channel set (getHiddenChannels/setChannelHidden) and
+// feed.translatePosts. They extend the Layer 235 feed subsystem in feed.go and
+// allocate no PTS, matching readFeed.
+func (r *Router) registerFeedSettings(d *tlprofile.Dispatcher) {
+	gateFeedHandler(r, d, tlprofile.SemanticMethodFeedGetSettings, func(ctx context.Context, req *tg.FeedGetSettingsRequest) (any, error) {
+		return r.onFeedGetSettings(ctx, req)
+	})
+	gateFeedHandler(r, d, tlprofile.SemanticMethodFeedSetSelectedTab, func(ctx context.Context, req *tg.FeedSetSelectedTabRequest) (any, error) {
+		return r.onFeedSetSelectedTab(ctx, req)
+	})
+	gateFeedHandler(r, d, tlprofile.SemanticMethodFeedSetExpandedView, func(ctx context.Context, req *tg.FeedSetExpandedViewRequest) (any, error) {
+		return r.onFeedSetExpandedView(ctx, req)
+	})
+	gateFeedHandler(r, d, tlprofile.SemanticMethodFeedSetForYouSettings, func(ctx context.Context, req *tg.FeedSetForYouSettingsRequest) (any, error) {
+		return r.onFeedSetForYouSettings(ctx, req)
+	})
+	gateFeedHandler(r, d, tlprofile.SemanticMethodFeedGetHiddenChannels, func(ctx context.Context, req *tg.FeedGetHiddenChannelsRequest) (any, error) {
+		return r.onFeedGetHiddenChannels(ctx, req)
+	})
+	gateFeedHandler(r, d, tlprofile.SemanticMethodFeedSetChannelHidden, func(ctx context.Context, req *tg.FeedSetChannelHiddenRequest) (any, error) {
+		return r.onFeedSetChannelHidden(ctx, req)
+	})
+	gateFeedHandler(r, d, tlprofile.SemanticMethodFeedTranslatePosts, func(ctx context.Context, req *tg.FeedTranslatePostsRequest) (any, error) {
+		return r.onFeedTranslatePosts(ctx, req)
+	})
+}
+
+// feedSettings fetches the viewer's settings, substituting the defaults when the
+// store is absent or the viewer never changed anything. The returned FilterIDs
+// slice is always non-nil so the required wire field encodes as an empty vector.
+func (r *Router) feedSettings(ctx context.Context, userID int64) (store.FeedSettings, error) {
+	defaults := store.FeedSettings{UserID: userID, FilterIDs: []int{}}
+	if r.deps.Feed == nil {
+		return defaults, nil
+	}
+	settings, found, err := r.deps.Feed.GetFeedSettings(ctx, userID)
+	if err != nil {
+		return store.FeedSettings{}, internalErr()
+	}
+	if !found {
+		return defaults, nil
+	}
+	if settings.FilterIDs == nil {
+		settings.FilterIDs = []int{}
+	}
+	return settings, nil
+}
+
+func (r *Router) saveFeedSettings(ctx context.Context, settings store.FeedSettings) error {
+	if r.deps.Feed == nil {
+		return internalErr()
+	}
+	if err := r.deps.Feed.SetFeedSettings(ctx, settings); err != nil {
+		return internalErr()
+	}
+	return nil
+}
+
+func tgFeedSettingsFromStore(settings store.FeedSettings) *tg.FeedSettings {
+	out := &tg.FeedSettings{FilterIDs: append([]int(nil), settings.FilterIDs...)}
+	if out.FilterIDs == nil {
+		out.FilterIDs = []int{}
+	}
+	out.SetExcludeArchive(settings.ExcludeArchive)
+	out.SetOpenAdded(settings.OpenAdded)
+	out.SetExpandedView(settings.ExpandedView)
+	if settings.ForYouTranslateToLang != "" {
+		out.SetForYouTranslateToLang(settings.ForYouTranslateToLang)
+	}
+	if len(settings.ForYouDoNotTranslateLangs) > 0 {
+		out.SetForYouDoNotTranslateLangs(append([]string(nil), settings.ForYouDoNotTranslateLangs...))
+	}
+	return out
+}
+
+func (r *Router) onFeedGetSettings(ctx context.Context, req *tg.FeedGetSettingsRequest) (*tg.FeedSettings, error) {
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return nil, internalErr()
+	}
+	settings, err := r.feedSettings(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return tgFeedSettingsFromStore(settings), nil
+}
+
+func (r *Router) onFeedSetSelectedTab(ctx context.Context, req *tg.FeedSetSelectedTabRequest) (*tg.FeedSettings, error) {
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return nil, internalErr()
+	}
+	settings, err := r.feedSettings(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	settings.OpenAdded = req.OpenAdded
+	if err := r.saveFeedSettings(ctx, settings); err != nil {
+		return nil, err
+	}
+	return tgFeedSettingsFromStore(settings), nil
+}
+
+func (r *Router) onFeedSetExpandedView(ctx context.Context, req *tg.FeedSetExpandedViewRequest) (*tg.FeedSettings, error) {
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return nil, internalErr()
+	}
+	settings, err := r.feedSettings(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	settings.ExpandedView = req.ExpandedView
+	if err := r.saveFeedSettings(ctx, settings); err != nil {
+		return nil, err
+	}
+	return tgFeedSettingsFromStore(settings), nil
+}
+
+func (r *Router) onFeedSetForYouSettings(ctx context.Context, req *tg.FeedSetForYouSettingsRequest) (*tg.FeedSettings, error) {
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return nil, internalErr()
+	}
+	settings, err := r.feedSettings(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	// Only the fields whose flag is set are modified; an omitted field keeps its
+	// stored value (matching the TL "only set fields change" contract).
+	if value, ok := req.GetTranslateToLang(); ok {
+		if len(value) > domain.MaxFeedEventStringLength {
+			return nil, limitInvalidErr()
+		}
+		settings.ForYouTranslateToLang = value
+	}
+	if langs, ok := req.GetDoNotTranslateLangs(); ok {
+		if len(langs) > domain.MaxFeedInterestCategories {
+			return nil, limitInvalidErr()
+		}
+		for _, lang := range langs {
+			if !utf8.ValidString(lang) || utf8.RuneCountInString(lang) > domain.MaxTranslationToneRunes {
+				return nil, limitInvalidErr()
+			}
+		}
+		settings.ForYouDoNotTranslateLangs = append([]string(nil), langs...)
+	}
+	if err := r.saveFeedSettings(ctx, settings); err != nil {
+		return nil, err
+	}
+	// updateForYouSettings notifies the account's other sessions that the For-You
+	// translation preferences changed; the caller already gets the new settings.
+	r.pushUserMessage(ctx, userID, "push for-you settings", &tg.Updates{
+		Updates: []tg.UpdateClass{&tg.UpdateForYouSettings{Settings: *tgFeedSettingsFromStore(settings)}},
+		Date:    int(r.clock.Now().Unix()),
+	})
+	return tgFeedSettingsFromStore(settings), nil
+}
+
+func (r *Router) onFeedGetHiddenChannels(ctx context.Context, req *tg.FeedGetHiddenChannelsRequest) (*tg.FeedHiddenChannels, error) {
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return nil, internalErr()
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > domain.MaxFeedChannels {
+		limit = domain.MaxFeedChannels
+	}
+	offset := 0
+	if req.Offset != "" {
+		parsed, err := strconv.Atoi(req.Offset)
+		if err != nil || parsed < 0 {
+			return nil, inputRequestInvalidErr()
+		}
+		offset = parsed
+	}
+
+	entries := []store.FeedHiddenChannel{}
+	if r.deps.Feed != nil {
+		stored, err := r.deps.Feed.ListFeedHiddenChannels(ctx, userID)
+		if err != nil {
+			return nil, internalErr()
+		}
+		entries = stored
+	}
+
+	// Resolve the channel projections once: they back both the query filter and
+	// the chats vector.
+	channelIDs := make([]int64, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Peer.Type == domain.PeerTypeChannel {
+			channelIDs = append(channelIDs, entry.Peer.ID)
+		}
+	}
+	channelByID := map[int64]domain.Channel{}
+	if len(channelIDs) > 0 && r.deps.Channels != nil {
+		views, err := r.deps.Channels.GetChannels(ctx, userID, channelIDs)
+		if err == nil {
+			for _, view := range views {
+				if view.Channel.ID != 0 {
+					channelByID[view.Channel.ID] = view.Channel
+				}
+			}
+		}
+	}
+
+	query := ""
+	if value, ok := req.GetQuery(); ok {
+		query = strings.ToLower(strings.TrimSpace(value))
+		if utf8.RuneCountInString(query) > domain.MaxFeedEventStringLength {
+			return nil, limitInvalidErr()
+		}
+	}
+
+	matched := make([]store.FeedHiddenChannel, 0, len(entries))
+	for _, entry := range entries {
+		if query != "" {
+			title := ""
+			if channel, ok := channelByID[entry.Peer.ID]; ok {
+				title = strings.ToLower(channel.Title)
+			}
+			if !strings.Contains(title, query) {
+				continue
+			}
+		}
+		matched = append(matched, entry)
+	}
+	total := len(matched)
+
+	if offset > total {
+		offset = total
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	page := matched[offset:end]
+
+	items := make([]tg.FeedHiddenChannel, 0, len(page))
+	pageChannels := make([]domain.Channel, 0, len(page))
+	seen := make(map[int64]struct{}, len(page))
+	for _, entry := range page {
+		items = append(items, tg.FeedHiddenChannel{Peer: tgPeer(entry.Peer), HiddenAt: entry.HiddenAt})
+		if channel, ok := channelByID[entry.Peer.ID]; ok {
+			if _, dup := seen[entry.Peer.ID]; !dup {
+				seen[entry.Peer.ID] = struct{}{}
+				pageChannels = append(pageChannels, channel)
+			}
+		}
+	}
+	out := &tg.FeedHiddenChannels{
+		Count: total,
+		Items: items,
+		Chats: tgChannels(userID, pageChannels),
+		Users: []tg.UserClass{},
+	}
+	if end < total {
+		out.NextOffset = strconv.Itoa(end)
+	}
+	return out, nil
+}
+
+func (r *Router) onFeedSetChannelHidden(ctx context.Context, req *tg.FeedSetChannelHiddenRequest) (bool, error) {
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return false, internalErr()
+	}
+	if r.deps.Feed == nil {
+		return false, internalErr()
+	}
+	channelID, err := r.channelIDFromInput(ctx, userID, req.Channel)
+	if err != nil {
+		return false, err
+	}
+	peer := domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}
+	if req.Hidden {
+		if err := r.deps.Feed.SetFeedHiddenChannel(ctx, userID, peer, int(r.clock.Now().Unix())); err != nil {
+			return false, internalErr()
+		}
+		return true, nil
+	}
+	if err := r.deps.Feed.DeleteFeedHiddenChannel(ctx, userID, peer); err != nil {
+		return false, internalErr()
+	}
+	return true, nil
+}
+
+func (r *Router) onFeedTranslatePosts(ctx context.Context, req *tg.FeedTranslatePostsRequest) (*tg.MessagesTranslateResult, error) {
+	if req == nil || len(req.Posts) == 0 {
+		return nil, inputTextEmptyErr()
+	}
+	if len(req.Posts) > domain.MaxTranslationTexts {
+		return nil, limitInvalidErr()
+	}
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return nil, internalErr()
+	}
+	if r.deps.Translation == nil {
+		return nil, translationsDisabledErr()
+	}
+	if err := r.requireTranslationUser(ctx, userID); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.ToLang) == "" {
+		return nil, toLangInvalidErr()
+	}
+
+	out := &tg.MessagesTranslateResult{Result: make([]tg.TextWithEntities, 0, len(req.Posts))}
+	for _, post := range req.Posts {
+		switch value := post.(type) {
+		case *tg.InputFeedPostText:
+			result, err := r.deps.Translation.Translate(ctx, domain.TranslationRequest{
+				UserID: userID,
+				ToLang: req.ToLang,
+				Texts: []domain.TranslationText{{
+					Text:     value.Text.Text,
+					Entities: domainMessageEntitiesForViewer(userID, value.Text.Entities),
+				}},
+			})
+			if err != nil {
+				return nil, translationRPCErr(err)
+			}
+			out.Result = append(out.Result, translationTextsToTL(result.Texts)...)
+		case *tg.InputFeedPost:
+			if value.MsgID <= 0 || value.MsgID > domain.MaxMessageBoxID {
+				return nil, msgIDInvalidErr()
+			}
+			peer, err := r.checkedTranslationPeer(ctx, userID, value.Peer)
+			if err != nil {
+				return nil, peerIDInvalidErr()
+			}
+			result, err := r.deps.Translation.Translate(ctx, domain.TranslationRequest{
+				UserID: userID,
+				Peer:   peer,
+				IDs:    []int{value.MsgID},
+				ToLang: req.ToLang,
+			})
+			if err != nil {
+				return nil, translationRPCErr(err)
+			}
+			out.Result = append(out.Result, translationTextsToTL(result.Texts)...)
+		default:
+			return nil, inputRequestInvalidErr()
+		}
+	}
+	return out, nil
+}
+
+func translationTextsToTL(texts []domain.TranslationText) []tg.TextWithEntities {
+	out := make([]tg.TextWithEntities, 0, len(texts))
+	for _, text := range texts {
+		out = append(out, tg.TextWithEntities{
+			Text:     text.Text,
+			Entities: tgMessageEntities(text.Entities),
+		})
+	}
+	return out
+}

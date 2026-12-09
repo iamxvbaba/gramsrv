@@ -130,3 +130,171 @@ ON CONFLICT (user_id) DO UPDATE SET category_ids=EXCLUDED.category_ids,updated_a
 	}
 	return nil
 }
+
+func (s *FeedStore) GetFeedSettings(ctx context.Context, userID int64) (store.FeedSettings, bool, error) {
+	if s == nil || s.db == nil || userID == 0 {
+		return store.FeedSettings{}, false, domain.ErrFeedInvalid
+	}
+	var settings store.FeedSettings
+	var filterIDs []int32
+	var langs []string
+	err := s.db.QueryRow(ctx, `SELECT user_id,exclude_archive,open_added,expanded_view,filter_ids,
+for_you_translate_to_lang,for_you_do_not_translate_langs
+FROM feed_settings WHERE user_id=$1`, userID).
+		Scan(&settings.UserID, &settings.ExcludeArchive, &settings.OpenAdded, &settings.ExpandedView,
+			&filterIDs, &settings.ForYouTranslateToLang, &langs)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return store.FeedSettings{}, false, nil
+	}
+	if err != nil {
+		return store.FeedSettings{}, false, fmt.Errorf("get feed settings: %w", err)
+	}
+	settings.FilterIDs = make([]int, len(filterIDs))
+	for i, id := range filterIDs {
+		settings.FilterIDs[i] = int(id)
+	}
+	settings.ForYouDoNotTranslateLangs = append([]string(nil), langs...)
+	return settings, true, nil
+}
+
+func (s *FeedStore) SetFeedSettings(ctx context.Context, settings store.FeedSettings) error {
+	if s == nil || s.db == nil || settings.UserID == 0 {
+		return domain.ErrFeedInvalid
+	}
+	filterIDs := make([]int32, len(settings.FilterIDs))
+	for i, id := range settings.FilterIDs {
+		filterIDs[i] = int32(id)
+	}
+	_, err := s.db.Exec(ctx, `INSERT INTO feed_settings
+(user_id,exclude_archive,open_added,expanded_view,filter_ids,for_you_translate_to_lang,for_you_do_not_translate_langs,updated_at)
+VALUES($1,$2,$3,$4,$5,$6,$7,now())
+ON CONFLICT (user_id) DO UPDATE SET
+exclude_archive=EXCLUDED.exclude_archive,
+open_added=EXCLUDED.open_added,
+expanded_view=EXCLUDED.expanded_view,
+filter_ids=EXCLUDED.filter_ids,
+for_you_translate_to_lang=EXCLUDED.for_you_translate_to_lang,
+for_you_do_not_translate_langs=EXCLUDED.for_you_do_not_translate_langs,
+updated_at=now()`,
+		settings.UserID, settings.ExcludeArchive, settings.OpenAdded, settings.ExpandedView,
+		filterIDs, settings.ForYouTranslateToLang, settings.ForYouDoNotTranslateLangs)
+	if err != nil {
+		return fmt.Errorf("set feed settings: %w", err)
+	}
+	return nil
+}
+
+func (s *FeedStore) ListFeedHiddenChannels(ctx context.Context, userID int64) ([]store.FeedHiddenChannel, error) {
+	if s == nil || s.db == nil || userID == 0 {
+		return nil, domain.ErrFeedInvalid
+	}
+	rows, err := s.db.Query(ctx, `SELECT peer_type,peer_id,hidden_at FROM feed_hidden_channels
+WHERE user_id=$1 ORDER BY hidden_at DESC, peer_type, peer_id`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list feed hidden channels: %w", err)
+	}
+	defer rows.Close()
+	out := make([]store.FeedHiddenChannel, 0)
+	for rows.Next() {
+		var entry store.FeedHiddenChannel
+		var peerType string
+		if err := rows.Scan(&peerType, &entry.Peer.ID, &entry.HiddenAt); err != nil {
+			return nil, fmt.Errorf("scan feed hidden channel: %w", err)
+		}
+		entry.UserID = userID
+		entry.Peer.Type = domain.PeerType(peerType)
+		out = append(out, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate feed hidden channels: %w", err)
+	}
+	return out, nil
+}
+
+func (s *FeedStore) SetFeedHiddenChannel(ctx context.Context, userID int64, peer domain.Peer, hiddenAt int) error {
+	if s == nil || s.db == nil || userID == 0 {
+		return domain.ErrFeedInvalid
+	}
+	_, err := s.db.Exec(ctx, `INSERT INTO feed_hidden_channels (user_id,peer_type,peer_id,hidden_at,updated_at)
+VALUES($1,$2,$3,$4,now())
+ON CONFLICT (user_id,peer_type,peer_id) DO UPDATE SET hidden_at=EXCLUDED.hidden_at,updated_at=now()`,
+		userID, string(peer.Type), peer.ID, hiddenAt)
+	if err != nil {
+		return fmt.Errorf("set feed hidden channel: %w", err)
+	}
+	return nil
+}
+
+func (s *FeedStore) DeleteFeedHiddenChannel(ctx context.Context, userID int64, peer domain.Peer) error {
+	if s == nil || s.db == nil || userID == 0 {
+		return domain.ErrFeedInvalid
+	}
+	_, err := s.db.Exec(ctx, `DELETE FROM feed_hidden_channels
+WHERE user_id=$1 AND peer_type=$2 AND peer_id=$3`, userID, string(peer.Type), peer.ID)
+	if err != nil {
+		return fmt.Errorf("delete feed hidden channel: %w", err)
+	}
+	return nil
+}
+
+func (s *FeedStore) ListFeedNewsChannels(ctx context.Context, userID int64) ([]store.FeedNewsChannel, error) {
+	if s == nil || s.db == nil || userID == 0 {
+		return nil, domain.ErrFeedInvalid
+	}
+	rows, err := s.db.Query(ctx, `SELECT channel_id,added_at FROM feed_news_channels
+WHERE user_id=$1 ORDER BY added_at DESC, channel_id`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list feed news channels: %w", err)
+	}
+	defer rows.Close()
+	out := make([]store.FeedNewsChannel, 0)
+	for rows.Next() {
+		var entry store.FeedNewsChannel
+		if err := rows.Scan(&entry.ChannelID, &entry.AddedAt); err != nil {
+			return nil, fmt.Errorf("scan feed news channel: %w", err)
+		}
+		entry.UserID = userID
+		out = append(out, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate feed news channels: %w", err)
+	}
+	return out, nil
+}
+
+func (s *FeedStore) AddFeedNewsChannel(ctx context.Context, userID, channelID int64, addedAt int) error {
+	if s == nil || s.db == nil || userID == 0 || channelID == 0 {
+		return domain.ErrFeedInvalid
+	}
+	_, err := s.db.Exec(ctx, `INSERT INTO feed_news_channels (user_id,channel_id,added_at,updated_at)
+VALUES($1,$2,$3,now())
+ON CONFLICT (user_id,channel_id) DO UPDATE SET added_at=EXCLUDED.added_at,updated_at=now()`,
+		userID, channelID, addedAt)
+	if err != nil {
+		return fmt.Errorf("add feed news channel: %w", err)
+	}
+	return nil
+}
+
+func (s *FeedStore) RemoveFeedNewsChannel(ctx context.Context, userID, channelID int64) error {
+	if s == nil || s.db == nil || userID == 0 {
+		return domain.ErrFeedInvalid
+	}
+	if _, err := s.db.Exec(ctx, `DELETE FROM feed_news_channels WHERE user_id=$1 AND channel_id=$2`, userID, channelID); err != nil {
+		return fmt.Errorf("remove feed news channel: %w", err)
+	}
+	return nil
+}
+
+func (s *FeedStore) IsFeedNewsChannel(ctx context.Context, userID, channelID int64) (bool, error) {
+	if s == nil || s.db == nil || userID == 0 {
+		return false, domain.ErrFeedInvalid
+	}
+	var exists bool
+	err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM feed_news_channels WHERE user_id=$1 AND channel_id=$2)`,
+		userID, channelID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("query feed news channel: %w", err)
+	}
+	return exists, nil
+}

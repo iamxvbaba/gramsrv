@@ -26,10 +26,40 @@ type FeedReadState struct {
 	MsgID    int
 }
 
-// FeedStore persists the Layer 235 feed state. It deliberately stores only
-// per-user bookkeeping (read watermark, selected interest categories and per-post
-// feedback); the posts themselves live in the channel store and are read through
-// the channels/dialogs services.
+// FeedSettings is the per-user feed settings projection (Layer 237). It mirrors
+// feedSettings: the source filters (ExcludeArchive/FilterIDs), the selected tab
+// (OpenAdded) and view mode (ExpandedView), and the For-You translation
+// preferences.
+type FeedSettings struct {
+	UserID                    int64
+	ExcludeArchive            bool
+	OpenAdded                 bool
+	ExpandedView              bool
+	FilterIDs                 []int
+	ForYouTranslateToLang     string
+	ForYouDoNotTranslateLangs []string
+}
+
+// FeedHiddenChannel is one channel the viewer has hidden from the feed
+// (feed.hiddenChannel). HiddenAt is the unix time the channel was hidden.
+type FeedHiddenChannel struct {
+	UserID   int64
+	Peer     domain.Peer
+	HiddenAt int
+}
+
+// FeedNewsChannel is one channel the viewer added to their News "Added" feed
+// (channels.joinChannel with for_news). AddedAt is the unix time it was added.
+type FeedNewsChannel struct {
+	UserID    int64
+	ChannelID int64
+	AddedAt   int
+}
+
+// FeedStore persists the Layer 235/237 feed state. It deliberately stores only
+// per-user bookkeeping (read watermark, selected interest categories, per-post
+// feedback, feed settings and the hidden-channel set); the posts themselves live
+// in the channel store and are read through the channels/dialogs services.
 type FeedStore interface {
 	// GetFeedReadState loads the viewer's read watermark for a feed filter.
 	// found=false means the viewer has never read the feed.
@@ -46,4 +76,29 @@ type FeedStore interface {
 	GetFeedInterestCategories(ctx context.Context, userID int64) ([]int, error)
 	// SetFeedInterestCategories replaces the viewer's selected interest category ids.
 	SetFeedInterestCategories(ctx context.Context, userID int64, ids []int) error
+
+	// GetFeedSettings loads the viewer's feed settings. found=false means the
+	// viewer has never changed them and the defaults apply.
+	GetFeedSettings(ctx context.Context, userID int64) (FeedSettings, bool, error)
+	// SetFeedSettings replaces the viewer's feed settings.
+	SetFeedSettings(ctx context.Context, settings FeedSettings) error
+
+	// ListFeedHiddenChannels lists the channels the viewer has hidden from the
+	// feed, newest first.
+	ListFeedHiddenChannels(ctx context.Context, userID int64) ([]FeedHiddenChannel, error)
+	// SetFeedHiddenChannel hides a channel from the feed, upserting hiddenAt.
+	SetFeedHiddenChannel(ctx context.Context, userID int64, peer domain.Peer, hiddenAt int) error
+	// DeleteFeedHiddenChannel unhides a channel from the feed (idempotent).
+	DeleteFeedHiddenChannel(ctx context.Context, userID int64, peer domain.Peer) error
+
+	// ListFeedNewsChannels lists the channels the viewer added to News, newest
+	// first. The Added feed is assembled from these.
+	ListFeedNewsChannels(ctx context.Context, userID int64) ([]FeedNewsChannel, error)
+	// AddFeedNewsChannel adds a channel to the viewer's News list (idempotent).
+	AddFeedNewsChannel(ctx context.Context, userID, channelID int64, addedAt int) error
+	// RemoveFeedNewsChannel removes a channel from the viewer's News list
+	// (idempotent).
+	RemoveFeedNewsChannel(ctx context.Context, userID, channelID int64) error
+	// IsFeedNewsChannel reports whether the channel is in the viewer's News list.
+	IsFeedNewsChannel(ctx context.Context, userID, channelID int64) (bool, error)
 }

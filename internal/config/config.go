@@ -446,6 +446,10 @@ type Config struct {
 	// PhoneCodeDeliveryProvider selects the delivery method for ordinary login/registration and number-change codes:
 	// development keeps the fixed code and 777000 app-code; webhook uses a random SMS code.
 	PhoneCodeDeliveryProvider string
+	// NewsFeed is the News feed availability published to clients as the app-config news_feed key and enforced
+	// server-side on feed.* and channels.joinChannel for_news: enabled (every account), premium (active Premium
+	// subscribers only) or disabled (off for everyone). An unknown value falls back to enabled.
+	NewsFeed domain.NewsFeedMode
 	// EmailCodeDeliveryProvider selects the delivery method for the login email and email setup/change.
 	EmailCodeDeliveryProvider string
 	// OTPWebhook* define the endpoint, HMAC secret and request timeout of the fixed v1 webhook protocol.
@@ -1431,6 +1435,7 @@ func Load() (Config, error) {
 		WelcomeMessageEmailTemplate:       envOr("TELESRV_WELCOME_MESSAGE_EMAIL_TEMPLATE", domain.DefaultWelcomeMessageEmailTemplate),
 		LoginCodeMessageTemplate:          envOr("TELESRV_LOGIN_CODE_MESSAGE_TEMPLATE", domain.DefaultLoginCodeMessageTemplate),
 		PhoneCodeDeliveryProvider:         strings.ToLower(strings.TrimSpace(envOr("TELESRV_PHONE_CODE_DELIVERY_PROVIDER", "development"))),
+		NewsFeed:                          parseNewsFeedMode(envOr("TELESRV_NEWS_FEED", string(domain.NewsFeedEnabled))),
 		EmailCodeDeliveryProvider:         strings.ToLower(strings.TrimSpace(envOr("TELESRV_EMAIL_CODE_DELIVERY_PROVIDER", "smtp"))),
 		OTPWebhookURL:                     envOr("TELESRV_OTP_WEBHOOK_URL", ""),
 		OTPWebhookSecret:                  envOr("TELESRV_OTP_WEBHOOK_SECRET", ""),
@@ -2428,6 +2433,15 @@ func parseOnrampProviders(env envSource) ([]OnrampProviderConfig, error) {
 		seen[key] = struct{}{}
 	}
 	return providers, nil
+}
+
+// parseNewsFeedMode maps TELESRV_NEWS_FEED to a NewsFeedMode. An empty or
+// unknown value falls back to enabled so a typo does not silently disable News.
+func parseNewsFeedMode(value string) domain.NewsFeedMode {
+	if mode, ok := domain.ParseNewsFeedMode(value); ok {
+		return mode
+	}
+	return domain.NewsFeedEnabled
 }
 
 func envIntStrict(env envSource, key string, def int) (int, error) {

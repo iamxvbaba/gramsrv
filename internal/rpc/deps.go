@@ -740,6 +740,18 @@ type TranslationService interface {
 	PeerDisabled(ctx context.Context, userID int64, peer domain.Peer) (bool, error)
 }
 
+// SIMBindService owns the Layer 237 account SIM-bind state machine. It is
+// protocol-agnostic and only exposes domain values to the RPC edge.
+type SIMBindService interface {
+	GetState(ctx context.Context, userID int64) (domain.SIMBindState, error)
+	Request(ctx context.Context, userID int64) (domain.SIMBindSentCode, error)
+	Confirm(ctx context.Context, userID int64, phoneCodeHash, phoneCode string) (domain.SIMBindState, error)
+	RequestOutbound(ctx context.Context, userID int64) (domain.SIMBindChallenge, error)
+	ConfirmOutbound(ctx context.Context, userID int64, token string) (domain.SIMBindState, error)
+	ReportState(ctx context.Context, userID int64, simPresent, simChanged bool) (domain.SIMBindState, error)
+	ReportDiagnostics(ctx context.Context, userID int64, events int) (domain.SIMBindState, error)
+}
+
 // AlbumGroupService is an optional, production-required MessagesService capability:
 // sendMultiMedia durably reserves the grouped_id for the whole batch of random_ids
 // before parsing any media or storing the first message. Defining it separately
@@ -1272,10 +1284,18 @@ type Deps struct {
 	// and per-post feedback. When nil the feed methods answer the empty/lenient
 	// default for the read paths and reject the stateful ones.
 	Feed store.FeedStore
+	// NewsFeed is the deployment's News feed availability published as the app
+	// config news_feed key and enforced on feed.* and the for_news join. The zero
+	// value is treated as enabled.
+	NewsFeed domain.NewsFeedMode
 	// PeerSpam persists the viewer-scoped messages.reportSpam marking that backs
 	// dialog.spam and peerSettings.spam (Layer 235). When nil the marking is
 	// skipped: reportSpam/reportNotSpam still succeed and the flags stay false.
 	PeerSpam    store.PeerSpamStore
+	// SIMBind owns the Layer 237 account SIM-bind state machine. When nil the
+	// account.*simBind* methods fail closed with SIM_BIND_UNAVAILABLE rather
+	// than reaching the unhandled-RPC trace.
+	SIMBind     SIMBindService
 	Limiter     RateLimiter
 	Metrics     Metrics
 	SecretChats SecretChatService

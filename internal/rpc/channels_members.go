@@ -408,15 +408,45 @@ func (r *Router) onChannelsJoinChannel(ctx context.Context, input tg.InputChanne
 }
 
 // onChannelsJoinChannelForNews handles channels.joinChannel with the Layer 235
-// for_news flag. Telegram's for_news asks to join a channel into the caller's
-// News surface; that is a per-subscriber list this server does not model.
-// channel.in_news is a channel-wide flag set by channels.editChannelNews (which
-// requires channel-info rights, so the caller is already a member), so a join
-// cannot honour for_news without either a subscriber-side list or letting a
-// subscriber flip channel-wide state. Reject it explicitly rather than silently
-// performing a normal join that ignores the flag.
-func (r *Router) onChannelsJoinChannelForNews(context.Context, tg.InputChannelClass) (tg.MessagesChatInviteJoinResultClass, error) {
-	return nil, notImplementedErr()
+// for_news flag: the channel is joined (or already joined) and recorded in the
+// caller's per-user News "Added" list, which feed.getFeed assembles. channel.in_news
+// is a channel-wide flag set by channels.editChannelNews; the per-subscriber list
+// is what for_news adds to.
+func (r *Router) onChannelsJoinChannelForNews(ctx context.Context, input tg.InputChannelClass) (tg.MessagesChatInviteJoinResultClass, error) {
+	if r.deps.Channels == nil || r.deps.Feed == nil {
+		return nil, notImplementedErr()
+	}
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return nil, internalErr()
+	}
+	if err := r.gateNewsFeed(ctx); err != nil {
+		return nil, err
+	}
+	now := int(r.clock.Now().Unix())
+
+	result, joinErr := r.onChannelsJoinChannel(ctx, input)
+	if joinErr != nil && !tgerr.Is(joinErr, "USER_ALREADY_PARTICIPANT") {
+		return nil, joinErr
+	}
+	channelID, err := r.channelIDFromInput(ctx, userID, input)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, now); err != nil {
+		return nil, internalErr()
+	}
+	if joinErr == nil {
+		return result, nil
+	}
+	// Already a member: nothing changed membership-wise, but the client still
+	// needs the channel's updates alongside the News addition.
+	view, err := r.deps.Channels.GetChannel(ctx, userID, channelID)
+	if err != nil {
+		return nil, channelInvalidErr(err)
+	}
+	updates := r.channelOperationUpdates(ctx, userID, domain.CreateChannelResult{Channel: view.Channel})
+	return &tg.MessagesChatInviteJoinResultOk{Updates: updates}, nil
 }
 
 func (r *Router) onChannelsLeaveChannel(ctx context.Context, input tg.InputChannelClass) (tg.UpdatesClass, error) {

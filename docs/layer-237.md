@@ -1,0 +1,193 @@
+# Layer 237 implementation record
+
+Status: **implemented** on branch `feat/tl-237` (cut from `origin/main` after the
+Layer 236 and config-center merges). `td` is pinned to the released **v1.12.0**
+(a plain module requirement, no local `replace`); `td` PR #10
+(`feat(protocol): upgrade canonical schema to Layer 237`, merge commit
+`db69ec55`) is tagged `v1.12.0`.
+
+The schema comes from official Telegram Desktop
+`dev@0828b3c121778001ff9402e18473d1d5f9d8d20d` (manifest blob
+`ccd931442cfd1e79ec3b2130a189f33163f94dbd`), reviewed in the `td`
+`_schema/layers/LAYER237_REVIEW.md`. `tg.Layer == 237`,
+`tlprofile.Profile237`/`ProfileCanonical == 237`, exact profiles 225–237.
+
+## 1. Ground truth
+
+- `currentClientLayer` is `tg.Layer` (`internal/rpc/context.go`); `isSupportedLayer`
+  accepts a layer only when `tlprofile.ResolveProfile` knows it
+  (`internal/rpc/layer_inheritance.go`). Nothing outside tests hardcodes a layer
+  number.
+- Layer registration is explicit: `registerLayerNNN` per layer, called from
+  `Router.init` (`internal/rpc/router.go`). `internal/rpc/layer237.go` is the
+  Layer 237 entry point.
+- Exact-profile tests keep every prior oracle; the canonical pair assertion moved
+  from `layer236_test.go` to `layer237_test.go`, and `layer236_test.go` is now a
+  supported-profile oracle. The profile sweeps
+  (`for profile := Profile225; profile <= ProfileCanonical; profile++`) and
+  `durable_layer_evidence_test.go` (`ProfileCanonical + 1`) extend automatically.
+
+## 2. Schema delta (authoritative, from `td` LAYER237_REVIEW.md)
+
+### Changed definitions
+
+| Definition | Layer 236 | Layer 237 |
+|---|---|---|
+| `authorization` | `#ad01d61d` | `#ad01d61d` (same ID; adds optional `sim_bind_primary:flags.6?true`) |
+| `feed.feedMessagesNotModified` | `#db1a3503` | `#c7a196e2` (adds required `settings:FeedSettings`) |
+| `feed.feedMessages` | `#dcf754b9` | `#b5704d14` (adds required `settings:FeedSettings`) |
+| `feed.getFeed` | `#7e76d7d3` | `#9be28f71` (adds optional `settings:flags.4?FeedSourcesSettings`) |
+
+### Added definitions
+
+Feed settings / hidden channels / translate: `updateForYouSettings#b61725ae`,
+`feedSourcesSettings#13e71cbc`, `feedSettings#721251fe`, `inputFeedPost#86083459`,
+`inputFeedPostText#ebbccfce`, `feed.hiddenChannel#b1e5b0c4`,
+`feed.hiddenChannels#a5c48fa`, `feed.getSettings#c840bdc7`,
+`feed.setSelectedTab#fc22dbd8`, `feed.setExpandedView#d09bf9b7`,
+`feed.setForYouSettings#de270467`, `feed.translatePosts#e6d7795e`,
+`feed.getHiddenChannels#ed7bf82b`, `feed.setChannelHidden#1e9646f1`.
+
+Account SIM bind: `updateSimBindState#c5adbac5`, `inputSimInfo#aa73cfff`,
+`inputSimBindDiagnosticSubscription#24ece61c`,
+`inputSimBindDiagnosticEvent#ca57b6f6`, `account.simBindState#ea80490`,
+`account.simBindChallenge#7a0a14f5`, `account.requestSimBind#8fc93f87`,
+`account.confirmSimBind#6dbb3e3e`, `account.requestSimBindOutbound#e4c9dede`,
+`account.confirmSimBindOutbound#f5e5a683`, `account.getSimBindState#4e8a6aad`,
+`account.reportSimState#3e968b8`, `account.reportSimBindDiagnostics#12573e2`.
+
+The reviewed policy gains 28 entries (two new updates × twelve historical
+profiles, plus four required-field obligations), and no key becomes stale.
+
+## 3. Workstream P — protocol plumbing
+
+- Registry: `internal/rpc/layer237.go` → `registerFeedSettings` + `registerAccountSimBind`,
+  called from `router.go`.
+- Canonical move: `internal/rpc/layer237_test.go` (canonical pair + registration +
+  behavior) and `layer236_test.go` demoted to a supported oracle.
+- `docs/layer-237.md` (this file) and `AGENTS.md` updated to 237 / profiles 225–237.
+
+## 4. Workstream F — feed settings, hidden channels, translate
+
+- **Store** (`internal/store/feed.go`, `internal/store/memory/feed.go`,
+  `internal/store/postgres/feed.go`, migration `20261203040005_feed_settings`):
+  `FeedSettings` + `FeedHiddenChannel` with `Get/SetFeedSettings`,
+  `ListFeedHiddenChannels`, `Set/DeleteFeedHiddenChannel`.
+- **RPC** (`internal/rpc/feed_settings.go`): `getSettings`, `setSelectedTab`,
+  `setExpandedView`, `setForYouSettings`, `getHiddenChannels`, `setChannelHidden`
+  and `translatePosts`. `setForYouSettings` only mutates fields whose TL flag is
+  set. `getHiddenChannels` resolves channel projections for the query filter and
+  the chats vector and paginates with an opaque index offset.
+- **`feed.getFeed`** (`internal/rpc/feed.go`): the result now carries the required
+  `settings` (in both `feedMessages` and `feedMessagesNotModified`), the response
+  hash covers the settings, the optional `FeedSourcesSettings.filter_ids` selects
+  the source folders, and hidden channels are excluded from the feed.
+- **`feed.translatePosts`** reuses the `TranslationService`: caller text goes
+  through `Texts`, `(peer, msg_id)` posts through `Peer`/`IDs`; the batch is
+  bounded by `domain.MaxTranslationTexts` (20) and the result is a
+  `messages.translateResult`.
+- No PTS: like the Layer 235 feed methods, these state changes allocate none.
+
+## 5. Workstream S — account SIM bind
+
+This deployment has no telephony backend, so the family is a complete **local
+state machine** rather than a stub:
+
+- **Domain** (`internal/domain/simbind.go`): `SIMBindState`, `SIMBindSentCode`,
+  `SIMBindChallenge` and scoped errors.
+- **Store** (`internal/store/simbind.go`, `internal/store/memory/simbind.go`,
+  `internal/store/postgres/simbind.go`, migration `20261203040006_sim_bind`):
+  per-account state + in-flight challenge.
+- **App** (`internal/app/simbind/service.go`): `Request`/`Confirm` (code verified
+  against the deployment's `DevAuthCode`), `RequestOutbound`/`ConfirmOutbound`
+  (token challenge), `GetState`, `ReportState` (a reported SIM change weakens a
+  primary binding) and `ReportDiagnostics` (bounded, not persisted).
+- **RPC** (`internal/rpc/account_simbind.go`): the seven methods. When no service
+  is wired the whole family fails closed with `SIM_BIND_UNAVAILABLE`; a bad code
+  yields `PHONE_CODE_INVALID`, a bad/expired token `SIM_BIND_CHALLENGE_INVALID`.
+- **`authorization.sim_bind_primary`** (same-ID optional flag) is a projection:
+  wire it where `account.getAuthorizations` builds each authorization when the
+  account's `SIMBindState.Primary` is set (the schema drops it for 225–236).
+- Wired in `cmd/telesrv/main.go` (`simbindapp.New(...)`, `Deps.SIMBind`).
+
+## 6. News feed (client gating + server enforcement)
+
+Telegram iOS gates the whole News surface on the app config `news_feed` key; a
+missing key turns News off for every account. The mode is an `.env` setting:
+
+- `TELESRV_NEWS_FEED=enabled` (default) — every account.
+- `TELESRV_NEWS_FEED=premium` — active Premium subscribers only.
+- `TELESRV_NEWS_FEED=disabled` — off for everyone.
+
+An unknown value falls back to `enabled`. The value is parsed in
+`internal/config` (`Config.NewsFeed`, `domain.NewsFeedMode`), published to clients
+by `internal/app/help` (`WithNewsFeed` → the `news_feed` app-config key, with the
+default app-config hash bumped 37 → 38 and a mode-dependent hash modifier), and
+enforced at the RPC boundary by `internal/rpc/news.go`:
+`gateFeedHandler` wraps every `feed.*` registration and the `for_news` join, so
+`disabled` answers `ACCESS_DENIED` and `premium` answers
+`PREMIUM_ACCOUNT_REQUIRED` for a free account.
+
+### News "Added" feed
+
+`channels.joinChannel` with `for_news` (previously `NOT_IMPLEMENTED`) now joins
+the channel and records it in the caller's per-user News list
+(`feed_news_channels`, `store.FeedStore.AddFeedNewsChannel`). `feed.getFeed`
+assembles the "Added" page from that list when the viewer has added channels, and
+falls back to the joined-channel feed otherwise. `channel.in_news`
+(`channels.editChannelNews`) remains the channel-wide "is a news source" flag.
+
+## 7. Verification
+
+- `gofmt`, `go vet ./...`, `go test ./... -count=1` (CI gate).
+- Layer tests: canonical pair + registration + SIM-bind fail-closed/round-trip and
+  feed settings/hidden/translate in `layer237_test.go`; every prior layer oracle
+  retained.
+- Store: memory tests always; postgres integration tests opt-in via
+  `TELESRV_TEST_POSTGRES_DSN` (DB name must contain "test"). The new migrations
+  sort after `20261203040004_config_restart_ack`.
+- `internal/app/simbind/service_test.go` covers request/confirm, wrong code,
+  unknown/expired challenge, outbound, report state and diagnostics bounds.
+
+## 7. Module pin
+
+`go.mod` pins `github.com/iamxvbaba/td v1.12.0` (Layer 237, tagged at merge
+commit `db69ec55`), with no `replace`. The dev-time `replace` used while `td` PR
+#10 was open has been removed and `go.sum` updated.
+
+## 8. Layer 235–237 gap audit
+
+Every method added in Layers 235/236/237 (17 + 4 + 14) is registered and served by
+a real handler; the layer-scoped registration tests enumerate the exact method
+sets. The audit cross-checked the `td` `LAYER235/236/237_REVIEW.md` deltas against
+the repo for changed-constructor projections, new-Update emission and client
+gating.
+
+Gaps found and fixed:
+
+| Gap | Layer | Fix |
+|---|---|---|
+| `news_feed` app-config key never published, so the whole News surface was hidden client-side | 235 | `TELESRV_NEWS_FEED` mode + `news_feed` key (`internal/app/help`), enforced on `feed.*`/`for_news` |
+| `channels.joinChannel for_news` answered `NOT_IMPLEMENTED`, so the News "Added" list could not be populated | 235 | per-user News list + `feed.getFeed` "Added" assembly |
+| `updateForYouSettings` never emitted | 237 | `feed.setForYouSettings` now pushes it to the account's other sessions |
+| `feedItemInterestCategories` never produced, so For-You had no inline category prompt | 235 | `feed.getForYou` prepends the prompt while the viewer has no selected categories (not on query-filtered requests) |
+
+Verified as intentional (not gaps):
+
+- `messages.getVoipModels` and `feed.getSponsoredMessages` answer the bounded
+  empty vector; this deployment ships no VOIP-model or sponsored-feed documents.
+- The wallet staking family fails closed with `STAKING_UNAVAILABLE` until a pool
+  contract is configured (`TELESRV_TON_STAKING_POOL`), and the offline simulator
+  serves the whole flow; the app/TON backends are implemented.
+- SIM-bind `inputSimInfo` and diagnostic-event payloads are accepted and bounded
+  but not persisted: there is no telephony backend, and the diagnostics carry no
+  server-side state.
+- Changed-constructor fields are all projected/received: `dialog.spam` /
+  `peerSettings.spam` (`store.PeerSpam`), `starGift.new` (`StarGift.IsNew`),
+  `userFull.bot_profile_widget` (`profileWidgetForViewer`),
+  `inputMessageReadMetric` recommendation fields, `authorization.sim_bind_primary`,
+  and the `feed` settings fields.
+
+Out of reach in this environment: a full client app-config-key checklist (the
+Telegram docs host is blocked here); `news_feed` was the only such key identified
+for these layers, and it is now served.

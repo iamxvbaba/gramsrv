@@ -245,6 +245,7 @@ var featureCatalog = []FeatureSpec{
 	// ---- Messaging --------------------------------------------------------
 	{ID: "messages", Category: "Messaging", Owner: "internal/app/messages"},
 	{ID: "channels", Category: "Messaging", Owner: "internal/app/channels"},
+	{ID: "news-feed", Category: "Messaging", Owner: "internal/rpc, internal/app/help", Docs: "docs/layer-237.md"},
 	{ID: "dialogs", Category: "Messaging", Owner: "internal/app/dialogs"},
 	{ID: "chatlists", Category: "Messaging", Owner: "internal/app/chatlists"},
 	{ID: "communities", Category: "Messaging", Owner: "internal/app/communities"},
@@ -303,6 +304,7 @@ var featureCatalog = []FeatureSpec{
 	{ID: "passkey", Category: "Security", Owner: "internal/app/passkey"},
 	{ID: "privacy", Category: "Security", Owner: "internal/app/privacy"},
 	{ID: "secret-chat", Category: "Security", Owner: "internal/app/secretchat"},
+	{ID: "simbind", Category: "Security", Owner: "internal/app/simbind", Docs: "docs/layer-237.md"},
 	{ID: "authdiagnostics", Category: "Security", Owner: "internal/app/authdiagnostics"},
 
 	// ---- Developer --------------------------------------------------------

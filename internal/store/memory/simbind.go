@@ -1,0 +1,66 @@
+package memory
+
+import (
+	"context"
+	"sync"
+
+	"telesrv/internal/domain"
+	"telesrv/internal/store"
+)
+
+// SIMBindStore is the in-memory store.SIMBindStore used by rpc tests.
+type SIMBindStore struct {
+	mu         sync.Mutex
+	states     map[int64]domain.SIMBindState
+	challenges map[int64]domain.SIMBindChallenge
+}
+
+func NewSIMBindStore() *SIMBindStore {
+	return &SIMBindStore{
+		states:     make(map[int64]domain.SIMBindState),
+		challenges: make(map[int64]domain.SIMBindChallenge),
+	}
+}
+
+var _ store.SIMBindStore = (*SIMBindStore)(nil)
+
+func (s *SIMBindStore) GetSIMBindState(_ context.Context, userID int64) (domain.SIMBindState, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state, ok := s.states[userID]
+	if !ok {
+		return domain.SIMBindState{}, false, nil
+	}
+	return state, true, nil
+}
+
+func (s *SIMBindStore) SetSIMBindState(_ context.Context, state domain.SIMBindState) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.states[state.UserID] = state
+	return nil
+}
+
+func (s *SIMBindStore) GetSIMBindChallenge(_ context.Context, userID int64) (domain.SIMBindChallenge, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	challenge, ok := s.challenges[userID]
+	if !ok {
+		return domain.SIMBindChallenge{}, false, nil
+	}
+	return challenge, true, nil
+}
+
+func (s *SIMBindStore) SetSIMBindChallenge(_ context.Context, challenge domain.SIMBindChallenge) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.challenges[challenge.UserID] = challenge
+	return nil
+}
+
+func (s *SIMBindStore) DeleteSIMBindChallenge(_ context.Context, userID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.challenges, userID)
+	return nil
+}

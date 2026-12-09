@@ -1,0 +1,121 @@
+package simbind
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"telesrv/internal/domain"
+	"telesrv/internal/store/memory"
+)
+
+func fixedRand(buf []byte) (int, error) {
+	for i := range buf {
+		buf[i] = byte(i + 1)
+	}
+	return len(buf), nil
+}
+
+func newTestService(t *testing.T) (*Service, *time.Time) {
+	t.Helper()
+	now := time.Unix(1_700_000_000, 0)
+	service := New(Config{
+		Store: memory.NewSIMBindStore(),
+		Code:  "12345",
+		Clock: func() time.Time { return now },
+		Rand:  fixedRand,
+	})
+	return service, &now
+}
+
+func TestConfirmBindsPrimary(t *testing.T) {
+	ctx := context.Background()
+	service, _ := newTestService(t)
+
+	sent, err := service.Request(ctx, 7)
+	if err != nil || sent.PhoneCodeHash == "" || sent.Length != 5 {
+		t.Fatalf("Request = %#v, %v", sent, err)
+	}
+	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "00000"); !errors.Is(err, domain.ErrSIMBindCodeInvalid) {
+		t.Fatalf("wrong code err = %v, want ErrSIMBindCodeInvalid", err)
+	}
+	state, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345")
+	if err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+	if !state.Bound || !state.Primary {
+		t.Fatalf("state = %#v, want bound primary", state)
+	}
+	// The challenge is consumed, so a replay fails.
+	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345"); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
+		t.Fatalf("replay err = %v, want ErrSIMBindChallengeInvalid", err)
+	}
+}
+
+func TestConfirmRejectsUnknownHash(t *testing.T) {
+	service, _ := newTestService(t)
+	if _, err := service.Confirm(context.Background(), 7, "nope", "12345"); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
+		t.Fatalf("err = %v, want ErrSIMBindChallengeInvalid", err)
+	}
+}
+
+func TestConfirmRejectsExpiredChallenge(t *testing.T) {
+	ctx := context.Background()
+	service, now := newTestService(t)
+	sent, err := service.Request(ctx, 7)
+	if err != nil {
+		t.Fatalf("Request: %v", err)
+	}
+	*now = now.Add(time.Duration(domain.SIMBindChallengeTTLSeconds+1) * time.Second)
+	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345"); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
+		t.Fatalf("expired err = %v, want ErrSIMBindChallengeInvalid", err)
+	}
+}
+
+func TestOutboundRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	service, _ := newTestService(t)
+
+	challenge, err := service.RequestOutbound(ctx, 9)
+	if err != nil || challenge.Token == "" || challenge.Numbers == nil {
+		t.Fatalf("RequestOutbound = %#v, %v", challenge, err)
+	}
+	if _, err := service.ConfirmOutbound(ctx, 9, "wrong"); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
+		t.Fatalf("bad token err = %v", err)
+	}
+	state, err := service.ConfirmOutbound(ctx, 9, challenge.Token)
+	if err != nil || !state.Bound {
+		t.Fatalf("ConfirmOutbound = %#v, %v", state, err)
+	}
+}
+
+func TestReportStateWeakensBound(t *testing.T) {
+	ctx := context.Background()
+	service, _ := newTestService(t)
+	sent, _ := service.Request(ctx, 7)
+	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345"); err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+	state, err := service.ReportState(ctx, 7, true, true)
+	if err != nil {
+		t.Fatalf("ReportState: %v", err)
+	}
+	if !state.Weak {
+		t.Fatalf("state = %#v, want weak after a SIM change", state)
+	}
+}
+
+func TestReportDiagnosticsBounds(t *testing.T) {
+	ctx := context.Background()
+	service, _ := newTestService(t)
+	if _, err := service.ReportDiagnostics(ctx, 7, 0); !errors.Is(err, domain.ErrSIMBindStateInvalid) {
+		t.Fatalf("zero events err = %v, want ErrSIMBindStateInvalid", err)
+	}
+	if _, err := service.ReportDiagnostics(ctx, 7, domain.SIMBindDiagnosticEventCount+1); !errors.Is(err, domain.ErrSIMBindStateInvalid) {
+		t.Fatalf("too many events err = %v, want ErrSIMBindStateInvalid", err)
+	}
+	if _, err := service.ReportDiagnostics(ctx, 7, 1); err != nil {
+		t.Fatalf("valid diagnostics: %v", err)
+	}
+}

@@ -1,0 +1,292 @@
+package rpc
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/iamxvbaba/td/clock"
+	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tgerr"
+	"github.com/iamxvbaba/td/tlprofile"
+	"go.uber.org/zap/zaptest"
+
+	simbindapp "telesrv/internal/app/simbind"
+	appusers "telesrv/internal/app/users"
+	"telesrv/internal/domain"
+	"telesrv/internal/store/memory"
+)
+
+// Layer 237 is the canonical profile. The server must admit it, keep it as the
+// session default and never clamp it to an older profile.
+func TestLayer237IsSupportedCanonicalProfile(t *testing.T) {
+	profile, ok := tlprofile.ResolveProfile(237)
+	if !ok || profile != tlprofile.Profile237 {
+		t.Fatalf("ResolveProfile(237) = %d, %v, want Profile237", profile, ok)
+	}
+	if !isSupportedLayer(237) {
+		t.Fatal("isSupportedLayer(237) = false, want true")
+	}
+	if isSupportedLayer(238) {
+		t.Fatal("isSupportedLayer(238) = true, want false for an ungenerated future layer")
+	}
+	if int(tlprofile.ProfileCanonical) != 237 {
+		t.Fatalf("canonical profile = %d, want 237", tlprofile.ProfileCanonical)
+	}
+	if currentClientLayer != 237 {
+		t.Fatalf("currentClientLayer = %d, want 237", currentClientLayer)
+	}
+}
+
+// Every Layer 237 method must be explicitly registered so a Layer 237 client
+// gets a scoped error instead of the unhandled-RPC compatibility trace.
+func TestLayer237MethodsRegistered(t *testing.T) {
+	r := New(Config{}, Deps{}, zaptest.NewLogger(t), clock.System)
+	methods := []tlprofile.SemanticID{
+		tlprofile.SemanticMethodFeedGetSettings,
+		tlprofile.SemanticMethodFeedSetSelectedTab,
+		tlprofile.SemanticMethodFeedSetExpandedView,
+		tlprofile.SemanticMethodFeedSetForYouSettings,
+		tlprofile.SemanticMethodFeedGetHiddenChannels,
+		tlprofile.SemanticMethodFeedSetChannelHidden,
+		tlprofile.SemanticMethodFeedTranslatePosts,
+		tlprofile.SemanticMethodAccountRequestSimBind,
+		tlprofile.SemanticMethodAccountConfirmSimBind,
+		tlprofile.SemanticMethodAccountRequestSimBindOutbound,
+		tlprofile.SemanticMethodAccountConfirmSimBindOutbound,
+		tlprofile.SemanticMethodAccountGetSimBindState,
+		tlprofile.SemanticMethodAccountReportSimState,
+		tlprofile.SemanticMethodAccountReportSimBindDiagnostics,
+	}
+	for _, method := range methods {
+		if !r.dispatcher.Has(method) {
+			t.Fatalf("Layer 237 method %#016x is not registered", uint64(method))
+		}
+	}
+}
+
+// The SIM-bind family fails closed with a scoped error when no service is wired.
+func TestLayer237SimBindFailsClosedWithoutBackend(t *testing.T) {
+	r := New(Config{}, Deps{}, zaptest.NewLogger(t), clock.System)
+	key := [8]byte{2}
+	ctx := WithAuthKeyID(WithUserID(context.Background(), 7), key)
+	request := &tg.AccountGetSimBindStateRequest{}
+	body := encodeExactLayerRPC(t, tlprofile.ProfileCanonical, request)
+	admitted, err := r.AdmitLayer(tlprofile.ProfileCanonical, &body, tlprofile.Limits{})
+	if err != nil {
+		t.Fatalf("admit canonical %T: %v", request, err)
+	}
+	if _, _, err := r.DispatchAdmitted(ctx, key, 1, 0, 1, admitted); !tgerr.Is(err, "SIM_BIND_UNAVAILABLE") {
+		t.Fatalf("dispatch canonical %T err = %v, want SIM_BIND_UNAVAILABLE", request, err)
+	}
+}
+
+// The SIM-bind state machine round-trips through the rpc handlers: request issues
+// a hash, confirm verifies the deployment code and binds the SIM as primary.
+func TestLayer237SimBindRoundTrip(t *testing.T) {
+	service := simbindapp.New(simbindapp.Config{Store: memory.NewSIMBindStore(), Code: "12345", Clock: clock.System.Now})
+	r := New(Config{}, Deps{SIMBind: service}, zaptest.NewLogger(t), clock.System)
+	ctx := WithUserID(context.Background(), 7)
+
+	sent, err := r.onAccountRequestSimBind(ctx, &tg.AccountRequestSimBindRequest{})
+	if err != nil {
+		t.Fatalf("requestSimBind: %v", err)
+	}
+	code, ok := sent.(*tg.AuthSentCode)
+	if !ok || code.PhoneCodeHash == "" {
+		t.Fatalf("requestSimBind result = %#v", sent)
+	}
+
+	if _, err := r.onAccountConfirmSimBind(ctx, &tg.AccountConfirmSimBindRequest{PhoneCodeHash: code.PhoneCodeHash, PhoneCode: "00000"}); !tgerr.Is(err, "PHONE_CODE_INVALID") {
+		t.Fatalf("wrong code err = %v, want PHONE_CODE_INVALID", err)
+	}
+
+	updates, err := r.onAccountConfirmSimBind(ctx, &tg.AccountConfirmSimBindRequest{PhoneCodeHash: code.PhoneCodeHash, PhoneCode: "12345"})
+	if err != nil {
+		t.Fatalf("confirmSimBind: %v", err)
+	}
+	if !simBindUpdatesBound(updates) {
+		t.Fatalf("confirmSimBind updates = %#v, want a bound updateSimBindState", updates)
+	}
+
+	state, err := service.GetState(ctx, 7)
+	if err != nil {
+		t.Fatalf("GetState: %v", err)
+	}
+	if !state.Bound || !state.Primary {
+		t.Fatalf("state = %#v, want bound primary", state)
+	}
+}
+
+func simBindUpdatesBound(updates tg.UpdatesClass) bool {	value, ok := updates.(*tg.Updates)
+	if !ok {
+		return false
+	}
+	for _, update := range value.Updates {
+		if simBind, ok := update.(*tg.UpdateSimBindState); ok && simBind.State.GetBound() {
+			return true
+		}
+	}
+	return false
+}
+
+// The outbound challenge flow binds the SIM once the token is confirmed.
+func TestLayer237SimBindOutboundRoundTrip(t *testing.T) {
+	service := simbindapp.New(simbindapp.Config{Store: memory.NewSIMBindStore(), Code: "12345", Clock: clock.System.Now})
+	r := New(Config{}, Deps{SIMBind: service}, zaptest.NewLogger(t), clock.System)
+	ctx := WithUserID(context.Background(), 9)
+
+	challenge, err := r.onAccountRequestSimBindOutbound(ctx, &tg.AccountRequestSimBindOutboundRequest{})
+	if err != nil || challenge.Token == "" {
+		t.Fatalf("requestSimBindOutbound = %#v, %v", challenge, err)
+	}
+	if _, err := r.onAccountConfirmSimBindOutbound(ctx, &tg.AccountConfirmSimBindOutboundRequest{Token: "nope"}); !tgerr.Is(err, "SIM_BIND_CHALLENGE_INVALID") {
+		t.Fatalf("bad token err = %v, want SIM_BIND_CHALLENGE_INVALID", err)
+	}
+	updates, err := r.onAccountConfirmSimBindOutbound(ctx, &tg.AccountConfirmSimBindOutboundRequest{Token: challenge.Token})
+	if err != nil {
+		t.Fatalf("confirmSimBindOutbound: %v", err)
+	}
+	if !simBindUpdatesBound(updates) {
+		t.Fatalf("confirmSimBindOutbound updates = %#v, want bound", updates)
+	}
+}
+
+// getSettings returns defaults and setSelectedTab/setExpandedView persist them.
+func TestLayer237FeedSettingsRoundTrip(t *testing.T) {
+	r := New(Config{}, Deps{Feed: memory.NewFeedStore()}, zaptest.NewLogger(t), clock.System)
+	ctx := WithUserID(context.Background(), 42)
+
+	settings, err := r.onFeedGetSettings(ctx, &tg.FeedGetSettingsRequest{})
+	if err != nil {
+		t.Fatalf("getSettings: %v", err)
+	}
+	if settings.FilterIDs == nil {
+		t.Fatal("getSettings FilterIDs is nil, want an empty vector")
+	}
+
+	updated, err := r.onFeedSetSelectedTab(ctx, &tg.FeedSetSelectedTabRequest{OpenAdded: true})
+	if err != nil {
+		t.Fatalf("setSelectedTab: %v", err)
+	}
+	if !updated.GetOpenAdded() {
+		t.Fatalf("setSelectedTab result = %#v, want open_added", updated)
+	}
+
+	expanded, err := r.onFeedSetExpandedView(ctx, &tg.FeedSetExpandedViewRequest{ExpandedView: true})
+	if err != nil {
+		t.Fatalf("setExpandedView: %v", err)
+	}
+	if !expanded.GetExpandedView() || !expanded.GetOpenAdded() {
+		t.Fatalf("setExpandedView result = %#v, want expanded_view and open_added", expanded)
+	}
+
+	forYouReq := &tg.FeedSetForYouSettingsRequest{}
+	forYouReq.SetTranslateToLang("en")
+	forYou, err := r.onFeedSetForYouSettings(ctx, forYouReq)
+	if err != nil {
+		t.Fatalf("setForYouSettings: %v", err)
+	}
+	if value, ok := forYou.GetForYouTranslateToLang(); !ok || value != "en" {
+		t.Fatalf("setForYouSettings result = %#v", forYou)
+	}
+}
+
+// getHiddenChannels reflects the persisted hidden set and honors limit/offset.
+func TestLayer237FeedHiddenChannels(t *testing.T) {
+	feed := memory.NewFeedStore()
+	r := New(Config{}, Deps{Feed: feed}, zaptest.NewLogger(t), clock.System)
+	ctx := WithUserID(context.Background(), 42)
+	peer := domain.Peer{Type: domain.PeerTypeChannel, ID: 100}
+	if err := feed.SetFeedHiddenChannel(ctx, 42, peer, 10); err != nil {
+		t.Fatalf("SetFeedHiddenChannel: %v", err)
+	}
+	result, err := r.onFeedGetHiddenChannels(ctx, &tg.FeedGetHiddenChannelsRequest{Limit: 20})
+	if err != nil {
+		t.Fatalf("getHiddenChannels: %v", err)
+	}
+	if result.Count != 1 || len(result.Items) != 1 || result.Items[0].HiddenAt != 10 {
+		t.Fatalf("hidden channels = %#v", result)
+	}
+}
+
+// feed.translatePosts translates caller-supplied text through the shared
+// translation service.
+func TestLayer237FeedTranslatePostsText(t *testing.T) {
+	svc := &captureTranslationService{}
+	r := New(Config{}, Deps{Translation: svc}, zaptest.NewLogger(t), clock.System)
+	ctx := WithUserID(context.Background(), 42)
+	req := &tg.FeedTranslatePostsRequest{
+		ToLang: "en",
+		Posts:  []tg.InputFeedPostClass{&tg.InputFeedPostText{Text: tg.TextWithEntities{Text: "hola"}}},
+	}
+	result, err := r.onFeedTranslatePosts(ctx, req)
+	if err != nil {
+		t.Fatalf("translatePosts: %v", err)
+	}
+	if len(result.Result) != 1 || result.Result[0].Text != "translated:hola" {
+		t.Fatalf("translatePosts result = %#v", result.Result)
+	}
+}
+
+// feed.getFeed is the News "Added" feed: once the viewer has added channels, the
+// page is restricted to those channels.
+func TestLayer237FeedUsesAddedNewsChannels(t *testing.T) {
+	f := newFeedFixture(t)
+	added := f.broadcast(f.viewer.ID, "", "Added News")
+	other := f.broadcast(f.viewer.ID, "", "Other Channel")
+	f.post(added.ID, f.viewer.ID, 1, "in news", 1700000100)
+	f.post(other.ID, f.viewer.ID, 2, "not in news", 1700000200)
+	if err := f.feed.AddFeedNewsChannel(f.ctx, f.viewer.ID, added.ID, 1700000000); err != nil {
+		t.Fatalf("AddFeedNewsChannel: %v", err)
+	}
+	page, err := f.router.onFeedGetFeed(f.viewerCtx(), &tg.FeedGetFeedRequest{Limit: 10})
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	messages := page.(*tg.FeedFeedMessages).Messages
+	if len(messages) != 1 || messages[0].(*tg.Message).Message != "in news" {
+		t.Fatalf("news feed = %#v, want only the added channel's post", messages)
+	}
+}
+
+// A disabled News feed answers ACCESS_DENIED for feed.* at the protocol boundary.
+func TestLayer237NewsFeedDisabledGate(t *testing.T) {
+	r := New(Config{}, Deps{NewsFeed: domain.NewsFeedDisabled, Feed: memory.NewFeedStore()}, zaptest.NewLogger(t), clock.System)
+	key := [8]byte{3}
+	ctx := WithAuthKeyID(WithUserID(context.Background(), 7), key)
+	body := encodeExactLayerRPC(t, tlprofile.ProfileCanonical, &tg.FeedGetFeedRequest{Limit: 20})
+	admitted, err := r.AdmitLayer(tlprofile.ProfileCanonical, &body, tlprofile.Limits{})
+	if err != nil {
+		t.Fatalf("admit canonical feed.getFeed: %v", err)
+	}
+	if _, _, err := r.DispatchAdmitted(ctx, key, 1, 0, 1, admitted); !tgerr.Is(err, "ACCESS_DENIED") {
+		t.Fatalf("disabled getFeed err = %v, want ACCESS_DENIED", err)
+	}
+}
+
+// A premium-only News feed requires an active subscription.
+func TestLayer237NewsFeedPremiumGate(t *testing.T) {
+	ctx := context.Background()
+	userStore := memory.NewUserStore()
+	free, err := userStore.Create(ctx, domain.User{AccessHash: 1, Phone: "15550030001", FirstName: "Free"})
+	if err != nil {
+		t.Fatalf("create free user: %v", err)
+	}
+	premium, err := userStore.Create(ctx, domain.User{
+		AccessHash:   2,
+		Phone:        "15550030002",
+		FirstName:    "Premium",
+		PremiumUntil: int(time.Now().Add(24 * time.Hour).Unix()),
+	})
+	if err != nil {
+		t.Fatalf("create premium user: %v", err)
+	}
+	r := New(Config{}, Deps{NewsFeed: domain.NewsFeedPremium, Users: appusers.NewService(userStore)}, zaptest.NewLogger(t), clock.System)
+	if err := r.gateNewsFeed(WithUserID(ctx, free.ID)); !tgerr.Is(err, "PREMIUM_ACCOUNT_REQUIRED") {
+		t.Fatalf("free user gate = %v, want PREMIUM_ACCOUNT_REQUIRED", err)
+	}
+	if err := r.gateNewsFeed(WithUserID(ctx, premium.ID)); err != nil {
+		t.Fatalf("premium user gate = %v, want nil", err)
+	}
+}

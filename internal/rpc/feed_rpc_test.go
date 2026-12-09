@@ -213,7 +213,7 @@ func TestFeedGetFeedNotModified(t *testing.T) {
 			id:       msg.ID,
 		})
 	}
-	hash := feedResponseHash(0, positions, feedPos{}, false)
+	hash := feedResponseHash(0, positions, feedPos{}, false, store.FeedSettings{})
 	result, err := f.router.onFeedGetFeed(f.viewerCtx(), &tg.FeedGetFeedRequest{Limit: 10, Hash: hash})
 	if err != nil {
 		t.Fatalf("getFeed with hash: %v", err)
@@ -318,8 +318,11 @@ func TestFeedGetForYouBounded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getForYou: %v", err)
 	}
-	if result == nil || len(result.Items) == 0 || len(result.Items) > 2 {
-		t.Fatalf("getForYou items = %d, want 1..2", len(result.Items))
+	if result == nil || len(result.Items) == 0 || len(result.Items) > 3 {
+		t.Fatalf("getForYou items = %d, want 1..3", len(result.Items))
+	}
+	if _, ok := result.Items[0].(*tg.FeedItemInterestCategories); !ok {
+		t.Fatalf("getForYou first item = %T, want the feedItemInterestCategories prompt", result.Items[0])
 	}
 	if len(result.Chats) != 1 {
 		t.Fatalf("getForYou chats = %d, want 1", len(result.Chats))

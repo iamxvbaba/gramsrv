@@ -690,8 +690,9 @@ func (r *Router) onAccountGetAuthorizations(ctx context.Context) (*tg.AccountAut
 	out := &tg.AccountAuthorizations{Authorizations: make([]tg.Authorization, 0, len(items))}
 	locations := r.resolveAuthorizationLocations(ctx, items)
 	now := int(r.clock.Now().Unix())
+	simBindPrimary := r.simBindPrimaryFlag(ctx, userID)
 	for _, item := range items {
-		out.Authorizations = append(out.Authorizations, r.tgAuthorization(locations[item.IP], item, authKeyID, now))
+		out.Authorizations = append(out.Authorizations, r.tgAuthorization(locations[item.IP], item, authKeyID, now, simBindPrimary))
 	}
 	return out, nil
 }
@@ -2179,7 +2180,7 @@ func (r *Router) resolveAuthorizationLocations(ctx context.Context, items []doma
 
 // tgAuthorization converts a persisted authorization into a TL authorization. loc is batch-resolved
 // in advance by the caller, and degrades to the zero value -> Unknown when unavailable.
-func (r *Router) tgAuthorization(loc geoip.Location, a domain.Authorization, currentAuthKeyID [8]byte, now int) tg.Authorization {
+func (r *Router) tgAuthorization(loc geoip.Location, a domain.Authorization, currentAuthKeyID [8]byte, now int, simBindPrimary bool) tg.Authorization {
 	created := int(a.CreatedAt.Unix())
 	if created == 0 {
 		created = now
@@ -2188,7 +2189,7 @@ func (r *Router) tgAuthorization(loc geoip.Location, a domain.Authorization, cur
 	if active == 0 {
 		active = created
 	}
-	return tg.Authorization{
+	out := tg.Authorization{
 		Current:         a.AuthKeyID == currentAuthKeyID,
 		OfficialApp:     true,
 		PasswordPending: a.PasswordPending,
@@ -2205,6 +2206,25 @@ func (r *Router) tgAuthorization(loc geoip.Location, a domain.Authorization, cur
 		Country:         authorizationLocationText(loc.Country),
 		Region:          authorizationLocationText(loc.Region),
 	}
+	// sim_bind_primary (Layer 237) marks the session that bound the account's
+	// primary SIM. Historical profiles drop the optional flag.
+	if simBindPrimary && out.Current {
+		out.SetSimBindPrimary(true)
+	}
+	return out
+}
+
+// simBindPrimaryFlag reports whether the account's primary SIM is bound. It is
+// false without a SIM-bind service or when the state is unavailable.
+func (r *Router) simBindPrimaryFlag(ctx context.Context, userID int64) bool {
+	if r.deps.SIMBind == nil {
+		return false
+	}
+	state, err := r.deps.SIMBind.GetState(ctx, userID)
+	if err != nil {
+		return false
+	}
+	return state.Bound && state.Primary
 }
 
 // authorizationLocationText collapses empty values into the placeholder text. Upstream returns an

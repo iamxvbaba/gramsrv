@@ -92,7 +92,7 @@ func starGiftResaleAppConfigFragment() string {
 	return `,"stars_stargift_resale_amount_min":` + strconv.FormatInt(domain.MinStarGiftResaleStars, 10)
 }
 
-const defaultAppConfigHash = 37 // must be incremented when the default app config content changes, otherwise caching clients only receive notModified.
+const defaultAppConfigHash = 38 // must be incremented when the default app config content changes, otherwise caching clients only receive notModified.
 
 // Service provides the client startup config and the country dialing-code catalog.
 //
@@ -111,6 +111,7 @@ type Service struct {
 	premiumBot              string
 	walletEnabled           bool
 	walletInternalTransfers bool
+	newsFeed                domain.NewsFeedMode
 
 	appConfigOnce  sync.Once
 	appConfigCache domain.AppConfig
@@ -164,12 +165,23 @@ func WithInternalWalletTransfers(enabled bool) Option {
 	return func(s *Service) { s.walletInternalTransfers = enabled }
 }
 
+// WithNewsFeed publishes the deployment's News feed availability as the
+// app-config news_feed key. An empty mode keeps the default (enabled).
+func WithNewsFeed(mode domain.NewsFeedMode) Option {
+	return func(s *Service) {
+		if parsed, ok := domain.ParseNewsFeedMode(string(mode)); ok {
+			s.newsFeed = parsed
+		}
+	}
+}
+
 // NewService creates the help service.
 func NewService(appConfigs store.AppConfigStore, countries store.CountryStore, opts ...Option) *Service {
 	s := &Service{
 		appConfigs: appConfigs,
 		countries:  countries,
 		premiumBot: domain.PremiumBotUser().Username,
+		newsFeed:   domain.NewsFeedEnabled,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -180,23 +192,33 @@ func NewService(appConfigs store.AppConfigStore, countries store.CountryStore, o
 }
 
 func defaultAppConfig(mapboxToken string) domain.AppConfig {
-	return defaultAppConfigWithPremiumBot(mapboxToken, domain.PremiumBotUser().Username, false)
+	return defaultAppConfigWithPremiumBot(mapboxToken, domain.PremiumBotUser().Username, false, domain.NewsFeedEnabled)
 }
 
 func defaultAppConfigJSON(mapboxToken string) []byte {
-	return defaultAppConfigJSONWithPremiumBot(mapboxToken, domain.PremiumBotUser().Username, false)
+	return defaultAppConfigJSONWithPremiumBot(mapboxToken, domain.PremiumBotUser().Username, false, domain.NewsFeedEnabled)
 }
 
-func defaultAppConfigWithPremiumBot(mapboxToken, premiumBotUsername string, walletAvailable bool) domain.AppConfig {
-	jsonBytes := defaultAppConfigJSONWithPremiumBot(mapboxToken, premiumBotUsername, walletAvailable)
+func defaultAppConfigWithPremiumBot(mapboxToken, premiumBotUsername string, walletAvailable bool, newsFeed domain.NewsFeedMode) domain.AppConfig {
+	jsonBytes := defaultAppConfigJSONWithPremiumBot(mapboxToken, premiumBotUsername, walletAvailable, newsFeed)
 	return domain.AppConfig{
 		Client: tdesktopClient,
-		Hash:   defaultAppConfigHashForPremiumBot(mapboxToken, premiumBotUsername, walletAvailable),
+		Hash:   defaultAppConfigHashForPremiumBot(mapboxToken, premiumBotUsername, walletAvailable, newsFeed),
 		JSON:   jsonBytes,
 	}
 }
 
-func defaultAppConfigJSONWithPremiumBot(mapboxToken, premiumBotUsername string, walletAvailable bool) []byte {
+// newsFeedAppConfigFragment is the app-config news_feed key. The mode is
+// validated by the caller; an unknown value is published as enabled.
+func newsFeedAppConfigFragment(mode domain.NewsFeedMode) string {
+	parsed, ok := domain.ParseNewsFeedMode(string(mode))
+	if !ok {
+		parsed = domain.NewsFeedEnabled
+	}
+	return `,"news_feed":"` + string(parsed) + `"`
+}
+
+func defaultAppConfigJSONWithPremiumBot(mapboxToken, premiumBotUsername string, walletAvailable bool, newsFeed domain.NewsFeedMode) []byte {
 	if !domain.ValidBotUsername(premiumBotUsername) {
 		premiumBotUsername = domain.PremiumBotUser().Username
 	}
@@ -205,22 +227,23 @@ func defaultAppConfigJSONWithPremiumBot(mapboxToken, premiumBotUsername string, 
 	androidInvoiceBilling := `,"premium_playmarket_direct_currency_list":` + compatandroid.DirectInvoiceCurrenciesJSON()
 	wallet := tonAppConfigFragment() + walletAppConfigFragment(walletAvailable)
 	resale := starGiftResaleAppConfigFragment()
+	news := newsFeedAppConfigFragment(newsFeed)
 	if mapboxToken == "" {
-		return []byte(tdesktopDefaultAppConfigBase + tdesktopNoForwardsAppConfig + premiumFragment + androidInvoiceBilling + wallet + resale + `}`)
+		return []byte(tdesktopDefaultAppConfigBase + tdesktopNoForwardsAppConfig + premiumFragment + androidInvoiceBilling + wallet + resale + news + `}`)
 	}
 	token, err := json.Marshal(mapboxToken)
 	if err != nil {
-		return []byte(tdesktopDefaultAppConfigBase + tdesktopNoForwardsAppConfig + premiumFragment + androidInvoiceBilling + wallet + resale + `}`)
+		return []byte(tdesktopDefaultAppConfigBase + tdesktopNoForwardsAppConfig + premiumFragment + androidInvoiceBilling + wallet + resale + news + `}`)
 	}
 	tokenJSON := string(token)
-	return []byte(tdesktopDefaultAppConfigBase + tdesktopNoForwardsAppConfig + premiumFragment + androidInvoiceBilling + wallet + resale + `,"tdesktop_config_map":{"maps":` + tokenJSON + `,"geo":` + tokenJSON + `,"bmaps":` + tokenJSON + `,"bgeo":` + tokenJSON + `}}`)
+	return []byte(tdesktopDefaultAppConfigBase + tdesktopNoForwardsAppConfig + premiumFragment + androidInvoiceBilling + wallet + resale + news + `,"tdesktop_config_map":{"maps":` + tokenJSON + `,"geo":` + tokenJSON + `,"bmaps":` + tokenJSON + `,"bgeo":` + tokenJSON + `}}`)
 }
 
 func defaultAppConfigHashFor(mapboxToken string) int {
-	return defaultAppConfigHashForPremiumBot(mapboxToken, domain.PremiumBotUser().Username, false)
+	return defaultAppConfigHashForPremiumBot(mapboxToken, domain.PremiumBotUser().Username, false, domain.NewsFeedEnabled)
 }
 
-func defaultAppConfigHashForPremiumBot(mapboxToken, premiumBotUsername string, walletAvailable bool) int {
+func defaultAppConfigHashForPremiumBot(mapboxToken, premiumBotUsername string, walletAvailable bool, newsFeed domain.NewsFeedMode) int {
 	if !domain.ValidBotUsername(premiumBotUsername) {
 		premiumBotUsername = domain.PremiumBotUser().Username
 	}
@@ -232,6 +255,11 @@ func defaultAppConfigHashForPremiumBot(mapboxToken, premiumBotUsername string, w
 	// told to refetch instead of receiving appConfigNotModified.
 	if walletAvailable {
 		hash += 3
+	}
+	// The news_feed value is part of the published JSON, so a non-default mode
+	// must move the hash to force a refetch.
+	if parsed, ok := domain.ParseNewsFeedMode(string(newsFeed)); ok && parsed != domain.NewsFeedEnabled {
+		hash += 5 + int(crc32.ChecksumIEEE([]byte(parsed))&0x1fffffff)
 	}
 	if mapboxToken == "" {
 		return hash
@@ -300,7 +328,7 @@ func (s *Service) loadAppConfig(ctx context.Context) domain.AppConfig {
 	if s == nil {
 		return defaultAppConfig("")
 	}
-	defaultCfg := defaultAppConfigWithPremiumBot(s.mapboxToken, s.premiumBot, s.walletEnabled)
+	defaultCfg := defaultAppConfigWithPremiumBot(s.mapboxToken, s.premiumBot, s.walletEnabled, s.newsFeed)
 	if s.walletEnabled && s.walletInternalTransfers {
 		var values map[string]json.RawMessage
 		if json.Unmarshal(defaultCfg.JSON, &values) == nil {

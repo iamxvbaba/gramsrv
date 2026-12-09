@@ -1,0 +1,113 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"telesrv/internal/domain"
+	"telesrv/internal/store"
+	"telesrv/internal/store/postgres/sqlcgen"
+)
+
+// SIMBindStore implements store.SIMBindStore on PostgreSQL.
+type SIMBindStore struct {
+	db sqlcgen.DBTX
+}
+
+var _ store.SIMBindStore = (*SIMBindStore)(nil)
+
+func NewSIMBindStore(db sqlcgen.DBTX) *SIMBindStore {
+	return &SIMBindStore{db: db}
+}
+
+func (s *SIMBindStore) GetSIMBindState(ctx context.Context, userID int64) (domain.SIMBindState, bool, error) {
+	if s == nil || s.db == nil || userID == 0 {
+		return domain.SIMBindState{}, false, domain.ErrSIMBindStateInvalid
+	}
+	var state domain.SIMBindState
+	err := s.db.QueryRow(ctx, `SELECT user_id,bound,primary_sim,weak,required,restricted,until_date
+FROM sim_bind_state WHERE user_id=$1`, userID).
+		Scan(&state.UserID, &state.Bound, &state.Primary, &state.Weak, &state.Required, &state.Restricted, &state.UntilDate)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.SIMBindState{}, false, nil
+	}
+	if err != nil {
+		return domain.SIMBindState{}, false, fmt.Errorf("get sim bind state: %w", err)
+	}
+	return state, true, nil
+}
+
+func (s *SIMBindStore) SetSIMBindState(ctx context.Context, state domain.SIMBindState) error {
+	if s == nil || s.db == nil || state.UserID == 0 {
+		return domain.ErrSIMBindStateInvalid
+	}
+	_, err := s.db.Exec(ctx, `INSERT INTO sim_bind_state
+(user_id,bound,primary_sim,weak,required,restricted,until_date,updated_at)
+VALUES($1,$2,$3,$4,$5,$6,$7,now())
+ON CONFLICT (user_id) DO UPDATE SET
+bound=EXCLUDED.bound,
+primary_sim=EXCLUDED.primary_sim,
+weak=EXCLUDED.weak,
+required=EXCLUDED.required,
+restricted=EXCLUDED.restricted,
+until_date=EXCLUDED.until_date,
+updated_at=now()`,
+		state.UserID, state.Bound, state.Primary, state.Weak, state.Required, state.Restricted, state.UntilDate)
+	if err != nil {
+		return fmt.Errorf("set sim bind state: %w", err)
+	}
+	return nil
+}
+
+func (s *SIMBindStore) GetSIMBindChallenge(ctx context.Context, userID int64) (domain.SIMBindChallenge, bool, error) {
+	if s == nil || s.db == nil || userID == 0 {
+		return domain.SIMBindChallenge{}, false, domain.ErrSIMBindStateInvalid
+	}
+	var challenge domain.SIMBindChallenge
+	var numbers []string
+	err := s.db.QueryRow(ctx, `SELECT user_id,token,phone_code_hash,code,expires,numbers
+FROM sim_bind_challenge WHERE user_id=$1`, userID).
+		Scan(&challenge.UserID, &challenge.Token, &challenge.PhoneCodeHash, &challenge.Code, &challenge.Expires, &numbers)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.SIMBindChallenge{}, false, nil
+	}
+	if err != nil {
+		return domain.SIMBindChallenge{}, false, fmt.Errorf("get sim bind challenge: %w", err)
+	}
+	challenge.Numbers = append([]string(nil), numbers...)
+	return challenge, true, nil
+}
+
+func (s *SIMBindStore) SetSIMBindChallenge(ctx context.Context, challenge domain.SIMBindChallenge) error {
+	if s == nil || s.db == nil || challenge.UserID == 0 {
+		return domain.ErrSIMBindStateInvalid
+	}
+	_, err := s.db.Exec(ctx, `INSERT INTO sim_bind_challenge
+(user_id,token,phone_code_hash,code,expires,numbers,updated_at)
+VALUES($1,$2,$3,$4,$5,$6,now())
+ON CONFLICT (user_id) DO UPDATE SET
+token=EXCLUDED.token,
+phone_code_hash=EXCLUDED.phone_code_hash,
+code=EXCLUDED.code,
+expires=EXCLUDED.expires,
+numbers=EXCLUDED.numbers,
+updated_at=now()`,
+		challenge.UserID, challenge.Token, challenge.PhoneCodeHash, challenge.Code, challenge.Expires, challenge.Numbers)
+	if err != nil {
+		return fmt.Errorf("set sim bind challenge: %w", err)
+	}
+	return nil
+}
+
+func (s *SIMBindStore) DeleteSIMBindChallenge(ctx context.Context, userID int64) error {
+	if s == nil || s.db == nil || userID == 0 {
+		return domain.ErrSIMBindStateInvalid
+	}
+	if _, err := s.db.Exec(ctx, `DELETE FROM sim_bind_challenge WHERE user_id=$1`, userID); err != nil {
+		return fmt.Errorf("delete sim bind challenge: %w", err)
+	}
+	return nil
+}

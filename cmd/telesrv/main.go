@@ -62,6 +62,7 @@ import (
 	privacyapp "telesrv/internal/app/privacy"
 	ratingapp "telesrv/internal/app/rating"
 	secretchatapp "telesrv/internal/app/secretchat"
+	simbindapp "telesrv/internal/app/simbind"
 	"telesrv/internal/app/stargifts"
 	"telesrv/internal/app/stars"
 	storiesapp "telesrv/internal/app/stories"
@@ -1277,6 +1278,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 	widgetStore := postgres.NewWidgetStore(pool)
 	widgetQueryStore := redisstore.NewWidgetQueryStore(rdb)
 	feedStore := postgres.NewFeedStore(pool)
+	simBindStore := postgres.NewSIMBindStore(pool)
 	// Device push tokens are stored only when push is enabled, so a deployment
 	// that never opts in keeps the registerDevice no-op behaviour.
 	var pushTokenStore storepkg.PushTokenStore
@@ -2399,6 +2401,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 			// the wallet is unavailable rather than shown an entry that cannot work.
 			help.WithWalletAvailable(walletService != nil),
 			help.WithInternalWalletTransfers(cfg.WalletInternalTransfers),
+			help.WithNewsFeed(cfg.NewsFeed),
 			help.WithAccountFreezeProvider(adminService)),
 		AppUpdates:                   appUpdateResolver,
 		AccountFreeze:                userProjectionFacts,
@@ -2460,7 +2463,9 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		Widgets:                      widgetStore,
 		WidgetQueries:                widgetQueryStore,
 		Feed:                         feedStore,
+		NewsFeed:                     cfg.NewsFeed,
 		PeerSpam:                     postgres.NewPeerSpamStore(pool),
+		SIMBind:                      simbindapp.New(simbindapp.Config{Store: simBindStore, Code: cfg.DevAuthCode, Clock: time.Now}),
 		PushTokens:                   pushTokenStore,
 		Limiter:                      rateLimiter,
 	}, logger.Named("rpc"), clock.System)
