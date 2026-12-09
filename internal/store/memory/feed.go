@@ -171,7 +171,7 @@ func sortFeedHiddenChannels(entries []store.FeedHiddenChannel) {
 	})
 }
 
-func (s *FeedStore) ListFeedNewsChannels(_ context.Context, userID int64) ([]store.FeedNewsChannel, error) {
+func (s *FeedStore) ListFeedNewsChannels(_ context.Context, userID int64, limit int) ([]store.FeedNewsChannel, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	byChannel := s.news[userID]
@@ -185,6 +185,9 @@ func (s *FeedStore) ListFeedNewsChannels(_ context.Context, userID int64) ([]sto
 		}
 		return out[i].ChannelID < out[j].ChannelID
 	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
 	return out, nil
 }
 
@@ -210,4 +213,53 @@ func (s *FeedStore) IsFeedNewsChannel(_ context.Context, userID, channelID int64
 	defer s.mu.Unlock()
 	_, ok := s.news[userID][channelID]
 	return ok, nil
+}
+
+func (s *FeedStore) RemoveFeedNewsChannelForChannel(_ context.Context, channelID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for userID, byChannel := range s.news {
+		if _, ok := byChannel[channelID]; ok {
+			delete(byChannel, channelID)
+			if len(byChannel) == 0 {
+				delete(s.news, userID)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *FeedStore) SetFeedOpenAdded(_ context.Context, userID int64, openAdded bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	settings := s.settings[userID]
+	settings.UserID = userID
+	settings.OpenAdded = openAdded
+	s.settings[userID] = cloneFeedSettings(settings)
+	return nil
+}
+
+func (s *FeedStore) SetFeedExpandedView(_ context.Context, userID int64, expandedView bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	settings := s.settings[userID]
+	settings.UserID = userID
+	settings.ExpandedView = expandedView
+	s.settings[userID] = cloneFeedSettings(settings)
+	return nil
+}
+
+func (s *FeedStore) SetFeedForYouSettings(_ context.Context, userID int64, translateToLang *string, doNotTranslateLangs []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	settings := s.settings[userID]
+	settings.UserID = userID
+	if translateToLang != nil {
+		settings.ForYouTranslateToLang = *translateToLang
+	}
+	if doNotTranslateLangs != nil {
+		settings.ForYouDoNotTranslateLangs = append(make([]string, 0, len(doNotTranslateLangs)), doNotTranslateLangs...)
+	}
+	s.settings[userID] = cloneFeedSettings(settings)
+	return nil
 }

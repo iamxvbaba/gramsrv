@@ -206,7 +206,11 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	var channelByID map[int64]domain.Channel
 	var senderIDs []int64
 	if settings.OpenAdded {
-		if newsChannels, found := r.feedNewsCandidateChannels(ctx, userID); found {
+		newsChannels, found, err := r.feedNewsCandidateChannels(ctx, userID)
+		if err != nil {
+			return nil, internalErr()
+		}
+		if found {
 			posts, channelByID, senderIDs = r.feedCollectChannelPosts(ctx, userID, newsChannels, perChannel)
 		} else {
 			// Added selected but no resolvable News channels: fall back to the
@@ -681,16 +685,19 @@ func (r *Router) feedCollectChannelPosts(ctx context.Context, userID int64, chan
 // feedNewsCandidateChannels resolves the viewer's News "Added" channels (the ones
 // added via channels.joinChannel for_news). found=false means the viewer has
 // added none, and the caller falls back to the joined-channel feed.
-func (r *Router) feedNewsCandidateChannels(ctx context.Context, userID int64) ([]domain.Channel, bool) {
+func (r *Router) feedNewsCandidateChannels(ctx context.Context, userID int64) ([]domain.Channel, bool, error) {
 	if r.deps.Feed == nil {
-		return nil, false
+		return nil, false, nil
 	}
-	entries, err := r.deps.Feed.ListFeedNewsChannels(ctx, userID)
-	if err != nil || len(entries) == 0 {
-		return nil, false
+	entries, err := r.deps.Feed.ListFeedNewsChannels(ctx, userID, domain.MaxFeedChannels)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(entries) == 0 {
+		return nil, false, nil
 	}
 	if r.deps.Channels == nil {
-		return nil, false
+		return nil, false, nil
 	}
 	ids := make([]int64, 0, len(entries))
 	seen := make(map[int64]struct{}, len(entries))
@@ -708,11 +715,11 @@ func (r *Router) feedNewsCandidateChannels(ctx context.Context, userID int64) ([
 		}
 	}
 	if len(ids) == 0 {
-		return nil, false
+		return nil, false, nil
 	}
 	views, err := r.deps.Channels.GetChannels(ctx, userID, ids)
 	if err != nil {
-		return nil, false
+		return nil, false, err
 	}
 	channels := make([]domain.Channel, 0, len(views))
 	for _, view := range views {
@@ -722,9 +729,9 @@ func (r *Router) feedNewsCandidateChannels(ctx context.Context, userID int64) ([
 		channels = append(channels, view.Channel)
 	}
 	if len(channels) == 0 {
-		return nil, false
+		return nil, false, nil
 	}
-	return channels, true
+	return channels, true, nil
 }
 
 // feedCandidateChannels lists the channels the viewer is a member of, optionally

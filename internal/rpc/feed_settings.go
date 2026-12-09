@@ -63,16 +63,6 @@ func (r *Router) feedSettings(ctx context.Context, userID int64) (store.FeedSett
 	return settings, nil
 }
 
-func (r *Router) saveFeedSettings(ctx context.Context, settings store.FeedSettings) error {
-	if r.deps.Feed == nil {
-		return internalErr()
-	}
-	if err := r.deps.Feed.SetFeedSettings(ctx, settings); err != nil {
-		return internalErr()
-	}
-	return nil
-}
-
 func tgFeedSettingsFromStore(settings store.FeedSettings) *tg.FeedSettings {
 	out := &tg.FeedSettings{FilterIDs: append([]int(nil), settings.FilterIDs...)}
 	if out.FilterIDs == nil {
@@ -110,12 +100,16 @@ func (r *Router) onFeedSetSelectedTab(ctx context.Context, req *tg.FeedSetSelect
 	if err != nil {
 		return nil, internalErr()
 	}
+	if r.deps.Feed == nil {
+		return nil, internalErr()
+	}
+	// Targeted update: only open_added changes, so a concurrent settings update is
+	// not overwritten by a stale full-row write.
+	if err := r.deps.Feed.SetFeedOpenAdded(ctx, userID, req.OpenAdded); err != nil {
+		return nil, internalErr()
+	}
 	settings, err := r.feedSettings(ctx, userID)
 	if err != nil {
-		return nil, err
-	}
-	settings.OpenAdded = req.OpenAdded
-	if err := r.saveFeedSettings(ctx, settings); err != nil {
 		return nil, err
 	}
 	return tgFeedSettingsFromStore(settings), nil
@@ -129,12 +123,14 @@ func (r *Router) onFeedSetExpandedView(ctx context.Context, req *tg.FeedSetExpan
 	if err != nil {
 		return nil, internalErr()
 	}
+	if r.deps.Feed == nil {
+		return nil, internalErr()
+	}
+	if err := r.deps.Feed.SetFeedExpandedView(ctx, userID, req.ExpandedView); err != nil {
+		return nil, internalErr()
+	}
 	settings, err := r.feedSettings(ctx, userID)
 	if err != nil {
-		return nil, err
-	}
-	settings.ExpandedView = req.ExpandedView
-	if err := r.saveFeedSettings(ctx, settings); err != nil {
 		return nil, err
 	}
 	return tgFeedSettingsFromStore(settings), nil
@@ -148,30 +144,45 @@ func (r *Router) onFeedSetForYouSettings(ctx context.Context, req *tg.FeedSetFor
 	if err != nil {
 		return nil, internalErr()
 	}
-	settings, err := r.feedSettings(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
 	// Only the fields whose flag is set are modified; an omitted field keeps its
-	// stored value (matching the TL "only set fields change" contract).
+	// stored value (matching the TL "only set fields change" contract). The update
+	// touches only the For-You columns, so it cannot clobber a concurrent update.
+	var translateToLang *string
 	if value, ok := req.GetTranslateToLang(); ok {
 		if len(value) > domain.MaxFeedEventStringLength {
 			return nil, limitInvalidErr()
 		}
-		settings.ForYouTranslateToLang = value
+		translateToLang = &value
 	}
-	if langs, ok := req.GetDoNotTranslateLangs(); ok {
-		if len(langs) > domain.MaxFeedInterestCategories {
+	var langs []string
+	langsSet := false
+	if values, ok := req.GetDoNotTranslateLangs(); ok {
+		if len(values) > domain.MaxFeedInterestCategories {
 			return nil, limitInvalidErr()
 		}
-		for _, lang := range langs {
+		for _, lang := range values {
 			if !utf8.ValidString(lang) || utf8.RuneCountInString(lang) > domain.MaxTranslationToneRunes {
 				return nil, limitInvalidErr()
 			}
 		}
-		settings.ForYouDoNotTranslateLangs = append(make([]string, 0, len(langs)), langs...)
+		langs = append(make([]string, 0, len(values)), values...)
+		langsSet = true
 	}
-	if err := r.saveFeedSettings(ctx, settings); err != nil {
+	if translateToLang == nil && !langsSet {
+		settings, err := r.feedSettings(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		return tgFeedSettingsFromStore(settings), nil
+	}
+	if r.deps.Feed == nil {
+		return nil, internalErr()
+	}
+	if err := r.deps.Feed.SetFeedForYouSettings(ctx, userID, translateToLang, langs); err != nil {
+		return nil, internalErr()
+	}
+	settings, err := r.feedSettings(ctx, userID)
+	if err != nil {
 		return nil, err
 	}
 	// updateForYouSettings notifies the account's other sessions that the For-You

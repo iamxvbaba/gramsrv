@@ -178,23 +178,18 @@ func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token strin
 	return s.bind(ctx, userID, authKeyID, false)
 }
 
-// bind persists a successful bind. Only the challenge winner reaches here.
+// bind persists a successful bind via a targeted update of the bind fields only,
+// so it cannot clobber a concurrent weak/required/restricted update. Only the
+// challenge winner reaches here.
 func (s *Service) bind(ctx context.Context, userID int64, authKeyID [8]byte, primary bool) (domain.SIMBindState, error) {
-	state, err := s.GetState(ctx, userID)
-	if err != nil {
-		return domain.SIMBindState{}, err
-	}
-	state.Bound = true
-	if primary {
-		state.Primary = true
-	}
+	primaryAuthKey := ""
 	if authKeyID != ([8]byte{}) {
-		state.PrimaryAuthKey = hex.EncodeToString(authKeyID[:])
+		primaryAuthKey = hex.EncodeToString(authKeyID[:])
 	}
-	if err := s.store.SetSIMBindState(ctx, state); err != nil {
+	if err := s.store.MarkSIMBindBound(ctx, userID, primary, primaryAuthKey); err != nil {
 		return domain.SIMBindState{}, err
 	}
-	return state, nil
+	return s.GetState(ctx, userID)
 }
 
 // recordFailedAttempt increments the challenge's failure counter and invalidates

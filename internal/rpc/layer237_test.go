@@ -377,3 +377,41 @@ func TestLayer237ForYouPromptWithinLimit(t *testing.T) {
 		t.Fatalf("getForYou first item = %T, want the interest-categories prompt", result.Items[0])
 	}
 }
+
+// Leaving a channel removes it from the viewer's News "Added" list.
+func TestLayer237LeaveChannelRemovesFromNews(t *testing.T) {
+	f := newFeedFixture(t)
+	channel := f.broadcast(f.owner.ID, "news_leave_public", "News Leave")
+	f.post(channel.ID, f.owner.ID, 1, "post", 1700000100)
+	input := &tg.InputChannel{ChannelID: channel.ID, AccessHash: channel.AccessHash}
+	if _, err := f.router.onChannelsJoinChannelForNews(f.viewerCtx(), input); err != nil {
+		t.Fatalf("for_news join: %v", err)
+	}
+	if added, _ := f.feed.IsFeedNewsChannel(f.ctx, f.viewer.ID, channel.ID); !added {
+		t.Fatal("news entry not recorded")
+	}
+	if _, err := f.router.onChannelsLeaveChannel(f.viewerCtx(), input); err != nil {
+		t.Fatalf("leave: %v", err)
+	}
+	if added, _ := f.feed.IsFeedNewsChannel(f.ctx, f.viewer.ID, channel.ID); added {
+		t.Fatal("news entry survived leave")
+	}
+}
+
+// The per-user News list is bounded like the hidden-channel set.
+func TestLayer237NewsListBounded(t *testing.T) {
+	feed := memory.NewFeedStore()
+	r := New(Config{}, Deps{Feed: feed}, zaptest.NewLogger(t), clock.System)
+	ctx := context.Background()
+	for i := 0; i < domain.MaxFeedChannels; i++ {
+		if err := r.addFeedNewsChannelBounded(ctx, 42, int64(i+1), 1); err != nil {
+			t.Fatalf("add %d: %v", i, err)
+		}
+	}
+	if err := r.addFeedNewsChannelBounded(ctx, 42, int64(domain.MaxFeedChannels+1), 1); err == nil {
+		t.Fatal("news list exceeded its bound")
+	}
+	if entries, _ := feed.ListFeedNewsChannels(ctx, 42, domain.MaxFeedChannels+1); len(entries) > domain.MaxFeedChannels {
+		t.Fatalf("news list size = %d, want <= %d", len(entries), domain.MaxFeedChannels)
+	}
+}

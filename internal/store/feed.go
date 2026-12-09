@@ -82,6 +82,15 @@ type FeedStore interface {
 	GetFeedSettings(ctx context.Context, userID int64) (FeedSettings, bool, error)
 	// SetFeedSettings replaces the viewer's feed settings.
 	SetFeedSettings(ctx context.Context, settings FeedSettings) error
+	// SetFeedOpenAdded updates only the selected-tab flag, so a concurrent
+	// unrelated update is not overwritten.
+	SetFeedOpenAdded(ctx context.Context, userID int64, openAdded bool) error
+	// SetFeedExpandedView updates only the expanded-view flag.
+	SetFeedExpandedView(ctx context.Context, userID int64, expandedView bool) error
+	// SetFeedForYouSettings updates only the For-You translation preferences.
+	// A nil translateToLang or doNotTranslateLangs leaves that field unchanged;
+	// a non-nil empty doNotTranslateLangs clears it.
+	SetFeedForYouSettings(ctx context.Context, userID int64, translateToLang *string, doNotTranslateLangs []string) error
 
 	// ListFeedHiddenChannels lists up to limit of the channels the viewer has
 	// hidden from the feed, newest first.
@@ -91,14 +100,17 @@ type FeedStore interface {
 	// DeleteFeedHiddenChannel unhides a channel from the feed (idempotent).
 	DeleteFeedHiddenChannel(ctx context.Context, userID int64, peer domain.Peer) error
 
-	// ListFeedNewsChannels lists the channels the viewer added to News, newest
-	// first. The Added feed is assembled from these.
-	ListFeedNewsChannels(ctx context.Context, userID int64) ([]FeedNewsChannel, error)
+	// ListFeedNewsChannels lists up to limit of the channels the viewer added to
+	// News, newest first. The Added feed is assembled from these.
+	ListFeedNewsChannels(ctx context.Context, userID int64, limit int) ([]FeedNewsChannel, error)
 	// AddFeedNewsChannel adds a channel to the viewer's News list (idempotent).
 	AddFeedNewsChannel(ctx context.Context, userID, channelID int64, addedAt int) error
 	// RemoveFeedNewsChannel removes a channel from the viewer's News list
 	// (idempotent).
 	RemoveFeedNewsChannel(ctx context.Context, userID, channelID int64) error
+	// RemoveFeedNewsChannelForChannel removes a channel from every viewer's News
+	// list (channel deletion).
+	RemoveFeedNewsChannelForChannel(ctx context.Context, channelID int64) error
 	// IsFeedNewsChannel reports whether the channel is in the viewer's News list.
 	IsFeedNewsChannel(ctx context.Context, userID, channelID int64) (bool, error)
 }

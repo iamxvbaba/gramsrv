@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/iamxvbaba/td/tg"
 	"github.com/iamxvbaba/td/tgerr"
@@ -45,6 +46,35 @@ func simBindUnavailableErr() error {
 	return tgerr.New(400, "SIM_BIND_UNAVAILABLE")
 }
 
+const (
+	simBindRequestRatePrefix = "simbind:request:"
+	simBindConfirmRatePrefix = "simbind:confirm:"
+)
+
+// checkSIMBindRateLimit bounds challenge issuance and guesses per caller. Without
+// it a caller could reset the per-challenge attempt cap indefinitely by
+// re-requesting, so the deployment code would not be brute-force bounded.
+func (r *Router) checkSIMBindRateLimit(ctx context.Context, prefix string, limit int, window time.Duration) error {
+	if r.deps.Limiter == nil || limit <= 0 {
+		return nil
+	}
+	subject, ok := rateLimitSubject(ctx)
+	if !ok {
+		return nil
+	}
+	allowed, retryAfter, err := r.deps.Limiter.AllowN(ctx, prefix+subject, 1, limit, window)
+	if err != nil {
+		return internalErr()
+	}
+	if allowed {
+		return nil
+	}
+	if retryAfter <= 0 {
+		retryAfter = 1
+	}
+	return floodWaitErr(retryAfter)
+}
+
 func (r *Router) simBindService() (SIMBindService, error) {
 	if r.deps.SIMBind == nil {
 		return nil, simBindUnavailableErr()
@@ -59,6 +89,9 @@ func (r *Router) onAccountRequestSimBind(ctx context.Context, _ *tg.AccountReque
 	}
 	service, err := r.simBindService()
 	if err != nil {
+		return nil, err
+	}
+	if err := r.checkSIMBindRateLimit(ctx, simBindRequestRatePrefix, 5, time.Hour); err != nil {
 		return nil, err
 	}
 	sent, err := service.Request(ctx, userID)
@@ -83,6 +116,9 @@ func (r *Router) onAccountConfirmSimBind(ctx context.Context, req *tg.AccountCon
 	if err != nil {
 		return nil, err
 	}
+	if err := r.checkSIMBindRateLimit(ctx, simBindConfirmRatePrefix, 20, time.Hour); err != nil {
+		return nil, err
+	}
 	authKeyID, _ := AuthKeyIDFrom(ctx)
 	state, err := service.Confirm(ctx, userID, req.PhoneCodeHash, req.PhoneCode, authKeyID)
 	if err != nil {
@@ -98,6 +134,9 @@ func (r *Router) onAccountRequestSimBindOutbound(ctx context.Context, _ *tg.Acco
 	}
 	service, err := r.simBindService()
 	if err != nil {
+		return nil, err
+	}
+	if err := r.checkSIMBindRateLimit(ctx, simBindRequestRatePrefix, 5, time.Hour); err != nil {
 		return nil, err
 	}
 	challenge, err := service.RequestOutbound(ctx, userID)
@@ -121,6 +160,9 @@ func (r *Router) onAccountConfirmSimBindOutbound(ctx context.Context, req *tg.Ac
 	}
 	service, err := r.simBindService()
 	if err != nil {
+		return nil, err
+	}
+	if err := r.checkSIMBindRateLimit(ctx, simBindConfirmRatePrefix, 20, time.Hour); err != nil {
 		return nil, err
 	}
 	authKeyID, _ := AuthKeyIDFrom(ctx)

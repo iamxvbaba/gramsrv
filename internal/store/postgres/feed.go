@@ -250,12 +250,18 @@ WHERE user_id=$1 AND peer_type=$2 AND peer_id=$3`, userID, string(peer.Type), pe
 	return nil
 }
 
-func (s *FeedStore) ListFeedNewsChannels(ctx context.Context, userID int64) ([]store.FeedNewsChannel, error) {
+func (s *FeedStore) ListFeedNewsChannels(ctx context.Context, userID int64, limit int) ([]store.FeedNewsChannel, error) {
 	if s == nil || s.db == nil || userID == 0 {
 		return nil, domain.ErrFeedInvalid
 	}
-	rows, err := s.db.Query(ctx, `SELECT channel_id,added_at FROM feed_news_channels
-WHERE user_id=$1 ORDER BY added_at DESC, channel_id`, userID)
+	query := `SELECT channel_id,added_at FROM feed_news_channels
+WHERE user_id=$1 ORDER BY added_at DESC, channel_id`
+	args := []any{userID}
+	if limit > 0 {
+		query += fmt.Sprintf(" LIMIT $%d", len(args)+1)
+		args = append(args, limit)
+	}
+	rows, err := s.db.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list feed news channels: %w", err)
 	}
@@ -310,4 +316,59 @@ func (s *FeedStore) IsFeedNewsChannel(ctx context.Context, userID, channelID int
 		return false, fmt.Errorf("query feed news channel: %w", err)
 	}
 	return exists, nil
+}
+
+func (s *FeedStore) RemoveFeedNewsChannelForChannel(ctx context.Context, channelID int64) error {
+	if s == nil || s.db == nil || channelID == 0 {
+		return domain.ErrFeedInvalid
+	}
+	if _, err := s.db.Exec(ctx, `DELETE FROM feed_news_channels WHERE channel_id=$1`, channelID); err != nil {
+		return fmt.Errorf("remove feed news channel for channel: %w", err)
+	}
+	return nil
+}
+
+func (s *FeedStore) SetFeedOpenAdded(ctx context.Context, userID int64, openAdded bool) error {
+	if s == nil || s.db == nil || userID == 0 {
+		return domain.ErrFeedInvalid
+	}
+	_, err := s.db.Exec(ctx, `INSERT INTO feed_settings (user_id,open_added,filter_ids,for_you_do_not_translate_langs,updated_at)
+VALUES($1,$2,'{}','{}',now())
+ON CONFLICT (user_id) DO UPDATE SET open_added=EXCLUDED.open_added, updated_at=now()`, userID, openAdded)
+	if err != nil {
+		return fmt.Errorf("set feed open_added: %w", err)
+	}
+	return nil
+}
+
+func (s *FeedStore) SetFeedExpandedView(ctx context.Context, userID int64, expandedView bool) error {
+	if s == nil || s.db == nil || userID == 0 {
+		return domain.ErrFeedInvalid
+	}
+	_, err := s.db.Exec(ctx, `INSERT INTO feed_settings (user_id,expanded_view,filter_ids,for_you_do_not_translate_langs,updated_at)
+VALUES($1,$2,'{}','{}',now())
+ON CONFLICT (user_id) DO UPDATE SET expanded_view=EXCLUDED.expanded_view, updated_at=now()`, userID, expandedView)
+	if err != nil {
+		return fmt.Errorf("set feed expanded_view: %w", err)
+	}
+	return nil
+}
+
+func (s *FeedStore) SetFeedForYouSettings(ctx context.Context, userID int64, translateToLang *string, doNotTranslateLangs []string) error {
+	if s == nil || s.db == nil || userID == 0 {
+		return domain.ErrFeedInvalid
+	}
+	// A nil translateToLang / doNotTranslateLangs leaves the column unchanged via
+	// COALESCE; a non-nil empty slice clears it. filter_ids keeps its default on
+	// insert and is untouched on conflict.
+	_, err := s.db.Exec(ctx, `INSERT INTO feed_settings (user_id,for_you_translate_to_lang,for_you_do_not_translate_langs,filter_ids,updated_at)
+VALUES($1,COALESCE($2,''),COALESCE($3,'{}'),'{}',now())
+ON CONFLICT (user_id) DO UPDATE SET
+for_you_translate_to_lang=COALESCE($2, feed_settings.for_you_translate_to_lang),
+for_you_do_not_translate_langs=COALESCE($3, feed_settings.for_you_do_not_translate_langs),
+updated_at=now()`, userID, translateToLang, doNotTranslateLangs)
+	if err != nil {
+		return fmt.Errorf("set feed for-you settings: %w", err)
+	}
+	return nil
 }

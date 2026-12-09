@@ -441,7 +441,7 @@ func (r *Router) onChannelsJoinChannelForNews(ctx context.Context, input tg.Inpu
 		}
 	}
 	if channelID != 0 {
-		if err := r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, now); err != nil {
+		if err := r.addFeedNewsChannelBounded(ctx, userID, channelID, now); err != nil {
 			r.log.Warn("record news channel after join failed",
 				zap.Int64("user_id", userID), zap.Int64("channel_id", channelID), zap.Error(err))
 		}
@@ -481,6 +481,25 @@ func joinResultChannelID(result tg.MessagesChatInviteJoinResultClass) int64 {
 	return 0
 }
 
+// addFeedNewsChannelBounded records a channel in the viewer's News list, bounding
+// the list size like the hidden-channel set. Re-adding an existing entry refreshes
+// its timestamp.
+func (r *Router) addFeedNewsChannelBounded(ctx context.Context, userID, channelID int64, addedAt int) error {
+	existing, err := r.deps.Feed.ListFeedNewsChannels(ctx, userID, domain.MaxFeedChannels+1)
+	if err != nil {
+		return err
+	}
+	for _, entry := range existing {
+		if entry.ChannelID == channelID {
+			return r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, addedAt)
+		}
+	}
+	if len(existing) >= domain.MaxFeedChannels {
+		return domain.ErrFeedInvalid
+	}
+	return r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, addedAt)
+}
+
 func (r *Router) onChannelsLeaveChannel(ctx context.Context, input tg.InputChannelClass) (tg.UpdatesClass, error) {
 	if r.deps.Channels == nil {
 		return nil, notImplementedErr()
@@ -496,6 +515,13 @@ func (r *Router) onChannelsLeaveChannel(ctx context.Context, input tg.InputChann
 	res, err := r.deps.Channels.LeaveChannel(ctx, userID, channelID, int(r.clock.Now().Unix()))
 	if err != nil {
 		return nil, channelAdminErr(err)
+	}
+	// Leaving drops the channel from the viewer's News "Added" list too.
+	if r.deps.Feed != nil {
+		if err := r.deps.Feed.RemoveFeedNewsChannel(ctx, userID, res.Channel.ID); err != nil {
+			r.log.Warn("remove news channel after leave failed",
+				zap.Int64("user_id", userID), zap.Int64("channel_id", res.Channel.ID), zap.Error(err))
+		}
 	}
 	r.invalidateChannelFullBotInfoCacheForChannel(res.Channel.ID)
 	r.removeOnlineChannelMemberships(res.Channel.ID, userID)

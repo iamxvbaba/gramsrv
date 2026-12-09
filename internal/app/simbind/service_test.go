@@ -128,6 +128,28 @@ func TestReportStateWeakensBound(t *testing.T) {
 	}
 }
 
+// A fresh bind updates only the bind fields, so a weak flag set by a concurrent
+// report is preserved.
+func TestRebindPreservesWeak(t *testing.T) {
+	ctx := context.Background()
+	service, _ := newTestService(t)
+	sent, _ := service.Request(ctx, 7)
+	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345", [8]byte{1}); err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+	if _, err := service.ReportState(ctx, 7, true, true); err != nil {
+		t.Fatalf("ReportState: %v", err)
+	}
+	sent2, _ := service.Request(ctx, 7)
+	if _, err := service.Confirm(ctx, 7, sent2.PhoneCodeHash, "12345", [8]byte{1}); err != nil {
+		t.Fatalf("re-Confirm: %v", err)
+	}
+	state, _ := service.GetState(ctx, 7)
+	if !state.Weak {
+		t.Fatalf("state = %#v, want weak preserved across re-bind", state)
+	}
+}
+
 func TestReportDiagnosticsBounds(t *testing.T) {
 	ctx := context.Background()
 	service, _ := newTestService(t)

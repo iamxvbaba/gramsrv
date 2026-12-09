@@ -93,6 +93,22 @@ func (s *SIMBindStore) MarkSIMBindWeak(_ context.Context, userID int64) error {
 	return nil
 }
 
+func (s *SIMBindStore) MarkSIMBindBound(_ context.Context, userID int64, primary bool, primaryAuthKey string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.states[userID]
+	state.UserID = userID
+	state.Bound = true
+	if primary {
+		state.Primary = true
+	}
+	if primaryAuthKey != "" {
+		state.PrimaryAuthKey = primaryAuthKey
+	}
+	s.states[userID] = state
+	return nil
+}
+
 func (s *SIMBindStore) DeleteSIMBindChallenge(_ context.Context, userID int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

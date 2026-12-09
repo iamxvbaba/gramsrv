@@ -34,4 +34,9 @@ type SIMBindStore interface {
 	// without touching Bound/Primary/PrimaryAuthKey, so a client-reported SIM
 	// change cannot clobber a concurrent bind.
 	MarkSIMBindWeak(ctx context.Context, userID int64) error
+
+	// MarkSIMBindBound atomically sets the bind fields (bound, primary and the
+	// binding auth key) without touching Weak/Required/Restricted/UntilDate, so a
+	// concurrent MarkSIMBindWeak is preserved.
+	MarkSIMBindBound(ctx context.Context, userID int64, primary bool, primaryAuthKey string) error
 }

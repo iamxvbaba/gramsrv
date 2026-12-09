@@ -84,7 +84,7 @@ func TestTL237FeedSettingsSimBindStoresPostgres(t *testing.T) {
 	if err := feed.AddFeedNewsChannel(ctx, feedUser, 777, 200); err != nil {
 		t.Fatalf("update feed news channel: %v", err)
 	}
-	news, err := feed.ListFeedNewsChannels(ctx, feedUser)
+	news, err := feed.ListFeedNewsChannels(ctx, feedUser, 100)
 	if err != nil || len(news) != 1 || news[0].ChannelID != 777 || news[0].AddedAt != 200 {
 		t.Fatalf("ListFeedNewsChannels = %+v err=%v", news, err)
 	}
@@ -94,7 +94,7 @@ func TestTL237FeedSettingsSimBindStoresPostgres(t *testing.T) {
 	if err := feed.RemoveFeedNewsChannel(ctx, feedUser, 777); err != nil {
 		t.Fatalf("RemoveFeedNewsChannel: %v", err)
 	}
-	if news, _ := feed.ListFeedNewsChannels(ctx, feedUser); len(news) != 0 {
+	if news, _ := feed.ListFeedNewsChannels(ctx, feedUser, 100); len(news) != 0 {
 		t.Fatalf("news channels after remove = %+v", news)
 	}
 

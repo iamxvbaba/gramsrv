@@ -244,3 +244,22 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   plain constant hash cannot shadow a non-default mode; a row at or above the
   floor is still served verbatim (operator configs stay authoritative).
 - The feed settings handlers return `INPUT_REQUEST_INVALID` on a nil request.
+
+### Fourth review follow-ups
+
+- SIM-bind challenge issuance and confirmation are rate-limited per caller
+  (`simbind:request:` 5/h, `simbind:confirm:` 20/h), so re-requesting can no longer
+  reset the per-challenge attempt cap into unlimited guessing blocks.
+- The News list is bounded like the hidden set: `addFeedNewsChannelBounded` caps at
+  `domain.MaxFeedChannels` and `ListFeedNewsChannels` takes a limit.
+- Leaving a channel (`onChannelsLeaveChannel`) and deleting one
+  (`onChannelsDeleteChannel`, plus its linked monoforum via
+  `RemoveFeedNewsChannelForChannel`) drop the channel from the News list.
+- `bind` updates only the bind fields (`MarkSIMBindBound`), so it preserves a
+  concurrent `MarkSIMBindWeak`.
+- `feedNewsCandidateChannels` propagates a store error instead of silently falling
+  back to the regular feed.
+- The feed settings setters update only the affected columns
+  (`SetFeedOpenAdded`/`SetFeedExpandedView`/`SetFeedForYouSettings`), removing the
+  read-modify-write.
+- `feed.getSponsoredMessages` is now behind the News feed gate.

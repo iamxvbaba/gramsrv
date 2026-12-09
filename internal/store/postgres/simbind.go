@@ -160,6 +160,25 @@ WHERE user_id=$1 AND bound = true`, userID); err != nil {
 	return nil
 }
 
+// MarkSIMBindBound atomically sets only the bind fields, preserving a concurrent
+// weak/required/restricted/until_date update.
+func (s *SIMBindStore) MarkSIMBindBound(ctx context.Context, userID int64, primary bool, primaryAuthKey string) error {
+	if s == nil || s.db == nil || userID == 0 {
+		return domain.ErrSIMBindStateInvalid
+	}
+	_, err := s.db.Exec(ctx, `INSERT INTO sim_bind_state (user_id,bound,primary_sim,primary_auth_key,updated_at)
+VALUES($1,true,$2,$3,now())
+ON CONFLICT (user_id) DO UPDATE SET
+bound = true,
+primary_sim = sim_bind_state.primary_sim OR EXCLUDED.primary_sim,
+primary_auth_key = EXCLUDED.primary_auth_key,
+updated_at = now()`, userID, primary, primaryAuthKey)
+	if err != nil {
+		return fmt.Errorf("mark sim bind bound: %w", err)
+	}
+	return nil
+}
+
 func (s *SIMBindStore) DeleteSIMBindChallenge(ctx context.Context, userID int64) error {
 	if s == nil || s.db == nil || userID == 0 {
 		return domain.ErrSIMBindStateInvalid
