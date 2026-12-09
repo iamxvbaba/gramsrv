@@ -1661,3 +1661,10 @@ textarea:focus {
   align-items: center;
   gap: 0.4rem;
 }
+
+/* Alerts inside Server Settings sections need vertical breathing room; the
+   base .alert carries no margin, so the Vault warning sat flush against the
+   table beneath it. */
+.settings-panel .alert {
+  margin: 0.75rem 0;
+}
