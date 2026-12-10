@@ -17,6 +17,32 @@ const (
 	SIMBindMatchToken SIMBindChallengeMatch = "token"
 )
 
+// SIMBindChallengeKind partitions the single per-user challenge by flow, so an
+// incoming-code request and an outbound-token request do not invalidate each
+// other.
+type SIMBindChallengeKind string
+
+const (
+	SIMBindChallengeKindCode  SIMBindChallengeKind = "code"
+	SIMBindChallengeKindToken SIMBindChallengeKind = "token"
+)
+
+// Kind returns the challenge partition the match refers to.
+func (m SIMBindChallengeMatch) Kind() SIMBindChallengeKind {
+	if m == SIMBindMatchToken {
+		return SIMBindChallengeKindToken
+	}
+	return SIMBindChallengeKindCode
+}
+
+// KindOfChallenge derives the partition of a challenge from its secret.
+func KindOfChallenge(challenge domain.SIMBindChallenge) SIMBindChallengeKind {
+	if challenge.Token != "" {
+		return SIMBindChallengeKindToken
+	}
+	return SIMBindChallengeKindCode
+}
+
 // SIMBindStore persists the Layer 237 account SIM-bind state and the in-flight
 // challenge. It stores only per-account bookkeeping; there is no telephony
 // backend in this deployment.
@@ -27,9 +53,11 @@ type SIMBindStore interface {
 	// SetSIMBindState upserts the account's SIM-bind state.
 	SetSIMBindState(ctx context.Context, state domain.SIMBindState) error
 
-	// GetSIMBindChallenge loads the account's in-flight challenge.
-	GetSIMBindChallenge(ctx context.Context, userID int64) (domain.SIMBindChallenge, bool, error)
-	// SetSIMBindChallenge upserts the account's in-flight challenge.
+	// GetSIMBindChallenge loads the account's in-flight challenge for the given
+	// flow (code or token).
+	GetSIMBindChallenge(ctx context.Context, userID int64, match SIMBindChallengeMatch) (domain.SIMBindChallenge, bool, error)
+	// SetSIMBindChallenge upserts the account's in-flight challenge for the flow
+	// implied by the challenge's secret.
 	SetSIMBindChallenge(ctx context.Context, challenge domain.SIMBindChallenge) error
 	// IncrementSIMBindChallengeAttempts atomically increments the failed-attempt
 	// counter of the challenge identified by the given field/value. found=false

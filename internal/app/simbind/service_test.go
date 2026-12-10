@@ -77,8 +77,7 @@ func TestConfirmLocksAfterMaxAttempts(t *testing.T) {
 
 // Confirming a stale challenge hash must not consume a challenge that was
 // reissued in the meantime (the consume is identity-matched).
-func TestConfirmDoesNotConsumeReissuedChallenge(t *testing.T) {
-	ctx := context.Background()
+func TestConfirmDoesNotConsumeReissuedChallenge(t *testing.T) {	ctx := context.Background()
 	counter := 0
 	randFn := func(buf []byte) (int, error) {
 		counter++
@@ -199,5 +198,26 @@ func TestReportDiagnosticsBounds(t *testing.T) {
 	}
 	if _, err := service.ReportDiagnostics(ctx, 7, 1); err != nil {
 		t.Fatalf("valid diagnostics: %v", err)
+	}
+}
+
+// The incoming-code and outbound-token challenges are separate rows, so issuing
+// one does not invalidate the other.
+func TestIncomingAndOutboundChallengesCoexist(t *testing.T) {
+	ctx := context.Background()
+	service, _ := newTestService(t)
+	incoming, err := service.Request(ctx, 7)
+	if err != nil {
+		t.Fatalf("Request: %v", err)
+	}
+	outbound, err := service.RequestOutbound(ctx, 7)
+	if err != nil {
+		t.Fatalf("RequestOutbound: %v", err)
+	}
+	if _, err := service.Confirm(ctx, 7, incoming.PhoneCodeHash, "12345", [8]byte{1}); err != nil {
+		t.Fatalf("incoming confirm after outbound request: %v", err)
+	}
+	if _, err := service.ConfirmOutbound(ctx, 7, outbound.Token, [8]byte{1}); err != nil {
+		t.Fatalf("outbound confirm: %v", err)
 	}
 }

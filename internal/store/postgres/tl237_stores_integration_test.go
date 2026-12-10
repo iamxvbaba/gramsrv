@@ -133,7 +133,7 @@ func TestTL237FeedSettingsSimBindStoresPostgres(t *testing.T) {
 	if err := simb.SetSIMBindChallenge(ctx, challenge); err != nil {
 		t.Fatalf("re-set SIMBindChallenge: %v", err)
 	}
-	if got, found, err := simb.GetSIMBindChallenge(ctx, simbUser); err != nil || !found || got.Token != "tok" || len(got.Numbers) != 1 {
+	if got, found, err := simb.GetSIMBindChallenge(ctx, simbUser, store.SIMBindMatchToken); err != nil || !found || got.Token != "tok" || len(got.Numbers) != 1 {
 		t.Fatalf("GetSIMBindChallenge = %+v found=%v err=%v", got, found, err)
 	}
 	// Failed attempts increment atomically for the matching challenge; a stale
@@ -163,13 +163,13 @@ func TestTL237FeedSettingsSimBindStoresPostgres(t *testing.T) {
 	if err := simb.DeleteSIMBindChallenge(ctx, simbUser, store.SIMBindMatchToken, "tok"); err != nil {
 		t.Fatalf("DeleteSIMBindChallenge(stale): %v", err)
 	}
-	if _, found, _ := simb.GetSIMBindChallenge(ctx, simbUser); !found {
+	if _, found, _ := simb.GetSIMBindChallenge(ctx, simbUser, store.SIMBindMatchToken); !found {
 		t.Fatal("stale delete cleared a reissued challenge")
 	}
 	if err := simb.DeleteSIMBindChallenge(ctx, simbUser, store.SIMBindMatchToken, "tok2"); err != nil {
 		t.Fatalf("DeleteSIMBindChallenge: %v", err)
 	}
-	if _, found, _ := simb.GetSIMBindChallenge(ctx, simbUser); found {
+	if _, found, _ := simb.GetSIMBindChallenge(ctx, simbUser, store.SIMBindMatchToken); found {
 		t.Fatal("challenge still present after delete")
 	}
 	// A client-reported SIM change weakens the bound state without touching the

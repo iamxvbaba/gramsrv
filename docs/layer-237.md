@@ -329,3 +329,16 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - `feed.getForYou(limit:1)` skips the per-channel history reads when the prompt
   alone fills the page.
 - `feed.getFeed` applies the request's `FeedSourcesSettings.exclude_archive`.
+
+### Tenth review follow-ups
+
+- `Confirm`/`ConfirmOutbound` consume the identity-matched challenge *first* and
+  return `SIMBindChallengeInvalid` when the consume finds nothing, so only one
+  concurrent confirm (and only a confirm of the current challenge) binds; if the
+  subsequent bind write fails, the consumed challenge is restored so the client
+  can retry.
+- The per-user challenge is partitioned by kind (`(user_id, kind)`), so an
+  incoming-code request and an outbound-token request no longer invalidate each
+  other.
+- `feed.translatePosts` bounds each text's byte length and rejects invalid UTF-8
+  (the translation service also bounds the total input).

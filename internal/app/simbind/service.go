@@ -103,7 +103,7 @@ func (s *Service) Request(ctx context.Context, userID int64) (domain.SIMBindSent
 // can be projected onto that session. Failed attempts are counted and the
 // challenge is consumed atomically so two concurrent confirms cannot both win.
 func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phoneCode string, authKeyID [8]byte) (domain.SIMBindState, error) {
-	challenge, found, err := s.store.GetSIMBindChallenge(ctx, userID)
+	challenge, found, err := s.store.GetSIMBindChallenge(ctx, userID, store.SIMBindMatchPhoneCodeHash)
 	if err != nil {
 		return domain.SIMBindState{}, err
 	}
@@ -125,14 +125,19 @@ func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phon
 		}
 		return domain.SIMBindState{}, domain.ErrSIMBindCodeInvalid
 	}
-	// Persist the bind before consuming the single-use challenge, so a failed
-	// state write leaves the verified challenge usable for a retry. Binding is
-	// idempotent, so a concurrent winner that consumed first is harmless.
-	state, err := s.bind(ctx, userID, authKeyID, true)
+	// Consume the single-use challenge first so that only one concurrent confirm
+	// (or a confirm of the current, not a reissued, challenge) can bind. If the
+	// bind write then fails, restore the challenge so the client can retry.
+	consumed, ok, err := s.store.ConsumeSIMBindChallenge(ctx, userID, store.SIMBindMatchPhoneCodeHash, phoneCodeHash)
 	if err != nil {
 		return domain.SIMBindState{}, err
 	}
-	if _, _, err := s.store.ConsumeSIMBindChallenge(ctx, userID, store.SIMBindMatchPhoneCodeHash, phoneCodeHash); err != nil {
+	if !ok {
+		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
+	}
+	state, err := s.bind(ctx, userID, authKeyID, true)
+	if err != nil {
+		_ = s.store.SetSIMBindChallenge(ctx, consumed)
 		return domain.SIMBindState{}, err
 	}
 	return state, nil
@@ -160,7 +165,7 @@ func (s *Service) RequestOutbound(ctx context.Context, userID int64) (domain.SIM
 // ConfirmOutbound verifies the outbound token and marks the SIM bound. The
 // challenge is consumed atomically so a replay or concurrent confirm is rejected.
 func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token string, authKeyID [8]byte) (domain.SIMBindState, error) {
-	challenge, found, err := s.store.GetSIMBindChallenge(ctx, userID)
+	challenge, found, err := s.store.GetSIMBindChallenge(ctx, userID, store.SIMBindMatchToken)
 	if err != nil {
 		return domain.SIMBindState{}, err
 	}
@@ -172,12 +177,17 @@ func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token strin
 		_ = s.store.DeleteSIMBindChallenge(ctx, userID, store.SIMBindMatchToken, token)
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
-	// Persist before consuming (see Confirm).
-	state, err := s.bind(ctx, userID, authKeyID, false)
+	// Consume first; only the winner binds (see Confirm).
+	consumed, ok, err := s.store.ConsumeSIMBindChallenge(ctx, userID, store.SIMBindMatchToken, token)
 	if err != nil {
 		return domain.SIMBindState{}, err
 	}
-	if _, _, err := s.store.ConsumeSIMBindChallenge(ctx, userID, store.SIMBindMatchToken, token); err != nil {
+	if !ok {
+		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
+	}
+	state, err := s.bind(ctx, userID, authKeyID, false)
+	if err != nil {
+		_ = s.store.SetSIMBindChallenge(ctx, consumed)
 		return domain.SIMBindState{}, err
 	}
 	return state, nil

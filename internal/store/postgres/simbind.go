@@ -63,14 +63,14 @@ updated_at=now()`,
 	return nil
 }
 
-func (s *SIMBindStore) GetSIMBindChallenge(ctx context.Context, userID int64) (domain.SIMBindChallenge, bool, error) {
+func (s *SIMBindStore) GetSIMBindChallenge(ctx context.Context, userID int64, match store.SIMBindChallengeMatch) (domain.SIMBindChallenge, bool, error) {
 	if s == nil || s.db == nil || userID == 0 {
 		return domain.SIMBindChallenge{}, false, domain.ErrSIMBindStateInvalid
 	}
 	var challenge domain.SIMBindChallenge
 	var numbers []string
 	err := s.db.QueryRow(ctx, `SELECT user_id,token,phone_code_hash,expires,numbers,attempts
-FROM sim_bind_challenge WHERE user_id=$1`, userID).
+FROM sim_bind_challenge WHERE user_id=$1 AND kind=$2`, userID, string(match.Kind())).
 		Scan(&challenge.UserID, &challenge.Token, &challenge.PhoneCodeHash, &challenge.Expires, &numbers, &challenge.Attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.SIMBindChallenge{}, false, nil
@@ -81,7 +81,6 @@ FROM sim_bind_challenge WHERE user_id=$1`, userID).
 	challenge.Numbers = append([]string(nil), numbers...)
 	return challenge, true, nil
 }
-
 func (s *SIMBindStore) SetSIMBindChallenge(ctx context.Context, challenge domain.SIMBindChallenge) error {
 	if s == nil || s.db == nil || challenge.UserID == 0 {
 		return domain.ErrSIMBindStateInvalid
@@ -94,16 +93,16 @@ func (s *SIMBindStore) SetSIMBindChallenge(ctx context.Context, challenge domain
 		numbers = []string{}
 	}
 	_, err := s.db.Exec(ctx, `INSERT INTO sim_bind_challenge
-(user_id,token,phone_code_hash,expires,numbers,attempts,updated_at)
-VALUES($1,$2,$3,$4,$5,$6,now())
-ON CONFLICT (user_id) DO UPDATE SET
+(user_id,kind,token,phone_code_hash,expires,numbers,attempts,updated_at)
+VALUES($1,$2,$3,$4,$5,$6,$7,now())
+ON CONFLICT (user_id,kind) DO UPDATE SET
 token=EXCLUDED.token,
 phone_code_hash=EXCLUDED.phone_code_hash,
 expires=EXCLUDED.expires,
 numbers=EXCLUDED.numbers,
 attempts=EXCLUDED.attempts,
 updated_at=now()`,
-		challenge.UserID, challenge.Token, challenge.PhoneCodeHash, challenge.Expires, numbers, challenge.Attempts)
+		challenge.UserID, string(store.KindOfChallenge(challenge)), challenge.Token, challenge.PhoneCodeHash, challenge.Expires, numbers, challenge.Attempts)
 	if err != nil {
 		return fmt.Errorf("set sim bind challenge: %w", err)
 	}
@@ -118,15 +117,15 @@ func (s *SIMBindStore) IncrementSIMBindChallengeAttempts(ctx context.Context, us
 	switch match {
 	case store.SIMBindMatchPhoneCodeHash:
 		query = `UPDATE sim_bind_challenge SET attempts = attempts + 1, updated_at = now()
-WHERE user_id=$1 AND phone_code_hash=$2 RETURNING attempts`
+WHERE user_id=$1 AND kind=$2 AND phone_code_hash=$3 RETURNING attempts`
 	case store.SIMBindMatchToken:
 		query = `UPDATE sim_bind_challenge SET attempts = attempts + 1, updated_at = now()
-WHERE user_id=$1 AND token=$2 RETURNING attempts`
+WHERE user_id=$1 AND kind=$2 AND token=$3 RETURNING attempts`
 	default:
 		return 0, false, nil
 	}
 	var attempts int
-	err := s.db.QueryRow(ctx, query, userID, value).Scan(&attempts)
+	err := s.db.QueryRow(ctx, query, userID, string(match.Kind()), value).Scan(&attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -143,17 +142,17 @@ func (s *SIMBindStore) ConsumeSIMBindChallenge(ctx context.Context, userID int64
 	var query string
 	switch match {
 	case store.SIMBindMatchPhoneCodeHash:
-		query = `DELETE FROM sim_bind_challenge WHERE user_id=$1 AND phone_code_hash=$2
+		query = `DELETE FROM sim_bind_challenge WHERE user_id=$1 AND kind=$2 AND phone_code_hash=$3
 RETURNING user_id,token,phone_code_hash,expires,numbers,attempts`
 	case store.SIMBindMatchToken:
-		query = `DELETE FROM sim_bind_challenge WHERE user_id=$1 AND token=$2
+		query = `DELETE FROM sim_bind_challenge WHERE user_id=$1 AND kind=$2 AND token=$3
 RETURNING user_id,token,phone_code_hash,expires,numbers,attempts`
 	default:
 		return domain.SIMBindChallenge{}, false, nil
 	}
 	var challenge domain.SIMBindChallenge
 	var numbers []string
-	err := s.db.QueryRow(ctx, query, userID, value).
+	err := s.db.QueryRow(ctx, query, userID, string(match.Kind()), value).
 		Scan(&challenge.UserID, &challenge.Token, &challenge.PhoneCodeHash, &challenge.Expires, &numbers, &challenge.Attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.SIMBindChallenge{}, false, nil
@@ -211,13 +210,13 @@ func (s *SIMBindStore) DeleteSIMBindChallenge(ctx context.Context, userID int64,
 	var query string
 	switch match {
 	case store.SIMBindMatchPhoneCodeHash:
-		query = `DELETE FROM sim_bind_challenge WHERE user_id=$1 AND phone_code_hash=$2`
+		query = `DELETE FROM sim_bind_challenge WHERE user_id=$1 AND kind=$2 AND phone_code_hash=$3`
 	case store.SIMBindMatchToken:
-		query = `DELETE FROM sim_bind_challenge WHERE user_id=$1 AND token=$2`
+		query = `DELETE FROM sim_bind_challenge WHERE user_id=$1 AND kind=$2 AND token=$3`
 	default:
 		return nil
 	}
-	if _, err := s.db.Exec(ctx, query, userID, value); err != nil {
+	if _, err := s.db.Exec(ctx, query, userID, string(match.Kind()), value); err != nil {
 		return fmt.Errorf("delete sim bind challenge: %w", err)
 	}
 	return nil

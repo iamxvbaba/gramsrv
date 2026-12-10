@@ -386,6 +386,11 @@ func (r *Router) onFeedTranslatePosts(ctx context.Context, req *tg.FeedTranslate
 	for i, post := range req.Posts {
 		switch value := post.(type) {
 		case *tg.InputFeedPostText:
+			// Bound each text independently of the count (the service also bounds
+			// the total input bytes).
+			if !utf8.ValidString(value.Text.Text) || len(value.Text.Text) > domain.MaxTranslationInputBytes {
+				return nil, limitInvalidErr()
+			}
 			texts = append(texts, domain.TranslationText{
 				Text:     value.Text.Text,
 				Entities: domainMessageEntitiesForViewer(userID, value.Text.Entities),

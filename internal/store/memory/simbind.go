@@ -12,13 +12,18 @@ import (
 type SIMBindStore struct {
 	mu         sync.Mutex
 	states     map[int64]domain.SIMBindState
-	challenges map[int64]domain.SIMBindChallenge
+	challenges map[simBindChallengeKey]domain.SIMBindChallenge
+}
+
+type simBindChallengeKey struct {
+	userID int64
+	kind   store.SIMBindChallengeKind
 }
 
 func NewSIMBindStore() *SIMBindStore {
 	return &SIMBindStore{
 		states:     make(map[int64]domain.SIMBindState),
-		challenges: make(map[int64]domain.SIMBindChallenge),
+		challenges: make(map[simBindChallengeKey]domain.SIMBindChallenge),
 	}
 }
 
@@ -41,10 +46,10 @@ func (s *SIMBindStore) SetSIMBindState(_ context.Context, state domain.SIMBindSt
 	return nil
 }
 
-func (s *SIMBindStore) GetSIMBindChallenge(_ context.Context, userID int64) (domain.SIMBindChallenge, bool, error) {
+func (s *SIMBindStore) GetSIMBindChallenge(_ context.Context, userID int64, match store.SIMBindChallengeMatch) (domain.SIMBindChallenge, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	challenge, ok := s.challenges[userID]
+	challenge, ok := s.challenges[simBindChallengeKey{userID: userID, kind: match.Kind()}]
 	if !ok {
 		return domain.SIMBindChallenge{}, false, nil
 	}
@@ -54,30 +59,32 @@ func (s *SIMBindStore) GetSIMBindChallenge(_ context.Context, userID int64) (dom
 func (s *SIMBindStore) SetSIMBindChallenge(_ context.Context, challenge domain.SIMBindChallenge) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.challenges[challenge.UserID] = challenge
+	s.challenges[simBindChallengeKey{userID: challenge.UserID, kind: store.KindOfChallenge(challenge)}] = challenge
 	return nil
 }
 
 func (s *SIMBindStore) IncrementSIMBindChallengeAttempts(_ context.Context, userID int64, match store.SIMBindChallengeMatch, value string) (int, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	challenge, ok := s.challenges[userID]
+	key := simBindChallengeKey{userID: userID, kind: match.Kind()}
+	challenge, ok := s.challenges[key]
 	if !ok || !matchSIMBindChallenge(challenge, match, value) {
 		return 0, false, nil
 	}
 	challenge.Attempts++
-	s.challenges[userID] = challenge
+	s.challenges[key] = challenge
 	return challenge.Attempts, true, nil
 }
 
 func (s *SIMBindStore) ConsumeSIMBindChallenge(_ context.Context, userID int64, match store.SIMBindChallengeMatch, value string) (domain.SIMBindChallenge, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	challenge, ok := s.challenges[userID]
+	key := simBindChallengeKey{userID: userID, kind: match.Kind()}
+	challenge, ok := s.challenges[key]
 	if !ok || !matchSIMBindChallenge(challenge, match, value) {
 		return domain.SIMBindChallenge{}, false, nil
 	}
-	delete(s.challenges, userID)
+	delete(s.challenges, key)
 	return challenge, true, nil
 }
 
@@ -125,10 +132,11 @@ func (s *SIMBindStore) MarkSIMBindBound(_ context.Context, userID int64, primary
 func (s *SIMBindStore) DeleteSIMBindChallenge(_ context.Context, userID int64, match store.SIMBindChallengeMatch, value string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	challenge, ok := s.challenges[userID]
+	key := simBindChallengeKey{userID: userID, kind: match.Kind()}
+	challenge, ok := s.challenges[key]
 	if !ok || !matchSIMBindChallenge(challenge, match, value) {
 		return nil
 	}
-	delete(s.challenges, userID)
+	delete(s.challenges, key)
 	return nil
 }

@@ -14,11 +14,13 @@ CREATE TABLE IF NOT EXISTS sim_bind_state (
 );
 
 CREATE TABLE IF NOT EXISTS sim_bind_challenge (
-    user_id bigint NOT NULL PRIMARY KEY,
+    user_id bigint NOT NULL,
+    kind text NOT NULL DEFAULT 'code',
     token text NOT NULL DEFAULT '',
     phone_code_hash text NOT NULL DEFAULT '',
     expires integer NOT NULL DEFAULT 0,
     numbers text[] NOT NULL DEFAULT '{}',
     attempts integer NOT NULL DEFAULT 0,
-    updated_at timestamptz NOT NULL DEFAULT now()
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, kind)
 );
