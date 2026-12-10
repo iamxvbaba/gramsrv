@@ -72,6 +72,10 @@ type SIMBindStore interface {
 	// DeleteSIMBindChallenge clears the challenge identified by the given
 	// field/value (identity-matched, so it cannot delete a reissued challenge).
 	DeleteSIMBindChallenge(ctx context.Context, userID int64, match SIMBindChallengeMatch, value string) error
+	// RestoreSIMBindChallenge re-inserts a consumed challenge only if no challenge
+	// of that kind exists, so restoring after a failed bind cannot overwrite a
+	// concurrently reissued challenge (ON CONFLICT DO NOTHING semantics).
+	RestoreSIMBindChallenge(ctx context.Context, challenge domain.SIMBindChallenge) error
 
 	// MarkSIMBindWeak atomically weakens a bound state (weak = weak OR bound)
 	// without touching Bound/Primary/PrimaryAuthKey, so a client-reported SIM

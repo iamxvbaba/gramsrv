@@ -52,3 +52,12 @@ func TestNewsFeedModeMergedIntoOperatorConfig(t *testing.T) {
 		t.Fatalf("operator configuration lost: %v", values)
 	}
 }
+
+// A stored config whose body is the JSON literal `null` must not panic the merge.
+func TestNewsFeedModeMergesIntoNullOperatorConfig(t *testing.T) {
+	custom := walletOperatorConfig{domain.AppConfig{Client: "tdesktop", Hash: defaultAppConfigHash + 100, JSON: []byte(`null`)}}
+	values := walletConfigValues(t, NewService(custom, nil, WithNewsFeed(domain.NewsFeedDisabled)))
+	if values["news_feed"] != "disabled" {
+		t.Fatalf("news_feed = %v, want disabled", values["news_feed"])
+	}
+}

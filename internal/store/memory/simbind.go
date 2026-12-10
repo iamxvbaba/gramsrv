@@ -140,3 +140,14 @@ func (s *SIMBindStore) DeleteSIMBindChallenge(_ context.Context, userID int64, m
 	delete(s.challenges, key)
 	return nil
 }
+
+func (s *SIMBindStore) RestoreSIMBindChallenge(_ context.Context, challenge domain.SIMBindChallenge) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := simBindChallengeKey{userID: challenge.UserID, kind: store.KindOfChallenge(challenge)}
+	if _, exists := s.challenges[key]; exists {
+		return nil
+	}
+	s.challenges[key] = challenge
+	return nil
+}

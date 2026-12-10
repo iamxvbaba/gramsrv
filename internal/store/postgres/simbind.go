@@ -221,3 +221,22 @@ func (s *SIMBindStore) DeleteSIMBindChallenge(ctx context.Context, userID int64,
 	}
 	return nil
 }
+
+func (s *SIMBindStore) RestoreSIMBindChallenge(ctx context.Context, challenge domain.SIMBindChallenge) error {
+	if s == nil || s.db == nil || challenge.UserID == 0 {
+		return domain.ErrSIMBindStateInvalid
+	}
+	numbers := challenge.Numbers
+	if numbers == nil {
+		numbers = []string{}
+	}
+	_, err := s.db.Exec(ctx, `INSERT INTO sim_bind_challenge
+(user_id,kind,token,phone_code_hash,expires,numbers,attempts,updated_at)
+VALUES($1,$2,$3,$4,$5,$6,$7,now())
+ON CONFLICT (user_id,kind) DO NOTHING`,
+		challenge.UserID, string(store.KindOfChallenge(challenge)), challenge.Token, challenge.PhoneCodeHash, challenge.Expires, numbers, challenge.Attempts)
+	if err != nil {
+		return fmt.Errorf("restore sim bind challenge: %w", err)
+	}
+	return nil
+}

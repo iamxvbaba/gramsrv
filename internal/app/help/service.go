@@ -377,6 +377,10 @@ func ensureNewsFeed(cfg domain.AppConfig, mode domain.NewsFeedMode) domain.AppCo
 	if err := json.Unmarshal(cfg.JSON, &values); err != nil {
 		return cfg
 	}
+	if values == nil {
+		// A JSON `null` body unmarshals to a nil map; treat it as an empty object.
+		values = map[string]json.RawMessage{}
+	}
 	current := ""
 	if raw, exists := values["news_feed"]; exists {
 		_ = json.Unmarshal(raw, &current)

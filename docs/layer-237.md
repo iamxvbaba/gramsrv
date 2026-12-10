@@ -342,3 +342,12 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   other.
 - `feed.translatePosts` bounds each text's byte length and rejects invalid UTF-8
   (the translation service also bounds the total input).
+
+### Eleventh review follow-ups
+
+- `ensureNewsFeed` treats a stored config body of JSON `null` as an empty object,
+  so it cannot panic on a nil map.
+- The bind-failure restore uses `RestoreSIMBindChallenge` (`ON CONFLICT DO
+  NOTHING`), so it cannot overwrite a concurrently reissued challenge.
+- `feed.translatePosts` bounds `to_lang` by byte length (the translation service
+  additionally restricts it to the ISO 639-1 set).

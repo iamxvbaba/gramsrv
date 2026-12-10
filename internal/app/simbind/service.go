@@ -137,7 +137,7 @@ func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phon
 	}
 	state, err := s.bind(ctx, userID, authKeyID, true)
 	if err != nil {
-		_ = s.store.SetSIMBindChallenge(ctx, consumed)
+		_ = s.store.RestoreSIMBindChallenge(ctx, consumed)
 		return domain.SIMBindState{}, err
 	}
 	return state, nil
@@ -187,7 +187,7 @@ func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token strin
 	}
 	state, err := s.bind(ctx, userID, authKeyID, false)
 	if err != nil {
-		_ = s.store.SetSIMBindChallenge(ctx, consumed)
+		_ = s.store.RestoreSIMBindChallenge(ctx, consumed)
 		return domain.SIMBindState{}, err
 	}
 	return state, nil
