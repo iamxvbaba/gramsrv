@@ -2,7 +2,9 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -121,6 +123,19 @@ func TestStarGiftWalletBindByRefPostgres(t *testing.T) {
 		t.Fatalf("bound host = %+v, want user %d", bound.Host, owner.ID)
 	}
 
+	selector := fmt.Sprintf("0:%x", sha256.Sum256([]byte("gramsrv:"+bound.Slug)))
+	for _, selectors := range [][]string{nil, {bound.Slug}, {selector}} {
+		local, err := claims.LocalWalletCardGifts(ctx, owner.ID, wallet, selectors, bound.ID-1, 1)
+		if err != nil || len(local) != 1 || local[0].ID != bound.ID {
+			t.Fatalf("local inventory for %v = %d items, %v", selectors, len(local), err)
+		}
+	}
+	for _, query := range []struct{ owner, after int64 }{{sender.ID, bound.ID - 1}, {owner.ID, bound.ID}} {
+		local, err := claims.LocalWalletCardGifts(ctx, query.owner, wallet, []string{selector}, query.after, 1)
+		if err != nil || len(local) != 0 {
+			t.Fatalf("unowned or paginated gift returned: %d items, %v", len(local), err)
+		}
+	}
 	var previousOwnerType, previousHostType string
 	var previousOwnerID, previousHostID, actorID int64
 	var action, ledgerWallet string

@@ -468,24 +468,24 @@ VALUES($1,'release',$2,'',$3,$4,$5,$6,$7,$8)`,
 	return gift, nil
 }
 
-func (s *StarGiftClaimStore) LocalWalletCardGiftIDs(ctx context.Context, userID int64, address string, slugs []string, after int64, limit int) ([]int64, error) {
-	rows, err := s.db.Query(ctx, `SELECT g.id FROM unique_star_gifts g
-JOIN peer_star_gifts p ON p.unique_gift_id=g.id
-WHERE g.id>$4 AND g.owner_address=$2 AND g.gift_address='' AND NOT g.burned
-AND p.owner_peer_type='user' AND p.owner_peer_id=$1 AND p.lifecycle_status='exported'
-AND ($3::text[] IS NULL OR g.slug=ANY($3))
-ORDER BY g.id LIMIT $5`, userID, address, slugs, after, limit)
+func (s *StarGiftClaimStore) LocalWalletCardGifts(ctx context.Context, userID int64, address string, selectors []string, after int64, limit int) ([]domain.UniqueStarGift, error) {
+	rows, err := s.db.Query(ctx, uniqueStarGiftQuery(`
+u.id>$4 AND u.owner_address=$2 AND u.gift_address='' AND NOT u.burned
+AND sg.owner_peer_type='user' AND sg.owner_peer_id=$1 AND sg.lifecycle_status='exported'
+AND ($3::text[] IS NULL OR u.slug=ANY($3) OR
+    '0:'||encode(sha256(convert_to('gramsrv:'||u.slug,'UTF8')),'hex')=ANY($3))`)+`
+ORDER BY u.id LIMIT $5`, userID, address, selectors, after, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	ids := make([]int64, 0, limit)
+	gifts := make([]domain.UniqueStarGift, 0, limit)
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
+		gift, err := scanUniqueStarGift(rows)
+		if err != nil {
 			return nil, err
 		}
-		ids = append(ids, id)
+		gifts = append(gifts, gift)
 	}
-	return ids, rows.Err()
+	return gifts, rows.Err()
 }

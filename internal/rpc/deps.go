@@ -1285,14 +1285,10 @@ type Deps struct {
 	// the dev-only checkout behaviour.
 	PaymentProviders PaymentProvidersService
 	// Wallet is the Layer 230 in-app TON wallet; when nil, wallet.* returns WALLET_UNAVAILABLE.
-	Wallet           WalletService
-	LocalWalletCards interface {
-		CardLayout(int64, string) ([]byte, error)
-		SetCardLayout(int64, string, []byte) error
-	}
-	LocalWalletCardGifts interface {
-		LocalWalletCardGiftIDs(context.Context, int64, string, []string, int64, int) ([]int64, error)
-	}
+	Wallet                 WalletService
+	PublicLocalWalletCards bool
+	LocalWalletCards       LocalWalletCardStore
+	LocalWalletCardGifts   LocalWalletCardGiftStore
 	// TonConnect is the TON Connect wallet backend. When nil the wallet.tonConnect*
 	// read-only methods keep their honest empty answers and the stateful ones
 	// refuse, exactly as an unconfigured deployment does.
@@ -1602,4 +1598,12 @@ type PollsService interface {
 	CreatePoll(ctx context.Context, def domain.PollDefinition) error
 	GetPollDefinition(ctx context.Context, pollID int64) (domain.PollDefinition, bool, error)
 	ListPollVotes(ctx context.Context, req domain.PollVotesListRequest) (domain.PollVotesList, error)
+}
+
+type LocalWalletCardStore interface {
+	CardLayout(int64, string) ([]byte, error)
+	SetCardLayout(int64, string, []byte) error
+}
+type LocalWalletCardGiftStore interface {
+	LocalWalletCardGifts(context.Context, int64, string, []string, int64, int) ([]domain.UniqueStarGift, error)
 }

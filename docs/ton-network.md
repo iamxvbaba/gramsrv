@@ -326,8 +326,10 @@ answer; the rest answer honestly rather than pretending:
   possession: the client first calls `wallet.getProofChallenge` and signs the
   returned challenge with the wallet key (`disableBackup` also accepts the account
   2FA password). The shards themselves stay opaque to telesrv.
-- `wallet.setCardStickers` — acknowledges and returns the current card
-  (address/balance); no sticker store.
+- `wallet.setCardStickers` stores the card layout and background for a configured
+  wallet with TON disabled. Only gifts bound to that user’s wallet in the local
+  ledger are eligible. Their address-shaped identifiers are deterministic and
+  are used by clients to match card items.
 - `payments.getOnramp*` / `payments.createOnrampSession` — providers/base
   currencies empty, availability disallowed, limits/quote/session refused (no
   fiat provider configured).
@@ -409,7 +411,9 @@ top-up would be invisible.
   signer and the item contract, so the real client returns `ErrUnavailable`; the
   offline chain implements both.
 - **NFT owner indexer**: the lite-server API cannot list NFTs by owner, so the
-  live client's `wallet.getNfts` reports an empty collection.
+  live client's `wallet.getNfts` reports an empty collection. With TON disabled,
+  a configured wallet lists gifts bound to its address and original owner in
+  the local ledger.
 - **Auction escrow bid index**: the live lite-client cannot enumerate an
   auction's bid ladder, so the reconciler mirrors only the highest bid there; a
   full ladder needs an indexer layered on top (the offline chain has it).

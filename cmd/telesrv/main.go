@@ -2175,11 +2175,8 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 	// TON ledger. The provider (toncenter) is unconfigured by default, so neither
 	// toncenter.* nor balance queries contact any external TON node.
 	var (
-		walletService    rpc.WalletService
-		localWalletCards interface {
-			CardLayout(int64, string) ([]byte, error)
-			SetCardLayout(int64, string, []byte) error
-		}
+		walletService       rpc.WalletService
+		localWalletCards    rpc.LocalWalletCardStore
 		tonConnectService   rpc.TonConnectService
 		tonConnectBridge    http.Handler
 		walletStreamHandler http.Handler
@@ -2320,7 +2317,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		walletOpts = append([]walletapp.ServiceOption{walletapp.WithBalanceSource(walletBalance)}, walletOpts...)
 		walletSvc := walletapp.NewService(walletStore, walletProvider, cfg.AdvertiseIP, walletOpts...)
 		walletService = walletSvc
-		if cfg.WalletInternalTransfers && !cfg.TONEnabled {
+		if !cfg.TONEnabled {
 			localWalletCards = walletStore
 		}
 		if cfg.TONEnabled && strings.TrimSpace(cfg.PublicBaseURL) != "" {
@@ -2449,6 +2446,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		PaymentProviders:             paymentProviderService,
 		Wallet:                       walletService,
 		LocalWalletCardGifts:         postgres.NewStarGiftClaimStore(pool),
+		PublicLocalWalletCards:       cfg.WalletInternalTransfers,
 		LocalWalletCards:             localWalletCards,
 		TonConnect:                   tonConnectService,
 		ChainTransactions:            chainTransactions,

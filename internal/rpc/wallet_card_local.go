@@ -2,7 +2,9 @@ package rpc
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -10,9 +12,31 @@ import (
 	"github.com/iamxvbaba/td/tg"
 	"github.com/iamxvbaba/td/tgerr"
 	"telesrv/internal/domain"
+	"telesrv/internal/ton"
 )
 
 const localWalletGiftPrefix = "gramsrv:"
+
+func localWalletGiftAddress(slug string) string {
+	return fmt.Sprintf("0:%x", sha256.Sum256([]byte(localWalletGiftPrefix+slug)))
+}
+func normalizeLocalWalletGiftAddress(value string) string {
+	if len(value) > 256 {
+		return ""
+	}
+	if strings.HasPrefix(value, localWalletGiftPrefix) {
+		slug := strings.TrimPrefix(value, localWalletGiftPrefix)
+		if slug != "" {
+			return localWalletGiftAddress(slug)
+		}
+		return ""
+	}
+	address, err := ton.ParseAddress(value)
+	if err != nil {
+		return ""
+	}
+	return address.StringRaw()
+}
 
 type localWalletCardLayout struct {
 	Stickers   []tg.InputWalletCardSticker
@@ -36,15 +60,23 @@ func validWalletCardCoordinates(c tg.MediaAreaCoordinates) bool {
 	inRange := func(v, min, max float64) bool { return v >= min && v <= max }
 	radius, hasRadius := c.GetRadius()
 	return inRange(c.X, 0, 100) && inRange(c.Y, 0, 100) && c.W > 0 && c.W <= 100 && c.H > 0 && c.H <= 100 &&
-		!math.IsNaN(c.Rotation) && !math.IsInf(c.Rotation, 0) && (!hasRadius || inRange(radius, 0, 100))
+		inRange(c.Rotation, 0, 360) && (!hasRadius || (radius >= 0 && !math.IsInf(radius, 0)))
 }
 func (r *Router) setLocalWalletCard(ctx context.Context, uid int64, address string, balance int64, req *tg.WalletSetCardStickersRequest) (*tg.WalletCard, error) {
 	if len(req.Stickers) > 10 {
 		return nil, tgerr.New(400, "WALLET_STICKER_LIMIT_EXCEEDED")
 	}
 	seen := make(map[string]bool, len(req.Stickers))
-	for _, item := range req.Stickers {
-		if !strings.HasPrefix(item.NftAddress, localWalletGiftPrefix) || len(item.NftAddress) > 256 || !validWalletCardCoordinates(item.Coordinates) {
+	stickers := append([]tg.InputWalletCardSticker(nil), req.Stickers...)
+	for i := range stickers {
+		item := &stickers[i]
+		item.NftAddress = normalizeLocalWalletGiftAddress(item.NftAddress)
+		rotation := math.Mod(item.Coordinates.Rotation, 360)
+		if rotation < 0 {
+			rotation += 360
+		}
+		item.Coordinates.Rotation = rotation
+		if item.NftAddress == "" || !validWalletCardCoordinates(item.Coordinates) {
 			return nil, tgerr.New(400, "WALLET_STICKER_INVALID")
 		}
 		if seen[item.NftAddress] {
@@ -53,11 +85,14 @@ func (r *Router) setLocalWalletCard(ctx context.Context, uid int64, address stri
 		seen[item.NftAddress] = true
 	}
 	background, _ := req.GetBgNftAddress()
-	if background != "" && !seen[background] {
-		return nil, tgerr.New(400, "WALLET_CARD_BG_NOT_ALLOWED")
+	if background != "" {
+		background = normalizeLocalWalletGiftAddress(background)
+		if !seen[background] {
+			return nil, tgerr.New(400, "WALLET_CARD_BG_NOT_ALLOWED")
+		}
 	}
 	card := &tg.WalletCard{Address: address, Balance: balance}
-	layout := localWalletCardLayout{Stickers: req.Stickers, Background: background}
+	layout := localWalletCardLayout{Stickers: stickers, Background: background}
 	if err := r.renderLocalWalletCard(ctx, uid, card, layout); err != nil {
 		return nil, internalErr()
 	}
@@ -77,11 +112,11 @@ func (r *Router) renderLocalWalletCard(ctx context.Context, uid int64, card *tg.
 	if len(layout.Stickers) == 0 {
 		return nil
 	}
-	slugs := make([]string, 0, len(layout.Stickers))
+	addresses := make([]string, 0, len(layout.Stickers))
 	for _, item := range layout.Stickers {
-		slugs = append(slugs, strings.TrimPrefix(item.NftAddress, localWalletGiftPrefix))
+		addresses = append(addresses, normalizeLocalWalletGiftAddress(item.NftAddress))
 	}
-	items, _, err := r.localWalletCardItems(ctx, uid, card.Address, slugs, 0, len(slugs))
+	items, _, err := r.localWalletCardItems(ctx, uid, card.Address, addresses, 0, len(addresses))
 	if err != nil {
 		return err
 	}
@@ -91,12 +126,13 @@ func (r *Router) renderLocalWalletCard(ctx context.Context, uid int64, card *tg.
 	}
 	stickers := make([]tg.WalletCardSticker, 0, len(items))
 	for _, input := range layout.Stickers {
-		item, ok := owned[input.NftAddress]
+		address := normalizeLocalWalletGiftAddress(input.NftAddress)
+		item, ok := owned[address]
 		if !ok {
 			continue
 		}
 		stickers = append(stickers, tg.WalletCardSticker{Coordinates: input.Coordinates, Nft: item})
-		if input.NftAddress == layout.Background {
+		if address == normalizeLocalWalletGiftAddress(layout.Background) {
 			card.SetBgNftItem(item)
 		}
 	}
@@ -105,33 +141,22 @@ func (r *Router) renderLocalWalletCard(ctx context.Context, uid int64, card *tg.
 	}
 	return nil
 }
-func (r *Router) localWalletCardItems(ctx context.Context, uid int64, address string, slugs []string, after int64, limit int) ([]tg.WalletNftItem, string, error) {
+func (r *Router) localWalletCardItems(ctx context.Context, uid int64, address string, selectors []string, after int64, limit int) ([]tg.WalletNftItem, string, error) {
 	items := []tg.WalletNftItem{}
-	if r.deps.Gifts == nil || r.deps.LocalWalletCardGifts == nil {
+	if r.deps.LocalWalletCardGifts == nil {
 		return items, "", nil
 	}
-	ids, err := r.deps.LocalWalletCardGifts.LocalWalletCardGiftIDs(ctx, uid, address, slugs, after, limit+1)
+	gifts, err := r.deps.LocalWalletCardGifts.LocalWalletCardGifts(ctx, uid, address, selectors, after, limit+1)
 	if err != nil {
 		return nil, "", err
 	}
 	var next string
-	if len(ids) > limit {
-		ids = ids[:limit]
-		next = strconv.FormatInt(ids[limit-1], 10)
+	if len(gifts) > limit {
+		gifts = gifts[:limit]
+		next = strconv.FormatInt(gifts[limit-1].ID, 10)
 	}
-	if len(ids) == 0 {
-		return items, next, nil
-	}
-	gifts, err := r.deps.Gifts.UniqueByIDs(ctx, ids)
-	if err != nil {
-		return nil, "", err
-	}
-	for _, id := range ids {
-		gift, ok := gifts[id]
-		if !ok || gift.Burned || gift.OwnerAddress != address || gift.GiftAddress != "" {
-			continue
-		}
-		item := tg.WalletNftItem{Address: localWalletGiftPrefix + gift.Slug, OwnerAddress: address, Index: strconv.Itoa(gift.Num)}
+	for _, gift := range gifts {
+		item := tg.WalletNftItem{Address: localWalletGiftAddress(gift.Slug), OwnerAddress: address, Index: strconv.Itoa(gift.Num)}
 		item.SetName(gift.Title)
 		item.SetGift(tgUniqueStarGift(gift))
 		items = append(items, item)
@@ -177,6 +202,6 @@ func (r *Router) ownsLocalWalletStatusGift(ctx context.Context, userID int64, gi
 	if err != nil || len(links) != 1 || links[0].UserID != userID || links[0].Address != gift.OwnerAddress {
 		return false, err
 	}
-	ids, err := r.deps.LocalWalletCardGifts.LocalWalletCardGiftIDs(ctx, userID, links[0].Address, []string{gift.Slug}, 0, 1)
-	return len(ids) == 1 && ids[0] == gift.ID, err
+	gifts, err := r.deps.LocalWalletCardGifts.LocalWalletCardGifts(ctx, userID, links[0].Address, []string{gift.Slug}, 0, 1)
+	return len(gifts) == 1 && gifts[0].ID == gift.ID, err
 }
