@@ -192,10 +192,21 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 				excludeArchive = settings.ExcludeArchive
 			}
 			persistSources = true
-		} else if len(settings.FilterIDs) > 0 {
-			// Omitted filter_ids: keep the stored folders.
-			filterIDs = append([]int{}, settings.FilterIDs...)
-			excludeArchive = settings.ExcludeArchive
+		} else {
+			// Omitted filter_ids: keep the stored folders (or, when the viewer has
+			// none, the legacy filter_id) so an exclude_archive-only or empty
+			// settings object does not wipe a persisted multi-folder selection.
+			if len(settings.FilterIDs) > 0 {
+				filterIDs = append([]int{}, settings.FilterIDs...)
+			}
+			// A present exclude_archive flag is authoritative and persisted; an
+			// omitted one keeps the stored preference.
+			if sourceSettings.Flags.Has(0) {
+				excludeArchive = sourceSettings.GetExcludeArchive()
+				persistSources = true
+			} else {
+				excludeArchive = settings.ExcludeArchive
+			}
 		}
 	}
 	// Apply exclude_archive to the effective source set. If nothing is left, the

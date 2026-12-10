@@ -660,6 +660,34 @@ func TestLayer237FeedExcludeArchiveApplied(t *testing.T) {
 	}
 }
 
+// An exclude_archive-only FeedSourcesSettings (flag set, no filter_ids) is
+// applied and persisted, keeping the stored folders.
+func TestLayer237FeedExcludeArchiveOnlyPersists(t *testing.T) {
+	f := newFeedFixture(t)
+	if err := f.feed.SetFeedSources(f.ctx, f.viewer.ID, []int{domain.DialogMainFolderID, 2}, false); err != nil {
+		t.Fatalf("SetFeedSources: %v", err)
+	}
+	req := &tg.FeedGetFeedRequest{Limit: 10}
+	src := tg.FeedSourcesSettings{}
+	src.SetExcludeArchive(true) // no filter_ids
+	req.SetSettings(src)
+	page, err := f.router.onFeedGetFeed(f.viewerCtx(), req)
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	settings := page.(*tg.FeedFeedMessages).Settings
+	if !settings.GetExcludeArchive() {
+		t.Fatal("exclude_archive-only settings was ignored")
+	}
+	if ids := settings.GetFilterIDs(); len(ids) != 2 || ids[0] != domain.DialogMainFolderID || ids[1] != 2 {
+		t.Fatalf("filter_ids = %v, want the stored [%d 2]", ids, domain.DialogMainFolderID)
+	}
+	stored, found, err := f.feed.GetFeedSettings(f.ctx, f.viewer.ID)
+	if err != nil || !found || !stored.ExcludeArchive {
+		t.Fatalf("stored = %+v found=%v err=%v, want exclude_archive persisted", stored, found, err)
+	}
+}
+
 // A FeedSourcesSettings with filter_ids but no exclude_archive flag keeps the
 // stored archive-exclusion preference instead of silently clearing it.
 func TestLayer237FeedPartialSettingsKeepsExcludeArchive(t *testing.T) {

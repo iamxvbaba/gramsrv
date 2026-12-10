@@ -452,3 +452,9 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   flag keeps the stored archive-exclusion preference instead of clearing it.
 - `feed.getForYou` fails the request with `INTERNAL` when the interest-categories
   store read fails, rather than silently dropping the prompt.
+
+### Nineteenth review follow-ups
+
+- An `exclude_archive`-only `FeedSourcesSettings` (flag set, no `filter_ids`) is
+  now applied and persisted while keeping the stored folders; previously the
+  explicit flag was discarded in that branch.
