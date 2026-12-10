@@ -46,6 +46,20 @@ func TestLocalCardCanonicalAddressesAndOwnership(t *testing.T) {
 	if err != nil || len(card.Stickers) != 1 || card.Stickers[0].Coordinates.Rotation != 330 || card.BgNftItem.Address != canonical {
 		t.Fatalf("card save = %+v, %v", card, err)
 	}
+	for _, expected := range []float64{0, 12.5} {
+		req.Stickers[0].Coordinates.SetRadius(expected)
+		if _, err := r.setLocalWalletCard(ctx, 1, "wallet", 0, req); err != nil {
+			t.Fatal(err)
+		}
+		reloaded, err := r.localWalletCard(ctx, 1, "wallet", 0)
+		if err != nil || len(reloaded.Stickers) != 1 {
+			t.Fatalf("reload wallet card: %+v, %v", reloaded, err)
+		}
+		radius, present := reloaded.Stickers[0].Coordinates.GetRadius()
+		if !present || radius != expected {
+			t.Fatalf("reloaded radius = %v, present %v; want %v", radius, present, expected)
+		}
+	}
 	items, next, err := r.localWalletCardItems(ctx, 1, "wallet", nil, 0, 1)
 	if err != nil || len(items) != 1 || next != "3" {
 		t.Fatalf("first page = %d, %q, %v", len(items), next, err)

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"telesrv/deploy"
 	"telesrv/internal/domain"
 	"telesrv/internal/ton"
 )
@@ -151,6 +152,33 @@ func TestStarGiftWalletBindByRefPostgres(t *testing.T) {
 	if err != nil || updated.EmojiStatus() != status {
 		t.Fatalf("retain wallet gift status = %+v, %v", updated.EmojiStatus(), err)
 	}
+	t.Run("rollback clears wallet status", func(t *testing.T) {
+		down, err := deploy.Migrations.ReadFile("migrations/20261203040005_local_wallet_emoji_status.down.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, string(down)); err != nil {
+			t.Fatal(err)
+		}
+		cleared, _, err := NewUserStore(tx).ByID(ctx, owner.ID)
+		if err != nil || cleared.EmojiStatus() != (domain.UserEmojiStatus{}) {
+			t.Fatalf("rollback status = %+v, %v", cleared.EmojiStatus(), err)
+		}
+		var statusCleared bool
+		if err := tx.QueryRow(ctx, `
+SELECT e.emoji_status_payload = '{}'::jsonb
+  FROM dispatch_outbox o
+  JOIN user_update_events e ON e.user_id=o.target_user_id AND e.pts=o.pts
+ WHERE o.target_user_id=$1 AND o.event_type='user_emoji_status'
+ ORDER BY o.pts DESC LIMIT 1`, owner.ID).Scan(&statusCleared); err != nil || !statusCleared {
+			t.Fatalf("rollback status update dispatched = %v, %v", statusCleared, err)
+		}
+	})
 	selector := fmt.Sprintf("0:%x", sha256.Sum256([]byte("gramsrv:"+bound.Slug)))
 	for _, selectors := range [][]string{nil, {bound.Slug}, {selector}} {
 		local, err := claims.LocalWalletCardGifts(ctx, owner.ID, address.String(), selectors, bound.ID-1, 1)
