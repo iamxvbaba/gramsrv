@@ -444,23 +444,30 @@ func (r *Router) onChannelsJoinChannelForNews(ctx context.Context, input tg.Inpu
 	if joinErr != nil && !alreadyMember {
 		return nil, joinErr
 	}
-	// For a fresh join the membership is committed; the join is idempotent, so a
-	// retry lands in the already-member path and retries the News write. Surface
-	// the failure instead of returning a false success.
+	// Resolve the already-member projection *before* the News write, so a
+	// projection failure cannot report an error after the News list was changed.
+	var memberResult tg.MessagesChatInviteJoinResultClass
+	if alreadyMember {
+		view, err := r.deps.Channels.GetChannel(ctx, userID, channelID)
+		if err != nil {
+			return nil, channelInvalidErr(err)
+		}
+		memberResult = &tg.MessagesChatInviteJoinResultOk{
+			Updates: r.channelOperationUpdates(ctx, userID, domain.CreateChannelResult{Channel: view.Channel}),
+		}
+	}
+	// The News write is the last step, so a partial failure is at worst a missing
+	// News entry rather than a changed list plus an error. For a fresh join the
+	// membership is committed (the join is idempotent, so a retry lands in the
+	// already-member path and retries the News write); for an already-member
+	// caller the only requested side effect is the News add.
 	if err := r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, now); err != nil {
 		return nil, internalErr()
 	}
-	if !alreadyMember {
-		return result, nil
+	if alreadyMember {
+		return memberResult, nil
 	}
-	// Already a member: nothing changed membership-wise, but the client still
-	// needs the channel's updates alongside the News addition.
-	view, err := r.deps.Channels.GetChannel(ctx, userID, channelID)
-	if err != nil {
-		return nil, channelInvalidErr(err)
-	}
-	updates := r.channelOperationUpdates(ctx, userID, domain.CreateChannelResult{Channel: view.Channel})
-	return &tg.MessagesChatInviteJoinResultOk{Updates: updates}, nil
+	return result, nil
 }
 
 // ensureFeedNewsCapacity rejects a for_news join before the membership side

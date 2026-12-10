@@ -402,7 +402,7 @@ func (r *Router) onFeedTranslatePosts(ctx context.Context, req *tg.FeedTranslate
 			}
 			peer, err := r.checkedTranslationPeer(ctx, userID, value.Peer)
 			if err != nil {
-				return nil, peerIDInvalidErr()
+				return nil, r.translationPeerRPCError(ctx, userID, err)
 			}
 			group := groups[peer]
 			if group == nil {

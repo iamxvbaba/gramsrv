@@ -17,25 +17,29 @@ import (
 )
 
 // Config wires the service. Store is required; Code is the deployment's
-// verification code; Clock and Rand are injectable for tests.
+// verification code; Clock and Rand are injectable for tests. ProjectPrimary
+// gates whether a successful bind records the primary-SIM authorization
+// projection: it must stay false unless a real verification channel exists.
 type Config struct {
-	Store store.SIMBindStore
-	Code  string
-	Clock func() time.Time
-	Rand  func([]byte) (int, error)
+	Store          store.SIMBindStore
+	Code           string
+	Clock          func() time.Time
+	Rand           func([]byte) (int, error)
+	ProjectPrimary bool
 }
 
 // Service owns the SIM-bind state machine.
 type Service struct {
-	store store.SIMBindStore
-	code  string
-	clock func() time.Time
-	rand  func([]byte) (int, error)
+	store          store.SIMBindStore
+	code           string
+	clock          func() time.Time
+	rand           func([]byte) (int, error)
+	projectPrimary bool
 }
 
 // New builds a SIM-bind service, applying defaults for the optional fields.
 func New(cfg Config) *Service {
-	service := &Service{store: cfg.Store, code: cfg.Code, clock: cfg.Clock, rand: cfg.Rand}
+	service := &Service{store: cfg.Store, code: cfg.Code, clock: cfg.Clock, rand: cfg.Rand, projectPrimary: cfg.ProjectPrimary}
 	if service.clock == nil {
 		service.clock = time.Now
 	}
@@ -143,7 +147,7 @@ func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phon
 		_ = s.store.RestoreSIMBindChallenge(ctx, consumed)
 		return domain.SIMBindState{}, err
 	}
-	if err := s.persistBind(ctx, userID, authKeyID, true); err != nil {
+	if err := s.persistBind(ctx, userID, authKeyID, s.projectPrimary); err != nil {
 		_ = s.store.RestoreSIMBindChallenge(ctx, consumed)
 		return domain.SIMBindState{}, err
 	}
@@ -152,7 +156,7 @@ func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phon
 	// so fall back to the last known state merged with the bind fields.
 	state, err := s.GetState(ctx, userID)
 	if err != nil {
-		return mergeBoundState(prev, userID, authKeyID, true), nil
+		return mergeBoundState(prev, userID, authKeyID, s.projectPrimary), nil
 	}
 	return state, nil
 }

@@ -21,10 +21,11 @@ func newTestService(t *testing.T) (*Service, *time.Time) {
 	t.Helper()
 	now := time.Unix(1_700_000_000, 0)
 	service := New(Config{
-		Store: memory.NewSIMBindStore(),
-		Code:  "12345",
-		Clock: func() time.Time { return now },
-		Rand:  fixedRand,
+		Store:          memory.NewSIMBindStore(),
+		Code:           "12345",
+		Clock:          func() time.Time { return now },
+		Rand:           fixedRand,
+		ProjectPrimary: true,
 	})
 	return service, &now
 }
@@ -244,7 +245,7 @@ func (s *countFailGetState) GetSIMBindState(ctx context.Context, userID int64) (
 func TestConfirmReadFailurePreservesFlags(t *testing.T) {
 	ctx := context.Background()
 	store := &countFailGetState{SIMBindStore: memory.NewSIMBindStore()}
-	service := New(Config{Store: store, Code: "12345", Clock: func() time.Time { return time.Unix(1_700_000_000, 0) }, Rand: fixedRand})
+	service := New(Config{Store: store, Code: "12345", Clock: func() time.Time { return time.Unix(1_700_000_000, 0) }, Rand: fixedRand, ProjectPrimary: true})
 
 	sent, _ := service.Request(ctx, 7)
 	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345", [8]byte{1}); err != nil {
@@ -266,5 +267,23 @@ func TestConfirmReadFailurePreservesFlags(t *testing.T) {
 	}
 	if !state.Weak {
 		t.Fatalf("state = %#v, want the weak flag preserved across the read failure", state)
+	}
+}
+
+// Without the ProjectPrimary opt-in a bind is recorded but primary is not
+// projected (the development code is not a real verification channel).
+func TestConfirmWithoutProjectPrimary(t *testing.T) {
+	ctx := context.Background()
+	service := New(Config{Store: memory.NewSIMBindStore(), Code: "12345", Clock: func() time.Time { return time.Unix(1_700_000_000, 0) }, Rand: fixedRand})
+	sent, _ := service.Request(ctx, 7)
+	state, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345", [8]byte{1})
+	if err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+	if !state.Bound {
+		t.Fatalf("state = %#v, want bound", state)
+	}
+	if state.Primary || state.PrimaryAuthKey != "" {
+		t.Fatalf("state = %#v, want no primary projection without the opt-in", state)
 	}
 }

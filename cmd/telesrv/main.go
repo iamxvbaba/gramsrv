@@ -2466,17 +2466,25 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		NewsFeed:                     cfg.NewsFeed,
 		PeerSpam:                     postgres.NewPeerSpamStore(pool),
 		SIMBind: func() rpc.SIMBindService {
-			// The bind verifies the deployment's fixed development code, which is
-			// only actually delivered in development mode; in any other mode the
-			// family fails closed with SIM_BIND_UNAVAILABLE rather than returning an
-			// undelivered code.
-			if cfg.PhoneCodeDeliveryProvider != "development" {
+			// Off unless an operator explicitly opts in (TELESRV_SIM_BIND_ENABLE):
+			// the bind verifies the deployment's fixed development code, which is
+			// only actually delivered in development mode, so in any other mode (or
+			// without the opt-in) the family fails closed with
+			// SIM_BIND_UNAVAILABLE rather than returning an undelivered code.
+			if !cfg.SIMBind || cfg.PhoneCodeDeliveryProvider != "development" {
 				return nil
 			}
-			return simbindapp.New(simbindapp.Config{Store: simBindStore, Code: cfg.DevAuthCode, Clock: time.Now})
+			return simbindapp.New(simbindapp.Config{
+				Store: simBindStore,
+				Code:  cfg.DevAuthCode,
+				Clock: time.Now,
+				// authorization.sim_bind_primary is only projected with an explicit
+				// opt-in; the development code is not a real verification channel.
+				ProjectPrimary: cfg.SIMBindProjectPrimary,
+			})
 		}(),
-		PushTokens:                   pushTokenStore,
-		Limiter:                      rateLimiter,
+		PushTokens: pushTokenStore,
+		Limiter:    rateLimiter,
 	}, logger.Named("rpc"), clock.System)
 	readModelListener := postgres.NewReadModelChangeListener(cfg.PostgresDSN, postgres.ReadModelCacheSet{
 		ReadModelVersions:   readModelVersionStore,

@@ -85,7 +85,7 @@ func TestLayer237SimBindFailsClosedWithoutBackend(t *testing.T) {
 // The SIM-bind state machine round-trips through the rpc handlers: request issues
 // a hash, confirm verifies the deployment code and binds the SIM as primary.
 func TestLayer237SimBindRoundTrip(t *testing.T) {
-	service := simbindapp.New(simbindapp.Config{Store: memory.NewSIMBindStore(), Code: "12345", Clock: clock.System.Now})
+	service := simbindapp.New(simbindapp.Config{Store: memory.NewSIMBindStore(), Code: "12345", Clock: clock.System.Now, ProjectPrimary: true})
 	r := New(Config{}, Deps{SIMBind: service}, zaptest.NewLogger(t), clock.System)
 	ctx := WithUserID(context.Background(), 7)
 
@@ -134,7 +134,7 @@ func simBindUpdatesBound(updates tg.UpdatesClass) bool {
 
 // The outbound challenge flow binds the SIM once the token is confirmed.
 func TestLayer237SimBindOutboundRoundTrip(t *testing.T) {
-	service := simbindapp.New(simbindapp.Config{Store: memory.NewSIMBindStore(), Code: "12345", Clock: clock.System.Now})
+	service := simbindapp.New(simbindapp.Config{Store: memory.NewSIMBindStore(), Code: "12345", Clock: clock.System.Now, ProjectPrimary: true})
 	r := New(Config{}, Deps{SIMBind: service}, zaptest.NewLogger(t), clock.System)
 	ctx := WithUserID(context.Background(), 9)
 
@@ -242,16 +242,44 @@ func TestLayer237FeedUsesAddedNewsChannels(t *testing.T) {
 	if err := f.feed.AddFeedNewsChannel(f.ctx, f.viewer.ID, added.ID, 1700000000); err != nil {
 		t.Fatalf("AddFeedNewsChannel: %v", err)
 	}
-	if _, err := f.router.onFeedSetSelectedTab(f.viewerCtx(), &tg.FeedSetSelectedTabRequest{OpenAdded: true}); err != nil {
+	ctx := WithLayer(f.viewerCtx(), 237)
+	if _, err := f.router.onFeedSetSelectedTab(ctx, &tg.FeedSetSelectedTabRequest{OpenAdded: true}); err != nil {
 		t.Fatalf("setSelectedTab: %v", err)
 	}
-	page, err := f.router.onFeedGetFeed(f.viewerCtx(), &tg.FeedGetFeedRequest{Limit: 10})
+	page, err := f.router.onFeedGetFeed(ctx, &tg.FeedGetFeedRequest{Limit: 10})
 	if err != nil {
 		t.Fatalf("getFeed: %v", err)
 	}
 	messages := page.(*tg.FeedFeedMessages).Messages
 	if len(messages) != 1 || messages[0].(*tg.Message).Message != "in news" {
 		t.Fatalf("Added feed = %#v, want only the added channel's post", messages)
+	}
+}
+
+// A pre-237 session on an account whose other session selected the Added tab is
+// still served the regular feed (the Added surface is Layer 237).
+func TestLayer237FeedAddedRequiresLayer237(t *testing.T) {
+	f := newFeedFixture(t)
+	added := f.broadcast(f.viewer.ID, "", "Added News")
+	other := f.broadcast(f.viewer.ID, "", "Other Channel")
+	f.post(added.ID, f.viewer.ID, 1, "in news", 1700000100)
+	f.post(other.ID, f.viewer.ID, 2, "not in news", 1700000200)
+	if err := f.feed.AddFeedNewsChannel(f.ctx, f.viewer.ID, added.ID, 1700000000); err != nil {
+		t.Fatalf("AddFeedNewsChannel: %v", err)
+	}
+	if _, err := f.router.onFeedSetSelectedTab(WithLayer(f.viewerCtx(), 237), &tg.FeedSetSelectedTabRequest{OpenAdded: true}); err != nil {
+		t.Fatalf("setSelectedTab: %v", err)
+	}
+	page, err := f.router.onFeedGetFeed(WithLayer(f.viewerCtx(), 236), &tg.FeedGetFeedRequest{Limit: 10})
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	seen := map[string]bool{}
+	for _, message := range page.(*tg.FeedFeedMessages).Messages {
+		seen[message.(*tg.Message).Message] = true
+	}
+	if !seen["in news"] || !seen["not in news"] {
+		t.Fatalf("pre-237 feed = %v, want the regular feed", seen)
 	}
 }
 
@@ -324,7 +352,7 @@ func TestLayer237NewsFeedPremiumGate(t *testing.T) {
 // The session that completes the bind is recorded so authorization.sim_bind_primary
 // is projected onto it (and only it).
 func TestLayer237SimBindPrimaryAuthKeyRecorded(t *testing.T) {
-	service := simbindapp.New(simbindapp.Config{Store: memory.NewSIMBindStore(), Code: "12345", Clock: clock.System.Now})
+	service := simbindapp.New(simbindapp.Config{Store: memory.NewSIMBindStore(), Code: "12345", Clock: clock.System.Now, ProjectPrimary: true})
 	r := New(Config{}, Deps{SIMBind: service}, zaptest.NewLogger(t), clock.System)
 	authKeyID := [8]byte{0xAB}
 	ctx := WithAuthKeyID(WithUserID(context.Background(), 7), authKeyID)
@@ -473,14 +501,15 @@ func TestLayer237ReadWatermarkIsTabAware(t *testing.T) {
 		t.Fatalf("AddFeedNewsChannel: %v", err)
 	}
 	regularPos := tg.FeedPosition{Date: 1700000300, Peer: &tg.PeerChannel{ChannelID: 555}, ID: 7}
-	if _, err := f.router.onFeedReadFeed(f.viewerCtx(), &tg.FeedReadFeedRequest{FilterID: 0, MaxPosition: regularPos}); err != nil {
+	ctx := WithLayer(f.viewerCtx(), 237)
+	if _, err := f.router.onFeedReadFeed(ctx, &tg.FeedReadFeedRequest{FilterID: 0, MaxPosition: regularPos}); err != nil {
 		t.Fatalf("readFeed regular: %v", err)
 	}
-	if _, err := f.router.onFeedSetSelectedTab(f.viewerCtx(), &tg.FeedSetSelectedTabRequest{OpenAdded: true}); err != nil {
+	if _, err := f.router.onFeedSetSelectedTab(ctx, &tg.FeedSetSelectedTabRequest{OpenAdded: true}); err != nil {
 		t.Fatalf("setSelectedTab: %v", err)
 	}
 	addedPos := tg.FeedPosition{Date: 1700000900, Peer: &tg.PeerChannel{ChannelID: 556}, ID: 9}
-	if _, err := f.router.onFeedReadFeed(f.viewerCtx(), &tg.FeedReadFeedRequest{FilterID: 0, MaxPosition: addedPos}); err != nil {
+	if _, err := f.router.onFeedReadFeed(ctx, &tg.FeedReadFeedRequest{FilterID: 0, MaxPosition: addedPos}); err != nil {
 		t.Fatalf("readFeed added: %v", err)
 	}
 	regular, found, err := f.feed.GetFeedReadState(f.ctx, f.viewer.ID, 0)

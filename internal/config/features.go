@@ -304,7 +304,7 @@ var featureCatalog = []FeatureSpec{
 	{ID: "passkey", Category: "Security", Owner: "internal/app/passkey"},
 	{ID: "privacy", Category: "Security", Owner: "internal/app/privacy"},
 	{ID: "secret-chat", Category: "Security", Owner: "internal/app/secretchat"},
-	{ID: "simbind", Category: "Security", Owner: "internal/app/simbind", Docs: "docs/layer-237.md"},
+	{ID: "simbind", Category: "Security", Owner: "internal/app/simbind", EnabledKey: "TELESRV_SIM_BIND_ENABLE", Docs: "docs/layer-237.md"},
 	{ID: "authdiagnostics", Category: "Security", Owner: "internal/app/authdiagnostics"},
 
 	// ---- Developer --------------------------------------------------------

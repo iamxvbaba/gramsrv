@@ -5,6 +5,8 @@ import (
 	"errors"
 
 	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tgerr"
+	"go.uber.org/zap"
 
 	"telesrv/internal/domain"
 )
@@ -38,7 +40,7 @@ func (r *Router) onMessagesTranslateText(ctx context.Context, req *tg.MessagesTr
 	if idMode {
 		peer, err := r.checkedTranslationPeer(ctx, userID, peerInput)
 		if err != nil {
-			return nil, peerIDInvalidErr()
+			return nil, r.translationPeerRPCError(ctx, userID, err)
 		}
 		request.Peer = peer
 		request.IDs = append([]int(nil), ids...)
@@ -81,7 +83,7 @@ func (r *Router) onMessagesTogglePeerTranslations(ctx context.Context, req *tg.M
 	}
 	peer, err := r.checkedTranslationPeer(ctx, userID, req.Peer)
 	if err != nil {
-		return false, peerIDInvalidErr()
+		return false, r.translationPeerRPCError(ctx, userID, err)
 	}
 	if _, err := r.deps.Translation.SetPeerDisabled(ctx, userID, peer, req.Disabled); err != nil {
 		return false, translationRPCErr(err)
@@ -103,9 +105,17 @@ func (r *Router) requireTranslationUser(ctx context.Context, userID int64) error
 	return nil
 }
 
+// errTranslationPeerInvalid marks a peer that cannot be resolved (unknown,
+// forbidden or malformed), as opposed to an internal store failure. Callers map
+// it to PEER_ID_INVALID; any other error is surfaced as INTERNAL and logged.
+var errTranslationPeerInvalid = errors.New("translation peer invalid")
+
 func (r *Router) checkedTranslationPeer(ctx context.Context, userID int64, input tg.InputPeerClass) (domain.Peer, error) {
 	peer, err := r.checkedDomainPeerFromInputPeer(ctx, userID, input)
 	if err != nil {
+		if tgerr.Is(err, "PEER_ID_INVALID") || tgerr.Is(err, "CHANNEL_INVALID") || tgerr.Is(err, "CHANNEL_PRIVATE") {
+			return domain.Peer{}, errTranslationPeerInvalid
+		}
 		return domain.Peer{}, err
 	}
 	if peer.Type != domain.PeerTypeUser || r.deps.Users == nil {
@@ -118,16 +128,27 @@ func (r *Router) checkedTranslationPeer(ctx context.Context, userID int64, input
 	case *tg.InputPeerUser:
 		userInput = &tg.InputUser{UserID: value.UserID, AccessHash: value.AccessHash}
 	default:
-		return domain.Peer{}, peerIDInvalidErr()
+		return domain.Peer{}, errTranslationPeerInvalid
 	}
 	_, found, err := r.userFromInput(ctx, userID, userInput)
 	if err != nil {
-		return domain.Peer{}, internalErr()
+		return domain.Peer{}, err
 	}
 	if !found {
-		return domain.Peer{}, peerIDInvalidErr()
+		return domain.Peer{}, errTranslationPeerInvalid
 	}
 	return peer, nil
+}
+
+// translationPeerRPCError maps a checkedTranslationPeer failure to PEER_ID_INVALID
+// for unresolvable peers and INTERNAL (logged) for internal failures, so a
+// transient store error is not reported to the client as a malformed peer.
+func (r *Router) translationPeerRPCError(ctx context.Context, userID int64, err error) error {
+	if errors.Is(err, errTranslationPeerInvalid) {
+		return peerIDInvalidErr()
+	}
+	r.log.Warn("resolve translation peer failed", zap.Int64("user_id", userID), zap.Error(err))
+	return internalErr()
 }
 
 func translationRPCErr(err error) error {

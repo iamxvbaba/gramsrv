@@ -450,6 +450,16 @@ type Config struct {
 	// server-side on feed.* and channels.joinChannel for_news: enabled (every account), premium (active Premium
 	// subscribers only) or disabled (off for everyone). An unknown value falls back to enabled.
 	NewsFeed domain.NewsFeedMode
+	// SIMBind enables the Layer 237 account SIM-bind family. It is off by default:
+	// this deployment has no telephony backend, so a bind verifies the fixed
+	// development code, and enabling it lets any authenticated session claim the
+	// per-account SIM state. Turn it on only for development/testing.
+	SIMBind bool
+	// SIMBindProjectPrimary additionally allows a successful bind to project
+	// authorization.sim_bind_primary onto the binding session. It requires a real
+	// verification channel; with the development code it stays off by default so a
+	// well-known code cannot claim the primary-SIM authorization flag.
+	SIMBindProjectPrimary bool
 	// EmailCodeDeliveryProvider selects the delivery method for the login email and email setup/change.
 	EmailCodeDeliveryProvider string
 	// OTPWebhook* define the endpoint, HMAC secret and request timeout of the fixed v1 webhook protocol.
@@ -1436,6 +1446,8 @@ func Load() (Config, error) {
 		LoginCodeMessageTemplate:          envOr("TELESRV_LOGIN_CODE_MESSAGE_TEMPLATE", domain.DefaultLoginCodeMessageTemplate),
 		PhoneCodeDeliveryProvider:         strings.ToLower(strings.TrimSpace(envOr("TELESRV_PHONE_CODE_DELIVERY_PROVIDER", "development"))),
 		NewsFeed:                          parseNewsFeedMode(envOr("TELESRV_NEWS_FEED", string(domain.NewsFeedEnabled))),
+		SIMBind:                           envBoolOr("TELESRV_SIM_BIND_ENABLE", false),
+		SIMBindProjectPrimary:             envBoolOr("TELESRV_SIM_BIND_PROJECT_PRIMARY", false),
 		EmailCodeDeliveryProvider:         strings.ToLower(strings.TrimSpace(envOr("TELESRV_EMAIL_CODE_DELIVERY_PROVIDER", "smtp"))),
 		OTPWebhookURL:                     envOr("TELESRV_OTP_WEBHOOK_URL", ""),
 		OTPWebhookSecret:                  envOr("TELESRV_OTP_WEBHOOK_SECRET", ""),

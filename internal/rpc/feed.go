@@ -239,7 +239,7 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	var channelByID map[int64]domain.Channel
 	var senderIDs []int64
 	servedAdded := false
-	if settings.OpenAdded {
+	if settings.OpenAdded && LayerFrom(ctx) >= feedAddedMinLayer {
 		newsChannels, found, err := r.feedNewsCandidateChannels(ctx, userID)
 		if err != nil {
 			return nil, internalErr()
@@ -705,12 +705,19 @@ func feedWatermarkFilterID(filterID int, openAdded bool) int {
 	return filterID
 }
 
-// feedServedAdded reports whether the Added (News) tab is actually servable: the
-// viewer selected it and has at least one resolvable News channel. feed.getFeed
-// and feed.readFeed agree on this so their read-watermark keys match even when a
+// feedAddedMinLayer is the first client layer that carries the News "Added" tab
+// (feed.setSelectedTab/feedSettings). A pre-237 session on an account whose other
+// session selected the Added tab must still be served the regular feed and use
+// the regular read marker.
+const feedAddedMinLayer = 237
+
+// feedServedAdded reports whether the Added (News) tab is actually servable for
+// this session: it advertised at least the Layer 237 surface, the viewer selected
+// it, and it has at least one resolvable News channel. feed.getFeed and
+// feed.readFeed agree on this so their read-watermark keys match even when a
 // getFeed falls back to the regular feed.
 func (r *Router) feedServedAdded(ctx context.Context, userID int64, openAdded bool) (bool, error) {
-	if !openAdded {
+	if !openAdded || LayerFrom(ctx) < feedAddedMinLayer {
 		return false, nil
 	}
 	_, found, err := r.feedNewsCandidateChannels(ctx, userID)

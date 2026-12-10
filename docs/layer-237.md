@@ -295,9 +295,11 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   `IncrementSIMBindChallengeAttempts` and `DeleteSIMBindChallenge` take a
   match field/value, and a stale/foreign hash/token no longer burns attempts or
   deletes a reissued challenge.
-- The SIM-bind family is wired only when `TELESRV_PHONE_CODE_DELIVERY_PROVIDER` is
-  `development`; otherwise `Deps.SIMBind` is nil and the family fails closed with
-  `SIM_BIND_UNAVAILABLE` instead of returning an undelivered code.
+- The SIM-bind family is wired only when `TELESRV_SIM_BIND_ENABLE` is set (and
+  `TELESRV_PHONE_CODE_DELIVERY_PROVIDER` is `development`); otherwise
+  `Deps.SIMBind` is nil and the family fails closed with `SIM_BIND_UNAVAILABLE`
+  instead of returning an undelivered code. `authorization.sim_bind_primary` is
+  projected only with the additional `TELESRV_SIM_BIND_PROJECT_PRIMARY` opt-in.
 - A fresh `for_news` join logs when the channel id cannot be resolved.
 - The News-list bound is documented as best-effort under concurrency;
   `feedNewsCandidateChannels` serves at most `MaxFeedChannels`.
@@ -423,3 +425,21 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   discarded), matching the parent-channel cleanup.
 - A `GetFeedInterestCategories` store failure in `getForYou` is logged rather than
   silently suppressing the interest-category prompt.
+
+### Seventeenth review follow-ups
+
+- The SIM-bind family is off by default: it is wired only when an operator sets
+  `TELESRV_SIM_BIND_ENABLE` (and the provider is `development`). A successful
+  bind projects `authorization.sim_bind_primary` only with the separate
+  `TELESRV_SIM_BIND_PROJECT_PRIMARY` opt-in, since the fixed development code is
+  not a real verification channel.
+- `channels.joinChannel(for_news)` resolves the already-member projection before
+  the News write, so a projection failure cannot report an error after the News
+  list changed (the News write is the last step).
+- The Added tab is gated on the session's advertised layer
+  (`LayerFrom(ctx) >= 237`): a pre-237 session on an account whose other session
+  selected Added is served the regular feed and the regular read marker.
+- `feed.translatePosts` (and the other translation peer handlers) map an
+  unresolvable peer to `PEER_ID_INVALID` but an internal resolution failure to
+  `INTERNAL`, logged, instead of mislabelling a transient store error as a
+  malformed peer.
