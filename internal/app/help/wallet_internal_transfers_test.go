@@ -39,12 +39,16 @@ func TestInternalWalletTransfersAreExplicitAndPreserveOperatorConfig(t *testing.
 	}
 }
 
-// The configured news_feed mode raises the code-default staleness floor, so a
-// stale seed row at the plain constant hash cannot shadow a non-default mode.
-func TestNewsFeedModeRaisesDefaultFloor(t *testing.T) {
-	custom := walletOperatorConfig{domain.AppConfig{Client: "tdesktop", Hash: defaultAppConfigHash, JSON: []byte(`{"operator_key":"keep"}`)}}
+// The configured news_feed mode is merged into a served operator config that
+// predates or omits the key, so the published mode matches the server-side gate;
+// other operator values are preserved.
+func TestNewsFeedModeMergedIntoOperatorConfig(t *testing.T) {
+	custom := walletOperatorConfig{domain.AppConfig{Client: "tdesktop", Hash: defaultAppConfigHash + 100, JSON: []byte(`{"operator_key":"keep"}`)}}
 	values := walletConfigValues(t, NewService(custom, nil, WithNewsFeed(domain.NewsFeedDisabled)))
 	if values["news_feed"] != "disabled" {
 		t.Fatalf("news_feed = %v, want disabled", values["news_feed"])
+	}
+	if values["operator_key"] != "keep" {
+		t.Fatalf("operator configuration lost: %v", values)
 	}
 }

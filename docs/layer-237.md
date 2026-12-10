@@ -239,10 +239,9 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - `feedHiddenChannelIDs` propagates a store error instead of silently un-hiding
   channels, the hidden set is bounded by `domain.MaxFeedChannels`, and
   `ListFeedHiddenChannels` takes a limit.
-- The code-default staleness floor now folds in the `news_feed` mode (computed
-  before the wallet internal-transfer CRC rewrite), so a stale seed row at the
-  plain constant hash cannot shadow a non-default mode; a row at or above the
-  floor is still served verbatim (operator configs stay authoritative).
+- The configured `news_feed` mode is merged into the served app config
+  (`ensureNewsFeed`); a stale seed row is still discarded by the constant
+  `defaultAppConfigHash` check, and operator configs are otherwise preserved.
 - The feed settings handlers return `INPUT_REQUEST_INVALID` on a nil request.
 
 ### Fourth review follow-ups
@@ -275,3 +274,17 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - `feed_news_channels` gains a `channel_id` index for the channel-deletion delete.
 - An already-member `for_news` join now surfaces a News-write failure
   (`LIMIT_INVALID`/`INTERNAL`) instead of reporting a false success.
+
+### Sixth review follow-ups
+
+- `account.getSimBindState` correctly returns `Updates` (the authoritative
+  `td` v1.12.0 TL is `account.getSimBindState#4e8a6aad = Updates;`); the review's
+  finding that it should return `account.simBindState` is not applicable — that
+  constructor is only carried inside `updateSimBindState`.
+- `feedNewsCandidateChannels` skips a forbidden (kicked/banned) view, and
+  `onChannelsEditBanned` removes a kicked/banned member's News entry.
+- `getHiddenChannels` returns `INTERNAL` when the channel store fails instead of
+  answering a false empty page.
+- The `news_feed` mode is merged into any served app config (`ensureNewsFeed`),
+  including an operator row (only that key is touched); the operator-config
+  contract and the login e2e (whose seed now carries `news_feed`) still hold.

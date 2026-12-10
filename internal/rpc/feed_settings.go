@@ -238,11 +238,13 @@ func (r *Router) onFeedGetHiddenChannels(ctx context.Context, req *tg.FeedGetHid
 	channelByID := map[int64]domain.Channel{}
 	if len(channelIDs) > 0 && r.deps.Channels != nil {
 		views, err := r.deps.Channels.GetChannels(ctx, userID, channelIDs)
-		if err == nil {
-			for _, view := range views {
-				if view.Channel.ID != 0 {
-					channelByID[view.Channel.ID] = view.Channel
-				}
+		if err != nil {
+			// A channel-store failure must not look like "no hidden channels".
+			return nil, internalErr()
+		}
+		for _, view := range views {
+			if view.Channel.ID != 0 {
+				channelByID[view.Channel.ID] = view.Channel
 			}
 		}
 	}

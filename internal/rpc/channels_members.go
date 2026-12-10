@@ -676,6 +676,13 @@ func (r *Router) onChannelsEditBanned(ctx context.Context, req *tg.ChannelsEditB
 		r.addOnlineChannelMemberships(res.Channel.ID, res.Participant.UserID)
 	} else {
 		r.removeOnlineChannelMemberships(res.Channel.ID, res.Participant.UserID)
+		// A kicked/banned member is dropped from their News "Added" list too.
+		if r.deps.Feed != nil {
+			if err := r.deps.Feed.RemoveFeedNewsChannel(ctx, res.Participant.UserID, res.Channel.ID); err != nil {
+				r.log.Warn("remove news channel after kick/ban failed",
+					zap.Int64("user_id", res.Participant.UserID), zap.Int64("channel_id", res.Channel.ID), zap.Error(err))
+			}
+		}
 	}
 	if res.Participant.Status == domain.ChannelMemberKicked && res.Previous.Status == domain.ChannelMemberActive {
 		r.recordChannelStateForUser(ctx, res.Participant.UserID, res.Channel.ID, false)

@@ -723,7 +723,9 @@ func (r *Router) feedNewsCandidateChannels(ctx context.Context, userID int64) ([
 	}
 	channels := make([]domain.Channel, 0, len(views))
 	for _, view := range views {
-		if view.Channel.ID == 0 || view.Channel.Deleted {
+		// Skip channels the viewer can no longer read: a deleted channel or one
+		// they were kicked/banned from (GetChannels returns a forbidden view).
+		if view.Channel.ID == 0 || view.Channel.Deleted || view.Forbidden {
 			continue
 		}
 		channels = append(channels, view.Channel)

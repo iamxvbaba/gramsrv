@@ -329,11 +329,6 @@ func (s *Service) loadAppConfig(ctx context.Context) domain.AppConfig {
 		return defaultAppConfig("")
 	}
 	defaultCfg := defaultAppConfigWithPremiumBot(s.mapboxToken, s.premiumBot, s.walletEnabled, s.newsFeed)
-	// defaultFloor is the mode-aware code-default hash before the wallet
-	// internal-transfer JSON rewrite below (which is CRC-derived and unsuitable as
-	// a comparison floor). Folding the news_feed mode in means a stale seed row
-	// cannot shadow a non-default mode.
-	defaultFloor := defaultCfg.Hash
 	if s.walletEnabled && s.walletInternalTransfers {
 		var values map[string]json.RawMessage
 		if json.Unmarshal(defaultCfg.JSON, &values) == nil {
@@ -347,24 +342,63 @@ func (s *Service) loadAppConfig(ctx context.Context) domain.AppConfig {
 	}
 	s.appConfigOnce.Do(func() {
 		if s.appConfigs == nil {
-			s.appConfigCache = defaultCfg
+			s.appConfigCache = ensureNewsFeed(defaultCfg, s.newsFeed)
 			return
 		}
 		cfg, found, err := s.appConfigs.GetAppConfig(ctx, tdesktopClient)
-		// The DB row may be overridden by operators, but a hash behind the
-		// mode-aware code default is treated as stale (leftover from an old seed)
-		// and the default wins — otherwise newly added config keys (including the
-		// news_feed mode) are forever shadowed by the old row (this once caused
-		// emojies_send_dice not to be sent). A read failure also falls back to the
-		// default (the default is always valid), so a single transient DB blip
-		// never poisons the cache for the whole process lifetime. A stored row at
-		// or above the floor is an operator config and is served verbatim.
-		if err != nil || !found || cfg.Hash < defaultFloor {
+		// The DB row may be overridden by operators, but a hash behind the code
+		// default is treated as stale (leftover from an old seed) and the default
+		// wins — otherwise newly added config keys are forever shadowed by the old
+		// row (this once caused emojies_send_dice not to be sent). A read failure
+		// also falls back to the default (the default is always valid), so a
+		// single transient DB blip never poisons the cache for the whole process
+		// lifetime. A stored row at or above the default is an operator config and
+		// is kept; the news_feed key is then merged so the published mode always
+		// matches the server-side gate.
+		if err != nil || !found || cfg.Hash < defaultAppConfigHash {
 			cfg = defaultCfg
 		}
-		s.appConfigCache = cfg
+		s.appConfigCache = ensureNewsFeed(cfg, s.newsFeed)
 	})
 	return s.appConfigCache
+}
+
+// ensureNewsFeed merges the deployment's news_feed mode into a served app config.
+// It is a no-op when the key already matches, so a stable config keeps its hash
+// and byte-for-byte value; when it differs, the hash is recomputed so caching
+// clients refetch. Only the news_feed key is touched — other operator values are
+// preserved.
+func ensureNewsFeed(cfg domain.AppConfig, mode domain.NewsFeedMode) domain.AppConfig {
+	desired, ok := domain.ParseNewsFeedMode(string(mode))
+	if !ok {
+		desired = domain.NewsFeedEnabled
+	}
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(cfg.JSON, &values); err != nil {
+		return cfg
+	}
+	current := ""
+	if raw, exists := values["news_feed"]; exists {
+		_ = json.Unmarshal(raw, &current)
+	}
+	if current == string(desired) {
+		return cfg
+	}
+	raw, err := json.Marshal(string(desired))
+	if err != nil {
+		return cfg
+	}
+	values["news_feed"] = raw
+	body, err := json.Marshal(values)
+	if err != nil {
+		return cfg
+	}
+	hashInput := append([]byte(strconv.Itoa(cfg.Hash)+"\x00"), body...)
+	hash := int(crc32.ChecksumIEEE(hashInput) & 0x7fffffff)
+	if hash == 0 || hash == cfg.Hash {
+		hash = cfg.Hash + 1
+	}
+	return domain.AppConfig{Client: cfg.Client, Hash: hash, JSON: body}
 }
 
 // GetCountries returns the country dialing-code catalog, or notModified on a hash hit. It is loaded once and cached on first call.
