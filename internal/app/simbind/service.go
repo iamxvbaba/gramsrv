@@ -121,14 +121,17 @@ func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phon
 		_ = s.recordFailedAttempt(ctx, userID, store.SIMBindMatchPhoneCodeHash, phoneCodeHash)
 		return domain.SIMBindState{}, domain.ErrSIMBindCodeInvalid
 	}
-	consumed, ok, err := s.store.ConsumeSIMBindChallenge(ctx, userID, store.SIMBindMatchPhoneCodeHash, phoneCodeHash)
+	// Persist the bind before consuming the single-use challenge, so a failed
+	// state write leaves the verified challenge usable for a retry. Binding is
+	// idempotent, so a concurrent winner that consumed first is harmless.
+	state, err := s.bind(ctx, userID, authKeyID, true)
 	if err != nil {
 		return domain.SIMBindState{}, err
 	}
-	if !ok || !constantTimeEqual(consumed.Code, phoneCode) || !constantTimeEqual(consumed.PhoneCodeHash, phoneCodeHash) {
-		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
+	if _, _, err := s.store.ConsumeSIMBindChallenge(ctx, userID, store.SIMBindMatchPhoneCodeHash, phoneCodeHash); err != nil {
+		return domain.SIMBindState{}, err
 	}
-	return s.bind(ctx, userID, authKeyID, true)
+	return state, nil
 }
 
 // RequestOutbound issues the outbound challenge (token + expiry) the client
@@ -165,14 +168,15 @@ func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token strin
 		_ = s.store.DeleteSIMBindChallenge(ctx, userID, store.SIMBindMatchToken, token)
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
-	consumed, ok, err := s.store.ConsumeSIMBindChallenge(ctx, userID, store.SIMBindMatchToken, token)
+	// Persist before consuming (see Confirm).
+	state, err := s.bind(ctx, userID, authKeyID, false)
 	if err != nil {
 		return domain.SIMBindState{}, err
 	}
-	if !ok || !constantTimeEqual(consumed.Token, token) {
-		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
+	if _, _, err := s.store.ConsumeSIMBindChallenge(ctx, userID, store.SIMBindMatchToken, token); err != nil {
+		return domain.SIMBindState{}, err
 	}
-	return s.bind(ctx, userID, authKeyID, false)
+	return state, nil
 }
 
 // bind persists a successful bind via a targeted update of the bind fields only,

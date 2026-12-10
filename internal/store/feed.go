@@ -99,6 +99,9 @@ type FeedStore interface {
 	SetFeedHiddenChannel(ctx context.Context, userID int64, peer domain.Peer, hiddenAt int) error
 	// DeleteFeedHiddenChannel unhides a channel from the feed (idempotent).
 	DeleteFeedHiddenChannel(ctx context.Context, userID int64, peer domain.Peer) error
+	// RemoveFeedHiddenChannelForChannel removes a channel from every viewer's
+	// hidden set (channel deletion).
+	RemoveFeedHiddenChannelForChannel(ctx context.Context, channelID int64) error
 
 	// ListFeedNewsChannels lists up to limit of the channels the viewer added to
 	// News, newest first. The Added feed is assembled from these.

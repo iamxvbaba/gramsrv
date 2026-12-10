@@ -250,6 +250,17 @@ WHERE user_id=$1 AND peer_type=$2 AND peer_id=$3`, userID, string(peer.Type), pe
 	return nil
 }
 
+func (s *FeedStore) RemoveFeedHiddenChannelForChannel(ctx context.Context, channelID int64) error {
+	if s == nil || s.db == nil || channelID == 0 {
+		return domain.ErrFeedInvalid
+	}
+	if _, err := s.db.Exec(ctx, `DELETE FROM feed_hidden_channels
+WHERE peer_type=$1 AND peer_id=$2`, string(domain.PeerTypeChannel), channelID); err != nil {
+		return fmt.Errorf("remove feed hidden channel for channel: %w", err)
+	}
+	return nil
+}
+
 func (s *FeedStore) ListFeedNewsChannels(ctx context.Context, userID int64, limit int) ([]store.FeedNewsChannel, error) {
 	if s == nil || s.db == nil || userID == 0 {
 		return nil, domain.ErrFeedInvalid

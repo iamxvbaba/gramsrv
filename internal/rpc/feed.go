@@ -618,18 +618,32 @@ func feedReadStatePosition(s store.FeedReadState) feedPos {
 }
 
 // feedCollectPosts reads the newest posts of the viewer's joined channels for
-// one filter. Errors of a single channel are skipped so a transient failure does
-// not blank the whole feed.
+// one or more source folders. Errors of a single channel are skipped so a
+// transient failure does not blank the whole feed. The MaxFeedChannels bound is
+// distributed per source folder so every selected source contributes instead of
+// later folders being silently dropped.
 func (r *Router) feedCollectPosts(ctx context.Context, userID int64, filterIDs []int, perChannel int) ([]domain.ChannelMessage, map[int64]domain.Channel, []int64) {
 	channels := make([]domain.Channel, 0)
 	seenChannel := make(map[int64]struct{})
+	perFolder := domain.MaxFeedChannels
+	if len(filterIDs) > 1 {
+		perFolder = domain.MaxFeedChannels / len(filterIDs)
+		if perFolder < 1 {
+			perFolder = 1
+		}
+	}
 	for _, filterID := range filterIDs {
+		taken := 0
 		for _, channel := range r.feedCandidateChannels(ctx, userID, filterID) {
+			if taken >= perFolder {
+				break
+			}
 			if _, dup := seenChannel[channel.ID]; dup {
 				continue
 			}
 			seenChannel[channel.ID] = struct{}{}
 			channels = append(channels, channel)
+			taken++
 			if len(channels) >= domain.MaxFeedChannels {
 				break
 			}

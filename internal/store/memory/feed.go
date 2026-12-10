@@ -150,6 +150,21 @@ func (s *FeedStore) DeleteFeedHiddenChannel(_ context.Context, userID int64, pee
 	return nil
 }
 
+func (s *FeedStore) RemoveFeedHiddenChannelForChannel(_ context.Context, channelID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for userID, byPeer := range s.hidden {
+		key := feedHiddenKey{peerType: domain.PeerTypeChannel, peerID: channelID}
+		if _, ok := byPeer[key]; ok {
+			delete(byPeer, key)
+			if len(byPeer) == 0 {
+				delete(s.hidden, userID)
+			}
+		}
+	}
+	return nil
+}
+
 func cloneFeedSettings(settings store.FeedSettings) store.FeedSettings {
 	out := settings
 	out.FilterIDs = append([]int(nil), settings.FilterIDs...)

@@ -77,6 +77,16 @@ func TestTL237FeedSettingsSimBindStoresPostgres(t *testing.T) {
 	if hidden, _ := feed.ListFeedHiddenChannels(ctx, feedUser, 100); len(hidden) != 0 {
 		t.Fatalf("hidden channels after delete = %+v", hidden)
 	}
+	// Channel deletion clears the hidden entry for every viewer.
+	if err := feed.SetFeedHiddenChannel(ctx, feedUser, peer, 5); err != nil {
+		t.Fatalf("re-set hidden channel: %v", err)
+	}
+	if err := feed.RemoveFeedHiddenChannelForChannel(ctx, peer.ID); err != nil {
+		t.Fatalf("RemoveFeedHiddenChannelForChannel: %v", err)
+	}
+	if hidden, _ := feed.ListFeedHiddenChannels(ctx, feedUser, 100); len(hidden) != 0 {
+		t.Fatalf("hidden channels after channel delete = %+v", hidden)
+	}
 
 	if err := feed.AddFeedNewsChannel(ctx, feedUser, 777, 100); err != nil {
 		t.Fatalf("AddFeedNewsChannel: %v", err)

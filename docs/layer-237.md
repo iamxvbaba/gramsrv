@@ -303,3 +303,13 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   `feedNewsCandidateChannels` serves at most `MaxFeedChannels`.
 - `feed.translatePosts` batches caller text into one provider call and message
   refs into one call per peer, mapping results back in input order.
+
+### Eighth review follow-ups
+
+- `feedCollectPosts` distributes the `MaxFeedChannels` bound per source folder, so
+  a multi-folder `FeedSourcesSettings` no longer silently drops later folders.
+- `Confirm`/`ConfirmOutbound` persist the bind state before consuming the
+  single-use challenge, so a failed state write leaves the verified challenge
+  usable for a retry (binding is idempotent).
+- Channel deletion clears the channel from every viewer's hidden set too
+  (`RemoveFeedHiddenChannelForChannel`), next to the News cleanup.
