@@ -11,6 +11,7 @@ import (
 	"github.com/iamxvbaba/td/tlprofile"
 	"go.uber.org/zap/zaptest"
 
+	appchannels "telesrv/internal/app/channels"
 	simbindapp "telesrv/internal/app/simbind"
 	appusers "telesrv/internal/app/users"
 	"telesrv/internal/domain"
@@ -118,7 +119,8 @@ func TestLayer237SimBindRoundTrip(t *testing.T) {
 	}
 }
 
-func simBindUpdatesBound(updates tg.UpdatesClass) bool {	value, ok := updates.(*tg.Updates)
+func simBindUpdatesBound(updates tg.UpdatesClass) bool {
+	value, ok := updates.(*tg.Updates)
 	if !ok {
 		return false
 	}
@@ -400,7 +402,8 @@ func TestLayer237LeaveChannelRemovesFromNews(t *testing.T) {
 
 // The per-user News list is bounded: a new for_news join is rejected once full,
 // while re-adding an existing channel is allowed.
-func TestLayer237NewsListBounded(t *testing.T) {	feed := memory.NewFeedStore()
+func TestLayer237NewsListBounded(t *testing.T) {
+	feed := memory.NewFeedStore()
 	r := New(Config{}, Deps{Feed: feed}, zaptest.NewLogger(t), clock.System)
 	ctx := context.Background()
 	for i := 0; i < domain.MaxFeedChannels; i++ {
@@ -481,5 +484,113 @@ func TestLayer237ReadWatermarkIsTabAware(t *testing.T) {
 	added, found, err := f.feed.GetFeedReadState(f.ctx, f.viewer.ID, feedWatermarkFilterID(0, true))
 	if err != nil || !found || added.MsgID != 9 {
 		t.Fatalf("added watermark = %+v found=%v err=%v, want msg 9", added, found, err)
+	}
+}
+
+// feed.readFeed rejects a negative filter_id (matching getFeed) instead of
+// writing an unreachable watermark key.
+func TestLayer237ReadFeedRejectsNegativeFilterID(t *testing.T) {
+	f := newFeedFixture(t)
+	pos := tg.FeedPosition{Date: 1, Peer: &tg.PeerChannel{ChannelID: 5}, ID: 1}
+	if _, err := f.router.onFeedReadFeed(f.viewerCtx(), &tg.FeedReadFeedRequest{FilterID: -1, MaxPosition: pos}); !tgerr.Is(err, "LIMIT_INVALID") {
+		t.Fatalf("readFeed filter_id=-1 err = %v, want LIMIT_INVALID", err)
+	}
+}
+
+// A FeedSourcesSettings selection is persisted and echoed, so feed.getSettings
+// reports the source folders the viewer selected instead of always the defaults.
+func TestLayer237FeedPersistsSources(t *testing.T) {
+	f := newFeedFixture(t)
+	channel := f.broadcast(f.viewer.ID, "", "Source Persist")
+	f.post(channel.ID, f.viewer.ID, 1, "one", 1700000100)
+	req := &tg.FeedGetFeedRequest{Limit: 10}
+	source := tg.FeedSourcesSettings{}
+	source.SetFilterIDs([]int{0, 2})
+	source.SetExcludeArchive(true)
+	req.SetSettings(source)
+	page, err := f.router.onFeedGetFeed(f.viewerCtx(), req)
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	settings := page.(*tg.FeedFeedMessages).Settings
+	if ids := settings.GetFilterIDs(); len(ids) != 2 || ids[0] != 0 || ids[1] != 2 {
+		t.Fatalf("getFeed settings filter_ids = %v, want [0 2]", ids)
+	}
+	if !settings.GetExcludeArchive() {
+		t.Fatalf("getFeed settings exclude_archive = false, want true")
+	}
+	got, err := f.router.onFeedGetSettings(f.viewerCtx(), &tg.FeedGetSettingsRequest{})
+	if err != nil {
+		t.Fatalf("getSettings: %v", err)
+	}
+	if ids := got.GetFilterIDs(); len(ids) != 2 || ids[0] != 0 || ids[1] != 2 {
+		t.Fatalf("getSettings filter_ids = %v, want the persisted [0 2]", ids)
+	}
+	if !got.GetExcludeArchive() {
+		t.Fatalf("getSettings exclude_archive = false, want the persisted true")
+	}
+}
+
+// A source selection that canonicalizes to nothing (all-negative ids) must not
+// serve an empty feed; it falls back to the legacy filter_id source.
+func TestLayer237FeedAllNegativeSourcesFallBack(t *testing.T) {
+	f := newFeedFixture(t)
+	channel := f.broadcast(f.viewer.ID, "", "Source Negative")
+	f.post(channel.ID, f.viewer.ID, 1, "one", 1700000100)
+	req := &tg.FeedGetFeedRequest{Limit: 10}
+	source := tg.FeedSourcesSettings{}
+	source.SetFilterIDs([]int{-1, -2})
+	req.SetSettings(source)
+	page, err := f.router.onFeedGetFeed(f.viewerCtx(), req)
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	if messages := page.(*tg.FeedFeedMessages).Messages; len(messages) != 1 {
+		t.Fatalf("all-negative sources messages = %d, want the legacy feed's 1", len(messages))
+	}
+}
+
+// countingChannels wraps the channel service and counts GetHistory calls so a
+// test can assert hidden channels are dropped before their history is read.
+type countingChannels struct {
+	*appchannels.Service
+	getHistory int
+}
+
+func (c *countingChannels) GetHistory(ctx context.Context, userID int64, filter domain.ChannelHistoryFilter) (domain.ChannelHistory, error) {
+	c.getHistory++
+	return c.Service.GetHistory(ctx, userID, filter)
+}
+
+// Hidden channels are excluded from the feed before their history is fetched,
+// and do not leak into the returned chats vector.
+func TestLayer237FeedHiddenChannelsNotRead(t *testing.T) {
+	f := newFeedFixture(t)
+	spy := &countingChannels{Service: f.channels()}
+	f.router.deps.Channels = spy
+	hidden := f.broadcast(f.viewer.ID, "", "Hidden Source")
+	visible := f.broadcast(f.viewer.ID, "", "Visible Source")
+	f.post(hidden.ID, f.viewer.ID, 1, "hidden post", 1700000100)
+	f.post(visible.ID, f.viewer.ID, 2, "visible post", 1700000200)
+	if err := f.feed.SetFeedHiddenChannel(f.ctx, f.viewer.ID, domain.Peer{Type: domain.PeerTypeChannel, ID: hidden.ID}, 10); err != nil {
+		t.Fatalf("SetFeedHiddenChannel: %v", err)
+	}
+	page, err := f.router.onFeedGetFeed(f.viewerCtx(), &tg.FeedGetFeedRequest{Limit: 10})
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	out := page.(*tg.FeedFeedMessages)
+	for _, message := range out.Messages {
+		if message.(*tg.Message).Message == "hidden post" {
+			t.Fatal("hidden channel's post leaked into the feed")
+		}
+	}
+	for _, chat := range out.Chats {
+		if channel, ok := chat.(*tg.Channel); ok && channel.ID == hidden.ID {
+			t.Fatal("hidden channel leaked into the returned chats")
+		}
+	}
+	if spy.getHistory != 1 {
+		t.Fatalf("GetHistory calls = %d, want 1 (hidden channel skipped)", spy.getHistory)
 	}
 }

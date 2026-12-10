@@ -278,3 +278,14 @@ func (s *FeedStore) SetFeedForYouSettings(_ context.Context, userID int64, trans
 	s.settings[userID] = cloneFeedSettings(settings)
 	return nil
 }
+
+func (s *FeedStore) SetFeedSources(_ context.Context, userID int64, filterIDs []int, excludeArchive bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	settings := s.settings[userID]
+	settings.UserID = userID
+	settings.ExcludeArchive = excludeArchive
+	settings.FilterIDs = append(make([]int, 0, len(filterIDs)), filterIDs...)
+	s.settings[userID] = cloneFeedSettings(settings)
+	return nil
+}

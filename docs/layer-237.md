@@ -363,3 +363,23 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - A fresh `for_news` join now surfaces a News-write failure (the join is
   idempotent, so a retry retries the News write) instead of logging and returning a
   false success.
+
+### Thirteenth review follow-ups
+
+- `feed.getFeed` drops hidden channels *before* their history is read (the hidden
+  set is threaded into `feedCollectPosts`/`feedCollectChannelPosts`), so hiding up
+  to `MaxFeedChannels` channels no longer costs one `GetHistory` per hidden channel
+  and hidden channels no longer leak into the returned `chats`.
+- `feed.readFeed` validates `filter_id < 0` (matching `getFeed`) and surfaces a
+  settings-load failure instead of silently writing the regular-feed watermark the
+  Added tab never reads.
+- The SIM-bind state returned right after a committed bind is built from the known
+  bind values when the post-commit read fails, so a committed bind is not reported
+  as `INTERNAL` (the challenge is already consumed and not restored on that path).
+- `feed.getFeed` accepts a source selection that canonicalizes to nothing
+  (all-negative ids, or archive removed from an archive-only set) by falling back
+  to the legacy `filter_id` source instead of serving an empty feed.
+- The effective `FeedSourcesSettings` selection is persisted (targeted
+  `SetFeedSources` update, only when it changed) and echoed in the response, so
+  `feed.getSettings` reports the viewer's source folders instead of always the
+  defaults.

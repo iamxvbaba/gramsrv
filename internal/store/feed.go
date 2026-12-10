@@ -91,6 +91,9 @@ type FeedStore interface {
 	// A nil translateToLang or doNotTranslateLangs leaves that field unchanged;
 	// a non-nil empty doNotTranslateLangs clears it.
 	SetFeedForYouSettings(ctx context.Context, userID int64, translateToLang *string, doNotTranslateLangs []string) error
+	// SetFeedSources updates only the source-folder selection (the effective
+	// FeedSourcesSettings), so it cannot clobber a concurrent unrelated update.
+	SetFeedSources(ctx context.Context, userID int64, filterIDs []int, excludeArchive bool) error
 
 	// ListFeedHiddenChannels lists up to limit of the channels the viewer has
 	// hidden from the feed, newest first.

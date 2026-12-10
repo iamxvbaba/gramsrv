@@ -383,3 +383,28 @@ updated_at=now()`, userID, translateToLang, doNotTranslateLangs)
 	}
 	return nil
 }
+
+func (s *FeedStore) SetFeedSources(ctx context.Context, userID int64, filterIDs []int, excludeArchive bool) error {
+	if s == nil || s.db == nil || userID == 0 {
+		return domain.ErrFeedInvalid
+	}
+	// filter_ids is int[] NOT NULL: pgx encodes a nil slice as SQL NULL, which the
+	// column rejects, so normalize it to an empty array.
+	ids := make([]int32, len(filterIDs))
+	for i, id := range filterIDs {
+		ids[i] = int32(id)
+	}
+	if ids == nil {
+		ids = []int32{}
+	}
+	_, err := s.db.Exec(ctx, `INSERT INTO feed_settings (user_id,exclude_archive,filter_ids,for_you_do_not_translate_langs,updated_at)
+VALUES($1,$2,$3,'{}',now())
+ON CONFLICT (user_id) DO UPDATE SET
+exclude_archive=EXCLUDED.exclude_archive,
+filter_ids=EXCLUDED.filter_ids,
+updated_at=now()`, userID, excludeArchive, ids)
+	if err != nil {
+		return fmt.Errorf("set feed sources: %w", err)
+	}
+	return nil
+}

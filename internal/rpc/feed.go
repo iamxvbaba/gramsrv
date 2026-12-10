@@ -159,9 +159,15 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 		return nil, err
 	}
 	// The optional FeedSourcesSettings selects the source folders; when absent
-	// the legacy single filter_id applies.
+	// the legacy single filter_id applies. A present selection is persisted so
+	// feed.getSettings reports it back (the stored filter_ids are otherwise
+	// unreachable), and the effective values are echoed in the response.
 	filterIDs := []int{req.FilterID}
+	excludeArchive := false
+	sourcesSet := false
 	if sourceSettings, ok := req.GetSettings(); ok {
+		sourcesSet = true
+		excludeArchive = sourceSettings.GetExcludeArchive()
 		if ids, ok := sourceSettings.GetFilterIDs(); ok && len(ids) > 0 {
 			if len(ids) > domain.MaxFeedSourceFolders {
 				return nil, limitInvalidErr()
@@ -170,17 +176,36 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 			if len(filterIDs) > domain.MaxFeedSourceFolders {
 				return nil, limitInvalidErr()
 			}
-		}
-		if sourceSettings.GetExcludeArchive() {
-			// Drop the archive folder from the selected sources.
-			filtered := make([]int, 0, len(filterIDs))
-			for _, id := range filterIDs {
-				if id != domain.DialogArchiveFolderID {
-					filtered = append(filtered, id)
+			if excludeArchive {
+				// Drop the archive folder from the selected sources.
+				filtered := make([]int, 0, len(filterIDs))
+				for _, id := range filterIDs {
+					if id != domain.DialogArchiveFolderID {
+						filtered = append(filtered, id)
+					}
 				}
+				filterIDs = filtered
 			}
-			filterIDs = filtered
 		}
+	}
+	// A selection that canonicalizes to nothing (all-negative ids, or archive
+	// removed from an archive-only set) must not silently serve an empty feed;
+	// fall back to the legacy filter_id source.
+	if len(filterIDs) == 0 {
+		filterIDs = []int{req.FilterID}
+	}
+	if sourcesSet {
+		// Persist only when the selection actually changed, so a steady-state
+		// getFeed does not write on every page.
+		if r.deps.Feed != nil && (settings.ExcludeArchive != excludeArchive || !equalSourceFilterIDs(settings.FilterIDs, filterIDs)) {
+			if err := r.deps.Feed.SetFeedSources(ctx, userID, filterIDs, excludeArchive); err != nil {
+				return nil, internalErr()
+			}
+		}
+		// Echo the effective selection (the request's, not the possibly-stale
+		// stored one) in the returned settings and notModified hash.
+		settings.FilterIDs = append([]int{}, filterIDs...)
+		settings.ExcludeArchive = excludeArchive
 	}
 	hiddenIDs, err := r.feedHiddenChannelIDs(ctx, userID)
 	if err != nil {
@@ -220,14 +245,14 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 			return nil, internalErr()
 		}
 		if found {
-			posts, channelByID, senderIDs = r.feedCollectChannelPosts(ctx, userID, newsChannels, perChannel)
+			posts, channelByID, senderIDs = r.feedCollectChannelPosts(ctx, userID, newsChannels, perChannel, hiddenIDs)
 		} else {
 			// Added selected but no resolvable News channels: fall back to the
 			// regular feed rather than serving an empty page.
-			posts, channelByID, senderIDs = r.feedCollectPosts(ctx, userID, filterIDs, perChannel)
+			posts, channelByID, senderIDs = r.feedCollectPosts(ctx, userID, filterIDs, perChannel, hiddenIDs)
 		}
 	} else {
-		posts, channelByID, senderIDs = r.feedCollectPosts(ctx, userID, filterIDs, perChannel)
+		posts, channelByID, senderIDs = r.feedCollectPosts(ctx, userID, filterIDs, perChannel, hiddenIDs)
 	}
 
 	// Newest first by (date, channel, id), de-duplicated by (channel, id).
@@ -321,13 +346,20 @@ func (r *Router) onFeedReadFeed(ctx context.Context, req *tg.FeedReadFeedRequest
 	if !ok || req.MaxPosition.ID < 0 {
 		return nil, inputRequestInvalidErr()
 	}
+	// Match getFeed's filter_id validation: a negative id would otherwise map to
+	// an unreachable (or, under the Added tab, the regular feed's) watermark key.
+	if req.FilterID < 0 {
+		return nil, limitInvalidErr()
+	}
 	if r.deps.Feed != nil {
 		// Write under the tab-aware key so the Added tab and the regular feed keep
-		// independent read markers.
-		watermarkFilterID := req.FilterID
-		if settings, err := r.feedSettings(ctx, userID); err == nil {
-			watermarkFilterID = feedWatermarkFilterID(req.FilterID, settings.OpenAdded)
+		// independent read markers. A settings failure must surface rather than
+		// silently writing the regular-feed watermark the Added tab never reads.
+		settings, err := r.feedSettings(ctx, userID)
+		if err != nil {
+			return nil, err
 		}
+		watermarkFilterID := feedWatermarkFilterID(req.FilterID, settings.OpenAdded)
 		if err := r.deps.Feed.SetFeedReadState(ctx, store.FeedReadState{
 			UserID:   userID,
 			FilterID: watermarkFilterID,
@@ -646,6 +678,19 @@ func feedWatermarkFilterID(filterID int, openAdded bool) int {
 	return filterID
 }
 
+// equalSourceFilterIDs reports whether two canonical source-folder lists match.
+func equalSourceFilterIDs(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func feedReadStatePosition(s store.FeedReadState) feedPos {
 	return feedPos{date: s.Date, peerType: s.Peer.Type, peerID: s.Peer.ID, id: s.MsgID}
 }
@@ -655,7 +700,7 @@ func feedReadStatePosition(s store.FeedReadState) feedPos {
 // transient failure does not blank the whole feed. The MaxFeedChannels bound is
 // distributed per source folder so every selected source contributes instead of
 // later folders being silently dropped.
-func (r *Router) feedCollectPosts(ctx context.Context, userID int64, filterIDs []int, perChannel int) ([]domain.ChannelMessage, map[int64]domain.Channel, []int64) {
+func (r *Router) feedCollectPosts(ctx context.Context, userID int64, filterIDs []int, perChannel int, hiddenIDs map[int64]struct{}) ([]domain.ChannelMessage, map[int64]domain.Channel, []int64) {
 	channels := make([]domain.Channel, 0)
 	seenChannel := make(map[int64]struct{})
 	perFolder := domain.MaxFeedChannels
@@ -671,6 +716,11 @@ func (r *Router) feedCollectPosts(ctx context.Context, userID int64, filterIDs [
 			if taken >= perFolder {
 				break
 			}
+			// Drop hidden channels before their history is read, so a viewer who
+			// hid many channels does not pay one GetHistory per hidden channel.
+			if _, hidden := hiddenIDs[channel.ID]; hidden {
+				continue
+			}
 			if _, dup := seenChannel[channel.ID]; dup {
 				continue
 			}
@@ -685,12 +735,13 @@ func (r *Router) feedCollectPosts(ctx context.Context, userID int64, filterIDs [
 			break
 		}
 	}
-	return r.feedCollectChannelPosts(ctx, userID, channels, perChannel)
+	return r.feedCollectChannelPosts(ctx, userID, channels, perChannel, hiddenIDs)
 }
 
 // feedCollectChannelPosts reads the newest posts of the given channels. Errors of
 // a single channel are skipped so a transient failure does not blank the feed.
-func (r *Router) feedCollectChannelPosts(ctx context.Context, userID int64, channels []domain.Channel, perChannel int) ([]domain.ChannelMessage, map[int64]domain.Channel, []int64) {
+// Hidden channels are skipped before their history is read.
+func (r *Router) feedCollectChannelPosts(ctx context.Context, userID int64, channels []domain.Channel, perChannel int, hiddenIDs map[int64]struct{}) ([]domain.ChannelMessage, map[int64]domain.Channel, []int64) {
 	posts := make([]domain.ChannelMessage, 0, len(channels)*perChannel)
 	channelByID := make(map[int64]domain.Channel, len(channels))
 	senderIDs := make(map[int64]struct{})
@@ -698,6 +749,9 @@ func (r *Router) feedCollectChannelPosts(ctx context.Context, userID int64, chan
 		return posts, channelByID, nil
 	}
 	for _, channel := range channels {
+		if _, hidden := hiddenIDs[channel.ID]; hidden {
+			continue
+		}
 		channelByID[channel.ID] = channel
 		history, err := r.deps.Channels.GetHistory(ctx, userID, domain.ChannelHistoryFilter{
 			ChannelID: channel.ID,

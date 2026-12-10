@@ -139,7 +139,14 @@ func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phon
 		_ = s.store.RestoreSIMBindChallenge(ctx, consumed)
 		return domain.SIMBindState{}, err
 	}
-	return s.GetState(ctx, userID)
+	// The bind is committed and the challenge consumed. A post-commit read failure
+	// must not be reported as a failed bind (the challenge is not restored here),
+	// so fall back to the known bound state.
+	state, err := s.GetState(ctx, userID)
+	if err != nil {
+		return boundState(userID, authKeyID, true), nil
+	}
+	return state, nil
 }
 
 // RequestOutbound issues the outbound challenge (token + expiry) the client
@@ -188,7 +195,13 @@ func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token strin
 		_ = s.store.RestoreSIMBindChallenge(ctx, consumed)
 		return domain.SIMBindState{}, err
 	}
-	return s.GetState(ctx, userID)
+	// See Confirm: the bind is committed, so a post-commit read failure falls back
+	// to the known bound state instead of reporting a failed bind.
+	state, err := s.GetState(ctx, userID)
+	if err != nil {
+		return boundState(userID, authKeyID, false), nil
+	}
+	return state, nil
 }
 
 // persistBind writes the bind fields only (via a targeted update, so it cannot
@@ -201,6 +214,20 @@ func (s *Service) persistBind(ctx context.Context, userID int64, authKeyID [8]by
 		primaryAuthKey = hex.EncodeToString(authKeyID[:])
 	}
 	return s.store.MarkSIMBindBound(ctx, userID, primary, primaryAuthKey)
+}
+
+// boundState builds the SIM-bind state for a just-committed bind. It is used when
+// the post-commit read fails so a committed bind is not reported as failed; only
+// the primary bind records the binding session, matching persistBind.
+func boundState(userID int64, authKeyID [8]byte, primary bool) domain.SIMBindState {
+	out := domain.SIMBindState{UserID: userID, Bound: true}
+	if primary {
+		out.Primary = true
+		if authKeyID != ([8]byte{}) {
+			out.PrimaryAuthKey = hex.EncodeToString(authKeyID[:])
+		}
+	}
+	return out
 }
 
 // recordFailedAttempt increments the matching challenge's failure counter and
