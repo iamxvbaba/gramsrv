@@ -872,6 +872,11 @@ func (s *UserStore) UpdateEmojiStatusWithEvent(ctx context.Context, userID int64
 
 func (s *UserStore) updateEmojiStatusRow(ctx context.Context, db sqlcgen.DBTX, q *sqlcgen.Queries, userID int64, status domain.UserEmojiStatus, params sqlcgen.UpdateUserEmojiStatusParams) (sqlcgen.User, error) {
 	if !status.Collectible.Empty() {
+		if s.walletLinks != nil {
+			if err := lockLocalWalletStatus(ctx, db, userID); err != nil {
+				return sqlcgen.User{}, err
+			}
+		}
 		var lockedID int64
 		if err := db.QueryRow(ctx, `
 SELECT id FROM unique_star_gifts WHERE id=$1 FOR UPDATE`, status.Collectible.CollectibleID).Scan(&lockedID); err != nil {
@@ -925,6 +930,52 @@ SELECT EXISTS (
 		return domain.ErrStarGiftCollectibleInvalid
 	}
 	return nil
+}
+
+func lockLocalWalletStatus(ctx context.Context, db sqlcgen.DBTX, userID int64) error {
+	_, err := db.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('local-wallet-emoji-status:' || $1::bigint::text, 0))`, userID)
+	return err
+}
+func (s *UserStore) CommitLocalWalletLink(ctx context.Context, userID int64, commit func() (domain.WalletLink, error)) (domain.WalletLink, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	var link domain.WalletLink
+	err := withTx(ctx, s.db, "commit local wallet link", func(tx pgx.Tx) error {
+		if err := lockLocalWalletStatus(ctx, tx, userID); err != nil {
+			return err
+		}
+		var err error
+		link, err = commit()
+		if err != nil {
+			return err
+		}
+		addresses := domain.WalletAddressForms(link.Address)
+		var cleared int64
+		err = tx.QueryRow(ctx, `
+UPDATE public.users u
+   SET emoji_status_document_id=0, emoji_status_until=0, emoji_status_collectible_id=NULL,
+       emoji_status_collectible='{}'::jsonb, updated_at=now()
+  FROM public.unique_star_gifts g
+ WHERE u.id=$1 AND u.emoji_status_collectible_id=g.id AND g.owner_address<>''
+   AND NOT COALESCE(g.owner_address=ANY($2::text[]),false)
+RETURNING u.id`, userID, addresses).Scan(&cleared)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		_, err = NewUpdateEventStore(tx).AppendAllocatedWithDispatch(ctx, cleared, domain.UpdateEvent{
+			Type: domain.UpdateEventUserEmojiStatus,
+			Peer: domain.Peer{Type: domain.PeerTypeUser, ID: cleared},
+			Date: int(time.Now().Unix()),
+		}, [8]byte{}, 0)
+		return err
+	})
+	if err != nil {
+		return domain.WalletLink{}, err
+	}
+	return link, nil
 }
 
 // UpdateBirthday updates the user's birthday (a zero-value Birthday clears it).

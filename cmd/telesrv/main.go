@@ -2315,6 +2315,9 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 				walletapp.WithTransactionSource(walletapp.TONChainTransactionSource(chainHistory, walletStore.WalletLinks, chainAccountBalance)))
 		}
 		walletOpts = append([]walletapp.ServiceOption{walletapp.WithBalanceSource(walletBalance)}, walletOpts...)
+		if !cfg.TONEnabled {
+			walletOpts = append(walletOpts, walletapp.WithLinkCommit(userStore.CommitLocalWalletLink))
+		}
 		walletSvc := walletapp.NewService(walletStore, walletProvider, cfg.AdvertiseIP, walletOpts...)
 		walletService = walletSvc
 		if !cfg.TONEnabled {

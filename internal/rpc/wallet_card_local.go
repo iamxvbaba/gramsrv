@@ -96,7 +96,7 @@ func (r *Router) setLocalWalletCard(ctx context.Context, uid int64, address stri
 	background, _ := req.GetBgNftAddress()
 	if background != "" {
 		background = normalizeLocalWalletGiftAddress(background)
-		if !seen[background] {
+		if background == "" {
 			return nil, tgerr.New(400, "WALLET_CARD_BG_NOT_ALLOWED")
 		}
 	}
@@ -106,6 +106,9 @@ func (r *Router) setLocalWalletCard(ctx context.Context, uid int64, address stri
 		return nil, internalErr()
 	}
 	if len(card.Stickers) != len(req.Stickers) {
+		return nil, tgerr.New(400, "WALLET_NFT_NOT_OWNED")
+	}
+	if _, ok := card.GetBgNftItem(); background != "" && !ok {
 		return nil, tgerr.New(400, "WALLET_NFT_NOT_OWNED")
 	}
 	data, err := json.Marshal(layout)
@@ -118,12 +121,18 @@ func (r *Router) setLocalWalletCard(ctx context.Context, uid int64, address stri
 	return card, nil
 }
 func (r *Router) renderLocalWalletCard(ctx context.Context, uid int64, card *tg.WalletCard, layout localWalletCardLayout) error {
-	if len(layout.Stickers) == 0 {
-		return nil
+	background := normalizeLocalWalletGiftAddress(layout.Background)
+	addresses := make([]string, 0, len(layout.Stickers)+1)
+	if background != "" {
+		addresses = append(addresses, background)
 	}
-	addresses := make([]string, 0, len(layout.Stickers))
 	for _, item := range layout.Stickers {
-		addresses = append(addresses, normalizeLocalWalletGiftAddress(item.NftAddress))
+		if address := normalizeLocalWalletGiftAddress(item.NftAddress); address != "" && address != background {
+			addresses = append(addresses, address)
+		}
+	}
+	if len(addresses) == 0 {
+		return nil
 	}
 	items, _, err := r.localWalletCardItems(ctx, uid, card.Address, addresses, 0, len(addresses))
 	if err != nil {
@@ -141,9 +150,9 @@ func (r *Router) renderLocalWalletCard(ctx context.Context, uid int64, card *tg.
 			continue
 		}
 		stickers = append(stickers, tg.WalletCardSticker{Coordinates: input.Coordinates, Nft: item})
-		if address == normalizeLocalWalletGiftAddress(layout.Background) {
-			card.SetBgNftItem(item)
-		}
+	}
+	if item, ok := owned[background]; ok {
+		card.SetBgNftItem(item)
 	}
 	if len(stickers) > 0 {
 		card.SetStickers(stickers)

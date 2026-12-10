@@ -129,8 +129,9 @@ func TestStarGiftWalletBindByRefPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	linkedAddress := address.String()
 	users.SetLocalWalletLinks(func(_ context.Context, ids []int64) ([]domain.WalletLink, error) {
-		return []domain.WalletLink{{UserID: ids[0], Address: address.String()}}, nil
+		return []domain.WalletLink{{UserID: ids[0], Address: linkedAddress}}, nil
 	})
 	collectible, ok := domain.CollectibleEmojiStatus(bound)
 	if !ok {
@@ -153,7 +154,7 @@ func TestStarGiftWalletBindByRefPostgres(t *testing.T) {
 		t.Fatalf("retain wallet gift status = %+v, %v", updated.EmojiStatus(), err)
 	}
 	t.Run("rollback clears wallet status", func(t *testing.T) {
-		down, err := deploy.Migrations.ReadFile("migrations/20261203040005_local_wallet_emoji_status.down.sql")
+		down, err := deploy.Migrations.ReadFile("migrations/20261203040008_local_wallet_emoji_status.down.sql")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -177,6 +178,48 @@ SELECT e.emoji_status_payload = '{}'::jsonb
  WHERE o.target_user_id=$1 AND o.event_type='user_emoji_status'
  ORDER BY o.pts DESC LIMIT 1`, owner.ID).Scan(&statusCleared); err != nil || !statusCleared {
 			t.Fatalf("rollback status update dispatched = %v, %v", statusCleared, err)
+		}
+	})
+	t.Run("replacement clears wallet status", func(t *testing.T) {
+		replace := func(next string) {
+			t.Helper()
+			_, err := users.CommitLocalWalletLink(ctx, owner.ID, func() (domain.WalletLink, error) {
+				linkedAddress = next
+				return domain.WalletLink{UserID: owner.ID, Address: next}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		replace(address.Bounce(false).String())
+		same, _, err := users.ByID(ctx, owner.ID)
+		if err != nil || same.EmojiStatus() != status {
+			t.Fatalf("same wallet status = %+v, %v", same.EmojiStatus(), err)
+		}
+		replace("0:" + strings.Repeat("ab", 32))
+		cleared, _, err := users.ByID(ctx, owner.ID)
+		if err != nil || !cleared.EmojiStatus().Empty() {
+			t.Fatalf("replacement status = %+v, %v", cleared.EmojiStatus(), err)
+		}
+		var payload string
+		if err := pool.QueryRow(ctx, `
+SELECT e.emoji_status_payload::text
+  FROM dispatch_outbox o
+  JOIN user_update_events e ON e.user_id=o.target_user_id AND e.pts=o.pts
+ WHERE o.target_user_id=$1 AND o.event_type='user_emoji_status'
+ ORDER BY o.pts DESC LIMIT 1`, owner.ID).Scan(&payload); err != nil {
+			t.Fatal(err)
+		}
+		clearedStatus, err := decodeEventEmojiStatus(payload)
+		if err != nil || !clearedStatus.Empty() {
+			t.Fatalf("replacement status update = %+v, %v", clearedStatus, err)
+		}
+		if _, err := users.UpdateEmojiStatus(ctx, owner.ID, status); !errors.Is(err, domain.ErrStarGiftCollectibleInvalid) {
+			t.Fatalf("wear gift from old wallet = %v", err)
+		}
+		replace(address.String())
+		if _, err := users.UpdateEmojiStatus(ctx, owner.ID, status); err != nil {
+			t.Fatal(err)
 		}
 	})
 	selector := fmt.Sprintf("0:%x", sha256.Sum256([]byte("gramsrv:"+bound.Slug)))

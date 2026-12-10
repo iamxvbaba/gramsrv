@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/iamxvbaba/td/tg"
@@ -20,10 +21,10 @@ func (s *localCardFixture) SetCardLayout(_ int64, _ string, data []byte) error {
 	s.data = data
 	return nil
 }
-func (s *localCardFixture) LocalWalletCardGifts(_ context.Context, _ int64, _ string, _ []string, after int64, limit int) ([]domain.UniqueStarGift, error) {
+func (s *localCardFixture) LocalWalletCardGifts(_ context.Context, _ int64, _ string, selectors []string, after int64, limit int) ([]domain.UniqueStarGift, error) {
 	gifts := make([]domain.UniqueStarGift, 0, limit)
 	for _, gift := range s.gifts {
-		if gift.ID > after && len(gifts) < limit {
+		if gift.ID > after && len(gifts) < limit && (selectors == nil || slices.Contains(selectors, localWalletGiftAddress(gift.Slug)) || slices.Contains(selectors, gift.Slug)) {
 			gifts = append(gifts, gift)
 		}
 	}
@@ -105,5 +106,30 @@ func TestLocalWalletGiftStatusRequiresLinkedOwner(t *testing.T) {
 	store.gifts = nil
 	if ok, err := r.ownsLocalWalletStatusGift(ctx, 1, gift); err != nil || ok {
 		t.Fatalf("gift missing from wallet ledger accepted: %v, %v", ok, err)
+	}
+}
+func TestLocalCardBackdropWithoutSticker(t *testing.T) {
+	ctx := context.Background()
+	store := &localCardFixture{gifts: []domain.UniqueStarGift{{ID: 8, Slug: "Heart-8"}}}
+	r := &Router{deps: Deps{LocalWalletCards: store, LocalWalletCardGifts: store}}
+	background := localWalletGiftAddress("Heart-8")
+	req := &tg.WalletSetCardStickersRequest{}
+	req.SetBgNftAddress(background)
+	card, err := r.setLocalWalletCard(ctx, 1, "wallet", 0, req)
+	if err != nil || len(card.Stickers) != 0 || card.BgNftItem.Address != background {
+		t.Fatalf("card save = %+v, %v", card, err)
+	}
+	reloaded, err := r.localWalletCard(ctx, 1, "wallet", 0)
+	if err != nil || len(reloaded.Stickers) != 0 || reloaded.BgNftItem.Address != background {
+		t.Fatalf("card reload = %+v, %v", reloaded, err)
+	}
+	req.SetBgNftAddress(localWalletGiftAddress("Heart-9"))
+	if _, err := r.setLocalWalletCard(ctx, 1, "wallet", 0, req); !tgerr.Is(err, "WALLET_NFT_NOT_OWNED") {
+		t.Fatalf("unowned background = %v", err)
+	}
+	store.gifts = nil
+	reloaded, err = r.localWalletCard(ctx, 1, "wallet", 0)
+	if _, ok := reloaded.GetBgNftItem(); err != nil || ok {
+		t.Fatalf("released background = %+v, %v", reloaded, err)
 	}
 }
