@@ -225,6 +225,15 @@ Per-gateway fields (see `.env.example` for the full list):
   history entries). A send of any other amount (short or over) settles nothing
   and stays in the account for the operator to refund. `NODE_URL` is called
   only for callbacks that match a known intent, and redirects are not followed.
+  **The node callback is required, not optional:** `Check` runs only from
+  `/payments/webhook/nano`, and the reconciler settles only intents that are
+  already paid, so a payment whose callback never arrives (callback not set,
+  node down, request dropped) is not recognised on its own. Once more than
+  `HISTORY` later transactions have reached the account, an already received
+  payment also falls out of the window `Check` reads; raise `HISTORY` on a
+  busy account. An invoice whose raw amount would not fit in one Nano block
+  (at or above 2^128 raw, e.g. a very small `PRICE` with a large basket) is
+  refused at checkout rather than stored.
 - The webhook answers `429` when rate-limited (gateways retry) and `404` for an
   unknown provider, so a burst or a misconfigured endpoint is not mistaken for a
   bad signature.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -125,7 +126,11 @@ func nanoRandomTag() (uint64, error) {
 		return 0, err
 	}
 	// 1 .. 2^63-1: below 10^19 raw, i.e. under 10^-11 XNO, and never zero.
-	return binary.BigEndian.Uint64(b[:])>>1 | 1, nil
+	tag := binary.BigEndian.Uint64(b[:]) >> 1
+	if tag == 0 {
+		tag = 1
+	}
+	return tag, nil
 }
 
 func (p *Nano) ID() string          { return "nano" }
@@ -145,7 +150,12 @@ func (p *Nano) Create(ctx context.Context, req ChargeRequest) (Charge, error) {
 	if err != nil {
 		return Charge{}, fmt.Errorf("nano: tag: %w", err)
 	}
-	raw := new(big.Int).Add(base, new(big.Int).SetUint64(tag)).String()
+	// Check accepts only a raw amount a Nano block can carry, so an amount it
+	// would refuse is never stored: a tiny PRICE or a huge basket fails here.
+	raw, ok := nanoRaw(new(big.Int).Add(base, new(big.Int).SetUint64(tag)).String())
+	if !ok {
+		return Charge{}, fmt.Errorf("nano: amount %q is more raw than one Nano block can carry", req.Amount)
+	}
 	return Charge{
 		ProviderPaymentID: raw,
 		QRPayload:         "nano:" + p.account + "?amount=" + raw,
@@ -173,9 +183,13 @@ func (p *Nano) rawFor(amount string) (*big.Int, error) {
 }
 
 // VerifyCallback accepts a Nano node HTTP callback (or any notifier posting
-// the same JSON). It is only a trigger: a send to this account names the raw
-// amount, and the service then re-reads the node through Check before any
-// intent is marked paid. Blocks that are not a send to this account are no-ops.
+// the same JSON). It carries no signature and proves nothing by itself: a send
+// to this account names the raw amount, and the service then re-reads the node
+// through Check before any intent is marked paid. It is still the only thing
+// that starts that check, so the node's callback must be configured (see
+// docs/payment-providers.md). The destination is read from the block's
+// link_as_account, or from its 64-hex link when a notifier sends only that.
+// Blocks that are not a send to this account are no-ops.
 func (p *Nano) VerifyCallback(header http.Header, body []byte) (Callback, error) {
 	_ = header
 	var msg struct {
@@ -190,6 +204,7 @@ func (p *Nano) VerifyCallback(header http.Header, body []byte) (Callback, error)
 	block := struct {
 		Subtype       string `json:"subtype"`
 		LinkAsAccount string `json:"link_as_account"`
+		Link          string `json:"link"`
 	}{}
 	if raw := bytes.TrimSpace(msg.Block); len(raw) > 0 {
 		// The node sends the block as a JSON string unless json_block is on.
@@ -208,8 +223,7 @@ func (p *Nano) VerifyCallback(header http.Header, body []byte) (Callback, error)
 	if !isSend {
 		return Callback{}, nil
 	}
-	dest, err := nanoDecodeAccount(block.LinkAsAccount)
-	if err != nil || dest != p.pubKey {
+	if !p.isOwnLink(block.LinkAsAccount, block.Link) {
 		return Callback{}, nil
 	}
 	amount, ok := nanoRaw(msg.Amount)
@@ -217,6 +231,21 @@ func (p *Nano) VerifyCallback(header http.Header, body []byte) (Callback, error)
 		return Callback{}, fmt.Errorf("nano: invalid callback amount")
 	}
 	return Callback{ProviderPaymentID: amount, Status: "trigger", Paid: true}, nil
+}
+
+// isOwnLink reports whether a send block's destination is this account, read
+// from link_as_account when present, else from the 64-hex link.
+func (p *Nano) isOwnLink(linkAsAccount, link string) bool {
+	if linkAsAccount = strings.TrimSpace(linkAsAccount); linkAsAccount != "" {
+		dest, err := nanoDecodeAccount(linkAsAccount)
+		return err == nil && dest == p.pubKey
+	}
+	link = strings.TrimSpace(link)
+	if len(link) != 64 {
+		return false
+	}
+	b, err := hex.DecodeString(link)
+	return err == nil && bytes.Equal(b, p.pubKey[:])
 }
 
 // Check reports the intent paid only when the node shows a confirmed send of
@@ -332,8 +361,12 @@ func (p *Nano) rpc(ctx context.Context, payload map[string]string, out any) erro
 	return nil
 }
 
+// nanoRawLimit is 2^128, the first amount a Nano block cannot carry.
+var nanoRawLimit = new(big.Int).Lsh(big.NewInt(1), 128)
+
 // nanoRaw accepts a canonical positive raw amount: digits only, no leading
-// zero, at most 39 digits.
+// zero, and below 2^128. Create and Check share it, so every id Create stores
+// is one Check accepts.
 func nanoRaw(s string) (string, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" || len(s) > nanoMaxRawLen || s[0] == '0' {
@@ -343,6 +376,10 @@ func nanoRaw(s string) (string, bool) {
 		if s[i] < '0' || s[i] > '9' {
 			return "", false
 		}
+	}
+	n, ok := new(big.Int).SetString(s, 10)
+	if !ok || n.Cmp(nanoRawLimit) >= 0 {
+		return "", false
 	}
 	return s, true
 }

@@ -32,6 +32,9 @@ type Provider interface {
 	Create(ctx context.Context, req ChargeRequest) (Charge, error)
 	// VerifyCallback authenticates a raw callback and normalizes its status.
 	// It must return an error for any request whose signature does not verify.
+	// A provider whose callback carries no signature implements StatusChecker
+	// instead: its callback is only a trigger, and ConfirmWebhook re-reads the
+	// paid state through Check before anything is marked paid.
 	VerifyCallback(header http.Header, body []byte) (Callback, error)
 }
 
