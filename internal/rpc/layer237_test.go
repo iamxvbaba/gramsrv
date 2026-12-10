@@ -398,21 +398,22 @@ func TestLayer237LeaveChannelRemovesFromNews(t *testing.T) {
 	}
 }
 
-// The per-user News list is bounded like the hidden-channel set.
+// The per-user News list is bounded: a new for_news join is rejected once full,
+// while re-adding an existing channel is allowed.
 func TestLayer237NewsListBounded(t *testing.T) {
 	feed := memory.NewFeedStore()
 	r := New(Config{}, Deps{Feed: feed}, zaptest.NewLogger(t), clock.System)
 	ctx := context.Background()
 	for i := 0; i < domain.MaxFeedChannels; i++ {
-		if err := r.addFeedNewsChannelBounded(ctx, 42, int64(i+1), 1); err != nil {
+		if err := feed.AddFeedNewsChannel(ctx, 42, int64(i+1), 1); err != nil {
 			t.Fatalf("add %d: %v", i, err)
 		}
 	}
-	if err := r.addFeedNewsChannelBounded(ctx, 42, int64(domain.MaxFeedChannels+1), 1); err == nil {
-		t.Fatal("news list exceeded its bound")
+	if err := r.ensureFeedNewsCapacity(ctx, 42, int64(domain.MaxFeedChannels+1)); !tgerr.Is(err, "LIMIT_INVALID") {
+		t.Fatalf("ensureFeedNewsCapacity(full) = %v, want LIMIT_INVALID", err)
 	}
-	if entries, _ := feed.ListFeedNewsChannels(ctx, 42, domain.MaxFeedChannels+1); len(entries) > domain.MaxFeedChannels {
-		t.Fatalf("news list size = %d, want <= %d", len(entries), domain.MaxFeedChannels)
+	if err := r.ensureFeedNewsCapacity(ctx, 42, 1); err != nil {
+		t.Fatalf("ensureFeedNewsCapacity(existing) = %v, want nil", err)
 	}
 }
 

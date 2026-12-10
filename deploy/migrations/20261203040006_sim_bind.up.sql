@@ -17,7 +17,6 @@ CREATE TABLE IF NOT EXISTS sim_bind_challenge (
     user_id bigint NOT NULL PRIMARY KEY,
     token text NOT NULL DEFAULT '',
     phone_code_hash text NOT NULL DEFAULT '',
-    code text NOT NULL DEFAULT '',
     expires integer NOT NULL DEFAULT 0,
     numbers text[] NOT NULL DEFAULT '{}',
     attempts integer NOT NULL DEFAULT 0,

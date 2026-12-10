@@ -37,12 +37,13 @@ type SIMBindSentCode struct {
 }
 
 // SIMBindChallenge is the protocol-neutral account.simBindChallenge issued by
-// account.requestSimBindOutbound (and the incoming requestSimBind code).
+// account.requestSimBindOutbound (and the incoming requestSimBind code). The
+// deployment verification code is never stored here; Confirm compares the
+// submitted code against the service's configured code.
 type SIMBindChallenge struct {
 	UserID        int64
 	Token         string
 	PhoneCodeHash string
-	Code          string
 	Expires       int
 	Numbers       []string
 	// Attempts counts failed verifications for the code/token.

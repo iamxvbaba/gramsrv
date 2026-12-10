@@ -85,7 +85,6 @@ func (s *Service) Request(ctx context.Context, userID int64) (domain.SIMBindSent
 	challenge := domain.SIMBindChallenge{
 		UserID:        userID,
 		PhoneCodeHash: hash,
-		Code:          s.code,
 		Expires:       s.now() + domain.SIMBindChallengeTTLSeconds,
 		Numbers:       []string{},
 	}
@@ -114,11 +113,16 @@ func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phon
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
 	if challenge.Expires != 0 && challenge.Expires < s.now() {
+		// Best-effort cleanup of the expired challenge; the expiry check itself is
+		// authoritative, so a cleanup failure does not change the response.
 		_ = s.store.DeleteSIMBindChallenge(ctx, userID, store.SIMBindMatchPhoneCodeHash, phoneCodeHash)
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
-	if challenge.Code == "" || !constantTimeEqual(challenge.Code, phoneCode) {
-		_ = s.recordFailedAttempt(ctx, userID, store.SIMBindMatchPhoneCodeHash, phoneCodeHash)
+	if s.code == "" || !constantTimeEqual(s.code, phoneCode) {
+		// Surface a counting failure rather than accept the guess un-counted.
+		if err := s.recordFailedAttempt(ctx, userID, store.SIMBindMatchPhoneCodeHash, phoneCodeHash); err != nil {
+			return domain.SIMBindState{}, err
+		}
 		return domain.SIMBindState{}, domain.ErrSIMBindCodeInvalid
 	}
 	// Persist the bind before consuming the single-use challenge, so a failed

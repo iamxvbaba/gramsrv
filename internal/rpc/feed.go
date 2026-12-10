@@ -171,6 +171,16 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 				return nil, limitInvalidErr()
 			}
 		}
+		if sourceSettings.GetExcludeArchive() {
+			// Drop the archive folder from the selected sources.
+			filtered := make([]int, 0, len(filterIDs))
+			for _, id := range filterIDs {
+				if id != domain.DialogArchiveFolderID {
+					filtered = append(filtered, id)
+				}
+			}
+			filterIDs = filtered
+		}
 	}
 	hiddenIDs, err := r.feedHiddenChannelIDs(ctx, userID)
 	if err != nil {
@@ -367,7 +377,15 @@ func (r *Router) onFeedGetForYou(ctx context.Context, req *tg.FeedGetForYouReque
 		fetchLimit = limit - 1
 	}
 
-	posts, channelByID, senderIDs := r.feedForYouPosts(ctx, userID, fetchLimit, query)
+	var posts []domain.ChannelMessage
+	var channelByID map[int64]domain.Channel
+	var senderIDs []int64
+	if fetchLimit > 0 {
+		posts, channelByID, senderIDs = r.feedForYouPosts(ctx, userID, fetchLimit, query)
+	} else {
+		// The prompt alone fills the page; skip the per-channel history reads.
+		channelByID = map[int64]domain.Channel{}
+	}
 	channelIDs := make([]int64, 0, len(channelByID))
 	for id := range channelByID {
 		channelIDs = append(channelIDs, id)

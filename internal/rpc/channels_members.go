@@ -425,49 +425,38 @@ func (r *Router) onChannelsJoinChannelForNews(ctx context.Context, input tg.Inpu
 	}
 	now := int(r.clock.Now().Unix())
 
+	// Resolve and validate the target channel before joining: an unresolvable
+	// channel cannot be recorded in News, and the News bound can be enforced
+	// before the membership side effect.
+	channelID, err := r.channelIDFromInput(ctx, userID, input)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.ensureFeedNewsCapacity(ctx, userID, channelID); err != nil {
+		return nil, err
+	}
+
 	result, joinErr := r.onChannelsJoinChannel(ctx, input)
 	alreadyMember := tgerr.Is(joinErr, "USER_ALREADY_PARTICIPANT")
 	if joinErr != nil && !alreadyMember {
 		return nil, joinErr
 	}
-	// Membership is already committed (and updates fanned out) at this point, so
-	// a failure to record the News entry must not turn a successful join into a
-	// reported failure. Resolve the channel id from the join result first, then
-	// fall back to the input.
-	channelID := joinResultChannelID(result)
-	if channelID == 0 {
-		if id, err := r.channelIDFromInput(ctx, userID, input); err == nil {
-			channelID = id
+	// For a fresh join the membership is committed, so a News bookkeeping failure
+	// is logged (it cannot be undone). For an already-member caller the only
+	// requested side effect is the News add, so a failure is surfaced.
+	if err := r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, now); err != nil {
+		if alreadyMember {
+			return nil, internalErr()
 		}
-	}
-	var newsErr error
-	if channelID == 0 {
-		newsErr = domain.ErrFeedInvalid
-	} else {
-		newsErr = r.addFeedNewsChannelBounded(ctx, userID, channelID, now)
-	}
-	if !alreadyMember {
-		// For a fresh join the membership is already committed, so only log a
-		// News bookkeeping failure rather than reporting the join as failed.
-		if newsErr != nil {
-			r.log.Warn("record news channel after join failed",
-				zap.Int64("user_id", userID), zap.Int64("channel_id", channelID), zap.Error(newsErr))
-		}
+		r.log.Warn("record news channel after join failed",
+			zap.Int64("user_id", userID), zap.Int64("channel_id", channelID), zap.Error(err))
 		return result, nil
 	}
-	// Already a member: the only requested side effect is adding to News, so a
-	// failure must be surfaced instead of a false success.
-	if newsErr != nil {
-		if errors.Is(newsErr, domain.ErrFeedInvalid) {
-			return nil, limitInvalidErr()
-		}
-		return nil, internalErr()
+	if !alreadyMember {
+		return result, nil
 	}
 	// Already a member: nothing changed membership-wise, but the client still
 	// needs the channel's updates alongside the News addition.
-	if channelID == 0 {
-		return nil, internalErr()
-	}
 	view, err := r.deps.Channels.GetChannel(ctx, userID, channelID)
 	if err != nil {
 		return nil, channelInvalidErr(err)
@@ -476,44 +465,23 @@ func (r *Router) onChannelsJoinChannelForNews(ctx context.Context, input tg.Inpu
 	return &tg.MessagesChatInviteJoinResultOk{Updates: updates}, nil
 }
 
-// joinResultChannelID extracts the joined channel id from a chatInviteJoinResult,
-// or 0 when it is absent.
-func joinResultChannelID(result tg.MessagesChatInviteJoinResultClass) int64 {
-	ok, isOk := result.(*tg.MessagesChatInviteJoinResultOk)
-	if !isOk {
-		return 0
-	}
-	updates, isUpdates := ok.Updates.(*tg.Updates)
-	if !isUpdates {
-		return 0
-	}
-	for _, chat := range updates.Chats {
-		if channel, isChannel := chat.(*tg.Channel); isChannel && channel.ID != 0 {
-			return channel.ID
-		}
-	}
-	return 0
-}
-
-// addFeedNewsChannelBounded records a channel in the viewer's News list, bounding
-// the list size like the hidden-channel set. Re-adding an existing entry refreshes
-// its timestamp. The check-then-act is best-effort under concurrency (two
-// simultaneous joins can briefly exceed the bound); feedNewsCandidateChannels
-// serves at most MaxFeedChannels, so an over-count is not served.
-func (r *Router) addFeedNewsChannelBounded(ctx context.Context, userID, channelID int64, addedAt int) error {
+// ensureFeedNewsCapacity rejects a for_news join before the membership side
+// effect when the viewer's News list is full and does not already contain the
+// channel.
+func (r *Router) ensureFeedNewsCapacity(ctx context.Context, userID, channelID int64) error {
 	existing, err := r.deps.Feed.ListFeedNewsChannels(ctx, userID, domain.MaxFeedChannels+1)
 	if err != nil {
-		return err
+		return internalErr()
+	}
+	if len(existing) < domain.MaxFeedChannels {
+		return nil
 	}
 	for _, entry := range existing {
 		if entry.ChannelID == channelID {
-			return r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, addedAt)
+			return nil
 		}
 	}
-	if len(existing) >= domain.MaxFeedChannels {
-		return domain.ErrFeedInvalid
-	}
-	return r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, addedAt)
+	return limitInvalidErr()
 }
 
 func (r *Router) onChannelsLeaveChannel(ctx context.Context, input tg.InputChannelClass) (tg.UpdatesClass, error) {

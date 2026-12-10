@@ -120,20 +120,20 @@ func TestTL237FeedSettingsSimBindStoresPostgres(t *testing.T) {
 		t.Fatalf("GetSIMBindState = %+v found=%v err=%v", got, found, err)
 	}
 
-	challenge := domain.SIMBindChallenge{UserID: simbUser, Token: "tok", PhoneCodeHash: "hash", Code: "12345", Expires: 99, Numbers: []string{"1"}}
+	challenge := domain.SIMBindChallenge{UserID: simbUser, Token: "tok", PhoneCodeHash: "hash", Expires: 99, Numbers: []string{"1"}}
 	if err := simb.SetSIMBindChallenge(ctx, challenge); err != nil {
 		t.Fatalf("SetSIMBindChallenge: %v", err)
 	}
 	// The incoming requestSimBind flow leaves Numbers nil; the write must not
 	// push SQL NULL into the NOT NULL text[] column.
-	if err := simb.SetSIMBindChallenge(ctx, domain.SIMBindChallenge{UserID: simbUser, PhoneCodeHash: "hash2", Code: "12345", Expires: 99}); err != nil {
+	if err := simb.SetSIMBindChallenge(ctx, domain.SIMBindChallenge{UserID: simbUser, PhoneCodeHash: "hash2", Expires: 99}); err != nil {
 		t.Fatalf("SetSIMBindChallenge(nil numbers): %v", err)
 	}
 	challenge.Numbers = []string{"1"}
 	if err := simb.SetSIMBindChallenge(ctx, challenge); err != nil {
 		t.Fatalf("re-set SIMBindChallenge: %v", err)
 	}
-	if got, found, err := simb.GetSIMBindChallenge(ctx, simbUser); err != nil || !found || got.Token != "tok" || got.Code != "12345" || len(got.Numbers) != 1 {
+	if got, found, err := simb.GetSIMBindChallenge(ctx, simbUser); err != nil || !found || got.Token != "tok" || len(got.Numbers) != 1 {
 		t.Fatalf("GetSIMBindChallenge = %+v found=%v err=%v", got, found, err)
 	}
 	// Failed attempts increment atomically for the matching challenge; a stale
@@ -157,7 +157,7 @@ func TestTL237FeedSettingsSimBindStoresPostgres(t *testing.T) {
 		t.Fatal("challenge consumed twice")
 	}
 	// Re-seed and delete by identity: a stale delete must not clear it.
-	if err := simb.SetSIMBindChallenge(ctx, domain.SIMBindChallenge{UserID: simbUser, Token: "tok2", Code: "12345", Expires: 99}); err != nil {
+	if err := simb.SetSIMBindChallenge(ctx, domain.SIMBindChallenge{UserID: simbUser, Token: "tok2", Expires: 99}); err != nil {
 		t.Fatalf("re-set SIMBindChallenge: %v", err)
 	}
 	if err := simb.DeleteSIMBindChallenge(ctx, simbUser, store.SIMBindMatchToken, "tok"); err != nil {

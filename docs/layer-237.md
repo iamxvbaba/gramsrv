@@ -313,3 +313,19 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   usable for a retry (binding is idempotent).
 - Channel deletion clears the channel from every viewer's hidden set too
   (`RemoveFeedHiddenChannelForChannel`), next to the News cleanup.
+
+### Ninth review follow-ups
+
+- The deployment verification code is no longer stored in `sim_bind_challenge`
+  (the `code` column is dropped); `Confirm` compares the submitted code against
+  the service's configured code. The row is per-user (PK `user_id`) and now holds
+  no secret, so an unconsumed row cannot leak the code.
+- A `for_news` join resolves the channel id and enforces the News-list bound
+  (`ensureFeedNewsCapacity`) *before* joining, so a full list is rejected up front
+  and an unresolved channel id is not a silent success.
+- A failed attempt-count write is surfaced as an internal error instead of being
+  swallowed (the expiry-path cleanup stays best-effort, as expiry itself is
+  authoritative).
+- `feed.getForYou(limit:1)` skips the per-channel history reads when the prompt
+  alone fills the page.
+- `feed.getFeed` applies the request's `FeedSourcesSettings.exclude_archive`.
