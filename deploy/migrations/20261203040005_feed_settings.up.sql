@@ -24,3 +24,9 @@ CREATE TABLE IF NOT EXISTS feed_hidden_channels (
 
 CREATE INDEX IF NOT EXISTS feed_hidden_channels_user_hidden_at_idx
     ON feed_hidden_channels (user_id, hidden_at DESC);
+
+-- Channel deletion removes a channel from every viewer's hidden set by peer, so
+-- index the peer columns (the primary key's leading user_id makes
+-- (peer_type, peer_id) unusable as a prefix).
+CREATE INDEX IF NOT EXISTS feed_hidden_channels_peer_idx
+    ON feed_hidden_channels (peer_type, peer_id);

@@ -383,3 +383,18 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   `SetFeedSources` update, only when it changed) and echoed in the response, so
   `feed.getSettings` reports the viewer's source folders instead of always the
   defaults.
+
+### Fourteenth review follow-ups
+
+- `feed_hidden_channels` gains a `(peer_type, peer_id)` index for the
+  channel-deletion cleanup (the primary key's leading `user_id` makes it unusable
+  as a prefix).
+- `channels.joinChannel(for_news)` resolves the target id without the
+  member-scoped `ResolveChannel` access check, so a private channel the caller has
+  not joined yet is joinable (the join validates the access hash itself).
+- `exclude_archive` is applied to the effective source set, including the legacy
+  `filter_id` fallback, so the echoed/persisted settings match the content
+  actually collected.
+- `feed.setForYouSettings` bounds `translate_to_lang` and the
+  `do_not_translate_langs` entries with `MaxTranslationLanguageBytes`, matching
+  `feed.translatePosts`.

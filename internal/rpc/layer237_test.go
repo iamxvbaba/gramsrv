@@ -594,3 +594,47 @@ func TestLayer237FeedHiddenChannelsNotRead(t *testing.T) {
 		t.Fatalf("GetHistory calls = %d, want 1 (hidden channel skipped)", spy.getHistory)
 	}
 }
+
+// exclude_archive is applied to the effective source set and echoed/persisted
+// consistently: the archive folder is removed from filter_ids.
+func TestLayer237FeedExcludeArchiveApplied(t *testing.T) {
+	f := newFeedFixture(t)
+	req := &tg.FeedGetFeedRequest{Limit: 10}
+	source := tg.FeedSourcesSettings{}
+	source.SetFilterIDs([]int{domain.DialogMainFolderID, domain.DialogArchiveFolderID})
+	source.SetExcludeArchive(true)
+	req.SetSettings(source)
+	page, err := f.router.onFeedGetFeed(f.viewerCtx(), req)
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	settings := page.(*tg.FeedFeedMessages).Settings
+	if ids := settings.GetFilterIDs(); len(ids) != 1 || ids[0] != domain.DialogMainFolderID {
+		t.Fatalf("filter_ids = %v, want [%d] (archive removed)", ids, domain.DialogMainFolderID)
+	}
+	if !settings.GetExcludeArchive() {
+		t.Fatal("exclude_archive = false, want true")
+	}
+	got, err := f.router.onFeedGetSettings(f.viewerCtx(), &tg.FeedGetSettingsRequest{})
+	if err != nil {
+		t.Fatalf("getSettings: %v", err)
+	}
+	if ids := got.GetFilterIDs(); len(ids) != 1 || ids[0] != domain.DialogMainFolderID {
+		t.Fatalf("persisted filter_ids = %v, want archive removed", ids)
+	}
+}
+
+// A for_news join must not require member-scoped access before joining: a private
+// channel the caller has not joined yet is still joinable with a valid access
+// hash, and the join validates that hash itself.
+func TestLayer237ForNewsJoinsPrivateChannel(t *testing.T) {
+	f := newFeedFixture(t)
+	channel := f.broadcast(f.owner.ID, "", "Private News")
+	input := &tg.InputChannel{ChannelID: channel.ID, AccessHash: channel.AccessHash}
+	if _, err := f.router.onChannelsJoinChannelForNews(f.viewerCtx(), input); err != nil {
+		t.Fatalf("for_news private join: %v", err)
+	}
+	if added, _ := f.feed.IsFeedNewsChannel(f.ctx, f.viewer.ID, channel.ID); !added {
+		t.Fatal("private channel not recorded in News")
+	}
+}

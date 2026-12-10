@@ -149,7 +149,7 @@ func (r *Router) onFeedSetForYouSettings(ctx context.Context, req *tg.FeedSetFor
 	// touches only the For-You columns, so it cannot clobber a concurrent update.
 	var translateToLang *string
 	if value, ok := req.GetTranslateToLang(); ok {
-		if len(value) > domain.MaxFeedEventStringLength {
+		if len(value) > domain.MaxTranslationLanguageBytes {
 			return nil, limitInvalidErr()
 		}
 		translateToLang = &value
@@ -161,7 +161,7 @@ func (r *Router) onFeedSetForYouSettings(ctx context.Context, req *tg.FeedSetFor
 			return nil, limitInvalidErr()
 		}
 		for _, lang := range values {
-			if !utf8.ValidString(lang) || utf8.RuneCountInString(lang) > domain.MaxTranslationToneRunes {
+			if !utf8.ValidString(lang) || len(lang) > domain.MaxTranslationLanguageBytes {
 				return nil, limitInvalidErr()
 			}
 		}

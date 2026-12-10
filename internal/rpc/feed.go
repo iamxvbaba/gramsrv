@@ -176,23 +176,24 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 			if len(filterIDs) > domain.MaxFeedSourceFolders {
 				return nil, limitInvalidErr()
 			}
-			if excludeArchive {
-				// Drop the archive folder from the selected sources.
-				filtered := make([]int, 0, len(filterIDs))
-				for _, id := range filterIDs {
-					if id != domain.DialogArchiveFolderID {
-						filtered = append(filtered, id)
-					}
-				}
-				filterIDs = filtered
+			// A selection that canonicalizes to nothing (all-negative ids) must
+			// not silently serve an empty feed; fall back to the legacy filter_id.
+			if len(filterIDs) == 0 {
+				filterIDs = []int{req.FilterID}
 			}
 		}
 	}
-	// A selection that canonicalizes to nothing (all-negative ids, or archive
-	// removed from an archive-only set) must not silently serve an empty feed;
-	// fall back to the legacy filter_id source.
-	if len(filterIDs) == 0 {
-		filterIDs = []int{req.FilterID}
+	// Apply exclude_archive to the effective source set (including the legacy
+	// fallback), so the echoed settings and the notModified hash match the content
+	// actually collected.
+	if excludeArchive {
+		filtered := make([]int, 0, len(filterIDs))
+		for _, id := range filterIDs {
+			if id != domain.DialogArchiveFolderID {
+				filtered = append(filtered, id)
+			}
+		}
+		filterIDs = filtered
 	}
 	if sourcesSet {
 		// Persist only when the selection actually changed, so a steady-state

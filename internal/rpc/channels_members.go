@@ -425,13 +425,16 @@ func (r *Router) onChannelsJoinChannelForNews(ctx context.Context, input tg.Inpu
 	}
 	now := int(r.clock.Now().Unix())
 
-	// Resolve and validate the target channel before joining: an unresolvable
-	// channel cannot be recorded in News, and the News bound can be enforced
-	// before the membership side effect.
-	channelID, err := r.channelIDFromInput(ctx, userID, input)
-	if err != nil {
-		return nil, err
+	// Resolve the target id the same way the join does, without the member-scoped
+	// access check: the caller is not a member yet, so ResolveChannel would reject
+	// a private channel with CHANNEL_PRIVATE before the join that would have
+	// succeeded. The join itself validates the access hash; a failure returns
+	// before the News entry is written.
+	ref, ok := inputChannelRef(input)
+	if !ok {
+		return nil, channelInvalidErr(domain.ErrChannelInvalid)
 	}
+	channelID := ref.ID
 	if err := r.ensureFeedNewsCapacity(ctx, userID, channelID); err != nil {
 		return nil, err
 	}
