@@ -190,7 +190,7 @@ func (r *Router) onUsersGetFullUser(ctx context.Context, id tg.InputUserClass) (
 		r.applyBotVerificationToUserFull(ctx, u.ID, &full)
 		applyPrivateContactRestrictionToUserFull(&full, contactRestriction)
 		chats := r.applyPersonalChannelToUserFull(ctx, currentUserID, u.PersonalChannelID, &full)
-		if (r.deps.PublicLocalWalletCards || currentUserID == u.ID) && r.deps.LocalWalletCards != nil && !u.Bot && !domain.IsSystemUserID(u.ID) {
+		if currentUserID == u.ID && r.deps.LocalWalletCards != nil && !u.Bot && !domain.IsSystemUserID(u.ID) {
 			if card, ok := r.walletCardForUser(ctx, u.ID); ok {
 				full.SetWalletCard(card)
 			}
@@ -223,7 +223,7 @@ func (r *Router) onUsersGetFullUser(ctx context.Context, id tg.InputUserClass) (
 	r.applyBotVerificationToUserFull(ctx, u.ID, &full)
 	applyPrivateContactRestrictionToUserFull(&full, contactRestriction)
 	chats := r.applyPersonalChannelToUserFull(ctx, currentUserID, u.PersonalChannelID, &full)
-	if (r.deps.PublicLocalWalletCards || currentUserID == u.ID) && r.deps.LocalWalletCards != nil && !u.Bot && !domain.IsSystemUserID(u.ID) {
+	if currentUserID == u.ID && r.deps.LocalWalletCards != nil && !u.Bot && !domain.IsSystemUserID(u.ID) {
 		if card, ok := r.walletCardForUser(ctx, u.ID); ok {
 			full.SetWalletCard(card)
 		}

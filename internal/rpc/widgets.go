@@ -630,7 +630,12 @@ func (r *Router) walletCardForUser(ctx context.Context, userID int64) (tg.Wallet
 	if err != nil || !ok || link.Address == "" {
 		return tg.WalletCard{}, false
 	}
-	return r.localWalletCard(ctx, userID, link.Address, balance), true
+	card, err := r.localWalletCard(ctx, userID, link.Address, balance)
+	if err != nil {
+		r.log.Warn("load wallet card layout", zap.Int64("user_id", userID), zap.Error(err))
+		return tg.WalletCard{}, false
+	}
+	return card, true
 }
 
 func widgetQueryAnswerResult(ans domain.BotWidgetQueryAnswer) *tg.MessagesBotWidgetQueryAnswer {

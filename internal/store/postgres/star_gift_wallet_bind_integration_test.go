@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/ton"
 )
 
 // The panel's "put this gift on a TON wallet" command reaches this store with a
@@ -123,9 +124,36 @@ func TestStarGiftWalletBindByRefPostgres(t *testing.T) {
 		t.Fatalf("bound host = %+v, want user %d", bound.Host, owner.ID)
 	}
 
+	address, err := ton.ParseAddress(wallet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users.SetLocalWalletLinks(func(_ context.Context, ids []int64) ([]domain.WalletLink, error) {
+		return []domain.WalletLink{{UserID: ids[0], Address: address.String()}}, nil
+	})
+	collectible, ok := domain.CollectibleEmojiStatus(bound)
+	if !ok {
+		t.Fatal("wallet gift has no collectible status")
+	}
+	status := domain.UserEmojiStatus{DocumentID: collectible.DocumentID, Collectible: collectible}
+	if _, err := users.UpdateEmojiStatus(ctx, sender.ID, status); !errors.Is(err, domain.ErrStarGiftCollectibleInvalid) {
+		t.Fatalf("status for a different user = %v", err)
+	}
+	event := domain.UpdateEvent{Type: domain.UpdateEventUserEmojiStatus, Peer: ownerPeer, EmojiStatus: status, Date: 1700001103}
+	updated, _, err := users.UpdateEmojiStatusWithEvent(ctx, owner.ID, status, event, [8]byte{}, 0)
+	if err != nil || updated.EmojiStatus() != status {
+		t.Fatalf("persist wallet gift status = %+v, %v", updated.EmojiStatus(), err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE unique_star_gifts SET owner_address=owner_address WHERE id=$1", bound.ID); err != nil {
+		t.Fatal(err)
+	}
+	updated, _, err = users.ByID(ctx, owner.ID)
+	if err != nil || updated.EmojiStatus() != status {
+		t.Fatalf("retain wallet gift status = %+v, %v", updated.EmojiStatus(), err)
+	}
 	selector := fmt.Sprintf("0:%x", sha256.Sum256([]byte("gramsrv:"+bound.Slug)))
 	for _, selectors := range [][]string{nil, {bound.Slug}, {selector}} {
-		local, err := claims.LocalWalletCardGifts(ctx, owner.ID, wallet, selectors, bound.ID-1, 1)
+		local, err := claims.LocalWalletCardGifts(ctx, owner.ID, address.String(), selectors, bound.ID-1, 1)
 		if err != nil || len(local) != 1 || local[0].ID != bound.ID {
 			t.Fatalf("local inventory for %v = %d items, %v", selectors, len(local), err)
 		}
@@ -173,6 +201,16 @@ FROM wallet_gift_transfers WHERE unique_gift_id=$1 ORDER BY id DESC LIMIT 1`,
 		t.Fatalf("released owner = %+v, want %v", released.Owner, ownerPeer)
 	}
 
+	otherAddress := "0:" + strings.Repeat("ab", 32)
+	if _, err := claims.WalletBindGift(ctx, domain.StarGiftWalletBind{
+		Ref: uniqueGift.Slug, WalletName: "Other", WalletAddress: otherAddress, ActorUserID: sender.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	updated, _, err = users.ByID(ctx, owner.ID)
+	if err != nil || !updated.EmojiStatus().Collectible.Empty() {
+		t.Fatalf("clear status after wallet changes = %+v, %v", updated.EmojiStatus(), err)
+	}
 	defaultHost, err := claims.WalletBindGift(ctx, domain.StarGiftWalletBind{
 		Ref: uniqueGift.Slug, WalletName: "Bob", WalletAddress: wallet, ActorUserID: sender.ID,
 	})

@@ -19,8 +19,9 @@ import (
 
 // UserStore implements store.UserStore with PostgreSQL.
 type UserStore struct {
-	db sqlcgen.DBTX
-	q  *sqlcgen.Queries
+	db          sqlcgen.DBTX
+	q           *sqlcgen.Queries
+	walletLinks func(context.Context, []int64) ([]domain.WalletLink, error)
 }
 
 const officialUsernameClaimAttempts = 3
@@ -42,6 +43,9 @@ func NewUserStore(db sqlcgen.DBTX) *UserStore {
 	return &UserStore{db: db, q: sqlcgen.New(db)}
 }
 
+func (s *UserStore) SetLocalWalletLinks(links func(context.Context, []int64) ([]domain.WalletLink, error)) {
+	s.walletLinks = links
+}
 func (s *UserStore) ByID(ctx context.Context, id int64) (domain.User, bool, error) {
 	row, err := s.q.GetUserByID(ctx, id)
 	if err != nil {
@@ -800,14 +804,14 @@ func (s *UserStore) UpdateEmojiStatus(ctx context.Context, userID int64, status 
 	}
 	var row sqlcgen.User
 	if status.Collectible.Empty() {
-		row, err = updateEmojiStatusRow(ctx, s.db, s.q, userID, status, params)
+		row, err = s.updateEmojiStatusRow(ctx, s.db, s.q, userID, status, params)
 	} else {
 		// Serialize selection against transfer/export/burn. RPC-level ownership
 		// checks are advisory; this lock is the write-boundary invariant that
 		// prevents a concurrent lifecycle commit from leaving a non-owned gift
 		// installed after its invalidation trigger already ran.
 		err = withTx(ctx, s.db, "update collectible emoji status", func(tx pgx.Tx) error {
-			row, err = updateEmojiStatusRow(ctx, tx, sqlcgen.New(tx), userID, status, params)
+			row, err = s.updateEmojiStatusRow(ctx, tx, sqlcgen.New(tx), userID, status, params)
 			return err
 		})
 	}
@@ -845,7 +849,7 @@ func (s *UserStore) UpdateEmojiStatusWithEvent(ctx context.Context, userID int64
 	}
 	var row sqlcgen.User
 	err = withTx(ctx, s.db, "update emoji status with event", func(tx pgx.Tx) error {
-		row, err = updateEmojiStatusRow(ctx, tx, sqlcgen.New(tx), userID, status, params)
+		row, err = s.updateEmojiStatusRow(ctx, tx, sqlcgen.New(tx), userID, status, params)
 		if err != nil {
 			return err
 		}
@@ -866,7 +870,7 @@ func (s *UserStore) UpdateEmojiStatusWithEvent(ctx context.Context, userID int64
 	return userFromModel(row), event, nil
 }
 
-func updateEmojiStatusRow(ctx context.Context, db sqlcgen.DBTX, q *sqlcgen.Queries, userID int64, status domain.UserEmojiStatus, params sqlcgen.UpdateUserEmojiStatusParams) (sqlcgen.User, error) {
+func (s *UserStore) updateEmojiStatusRow(ctx context.Context, db sqlcgen.DBTX, q *sqlcgen.Queries, userID int64, status domain.UserEmojiStatus, params sqlcgen.UpdateUserEmojiStatusParams) (sqlcgen.User, error) {
 	if !status.Collectible.Empty() {
 		var lockedID int64
 		if err := db.QueryRow(ctx, `
@@ -881,12 +885,46 @@ SELECT id FROM unique_star_gifts WHERE id=$1 FOR UPDATE`, status.Collectible.Col
 			return sqlcgen.User{}, err
 		}
 		expected, valid := domain.CollectibleEmojiStatus(gift)
-		if !found || !valid || gift.Owner != (domain.Peer{Type: domain.PeerTypeUser, ID: userID}) ||
-			gift.Burned || gift.OwnerAddress != "" || expected != status.Collectible {
+		if !found || !valid || gift.Burned || expected != status.Collectible {
 			return sqlcgen.User{}, domain.ErrStarGiftCollectibleInvalid
+		}
+		if gift.Owner != (domain.Peer{Type: domain.PeerTypeUser, ID: userID}) || gift.OwnerAddress != "" {
+			if err := s.validateLocalWalletEmojiStatus(ctx, db, userID, gift); err != nil {
+				return sqlcgen.User{}, err
+			}
 		}
 	}
 	return q.UpdateUserEmojiStatus(ctx, params)
+}
+
+func (s *UserStore) validateLocalWalletEmojiStatus(ctx context.Context, db sqlcgen.DBTX, userID int64, gift domain.UniqueStarGift) error {
+	if s.walletLinks == nil || gift.Owner != (domain.Peer{}) || gift.GiftAddress != "" || gift.OwnerAddress == "" {
+		return domain.ErrStarGiftCollectibleInvalid
+	}
+	links, err := s.walletLinks(ctx, []int64{userID})
+	if err != nil {
+		return err
+	}
+	if len(links) != 1 || links[0].UserID != userID {
+		return domain.ErrStarGiftCollectibleInvalid
+	}
+	addresses := domain.WalletAddressForms(links[0].Address)
+	if len(addresses) == 0 {
+		return domain.ErrStarGiftCollectibleInvalid
+	}
+	var owned bool
+	err = db.QueryRow(ctx, `
+SELECT EXISTS (
+  SELECT 1 FROM peer_star_gifts
+  WHERE id=$1 AND owner_peer_type='user' AND owner_peer_id=$2 AND lifecycle_status='exported'
+) AND $3=ANY($4::text[])`, gift.SourceSavedGiftID, userID, gift.OwnerAddress, addresses).Scan(&owned)
+	if err != nil {
+		return err
+	}
+	if !owned {
+		return domain.ErrStarGiftCollectibleInvalid
+	}
+	return nil
 }
 
 // UpdateBirthday updates the user's birthday (a zero-value Birthday clears it).

@@ -1285,10 +1285,9 @@ type Deps struct {
 	// the dev-only checkout behaviour.
 	PaymentProviders PaymentProvidersService
 	// Wallet is the Layer 230 in-app TON wallet; when nil, wallet.* returns WALLET_UNAVAILABLE.
-	Wallet                 WalletService
-	PublicLocalWalletCards bool
-	LocalWalletCards       LocalWalletCardStore
-	LocalWalletCardGifts   LocalWalletCardGiftStore
+	Wallet               WalletService
+	LocalWalletCards     LocalWalletCardStore
+	LocalWalletCardGifts LocalWalletCardGiftStore
 	// TonConnect is the TON Connect wallet backend. When nil the wallet.tonConnect*
 	// read-only methods keep their honest empty answers and the stateful ones
 	// refuse, exactly as an unconfigured deployment does.

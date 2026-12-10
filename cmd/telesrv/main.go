@@ -2319,6 +2319,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		walletService = walletSvc
 		if !cfg.TONEnabled {
 			localWalletCards = walletStore
+			userStore.SetLocalWalletLinks(walletStore.WalletLinks)
 		}
 		if cfg.TONEnabled && strings.TrimSpace(cfg.PublicBaseURL) != "" {
 			walletStreamHandler = walletapp.NewStreamHandler(walletSvc, "/wallet/stream")
@@ -2446,7 +2447,6 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		PaymentProviders:             paymentProviderService,
 		Wallet:                       walletService,
 		LocalWalletCardGifts:         postgres.NewStarGiftClaimStore(pool),
-		PublicLocalWalletCards:       cfg.WalletInternalTransfers,
 		LocalWalletCards:             localWalletCards,
 		TonConnect:                   tonConnectService,
 		ChainTransactions:            chainTransactions,

@@ -64,7 +64,7 @@ func TestLocalCardCanonicalAddressesAndOwnership(t *testing.T) {
 	if _, err := r.setLocalWalletCard(ctx, 1, "wallet", 0, req); !tgerr.Is(err, "WALLET_NFT_NOT_OWNED") {
 		t.Fatalf("unowned = %v", err)
 	}
-	if got := r.localWalletCard(ctx, 1, "wallet", 0); len(got.Stickers) != 0 {
+	if got, err := r.localWalletCard(ctx, 1, "wallet", 0); err != nil || len(got.Stickers) != 0 {
 		t.Fatal("released gift still displayed")
 	}
 	req.Stickers = make([]tg.InputWalletCardSticker, 11)
@@ -74,9 +74,13 @@ func TestLocalCardCanonicalAddressesAndOwnership(t *testing.T) {
 }
 func TestLocalWalletGiftStatusRequiresLinkedOwner(t *testing.T) {
 	ctx := context.Background()
-	gift := domain.UniqueStarGift{ID: 3, Slug: "Heart-3", OwnerAddress: "wallet"}
+	addr, err := ton.ParseAddress(localWalletGiftAddress("owner"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gift := domain.UniqueStarGift{ID: 3, Slug: "Heart-3", OwnerAddress: addr.StringRaw()}
 	store := &localCardFixture{gifts: []domain.UniqueStarGift{gift}}
-	wallet := &walletRPCFixture{links: []domain.WalletLink{{UserID: 1, Address: "wallet"}}}
+	wallet := &walletRPCFixture{links: []domain.WalletLink{{UserID: 1, Address: addr.String()}}}
 	r := &Router{deps: Deps{LocalWalletCards: store, LocalWalletCardGifts: store, Wallet: wallet}}
 	if ok, err := r.ownsLocalWalletStatusGift(ctx, 1, gift); err != nil || !ok {
 		t.Fatalf("linked owner rejected: %v, %v", ok, err)

@@ -43,18 +43,27 @@ type localWalletCardLayout struct {
 	Background string
 }
 
-func (r *Router) localWalletCard(ctx context.Context, uid int64, address string, balance int64) tg.WalletCard {
+func (r *Router) localWalletCard(ctx context.Context, uid int64, address string, balance int64) (tg.WalletCard, error) {
 	card := tg.WalletCard{Address: address, Balance: balance}
 	if r.deps.LocalWalletCards == nil {
-		return card
+		return card, nil
 	}
 	raw, err := r.deps.LocalWalletCards.CardLayout(uid, address)
 	var layout localWalletCardLayout
-	if err != nil || len(raw) == 0 || json.Unmarshal(raw, &layout) != nil || len(layout.Stickers) > 10 {
-		return card
+	if err != nil {
+		return card, err
 	}
-	_ = r.renderLocalWalletCard(ctx, uid, &card, layout)
-	return card
+	if len(raw) == 0 {
+		return card, nil
+	}
+	if err := json.Unmarshal(raw, &layout); err != nil {
+		return card, err
+	}
+	if len(layout.Stickers) > 10 {
+		return card, fmt.Errorf("invalid wallet card layout")
+	}
+	err = r.renderLocalWalletCard(ctx, uid, &card, layout)
+	return card, err
 }
 func validWalletCardCoordinates(c tg.MediaAreaCoordinates) bool {
 	inRange := func(v, min, max float64) bool { return v >= min && v <= max }
@@ -199,9 +208,14 @@ func (r *Router) ownsLocalWalletStatusGift(ctx context.Context, userID int64, gi
 		return false, nil
 	}
 	links, err := r.deps.Wallet.Links(ctx, []int64{userID})
-	if err != nil || len(links) != 1 || links[0].UserID != userID || links[0].Address != gift.OwnerAddress {
+	if err != nil || len(links) != 1 || links[0].UserID != userID {
 		return false, err
 	}
-	gifts, err := r.deps.LocalWalletCardGifts.LocalWalletCardGifts(ctx, userID, links[0].Address, []string{gift.Slug}, 0, 1)
+	linkedAddress, linkErr := domain.CanonicalTONAddress(links[0].Address)
+	ownerAddress, ownerErr := domain.CanonicalTONAddress(gift.OwnerAddress)
+	if linkErr != nil || ownerErr != nil || linkedAddress != ownerAddress {
+		return false, nil
+	}
+	gifts, err := r.deps.LocalWalletCardGifts.LocalWalletCardGifts(ctx, userID, linkedAddress, []string{gift.Slug}, 0, 1)
 	return len(gifts) == 1 && gifts[0].ID == gift.ID, err
 }
