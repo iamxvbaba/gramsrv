@@ -330,6 +330,8 @@ answer; the rest answer honestly rather than pretending:
   wallet with TON disabled. Only gifts bound to that user’s wallet in the local
   ledger are eligible. Their address-shaped identifiers are deterministic and
   are used by clients to match card items.
+  `users.getFullUser` includes the wallet card only for the signed-in owner.
+  This keeps the card layout, address and balance private on profile requests.
 - `payments.getOnramp*` / `payments.createOnrampSession` — providers/base
   currencies empty, availability disallowed, limits/quote/session refused (no
   fiat provider configured).
