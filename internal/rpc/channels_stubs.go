@@ -142,8 +142,14 @@ func (r *Router) onChannelsDeleteChannel(ctx context.Context, input tg.InputChan
 				zap.Int64("channel_id", res.Channel.ID), zap.Error(err))
 		}
 		if mono := res.LinkedMonoforum; mono != nil {
-			_ = r.deps.Feed.RemoveFeedNewsChannelForChannel(ctx, mono.ID)
-			_ = r.deps.Feed.RemoveFeedHiddenChannelForChannel(ctx, mono.ID)
+			if err := r.deps.Feed.RemoveFeedNewsChannelForChannel(ctx, mono.ID); err != nil {
+				r.log.Warn("remove deleted monoforum from news lists failed",
+					zap.Int64("channel_id", mono.ID), zap.Error(err))
+			}
+			if err := r.deps.Feed.RemoveFeedHiddenChannelForChannel(ctx, mono.ID); err != nil {
+				r.log.Warn("remove deleted monoforum from hidden lists failed",
+					zap.Int64("channel_id", mono.ID), zap.Error(err))
+			}
 		}
 	}
 	r.invalidateChannelFullBotInfoCacheForChannel(res.Channel.ID)

@@ -466,6 +466,12 @@ func TestLayer237FeedTranslatePostsBatchesText(t *testing.T) {
 // The News "Added" tab and the regular feed keep independent read watermarks.
 func TestLayer237ReadWatermarkIsTabAware(t *testing.T) {
 	f := newFeedFixture(t)
+	// The Added tab must be servable for its watermark key to apply: add a News
+	// channel first.
+	news := f.broadcast(f.viewer.ID, "", "Watermark News")
+	if err := f.feed.AddFeedNewsChannel(f.ctx, f.viewer.ID, news.ID, 1700000000); err != nil {
+		t.Fatalf("AddFeedNewsChannel: %v", err)
+	}
 	regularPos := tg.FeedPosition{Date: 1700000300, Peer: &tg.PeerChannel{ChannelID: 555}, ID: 7}
 	if _, err := f.router.onFeedReadFeed(f.viewerCtx(), &tg.FeedReadFeedRequest{FilterID: 0, MaxPosition: regularPos}); err != nil {
 		t.Fatalf("readFeed regular: %v", err)
@@ -685,5 +691,58 @@ func TestLayer237FeedNoSettingsEchoesLegacySource(t *testing.T) {
 	}
 	if settings.GetExcludeArchive() {
 		t.Fatal("exclude_archive = true, want false for a no-settings request")
+	}
+}
+
+// A FeedSourcesSettings without filter_ids (empty or exclude_archive-only) must
+// not reset the viewer's stored source folders.
+func TestLayer237FeedEmptySettingsKeepsStoredSources(t *testing.T) {
+	f := newFeedFixture(t)
+	if err := f.feed.SetFeedSources(f.ctx, f.viewer.ID, []int{domain.DialogMainFolderID, 2}, true); err != nil {
+		t.Fatalf("SetFeedSources: %v", err)
+	}
+	req := &tg.FeedGetFeedRequest{Limit: 10}
+	req.SetSettings(tg.FeedSourcesSettings{}) // present, no filter_ids
+	page, err := f.router.onFeedGetFeed(f.viewerCtx(), req)
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	settings := page.(*tg.FeedFeedMessages).Settings
+	if ids := settings.GetFilterIDs(); len(ids) != 2 || ids[0] != domain.DialogMainFolderID || ids[1] != 2 {
+		t.Fatalf("echoed filter_ids = %v, want the stored [%d 2]", ids, domain.DialogMainFolderID)
+	}
+	if !settings.GetExcludeArchive() {
+		t.Fatal("echoed exclude_archive = false, want the stored true")
+	}
+	stored, found, err := f.feed.GetFeedSettings(f.ctx, f.viewer.ID)
+	if err != nil || !found {
+		t.Fatalf("GetFeedSettings found=%v err=%v", found, err)
+	}
+	if len(stored.FilterIDs) != 2 || stored.FilterIDs[0] != domain.DialogMainFolderID || stored.FilterIDs[1] != 2 {
+		t.Fatalf("stored filter_ids = %v, want [%d 2] (not reset)", stored.FilterIDs, domain.DialogMainFolderID)
+	}
+	if !stored.ExcludeArchive {
+		t.Fatal("stored exclude_archive = false, want true")
+	}
+}
+
+// Selecting the Added tab with no resolvable News channels falls back to the
+// regular feed, and feed.readFeed writes the regular-feed watermark (not the
+// Added key) so the unread marker cannot drift.
+func TestLayer237FeedOpenAddedFallbackUsesRegularWatermark(t *testing.T) {
+	f := newFeedFixture(t)
+	if _, err := f.router.onFeedSetSelectedTab(f.viewerCtx(), &tg.FeedSetSelectedTabRequest{OpenAdded: true}); err != nil {
+		t.Fatalf("setSelectedTab: %v", err)
+	}
+	pos := tg.FeedPosition{Date: 1700000300, Peer: &tg.PeerChannel{ChannelID: 555}, ID: 7}
+	if _, err := f.router.onFeedReadFeed(f.viewerCtx(), &tg.FeedReadFeedRequest{FilterID: 0, MaxPosition: pos}); err != nil {
+		t.Fatalf("readFeed: %v", err)
+	}
+	regular, found, err := f.feed.GetFeedReadState(f.ctx, f.viewer.ID, 0)
+	if err != nil || !found || regular.MsgID != 7 {
+		t.Fatalf("regular watermark = %+v found=%v err=%v, want msg 7", regular, found, err)
+	}
+	if _, found, _ := f.feed.GetFeedReadState(f.ctx, f.viewer.ID, feedWatermarkFilterID(0, true)); found {
+		t.Fatal("Added watermark written for a regular-feed fallback")
 	}
 }

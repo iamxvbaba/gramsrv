@@ -135,16 +135,24 @@ func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phon
 	if !ok {
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
+	// Capture the current state so a post-commit read failure can preserve the
+	// challenge-adjacent flags (weak/required/restricted/until_date) that a bind
+	// does not touch.
+	prev, err := s.GetState(ctx, userID)
+	if err != nil {
+		_ = s.store.RestoreSIMBindChallenge(ctx, consumed)
+		return domain.SIMBindState{}, err
+	}
 	if err := s.persistBind(ctx, userID, authKeyID, true); err != nil {
 		_ = s.store.RestoreSIMBindChallenge(ctx, consumed)
 		return domain.SIMBindState{}, err
 	}
 	// The bind is committed and the challenge consumed. A post-commit read failure
 	// must not be reported as a failed bind (the challenge is not restored here),
-	// so fall back to the known bound state.
+	// so fall back to the last known state merged with the bind fields.
 	state, err := s.GetState(ctx, userID)
 	if err != nil {
-		return boundState(userID, authKeyID, true), nil
+		return mergeBoundState(prev, userID, authKeyID, true), nil
 	}
 	return state, nil
 }
@@ -191,15 +199,22 @@ func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token strin
 	if !ok {
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
+	// See Confirm: capture the current state so a post-commit read failure
+	// preserves the challenge-adjacent flags.
+	prev, err := s.GetState(ctx, userID)
+	if err != nil {
+		_ = s.store.RestoreSIMBindChallenge(ctx, consumed)
+		return domain.SIMBindState{}, err
+	}
 	if err := s.persistBind(ctx, userID, authKeyID, false); err != nil {
 		_ = s.store.RestoreSIMBindChallenge(ctx, consumed)
 		return domain.SIMBindState{}, err
 	}
 	// See Confirm: the bind is committed, so a post-commit read failure falls back
-	// to the known bound state instead of reporting a failed bind.
+	// to the last known state merged with the bind fields.
 	state, err := s.GetState(ctx, userID)
 	if err != nil {
-		return boundState(userID, authKeyID, false), nil
+		return mergeBoundState(prev, userID, authKeyID, false), nil
 	}
 	return state, nil
 }
@@ -216,11 +231,15 @@ func (s *Service) persistBind(ctx context.Context, userID int64, authKeyID [8]by
 	return s.store.MarkSIMBindBound(ctx, userID, primary, primaryAuthKey)
 }
 
-// boundState builds the SIM-bind state for a just-committed bind. It is used when
-// the post-commit read fails so a committed bind is not reported as failed; only
-// the primary bind records the binding session, matching persistBind.
-func boundState(userID int64, authKeyID [8]byte, primary bool) domain.SIMBindState {
-	out := domain.SIMBindState{UserID: userID, Bound: true}
+// mergeBoundState overlays the just-committed bind onto the last known state. It
+// is used when the post-commit read fails so a committed bind is not reported as
+// failed while preserving the challenge-adjacent flags (weak/required/restricted/
+// until_date) that persistBind does not touch. Only the primary bind records the
+// binding session, matching persistBind.
+func mergeBoundState(prev domain.SIMBindState, userID int64, authKeyID [8]byte, primary bool) domain.SIMBindState {
+	out := prev
+	out.UserID = userID
+	out.Bound = true
 	if primary {
 		out.Primary = true
 		if authKeyID != ([8]byte{}) {

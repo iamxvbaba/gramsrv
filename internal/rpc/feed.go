@@ -13,6 +13,7 @@ import (
 	"github.com/iamxvbaba/td/tg"
 	"github.com/iamxvbaba/td/tgerr"
 	"github.com/iamxvbaba/td/tlprofile"
+	"go.uber.org/zap"
 
 	"telesrv/internal/domain"
 	"telesrv/internal/store"
@@ -159,16 +160,16 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 		return nil, err
 	}
 	// The optional FeedSourcesSettings selects the source folders; when absent
-	// the legacy single filter_id applies. A present selection is persisted so
-	// feed.getSettings reports it back (the stored filter_ids are otherwise
-	// unreachable), and the effective values are echoed in the response.
+	// the legacy single filter_id applies. When present with an explicit
+	// filter_ids the selection is authoritative and persisted, so
+	// feed.getSettings reports it back. An omitted filter_ids keeps the viewer's
+	// stored folders instead of resetting them (an exclude_archive-only or empty
+	// settings object must not wipe a persisted multi-folder selection).
 	filterIDs := []int{req.FilterID}
 	excludeArchive := false
-	sourcesSet := false
+	persistSources := false
 	if sourceSettings, ok := req.GetSettings(); ok {
-		sourcesSet = true
-		excludeArchive = sourceSettings.GetExcludeArchive()
-		if ids, ok := sourceSettings.GetFilterIDs(); ok && len(ids) > 0 {
+		if ids, ok := sourceSettings.GetFilterIDs(); ok {
 			if len(ids) > domain.MaxFeedSourceFolders {
 				return nil, limitInvalidErr()
 			}
@@ -176,18 +177,23 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 			if len(filterIDs) > domain.MaxFeedSourceFolders {
 				return nil, limitInvalidErr()
 			}
-			// A selection that canonicalizes to nothing (all-negative ids) must
-			// not silently serve an empty feed; fall back to the legacy filter_id.
+			// A selection that canonicalizes to nothing (all-negative or empty
+			// ids) must not silently serve an empty feed; fall back to the legacy
+			// filter_id.
 			if len(filterIDs) == 0 {
 				filterIDs = []int{req.FilterID}
 			}
+			excludeArchive = sourceSettings.GetExcludeArchive()
+			persistSources = true
+		} else if len(settings.FilterIDs) > 0 {
+			// Omitted filter_ids: keep the stored folders.
+			filterIDs = append([]int{}, settings.FilterIDs...)
+			excludeArchive = settings.ExcludeArchive
 		}
 	}
-	// Apply exclude_archive to the effective source set (including the legacy
-	// fallback). If nothing is left, the exclusion cannot be honored (only the
-	// archive was selected), so fall back to the legacy source and report the
-	// exclusion as not applied, keeping the echoed settings consistent with the
-	// content actually collected.
+	// Apply exclude_archive to the effective source set. If nothing is left, the
+	// exclusion cannot be honored (only the archive was selected), so fall back to
+	// the legacy source and report the exclusion as not applied.
 	if excludeArchive {
 		filtered := make([]int, 0, len(filterIDs))
 		for _, id := range filterIDs {
@@ -202,18 +208,18 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 			filterIDs = filtered
 		}
 	}
-	// Persist the effective selection when the request carried one (only if it
-	// changed), so feed.getSettings reports it back and a steady-state getFeed
-	// does not write on every page.
-	if sourcesSet && r.deps.Feed != nil && (settings.ExcludeArchive != excludeArchive || !equalSourceFilterIDs(settings.FilterIDs, filterIDs)) {
+	// Persist the effective selection when the request carried an explicit
+	// filter_ids (only if it changed), so a steady-state getFeed does not write on
+	// every page.
+	if persistSources && r.deps.Feed != nil && (settings.ExcludeArchive != excludeArchive || !equalSourceFilterIDs(settings.FilterIDs, filterIDs)) {
 		if err := r.deps.Feed.SetFeedSources(ctx, userID, filterIDs, excludeArchive); err != nil {
 			return nil, internalErr()
 		}
 	}
-	// The response settings describe the sources that produced this page, so echo
-	// the effective set rather than a possibly-unrelated stored selection: a
-	// request without FeedSourcesSettings uses the legacy filter_id source (and
-	// no archive exclusion), and an honored exclusion drops the archive folder.
+	// The response settings describe the sources that produced this page: echo the
+	// effective set (the legacy filter_id source when the request carried no
+	// FeedSourcesSettings; the kept stored selection when filter_ids was omitted;
+	// the honored selection otherwise).
 	settings.FilterIDs = append([]int{}, filterIDs...)
 	settings.ExcludeArchive = excludeArchive
 	hiddenIDs, err := r.feedHiddenChannelIDs(ctx, userID)
@@ -221,10 +227,36 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 		return nil, internalErr()
 	}
 
-	// The read watermark is keyed by the client's filter_id plus the selected tab,
-	// so the News "Added" tab and the regular feed keep independent read markers
-	// (they are served by the same method, selected by settings.OpenAdded).
-	watermarkFilterID := feedWatermarkFilterID(req.FilterID, settings.OpenAdded)
+	// Fetch newest-first pages per channel. The per-channel page must cover the
+	// request plus any cursor skip; it is bounded so a viewer following hundreds
+	// of channels cannot make one getFeed unbounded.
+	perChannel := min(limit+req.AddOffset+1, domain.MaxFeedLimit)
+	// The News "Added" feed is served only when the viewer has selected the Added
+	// tab (feed.setSelectedTab(open_added)) *and* has resolvable News channels.
+	// Selecting Added with none falls back to the regular feed, so adding a
+	// channel to News never collapses the main feed.
+	var posts []domain.ChannelMessage
+	var channelByID map[int64]domain.Channel
+	var senderIDs []int64
+	servedAdded := false
+	if settings.OpenAdded {
+		newsChannels, found, err := r.feedNewsCandidateChannels(ctx, userID)
+		if err != nil {
+			return nil, internalErr()
+		}
+		if found {
+			servedAdded = true
+			posts, channelByID, senderIDs = r.feedCollectChannelPosts(ctx, userID, newsChannels, perChannel, hiddenIDs)
+		}
+	}
+	if !servedAdded {
+		posts, channelByID, senderIDs = r.feedCollectPosts(ctx, userID, filterIDs, perChannel, hiddenIDs)
+	}
+
+	// The read watermark is keyed by the client's filter_id plus the tab actually
+	// served, so the News "Added" tab and the regular feed keep independent read
+	// markers and a fallback to the regular feed reads the regular marker.
+	watermarkFilterID := feedWatermarkFilterID(req.FilterID, servedAdded)
 	readState, readFound, err := r.feedReadState(ctx, userID, watermarkFilterID)
 	if err != nil {
 		return nil, internalErr()
@@ -234,34 +266,6 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	offsetPosition, hasOffset := req.GetOffsetPosition()
 	if !hasOffset && req.OffsetToMaxRead && readFound {
 		offsetPosition, hasOffset = feedReadStatePosition(readState).tg(), true
-	}
-
-	// Fetch newest-first pages per channel. The per-channel page must cover the
-	// request plus any cursor skip; it is bounded so a viewer following hundreds
-	// of channels cannot make one getFeed unbounded.
-	perChannel := min(limit+req.AddOffset+1, domain.MaxFeedLimit)
-	// The News "Added" feed is served only when the viewer has selected the Added
-	// tab (feed.setSelectedTab(open_added)). Otherwise the regular feed is
-	// assembled from the joined channels, so adding a channel to News never
-	// collapses the main feed. Selecting Added with no resolvable News channels
-	// falls back to the regular feed.
-	var posts []domain.ChannelMessage
-	var channelByID map[int64]domain.Channel
-	var senderIDs []int64
-	if settings.OpenAdded {
-		newsChannels, found, err := r.feedNewsCandidateChannels(ctx, userID)
-		if err != nil {
-			return nil, internalErr()
-		}
-		if found {
-			posts, channelByID, senderIDs = r.feedCollectChannelPosts(ctx, userID, newsChannels, perChannel, hiddenIDs)
-		} else {
-			// Added selected but no resolvable News channels: fall back to the
-			// regular feed rather than serving an empty page.
-			posts, channelByID, senderIDs = r.feedCollectPosts(ctx, userID, filterIDs, perChannel, hiddenIDs)
-		}
-	} else {
-		posts, channelByID, senderIDs = r.feedCollectPosts(ctx, userID, filterIDs, perChannel, hiddenIDs)
 	}
 
 	// Newest first by (date, channel, id), de-duplicated by (channel, id).
@@ -361,14 +365,20 @@ func (r *Router) onFeedReadFeed(ctx context.Context, req *tg.FeedReadFeedRequest
 		return nil, limitInvalidErr()
 	}
 	if r.deps.Feed != nil {
-		// Write under the tab-aware key so the Added tab and the regular feed keep
-		// independent read markers. A settings failure must surface rather than
-		// silently writing the regular-feed watermark the Added tab never reads.
+		// Write under the tab actually served so the Added tab and the regular
+		// feed keep independent read markers, and a getFeed that fell back to the
+		// regular feed (Added selected but no resolvable News channels) writes the
+		// regular marker. A settings failure must surface rather than silently
+		// writing the wrong tab's watermark.
 		settings, err := r.feedSettings(ctx, userID)
 		if err != nil {
 			return nil, err
 		}
-		watermarkFilterID := feedWatermarkFilterID(req.FilterID, settings.OpenAdded)
+		servedAdded, err := r.feedServedAdded(ctx, userID, settings.OpenAdded)
+		if err != nil {
+			return nil, internalErr()
+		}
+		watermarkFilterID := feedWatermarkFilterID(req.FilterID, servedAdded)
 		if err := r.deps.Feed.SetFeedReadState(ctx, store.FeedReadState{
 			UserID:   userID,
 			FilterID: watermarkFilterID,
@@ -414,7 +424,15 @@ func (r *Router) onFeedGetForYou(ctx context.Context, req *tg.FeedGetForYouReque
 	// prompt counts against the item limit, so one post slot is reserved.
 	promptInterest := false
 	if query == "" && r.deps.Feed != nil {
-		if selected, err := r.deps.Feed.GetFeedInterestCategories(ctx, userID); err == nil && len(selected) == 0 {
+		selected, err := r.deps.Feed.GetFeedInterestCategories(ctx, userID)
+		switch {
+		case err != nil:
+			// A store failure must not silently hide the prompt; surface it so a
+			// persistent failure is observable rather than indistinguishable from
+			// "the viewer already selected categories".
+			r.log.Warn("load for-you interest categories failed",
+				zap.Int64("user_id", userID), zap.Error(err))
+		case len(selected) == 0:
 			promptInterest = true
 		}
 	}
@@ -685,6 +703,21 @@ func feedWatermarkFilterID(filterID int, openAdded bool) int {
 		return -1 - filterID
 	}
 	return filterID
+}
+
+// feedServedAdded reports whether the Added (News) tab is actually servable: the
+// viewer selected it and has at least one resolvable News channel. feed.getFeed
+// and feed.readFeed agree on this so their read-watermark keys match even when a
+// getFeed falls back to the regular feed.
+func (r *Router) feedServedAdded(ctx context.Context, userID int64, openAdded bool) (bool, error) {
+	if !openAdded {
+		return false, nil
+	}
+	_, found, err := r.feedNewsCandidateChannels(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	return found, nil
 }
 
 // equalSourceFilterIDs reports whether two canonical source-folder lists match.

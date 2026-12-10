@@ -77,7 +77,8 @@ func TestConfirmLocksAfterMaxAttempts(t *testing.T) {
 
 // Confirming a stale challenge hash must not consume a challenge that was
 // reissued in the meantime (the consume is identity-matched).
-func TestConfirmDoesNotConsumeReissuedChallenge(t *testing.T) {	ctx := context.Background()
+func TestConfirmDoesNotConsumeReissuedChallenge(t *testing.T) {
+	ctx := context.Background()
 	counter := 0
 	randFn := func(buf []byte) (int, error) {
 		counter++
@@ -219,5 +220,51 @@ func TestIncomingAndOutboundChallengesCoexist(t *testing.T) {
 	}
 	if _, err := service.ConfirmOutbound(ctx, 7, outbound.Token, [8]byte{1}); err != nil {
 		t.Fatalf("outbound confirm: %v", err)
+	}
+}
+
+// countFailGetState wraps the memory store and fails GetSIMBindState on a chosen
+// call, so a post-commit read failure can be exercised.
+type countFailGetState struct {
+	*memory.SIMBindStore
+	calls      int
+	failOnCall int
+}
+
+func (s *countFailGetState) GetSIMBindState(ctx context.Context, userID int64) (domain.SIMBindState, bool, error) {
+	s.calls++
+	if s.failOnCall > 0 && s.calls == s.failOnCall {
+		return domain.SIMBindState{}, false, errors.New("injected read failure")
+	}
+	return s.SIMBindStore.GetSIMBindState(ctx, userID)
+}
+
+// A post-commit read failure must report the committed bind while preserving the
+// challenge-adjacent flags (here: weak) instead of dropping them.
+func TestConfirmReadFailurePreservesFlags(t *testing.T) {
+	ctx := context.Background()
+	store := &countFailGetState{SIMBindStore: memory.NewSIMBindStore()}
+	service := New(Config{Store: store, Code: "12345", Clock: func() time.Time { return time.Unix(1_700_000_000, 0) }, Rand: fixedRand})
+
+	sent, _ := service.Request(ctx, 7)
+	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345", [8]byte{1}); err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+	if _, err := service.ReportState(ctx, 7, true, true); err != nil {
+		t.Fatalf("ReportState: %v", err)
+	}
+	// The next Confirm reads GetState twice (pre-bind, post-bind); fail the
+	// post-bind read.
+	store.failOnCall = store.calls + 2
+	sent2, _ := service.Request(ctx, 7)
+	state, err := service.Confirm(ctx, 7, sent2.PhoneCodeHash, "12345", [8]byte{1})
+	if err != nil {
+		t.Fatalf("Confirm with failing post-read: %v", err)
+	}
+	if !state.Bound || !state.Primary {
+		t.Fatalf("state = %#v, want bound primary despite the read failure", state)
+	}
+	if !state.Weak {
+		t.Fatalf("state = %#v, want the weak flag preserved across the read failure", state)
 	}
 }

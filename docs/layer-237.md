@@ -408,3 +408,18 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   even when the request has no `FeedSourcesSettings` (the legacy `filter_id`, no
   archive exclusion), so the settings always describe the sources that produced
   the page rather than an unrelated persisted selection.
+
+### Sixteenth review follow-ups
+
+- A `FeedSourcesSettings` without `filter_ids` (empty or `exclude_archive`-only)
+  keeps the viewer's stored source folders and does not reset them; only an
+  explicit `filter_ids` is authoritative and persisted.
+- The read watermark is keyed by the tab *actually served*: selecting Added with
+  no resolvable News channels falls back to the regular feed, and both `getFeed`
+  and `readFeed` then use the regular-feed marker (via `feedServedAdded`).
+- The SIM-bind post-commit read fallback merges the last known state, preserving
+  `weak`/`required`/`restricted`/`until_date` instead of dropping them.
+- A deleted linked monoforum's News/hidden cleanup failures are logged (not
+  discarded), matching the parent-channel cleanup.
+- A `GetFeedInterestCategories` store failure in `getForYou` is logged rather than
+  silently suppressing the interest-category prompt.
