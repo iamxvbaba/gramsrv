@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -656,6 +657,53 @@ func TestLayer237FeedExcludeArchiveApplied(t *testing.T) {
 	}
 	if ids := got.GetFilterIDs(); len(ids) != 1 || ids[0] != domain.DialogMainFolderID {
 		t.Fatalf("persisted filter_ids = %v, want archive removed", ids)
+	}
+}
+
+// A FeedSourcesSettings with filter_ids but no exclude_archive flag keeps the
+// stored archive-exclusion preference instead of silently clearing it.
+func TestLayer237FeedPartialSettingsKeepsExcludeArchive(t *testing.T) {
+	f := newFeedFixture(t)
+	if err := f.feed.SetFeedSources(f.ctx, f.viewer.ID, []int{domain.DialogMainFolderID, 2}, true); err != nil {
+		t.Fatalf("SetFeedSources: %v", err)
+	}
+	req := &tg.FeedGetFeedRequest{Limit: 10}
+	src := tg.FeedSourcesSettings{}
+	src.SetFilterIDs([]int{domain.DialogMainFolderID}) // no exclude_archive flag
+	req.SetSettings(src)
+	page, err := f.router.onFeedGetFeed(f.viewerCtx(), req)
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	if !page.(*tg.FeedFeedMessages).Settings.GetExcludeArchive() {
+		t.Fatal("exclude_archive cleared by a folder-only settings object")
+	}
+	stored, found, err := f.feed.GetFeedSettings(f.ctx, f.viewer.ID)
+	if err != nil || !found {
+		t.Fatalf("GetFeedSettings found=%v err=%v", found, err)
+	}
+	if !stored.ExcludeArchive {
+		t.Fatal("stored exclude_archive cleared by a folder-only settings object")
+	}
+}
+
+// failInterestFeed fails GetFeedInterestCategories so the getForYou failure mode
+// can be exercised.
+type failInterestFeed struct{ *memory.FeedStore }
+
+func (failInterestFeed) GetFeedInterestCategories(context.Context, int64) ([]int, error) {
+	return nil, errInterestStore
+}
+
+var errInterestStore = errors.New("interest store unavailable")
+
+// A GetFeedInterestCategories store failure fails the request with INTERNAL
+// rather than silently dropping the interest-categories prompt.
+func TestLayer237ForYouInterestStoreErrorFails(t *testing.T) {
+	r := New(Config{}, Deps{Feed: failInterestFeed{memory.NewFeedStore()}}, zaptest.NewLogger(t), clock.System)
+	ctx := WithUserID(context.Background(), 42)
+	if _, err := r.onFeedGetForYou(ctx, &tg.FeedGetForYouRequest{Limit: 5}); !tgerr.Is(err, "INTERNAL_SERVER_ERROR") {
+		t.Fatalf("getForYou store error = %v, want INTERNAL", err)
 	}
 }
 

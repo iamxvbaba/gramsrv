@@ -443,3 +443,12 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   unresolvable peer to `PEER_ID_INVALID` but an internal resolution failure to
   `INTERNAL`, logged, instead of mislabelling a transient store error as a
   malformed peer.
+
+### Eighteenth review follow-ups
+
+- `TELESRV_NEWS_FEED` gained a registry parity accessor (and the SIM-bind entries
+  were split onto their own source lines), so CFG-005 covers the key.
+- A `FeedSourcesSettings` that sets `filter_ids` but omits the `exclude_archive`
+  flag keeps the stored archive-exclusion preference instead of clearing it.
+- `feed.getForYou` fails the request with `INTERNAL` when the interest-categories
+  store read fails, rather than silently dropping the prompt.

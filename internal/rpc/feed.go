@@ -183,7 +183,14 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 			if len(filterIDs) == 0 {
 				filterIDs = []int{req.FilterID}
 			}
-			excludeArchive = sourceSettings.GetExcludeArchive()
+			// Only an exclude_archive flag that is actually present is
+			// authoritative; an omitted flag keeps the stored preference, so a
+			// client that only re-selects folders does not silently clear it.
+			if sourceSettings.Flags.Has(0) {
+				excludeArchive = sourceSettings.GetExcludeArchive()
+			} else {
+				excludeArchive = settings.ExcludeArchive
+			}
 			persistSources = true
 		} else if len(settings.FilterIDs) > 0 {
 			// Omitted filter_ids: keep the stored folders.
@@ -425,14 +432,14 @@ func (r *Router) onFeedGetForYou(ctx context.Context, req *tg.FeedGetForYouReque
 	promptInterest := false
 	if query == "" && r.deps.Feed != nil {
 		selected, err := r.deps.Feed.GetFeedInterestCategories(ctx, userID)
-		switch {
-		case err != nil:
-			// A store failure must not silently hide the prompt; surface it so a
-			// persistent failure is observable rather than indistinguishable from
-			// "the viewer already selected categories".
+		if err != nil {
+			// Surface the failure instead of silently suppressing the prompt (a
+			// dropped prompt is indistinguishable from "already selected").
 			r.log.Warn("load for-you interest categories failed",
 				zap.Int64("user_id", userID), zap.Error(err))
-		case len(selected) == 0:
+			return nil, internalErr()
+		}
+		if len(selected) == 0 {
 			promptInterest = true
 		}
 	}
