@@ -213,7 +213,9 @@ func TestFeedGetFeedNotModified(t *testing.T) {
 			id:       msg.ID,
 		})
 	}
-	hash := feedResponseHash(0, positions, feedPos{}, false, store.FeedSettings{}, []int{0})
+	// The response settings echo the effective source selection (the legacy
+	// filter_id) with no archive exclusion.
+	hash := feedResponseHash(0, positions, feedPos{}, false, store.FeedSettings{FilterIDs: []int{0}}, []int{0})
 	result, err := f.router.onFeedGetFeed(f.viewerCtx(), &tg.FeedGetFeedRequest{Limit: 10, Hash: hash})
 	if err != nil {
 		t.Fatalf("getFeed with hash: %v", err)

@@ -638,3 +638,52 @@ func TestLayer237ForNewsJoinsPrivateChannel(t *testing.T) {
 		t.Fatal("private channel not recorded in News")
 	}
 }
+
+// An exclude_archive selection that removes every source (only the archive was
+// selected) falls back to the legacy filter_id instead of serving an empty feed,
+// and reports the exclusion as not applied so the settings match the content.
+func TestLayer237FeedExcludeArchiveEmptyFallsBack(t *testing.T) {
+	f := newFeedFixture(t)
+	channel := f.broadcast(f.viewer.ID, "", "Archive Fallback")
+	f.post(channel.ID, f.viewer.ID, 1, "one", 1700000100)
+	req := &tg.FeedGetFeedRequest{Limit: 10}
+	source := tg.FeedSourcesSettings{}
+	source.SetFilterIDs([]int{domain.DialogArchiveFolderID})
+	source.SetExcludeArchive(true)
+	req.SetSettings(source)
+	page, err := f.router.onFeedGetFeed(f.viewerCtx(), req)
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	out := page.(*tg.FeedFeedMessages)
+	if len(out.Messages) != 1 {
+		t.Fatalf("archive-only exclude messages = %d, want the legacy feed's 1", len(out.Messages))
+	}
+	if ids := out.Settings.GetFilterIDs(); len(ids) != 1 || ids[0] != domain.DialogMainFolderID {
+		t.Fatalf("filter_ids = %v, want the legacy [%d]", ids, domain.DialogMainFolderID)
+	}
+	if out.Settings.GetExcludeArchive() {
+		t.Fatal("exclude_archive = true, want false (exclusion could not be honored)")
+	}
+}
+
+// A getFeed without FeedSourcesSettings uses the legacy filter_id source and
+// echoes that effective set, so the returned settings do not advertise an
+// unrelated persisted selection.
+func TestLayer237FeedNoSettingsEchoesLegacySource(t *testing.T) {
+	f := newFeedFixture(t)
+	if err := f.feed.SetFeedSources(f.ctx, f.viewer.ID, []int{domain.DialogMainFolderID, 2}, true); err != nil {
+		t.Fatalf("SetFeedSources: %v", err)
+	}
+	page, err := f.router.onFeedGetFeed(f.viewerCtx(), &tg.FeedGetFeedRequest{Limit: 10})
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	settings := page.(*tg.FeedFeedMessages).Settings
+	if ids := settings.GetFilterIDs(); len(ids) != 1 || ids[0] != domain.DialogMainFolderID {
+		t.Fatalf("filter_ids = %v, want the effective [%d]", ids, domain.DialogMainFolderID)
+	}
+	if settings.GetExcludeArchive() {
+		t.Fatal("exclude_archive = true, want false for a no-settings request")
+	}
+}

@@ -398,3 +398,13 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - `feed.setForYouSettings` bounds `translate_to_lang` and the
   `do_not_translate_langs` entries with `MaxTranslationLanguageBytes`, matching
   `feed.translatePosts`.
+
+### Fifteenth review follow-ups
+
+- An `exclude_archive` filter that empties the source set (only the archive was
+  selected) falls back to the legacy `filter_id` and reports the exclusion as not
+  applied, instead of serving an empty feed.
+- `feed.getFeed` echoes the effective source selection in the returned settings
+  even when the request has no `FeedSourcesSettings` (the legacy `filter_id`, no
+  archive exclusion), so the settings always describe the sources that produced
+  the page rather than an unrelated persisted selection.

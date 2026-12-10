@@ -184,8 +184,10 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 		}
 	}
 	// Apply exclude_archive to the effective source set (including the legacy
-	// fallback), so the echoed settings and the notModified hash match the content
-	// actually collected.
+	// fallback). If nothing is left, the exclusion cannot be honored (only the
+	// archive was selected), so fall back to the legacy source and report the
+	// exclusion as not applied, keeping the echoed settings consistent with the
+	// content actually collected.
 	if excludeArchive {
 		filtered := make([]int, 0, len(filterIDs))
 		for _, id := range filterIDs {
@@ -193,21 +195,27 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 				filtered = append(filtered, id)
 			}
 		}
-		filterIDs = filtered
-	}
-	if sourcesSet {
-		// Persist only when the selection actually changed, so a steady-state
-		// getFeed does not write on every page.
-		if r.deps.Feed != nil && (settings.ExcludeArchive != excludeArchive || !equalSourceFilterIDs(settings.FilterIDs, filterIDs)) {
-			if err := r.deps.Feed.SetFeedSources(ctx, userID, filterIDs, excludeArchive); err != nil {
-				return nil, internalErr()
-			}
+		if len(filtered) == 0 {
+			filterIDs = []int{req.FilterID}
+			excludeArchive = false
+		} else {
+			filterIDs = filtered
 		}
-		// Echo the effective selection (the request's, not the possibly-stale
-		// stored one) in the returned settings and notModified hash.
-		settings.FilterIDs = append([]int{}, filterIDs...)
-		settings.ExcludeArchive = excludeArchive
 	}
+	// Persist the effective selection when the request carried one (only if it
+	// changed), so feed.getSettings reports it back and a steady-state getFeed
+	// does not write on every page.
+	if sourcesSet && r.deps.Feed != nil && (settings.ExcludeArchive != excludeArchive || !equalSourceFilterIDs(settings.FilterIDs, filterIDs)) {
+		if err := r.deps.Feed.SetFeedSources(ctx, userID, filterIDs, excludeArchive); err != nil {
+			return nil, internalErr()
+		}
+	}
+	// The response settings describe the sources that produced this page, so echo
+	// the effective set rather than a possibly-unrelated stored selection: a
+	// request without FeedSourcesSettings uses the legacy filter_id source (and
+	// no archive exclusion), and an honored exclusion drops the archive folder.
+	settings.FilterIDs = append([]int{}, filterIDs...)
+	settings.ExcludeArchive = excludeArchive
 	hiddenIDs, err := r.feedHiddenChannelIDs(ctx, userID)
 	if err != nil {
 		return nil, internalErr()
