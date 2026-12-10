@@ -31,17 +31,19 @@ type SIMBindStore interface {
 	GetSIMBindChallenge(ctx context.Context, userID int64) (domain.SIMBindChallenge, bool, error)
 	// SetSIMBindChallenge upserts the account's in-flight challenge.
 	SetSIMBindChallenge(ctx context.Context, challenge domain.SIMBindChallenge) error
-	// IncrementSIMBindChallengeAttempts atomically increments the challenge's
-	// failed-attempt counter and returns the new value. found=false means the
-	// challenge is gone.
-	IncrementSIMBindChallengeAttempts(ctx context.Context, userID int64) (int, bool, error)
+	// IncrementSIMBindChallengeAttempts atomically increments the failed-attempt
+	// counter of the challenge identified by the given field/value. found=false
+	// means no matching challenge (a stale or foreign confirm must not burn the
+	// current challenge's attempts).
+	IncrementSIMBindChallengeAttempts(ctx context.Context, userID int64, match SIMBindChallengeMatch, value string) (int, bool, error)
 	// ConsumeSIMBindChallenge atomically deletes and returns the challenge
 	// identified by the given field/value, so only the confirm that read that
 	// exact challenge can win and a concurrently reissued challenge is not
 	// consumed. found=false means no matching challenge.
 	ConsumeSIMBindChallenge(ctx context.Context, userID int64, match SIMBindChallengeMatch, value string) (domain.SIMBindChallenge, bool, error)
-	// DeleteSIMBindChallenge clears the account's in-flight challenge.
-	DeleteSIMBindChallenge(ctx context.Context, userID int64) error
+	// DeleteSIMBindChallenge clears the challenge identified by the given
+	// field/value (identity-matched, so it cannot delete a reissued challenge).
+	DeleteSIMBindChallenge(ctx context.Context, userID int64, match SIMBindChallengeMatch, value string) error
 
 	// MarkSIMBindWeak atomically weakens a bound state (weak = weak OR bound)
 	// without touching Bound/Primary/PrimaryAuthKey, so a client-reported SIM

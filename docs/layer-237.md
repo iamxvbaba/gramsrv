@@ -288,3 +288,18 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - The `news_feed` mode is merged into any served app config (`ensureNewsFeed`),
   including an operator row (only that key is touched); the operator-config
   contract and the login e2e (whose seed now carries `news_feed`) still hold.
+
+### Seventh review follow-ups
+
+- The SIM-bind failure/expiry paths are identity-matched too:
+  `IncrementSIMBindChallengeAttempts` and `DeleteSIMBindChallenge` take a
+  match field/value, and a stale/foreign hash/token no longer burns attempts or
+  deletes a reissued challenge.
+- The SIM-bind family is wired only when `TELESRV_PHONE_CODE_DELIVERY_PROVIDER` is
+  `development`; otherwise `Deps.SIMBind` is nil and the family fails closed with
+  `SIM_BIND_UNAVAILABLE` instead of returning an undelivered code.
+- A fresh `for_news` join logs when the channel id cannot be resolved.
+- The News-list bound is documented as best-effort under concurrency;
+  `feedNewsCandidateChannels` serves at most `MaxFeedChannels`.
+- `feed.translatePosts` batches caller text into one provider call and message
+  refs into one call per peer, mapping results back in input order.

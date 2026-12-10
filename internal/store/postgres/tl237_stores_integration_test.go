@@ -126,8 +126,12 @@ func TestTL237FeedSettingsSimBindStoresPostgres(t *testing.T) {
 	if got, found, err := simb.GetSIMBindChallenge(ctx, simbUser); err != nil || !found || got.Token != "tok" || got.Code != "12345" || len(got.Numbers) != 1 {
 		t.Fatalf("GetSIMBindChallenge = %+v found=%v err=%v", got, found, err)
 	}
-	// Failed attempts increment atomically; the challenge can be consumed once.
-	if attempts, found, err := simb.IncrementSIMBindChallengeAttempts(ctx, simbUser); err != nil || !found || attempts != 1 {
+	// Failed attempts increment atomically for the matching challenge; a stale
+	// match must not touch it.
+	if attempts, found, err := simb.IncrementSIMBindChallengeAttempts(ctx, simbUser, store.SIMBindMatchToken, "wrong"); err != nil || found {
+		t.Fatalf("increment wrong match = %d found=%v err=%v, want found=false", attempts, found, err)
+	}
+	if attempts, found, err := simb.IncrementSIMBindChallengeAttempts(ctx, simbUser, store.SIMBindMatchToken, "tok"); err != nil || !found || attempts != 1 {
 		t.Fatalf("IncrementSIMBindChallengeAttempts = %d found=%v err=%v", attempts, found, err)
 	}
 	// A wrong match must not consume the challenge, and a matching one consumes it
@@ -142,7 +146,17 @@ func TestTL237FeedSettingsSimBindStoresPostgres(t *testing.T) {
 	if _, found, _ := simb.ConsumeSIMBindChallenge(ctx, simbUser, store.SIMBindMatchToken, "tok"); found {
 		t.Fatal("challenge consumed twice")
 	}
-	if err := simb.DeleteSIMBindChallenge(ctx, simbUser); err != nil {
+	// Re-seed and delete by identity: a stale delete must not clear it.
+	if err := simb.SetSIMBindChallenge(ctx, domain.SIMBindChallenge{UserID: simbUser, Token: "tok2", Code: "12345", Expires: 99}); err != nil {
+		t.Fatalf("re-set SIMBindChallenge: %v", err)
+	}
+	if err := simb.DeleteSIMBindChallenge(ctx, simbUser, store.SIMBindMatchToken, "tok"); err != nil {
+		t.Fatalf("DeleteSIMBindChallenge(stale): %v", err)
+	}
+	if _, found, _ := simb.GetSIMBindChallenge(ctx, simbUser); !found {
+		t.Fatal("stale delete cleared a reissued challenge")
+	}
+	if err := simb.DeleteSIMBindChallenge(ctx, simbUser, store.SIMBindMatchToken, "tok2"); err != nil {
 		t.Fatalf("DeleteSIMBindChallenge: %v", err)
 	}
 	if _, found, _ := simb.GetSIMBindChallenge(ctx, simbUser); found {

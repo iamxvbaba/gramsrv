@@ -370,22 +370,27 @@ func (r *Router) onFeedTranslatePosts(ctx context.Context, req *tg.FeedTranslate
 		return nil, toLangInvalidErr()
 	}
 
-	out := &tg.MessagesTranslateResult{Result: make([]tg.TextWithEntities, 0, len(req.Posts))}
-	for _, post := range req.Posts {
+	// Validate the input and bucket it so the translation provider is called at
+	// most once for all caller text and once per distinct peer for message refs
+	// (TranslationRequest is either Texts or Peer+IDs, not both).
+	out := make([]tg.TextWithEntities, len(req.Posts))
+	var texts []domain.TranslationText
+	var textIndexes []int
+	type peerGroup struct {
+		peer domain.Peer
+		ids  []int
+		idxs []int
+	}
+	groupOrder := make([]domain.Peer, 0)
+	groups := make(map[domain.Peer]*peerGroup)
+	for i, post := range req.Posts {
 		switch value := post.(type) {
 		case *tg.InputFeedPostText:
-			result, err := r.deps.Translation.Translate(ctx, domain.TranslationRequest{
-				UserID: userID,
-				ToLang: req.ToLang,
-				Texts: []domain.TranslationText{{
-					Text:     value.Text.Text,
-					Entities: domainMessageEntitiesForViewer(userID, value.Text.Entities),
-				}},
+			texts = append(texts, domain.TranslationText{
+				Text:     value.Text.Text,
+				Entities: domainMessageEntitiesForViewer(userID, value.Text.Entities),
 			})
-			if err != nil {
-				return nil, translationRPCErr(err)
-			}
-			out.Result = append(out.Result, translationTextsToTL(result.Texts)...)
+			textIndexes = append(textIndexes, i)
 		case *tg.InputFeedPost:
 			if value.MsgID <= 0 || value.MsgID > domain.MaxMessageBoxID {
 				return nil, msgIDInvalidErr()
@@ -394,21 +399,56 @@ func (r *Router) onFeedTranslatePosts(ctx context.Context, req *tg.FeedTranslate
 			if err != nil {
 				return nil, peerIDInvalidErr()
 			}
-			result, err := r.deps.Translation.Translate(ctx, domain.TranslationRequest{
-				UserID: userID,
-				Peer:   peer,
-				IDs:    []int{value.MsgID},
-				ToLang: req.ToLang,
-			})
-			if err != nil {
-				return nil, translationRPCErr(err)
+			group := groups[peer]
+			if group == nil {
+				group = &peerGroup{peer: peer}
+				groups[peer] = group
+				groupOrder = append(groupOrder, peer)
 			}
-			out.Result = append(out.Result, translationTextsToTL(result.Texts)...)
+			group.ids = append(group.ids, value.MsgID)
+			group.idxs = append(group.idxs, i)
 		default:
 			return nil, inputRequestInvalidErr()
 		}
 	}
-	return out, nil
+
+	if len(texts) > 0 {
+		result, err := r.deps.Translation.Translate(ctx, domain.TranslationRequest{
+			UserID: userID,
+			ToLang: req.ToLang,
+			Texts:  texts,
+		})
+		if err != nil {
+			return nil, translationRPCErr(err)
+		}
+		translated := translationTextsToTL(result.Texts)
+		if len(translated) != len(textIndexes) {
+			return nil, internalErr()
+		}
+		for k, index := range textIndexes {
+			out[index] = translated[k]
+		}
+	}
+	for _, peer := range groupOrder {
+		group := groups[peer]
+		result, err := r.deps.Translation.Translate(ctx, domain.TranslationRequest{
+			UserID: userID,
+			Peer:   group.peer,
+			IDs:    group.ids,
+			ToLang: req.ToLang,
+		})
+		if err != nil {
+			return nil, translationRPCErr(err)
+		}
+		translated := translationTextsToTL(result.Texts)
+		if len(translated) != len(group.idxs) {
+			return nil, internalErr()
+		}
+		for k, index := range group.idxs {
+			out[index] = translated[k]
+		}
+	}
+	return &tg.MessagesTranslateResult{Result: out}, nil
 }
 
 func translationTextsToTL(texts []domain.TranslationText) []tg.TextWithEntities {

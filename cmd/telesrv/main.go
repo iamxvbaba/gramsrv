@@ -2465,7 +2465,16 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		Feed:                         feedStore,
 		NewsFeed:                     cfg.NewsFeed,
 		PeerSpam:                     postgres.NewPeerSpamStore(pool),
-		SIMBind:                      simbindapp.New(simbindapp.Config{Store: simBindStore, Code: cfg.DevAuthCode, Clock: time.Now}),
+		SIMBind: func() rpc.SIMBindService {
+			// The bind verifies the deployment's fixed development code, which is
+			// only actually delivered in development mode; in any other mode the
+			// family fails closed with SIM_BIND_UNAVAILABLE rather than returning an
+			// undelivered code.
+			if cfg.PhoneCodeDeliveryProvider != "development" {
+				return nil
+			}
+			return simbindapp.New(simbindapp.Config{Store: simBindStore, Code: cfg.DevAuthCode, Clock: time.Now})
+		}(),
 		PushTokens:                   pushTokenStore,
 		Limiter:                      rateLimiter,
 	}, logger.Named("rpc"), clock.System)

@@ -441,7 +441,9 @@ func (r *Router) onChannelsJoinChannelForNews(ctx context.Context, input tg.Inpu
 		}
 	}
 	var newsErr error
-	if channelID != 0 {
+	if channelID == 0 {
+		newsErr = domain.ErrFeedInvalid
+	} else {
 		newsErr = r.addFeedNewsChannelBounded(ctx, userID, channelID, now)
 	}
 	if !alreadyMember {
@@ -495,7 +497,9 @@ func joinResultChannelID(result tg.MessagesChatInviteJoinResultClass) int64 {
 
 // addFeedNewsChannelBounded records a channel in the viewer's News list, bounding
 // the list size like the hidden-channel set. Re-adding an existing entry refreshes
-// its timestamp.
+// its timestamp. The check-then-act is best-effort under concurrency (two
+// simultaneous joins can briefly exceed the bound); feedNewsCandidateChannels
+// serves at most MaxFeedChannels, so an over-count is not served.
 func (r *Router) addFeedNewsChannelBounded(ctx context.Context, userID, channelID int64, addedAt int) error {
 	existing, err := r.deps.Feed.ListFeedNewsChannels(ctx, userID, domain.MaxFeedChannels+1)
 	if err != nil {

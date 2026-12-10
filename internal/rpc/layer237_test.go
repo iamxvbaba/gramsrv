@@ -415,3 +415,47 @@ func TestLayer237NewsListBounded(t *testing.T) {
 		t.Fatalf("news list size = %d, want <= %d", len(entries), domain.MaxFeedChannels)
 	}
 }
+
+// countingTranslation records how many provider calls a request makes.
+type countingTranslation struct{ calls int }
+
+func (c *countingTranslation) Translate(_ context.Context, req domain.TranslationRequest) (domain.TranslationResult, error) {
+	c.calls++
+	out := make([]domain.TranslationText, len(req.Texts))
+	for i := range req.Texts {
+		out[i].Text = "t:" + req.Texts[i].Text
+	}
+	return domain.TranslationResult{Texts: out}, nil
+}
+
+func (c *countingTranslation) SetPeerDisabled(context.Context, int64, domain.Peer, bool) (bool, error) {
+	return false, nil
+}
+
+func (c *countingTranslation) PeerDisabled(context.Context, int64, domain.Peer) (bool, error) {
+	return false, nil
+}
+
+// feed.translatePosts batches caller text into one provider call.
+func TestLayer237FeedTranslatePostsBatchesText(t *testing.T) {
+	svc := &countingTranslation{}
+	r := New(Config{}, Deps{Translation: svc}, zaptest.NewLogger(t), clock.System)
+	ctx := WithUserID(context.Background(), 42)
+	req := &tg.FeedTranslatePostsRequest{
+		ToLang: "en",
+		Posts: []tg.InputFeedPostClass{
+			&tg.InputFeedPostText{Text: tg.TextWithEntities{Text: "a"}},
+			&tg.InputFeedPostText{Text: tg.TextWithEntities{Text: "b"}},
+		},
+	}
+	result, err := r.onFeedTranslatePosts(ctx, req)
+	if err != nil {
+		t.Fatalf("translatePosts: %v", err)
+	}
+	if svc.calls != 1 {
+		t.Fatalf("translate calls = %d, want 1", svc.calls)
+	}
+	if len(result.Result) != 2 || result.Result[0].Text != "t:a" || result.Result[1].Text != "t:b" {
+		t.Fatalf("result = %#v", result.Result)
+	}
+}

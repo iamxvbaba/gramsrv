@@ -58,11 +58,11 @@ func (s *SIMBindStore) SetSIMBindChallenge(_ context.Context, challenge domain.S
 	return nil
 }
 
-func (s *SIMBindStore) IncrementSIMBindChallengeAttempts(_ context.Context, userID int64) (int, bool, error) {
+func (s *SIMBindStore) IncrementSIMBindChallengeAttempts(_ context.Context, userID int64, match store.SIMBindChallengeMatch, value string) (int, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	challenge, ok := s.challenges[userID]
-	if !ok {
+	if !ok || !matchSIMBindChallenge(challenge, match, value) {
 		return 0, false, nil
 	}
 	challenge.Attempts++
@@ -74,23 +74,22 @@ func (s *SIMBindStore) ConsumeSIMBindChallenge(_ context.Context, userID int64, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	challenge, ok := s.challenges[userID]
-	if !ok {
-		return domain.SIMBindChallenge{}, false, nil
-	}
-	switch match {
-	case store.SIMBindMatchPhoneCodeHash:
-		if challenge.PhoneCodeHash != value {
-			return domain.SIMBindChallenge{}, false, nil
-		}
-	case store.SIMBindMatchToken:
-		if challenge.Token != value {
-			return domain.SIMBindChallenge{}, false, nil
-		}
-	default:
+	if !ok || !matchSIMBindChallenge(challenge, match, value) {
 		return domain.SIMBindChallenge{}, false, nil
 	}
 	delete(s.challenges, userID)
 	return challenge, true, nil
+}
+
+func matchSIMBindChallenge(challenge domain.SIMBindChallenge, match store.SIMBindChallengeMatch, value string) bool {
+	switch match {
+	case store.SIMBindMatchPhoneCodeHash:
+		return challenge.PhoneCodeHash != "" && challenge.PhoneCodeHash == value
+	case store.SIMBindMatchToken:
+		return challenge.Token != "" && challenge.Token == value
+	default:
+		return false
+	}
 }
 
 func (s *SIMBindStore) MarkSIMBindWeak(_ context.Context, userID int64) error {
@@ -123,9 +122,13 @@ func (s *SIMBindStore) MarkSIMBindBound(_ context.Context, userID int64, primary
 	return nil
 }
 
-func (s *SIMBindStore) DeleteSIMBindChallenge(_ context.Context, userID int64) error {
+func (s *SIMBindStore) DeleteSIMBindChallenge(_ context.Context, userID int64, match store.SIMBindChallengeMatch, value string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	challenge, ok := s.challenges[userID]
+	if !ok || !matchSIMBindChallenge(challenge, match, value) {
+		return nil
+	}
 	delete(s.challenges, userID)
 	return nil
 }

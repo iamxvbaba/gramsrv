@@ -108,18 +108,17 @@ func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phon
 	if err != nil {
 		return domain.SIMBindState{}, err
 	}
+	// A stale or foreign hash must not touch the current challenge (no attempt
+	// burn, no delete).
 	if !found || challenge.PhoneCodeHash == "" || !constantTimeEqual(challenge.PhoneCodeHash, phoneCodeHash) {
-		if found {
-			_ = s.recordFailedAttempt(ctx, userID)
-		}
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
 	if challenge.Expires != 0 && challenge.Expires < s.now() {
-		_ = s.store.DeleteSIMBindChallenge(ctx, userID)
+		_ = s.store.DeleteSIMBindChallenge(ctx, userID, store.SIMBindMatchPhoneCodeHash, phoneCodeHash)
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
 	if challenge.Code == "" || !constantTimeEqual(challenge.Code, phoneCode) {
-		_ = s.recordFailedAttempt(ctx, userID)
+		_ = s.recordFailedAttempt(ctx, userID, store.SIMBindMatchPhoneCodeHash, phoneCodeHash)
 		return domain.SIMBindState{}, domain.ErrSIMBindCodeInvalid
 	}
 	consumed, ok, err := s.store.ConsumeSIMBindChallenge(ctx, userID, store.SIMBindMatchPhoneCodeHash, phoneCodeHash)
@@ -159,13 +158,11 @@ func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token strin
 		return domain.SIMBindState{}, err
 	}
 	if !found || challenge.Token == "" || !constantTimeEqual(challenge.Token, token) {
-		if found {
-			_ = s.recordFailedAttempt(ctx, userID)
-		}
+		// A stale or foreign token must not touch the current challenge.
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
 	if challenge.Expires != 0 && challenge.Expires < s.now() {
-		_ = s.store.DeleteSIMBindChallenge(ctx, userID)
+		_ = s.store.DeleteSIMBindChallenge(ctx, userID, store.SIMBindMatchToken, token)
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
 	consumed, ok, err := s.store.ConsumeSIMBindChallenge(ctx, userID, store.SIMBindMatchToken, token)
@@ -192,15 +189,16 @@ func (s *Service) bind(ctx context.Context, userID int64, authKeyID [8]byte, pri
 	return s.GetState(ctx, userID)
 }
 
-// recordFailedAttempt increments the challenge's failure counter and invalidates
-// it once MaxSIMBindAttempts is reached, bounding brute-force guesses.
-func (s *Service) recordFailedAttempt(ctx context.Context, userID int64) error {
-	attempts, found, err := s.store.IncrementSIMBindChallengeAttempts(ctx, userID)
+// recordFailedAttempt increments the matching challenge's failure counter and
+// invalidates it once MaxSIMBindAttempts is reached, bounding brute-force guesses
+// without touching a challenge that was reissued in the meantime.
+func (s *Service) recordFailedAttempt(ctx context.Context, userID int64, match store.SIMBindChallengeMatch, value string) error {
+	attempts, found, err := s.store.IncrementSIMBindChallengeAttempts(ctx, userID, match, value)
 	if err != nil {
 		return err
 	}
 	if found && attempts >= domain.MaxSIMBindAttempts {
-		return s.store.DeleteSIMBindChallenge(ctx, userID)
+		return s.store.DeleteSIMBindChallenge(ctx, userID, match, value)
 	}
 	return nil
 }

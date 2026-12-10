@@ -111,13 +111,23 @@ updated_at=now()`,
 	return nil
 }
 
-func (s *SIMBindStore) IncrementSIMBindChallengeAttempts(ctx context.Context, userID int64) (int, bool, error) {
+func (s *SIMBindStore) IncrementSIMBindChallengeAttempts(ctx context.Context, userID int64, match store.SIMBindChallengeMatch, value string) (int, bool, error) {
 	if s == nil || s.db == nil || userID == 0 {
 		return 0, false, domain.ErrSIMBindStateInvalid
 	}
+	var query string
+	switch match {
+	case store.SIMBindMatchPhoneCodeHash:
+		query = `UPDATE sim_bind_challenge SET attempts = attempts + 1, updated_at = now()
+WHERE user_id=$1 AND phone_code_hash=$2 RETURNING attempts`
+	case store.SIMBindMatchToken:
+		query = `UPDATE sim_bind_challenge SET attempts = attempts + 1, updated_at = now()
+WHERE user_id=$1 AND token=$2 RETURNING attempts`
+	default:
+		return 0, false, nil
+	}
 	var attempts int
-	err := s.db.QueryRow(ctx, `UPDATE sim_bind_challenge SET attempts = attempts + 1, updated_at = now()
-WHERE user_id=$1 RETURNING attempts`, userID).Scan(&attempts)
+	err := s.db.QueryRow(ctx, query, userID, value).Scan(&attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -195,11 +205,20 @@ updated_at = now()`, userID, primary, authKeyArg)
 	return nil
 }
 
-func (s *SIMBindStore) DeleteSIMBindChallenge(ctx context.Context, userID int64) error {
+func (s *SIMBindStore) DeleteSIMBindChallenge(ctx context.Context, userID int64, match store.SIMBindChallengeMatch, value string) error {
 	if s == nil || s.db == nil || userID == 0 {
 		return domain.ErrSIMBindStateInvalid
 	}
-	if _, err := s.db.Exec(ctx, `DELETE FROM sim_bind_challenge WHERE user_id=$1`, userID); err != nil {
+	var query string
+	switch match {
+	case store.SIMBindMatchPhoneCodeHash:
+		query = `DELETE FROM sim_bind_challenge WHERE user_id=$1 AND phone_code_hash=$2`
+	case store.SIMBindMatchToken:
+		query = `DELETE FROM sim_bind_challenge WHERE user_id=$1 AND token=$2`
+	default:
+		return nil
+	}
+	if _, err := s.db.Exec(ctx, query, userID, value); err != nil {
 		return fmt.Errorf("delete sim bind challenge: %w", err)
 	}
 	return nil
