@@ -351,3 +351,15 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   NOTHING`), so it cannot overwrite a concurrently reissued challenge.
 - `feed.translatePosts` bounds `to_lang` by byte length (the translation service
   additionally restricts it to the ISO 639-1 set).
+
+### Twelfth review follow-ups
+
+- The read watermark is tab-aware: `feed.getFeed`/`feed.readFeed` key it by
+  `(filter_id, open_added)` (the Added tab uses a distinct internal key), so the
+  News "Added" tab and the regular feed keep independent read markers.
+- `persistBind` writes the bind state without reading it back; a failed state read
+  after a successful write no longer looks like a failed bind, so the consumed
+  challenge is not resurrected on a successful bind.
+- A fresh `for_news` join now surfaces a News-write failure (the join is
+  idempotent, so a retry retries the News write) instead of logging and returning a
+  false success.

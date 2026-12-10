@@ -441,16 +441,11 @@ func (r *Router) onChannelsJoinChannelForNews(ctx context.Context, input tg.Inpu
 	if joinErr != nil && !alreadyMember {
 		return nil, joinErr
 	}
-	// For a fresh join the membership is committed, so a News bookkeeping failure
-	// is logged (it cannot be undone). For an already-member caller the only
-	// requested side effect is the News add, so a failure is surfaced.
+	// For a fresh join the membership is committed; the join is idempotent, so a
+	// retry lands in the already-member path and retries the News write. Surface
+	// the failure instead of returning a false success.
 	if err := r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, now); err != nil {
-		if alreadyMember {
-			return nil, internalErr()
-		}
-		r.log.Warn("record news channel after join failed",
-			zap.Int64("user_id", userID), zap.Int64("channel_id", channelID), zap.Error(err))
-		return result, nil
+		return nil, internalErr()
 	}
 	if !alreadyMember {
 		return result, nil

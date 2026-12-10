@@ -400,8 +400,7 @@ func TestLayer237LeaveChannelRemovesFromNews(t *testing.T) {
 
 // The per-user News list is bounded: a new for_news join is rejected once full,
 // while re-adding an existing channel is allowed.
-func TestLayer237NewsListBounded(t *testing.T) {
-	feed := memory.NewFeedStore()
+func TestLayer237NewsListBounded(t *testing.T) {	feed := memory.NewFeedStore()
 	r := New(Config{}, Deps{Feed: feed}, zaptest.NewLogger(t), clock.System)
 	ctx := context.Background()
 	for i := 0; i < domain.MaxFeedChannels; i++ {
@@ -458,5 +457,29 @@ func TestLayer237FeedTranslatePostsBatchesText(t *testing.T) {
 	}
 	if len(result.Result) != 2 || result.Result[0].Text != "t:a" || result.Result[1].Text != "t:b" {
 		t.Fatalf("result = %#v", result.Result)
+	}
+}
+
+// The News "Added" tab and the regular feed keep independent read watermarks.
+func TestLayer237ReadWatermarkIsTabAware(t *testing.T) {
+	f := newFeedFixture(t)
+	regularPos := tg.FeedPosition{Date: 1700000300, Peer: &tg.PeerChannel{ChannelID: 555}, ID: 7}
+	if _, err := f.router.onFeedReadFeed(f.viewerCtx(), &tg.FeedReadFeedRequest{FilterID: 0, MaxPosition: regularPos}); err != nil {
+		t.Fatalf("readFeed regular: %v", err)
+	}
+	if _, err := f.router.onFeedSetSelectedTab(f.viewerCtx(), &tg.FeedSetSelectedTabRequest{OpenAdded: true}); err != nil {
+		t.Fatalf("setSelectedTab: %v", err)
+	}
+	addedPos := tg.FeedPosition{Date: 1700000900, Peer: &tg.PeerChannel{ChannelID: 556}, ID: 9}
+	if _, err := f.router.onFeedReadFeed(f.viewerCtx(), &tg.FeedReadFeedRequest{FilterID: 0, MaxPosition: addedPos}); err != nil {
+		t.Fatalf("readFeed added: %v", err)
+	}
+	regular, found, err := f.feed.GetFeedReadState(f.ctx, f.viewer.ID, 0)
+	if err != nil || !found || regular.MsgID != 7 {
+		t.Fatalf("regular watermark = %+v found=%v err=%v, want msg 7", regular, found, err)
+	}
+	added, found, err := f.feed.GetFeedReadState(f.ctx, f.viewer.ID, feedWatermarkFilterID(0, true))
+	if err != nil || !found || added.MsgID != 9 {
+		t.Fatalf("added watermark = %+v found=%v err=%v, want msg 9", added, found, err)
 	}
 }

@@ -135,12 +135,11 @@ func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phon
 	if !ok {
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
-	state, err := s.bind(ctx, userID, authKeyID, true)
-	if err != nil {
+	if err := s.persistBind(ctx, userID, authKeyID, true); err != nil {
 		_ = s.store.RestoreSIMBindChallenge(ctx, consumed)
 		return domain.SIMBindState{}, err
 	}
-	return state, nil
+	return s.GetState(ctx, userID)
 }
 
 // RequestOutbound issues the outbound challenge (token + expiry) the client
@@ -185,26 +184,23 @@ func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token strin
 	if !ok {
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
-	state, err := s.bind(ctx, userID, authKeyID, false)
-	if err != nil {
+	if err := s.persistBind(ctx, userID, authKeyID, false); err != nil {
 		_ = s.store.RestoreSIMBindChallenge(ctx, consumed)
 		return domain.SIMBindState{}, err
 	}
-	return state, nil
+	return s.GetState(ctx, userID)
 }
 
-// bind persists a successful bind via a targeted update of the bind fields only,
-// so it cannot clobber a concurrent weak/required/restricted update. Only the
-// challenge winner reaches here.
-func (s *Service) bind(ctx context.Context, userID int64, authKeyID [8]byte, primary bool) (domain.SIMBindState, error) {
+// persistBind writes the bind fields only (via a targeted update, so it cannot
+// clobber a concurrent weak/required/restricted update). It must not read state:
+// a successful write followed by a failed read would otherwise look like a failed
+// bind and cause the caller to resurrect the consumed challenge.
+func (s *Service) persistBind(ctx context.Context, userID int64, authKeyID [8]byte, primary bool) error {
 	primaryAuthKey := ""
 	if authKeyID != ([8]byte{}) {
 		primaryAuthKey = hex.EncodeToString(authKeyID[:])
 	}
-	if err := s.store.MarkSIMBindBound(ctx, userID, primary, primaryAuthKey); err != nil {
-		return domain.SIMBindState{}, err
-	}
-	return s.GetState(ctx, userID)
+	return s.store.MarkSIMBindBound(ctx, userID, primary, primaryAuthKey)
 }
 
 // recordFailedAttempt increments the matching challenge's failure counter and

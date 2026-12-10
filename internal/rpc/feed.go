@@ -187,12 +187,11 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 		return nil, internalErr()
 	}
 
-	// The read watermark is keyed by the client's filter_id (the same key
-	// feed.readFeed writes), not by the per-request FeedSourcesSettings source
-	// set; a multi-source request therefore reads the legacy filter_id watermark.
-	// The effective source set is folded into the response hash below so two
-	// requests over different sources cannot answer notModified for each other.
-	readState, readFound, err := r.feedReadState(ctx, userID, req.FilterID)
+	// The read watermark is keyed by the client's filter_id plus the selected tab,
+	// so the News "Added" tab and the regular feed keep independent read markers
+	// (they are served by the same method, selected by settings.OpenAdded).
+	watermarkFilterID := feedWatermarkFilterID(req.FilterID, settings.OpenAdded)
+	readState, readFound, err := r.feedReadState(ctx, userID, watermarkFilterID)
 	if err != nil {
 		return nil, internalErr()
 	}
@@ -289,7 +288,7 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	if readFound {
 		readFeedPos = feedReadStatePosition(readState)
 	}
-	hash := feedResponseHash(req.FilterID, positions, readFeedPos, readFound, settings, filterIDs)
+	hash := feedResponseHash(watermarkFilterID, positions, readFeedPos, readFound, settings, filterIDs)
 	tgSettings := *tgFeedSettingsFromStore(settings)
 	if req.Hash != 0 && req.Hash == hash {
 		return &tg.FeedFeedMessagesNotModified{Settings: tgSettings}, nil
@@ -323,9 +322,15 @@ func (r *Router) onFeedReadFeed(ctx context.Context, req *tg.FeedReadFeedRequest
 		return nil, inputRequestInvalidErr()
 	}
 	if r.deps.Feed != nil {
+		// Write under the tab-aware key so the Added tab and the regular feed keep
+		// independent read markers.
+		watermarkFilterID := req.FilterID
+		if settings, err := r.feedSettings(ctx, userID); err == nil {
+			watermarkFilterID = feedWatermarkFilterID(req.FilterID, settings.OpenAdded)
+		}
 		if err := r.deps.Feed.SetFeedReadState(ctx, store.FeedReadState{
 			UserID:   userID,
-			FilterID: req.FilterID,
+			FilterID: watermarkFilterID,
 			Date:     req.MaxPosition.Date,
 			Peer:     peer,
 			MsgID:    req.MaxPosition.ID,
@@ -629,6 +634,16 @@ func (r *Router) feedReadState(ctx context.Context, userID int64, filterID int) 
 		return store.FeedReadState{}, false, nil
 	}
 	return r.deps.Feed.GetFeedReadState(ctx, userID, filterID)
+}
+
+// feedWatermarkFilterID derives the stored read-watermark key for a tab. The Added
+// tab is served when settings.OpenAdded is set, so it uses a distinct (negative)
+// key to keep its unread marker independent of the regular feed.
+func feedWatermarkFilterID(filterID int, openAdded bool) int {
+	if openAdded {
+		return -1 - filterID
+	}
+	return filterID
 }
 
 func feedReadStatePosition(s store.FeedReadState) feedPos {
