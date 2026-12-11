@@ -1204,6 +1204,17 @@ func TestLayer237FeedEmptySettingsKeepsStoredSources(t *testing.T) {
 	}
 }
 
+// The response hash covers the For-You translation settings that the returned
+// settings carry, so a change invalidates a cached page.
+func TestFeedResponseHashCoversForYouSettings(t *testing.T) {
+	base := feedResponseHash(0, nil, feedPos{}, false, store.FeedSettings{FilterIDs: []int{0}}, []int{0})
+	lang := feedResponseHash(0, nil, feedPos{}, false, store.FeedSettings{FilterIDs: []int{0}, ForYouTranslateToLang: "en"}, []int{0})
+	langs := feedResponseHash(0, nil, feedPos{}, false, store.FeedSettings{FilterIDs: []int{0}, ForYouDoNotTranslateLangs: []string{"de"}}, []int{0})
+	if base == lang || base == langs || lang == langs {
+		t.Fatal("feedResponseHash does not cover the For-You translation settings")
+	}
+}
+
 // Selecting the Added tab with no resolvable News channels falls back to the
 // regular feed, and feed.readFeed writes the regular-feed watermark (not the
 // Added key) so the unread marker cannot drift.

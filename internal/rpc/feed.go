@@ -1083,6 +1083,15 @@ func feedResponseHash(filterID int, positions []feedPos, read feedPos, readSet b
 	for _, id := range settings.FilterIDs {
 		writeInt(int64(id))
 	}
+	// The For-You translation preferences are returned in settings too, so they are
+	// hashed (length-prefixed) to invalidate a cached page when another session
+	// changes them.
+	writeInt(int64(len(settings.ForYouTranslateToLang)))
+	_, _ = h.Write([]byte(settings.ForYouTranslateToLang))
+	for _, lang := range settings.ForYouDoNotTranslateLangs {
+		writeInt(int64(len(lang)))
+		_, _ = h.Write([]byte(lang))
+	}
 	writeInt(0x5eed) // settings terminator, separating them from the positions
 	// The effective source set (from FeedSourcesSettings.filter_ids, or the
 	// legacy filter_id) also selects the content, so hash it too.

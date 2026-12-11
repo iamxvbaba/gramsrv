@@ -611,3 +611,12 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   `SIMBindService.ProjectPrimary`), so turning `TELESRV_SIM_BIND_PROJECT_PRIMARY`
   off stops the `authorization.sim_bind_primary` projection immediately instead of
   continuing to project a stored bind.
+
+### Thirty-fourth review follow-ups
+
+- `simbind.New` also returns nil when the verification code is empty, so a
+  deployment misconfigured with an empty `TELESRV_DEV_AUTH_CODE` fails closed with
+  `SIM_BIND_UNAVAILABLE` instead of serving a code flow that can never succeed.
+- `feedResponseHash` now hashes the For-You translation settings
+  (`ForYouTranslateToLang`, `ForYouDoNotTranslateLangs`) that the returned
+  `settings` carry, so a change from another session invalidates a cached page.

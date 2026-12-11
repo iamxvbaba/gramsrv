@@ -38,10 +38,11 @@ type Service struct {
 }
 
 // New builds a SIM-bind service, applying defaults for the optional fields. It
-// returns nil when no Store is configured, so a miswired deployment fails closed
-// (the RPC family stays unavailable) instead of panicking on the first call.
+// returns nil when no Store is configured or the verification code is empty, so a
+// miswired deployment fails closed (the RPC family stays unavailable) instead of
+// panicking on the first call or serving a code flow that can never succeed.
 func New(cfg Config) *Service {
-	if cfg.Store == nil {
+	if cfg.Store == nil || cfg.Code == "" {
 		return nil
 	}
 	service := &Service{store: cfg.Store, code: cfg.Code, clock: cfg.Clock, rand: cfg.Rand, projectPrimary: cfg.ProjectPrimary}

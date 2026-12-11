@@ -17,11 +17,15 @@ func fixedRand(buf []byte) (int, error) {
 	return len(buf), nil
 }
 
-// New with no store returns nil so a miswired deployment fails closed instead of
-// panicking on the first call.
-func TestNewNilStoreReturnsNil(t *testing.T) {
+// New with no store or an empty verification code returns nil so a miswired
+// deployment fails closed instead of panicking or serving a code flow that can
+// never succeed.
+func TestNewMisconfiguredReturnsNil(t *testing.T) {
 	if svc := New(Config{}); svc != nil {
 		t.Fatalf("New(no store) = %v, want nil", svc)
+	}
+	if svc := New(Config{Store: memory.NewSIMBindStore()}); svc != nil {
+		t.Fatalf("New(no code) = %v, want nil", svc)
 	}
 }
 
