@@ -213,6 +213,33 @@ func TestLayer237FeedHiddenChannels(t *testing.T) {
 	}
 }
 
+// setChannelHidden rejects a channel the caller cannot read, so a crafted or
+// guessed id cannot be stored in the hidden set.
+func TestLayer237SetChannelHiddenRejectsUnreadable(t *testing.T) {
+	f := newFeedFixture(t)
+	private := f.broadcast(f.owner.ID, "", "Private Hidden")
+	input := &tg.InputChannel{ChannelID: private.ID, AccessHash: private.AccessHash}
+	if _, err := f.router.onFeedSetChannelHidden(f.viewerCtx(), &tg.FeedSetChannelHiddenRequest{Channel: input, Hidden: true}); err == nil {
+		t.Fatal("hid a channel the viewer cannot read")
+	}
+	if entries, _ := f.feed.ListFeedHiddenChannels(f.ctx, f.viewer.ID, 10); len(entries) != 0 {
+		t.Fatalf("hidden entries = %d, want 0", len(entries))
+	}
+}
+
+// setChannelHidden persists a readable channel.
+func TestLayer237SetChannelHiddenPersists(t *testing.T) {
+	f := newFeedFixture(t)
+	channel := f.broadcast(f.viewer.ID, "", "Visible Hidden")
+	input := &tg.InputChannel{ChannelID: channel.ID, AccessHash: channel.AccessHash}
+	if _, err := f.router.onFeedSetChannelHidden(f.viewerCtx(), &tg.FeedSetChannelHiddenRequest{Channel: input, Hidden: true}); err != nil {
+		t.Fatalf("setChannelHidden: %v", err)
+	}
+	if added, _ := f.feed.ListFeedHiddenChannels(f.ctx, f.viewer.ID, 10); len(added) != 1 || added[0].Peer.ID != channel.ID {
+		t.Fatalf("hidden entries = %+v, want the channel", added)
+	}
+}
+
 // feed.translatePosts translates caller-supplied text through the shared
 // translation service.
 func TestLayer237FeedTranslatePostsText(t *testing.T) {

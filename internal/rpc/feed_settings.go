@@ -243,9 +243,12 @@ func (r *Router) onFeedGetHiddenChannels(ctx context.Context, req *tg.FeedGetHid
 			return nil, internalErr()
 		}
 		for _, view := range views {
-			if view.Channel.ID != 0 {
-				channelByID[view.Channel.ID] = view.Channel
+			// Skip channels the viewer can no longer read (deleted/forbidden), so a
+			// guessed or stale id cannot surface channel metadata.
+			if view.Channel.ID == 0 || view.Channel.Deleted || view.Forbidden {
+				continue
 			}
+			channelByID[view.Channel.ID] = view.Channel
 		}
 	}
 
@@ -316,12 +319,20 @@ func (r *Router) onFeedSetChannelHidden(ctx context.Context, req *tg.FeedSetChan
 	if r.deps.Feed == nil {
 		return false, internalErr()
 	}
-	channelID, err := r.channelIDFromInput(ctx, userID, req.Channel)
-	if err != nil {
-		return false, err
-	}
-	peer := domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}
 	if req.Hidden {
+		// Validate the channel with the caller's access before storing the hidden
+		// entry: channelIDFromInput alone returns an id without an authorization
+		// check for an InputChannelFromMessage or an access-hash-less InputChannel,
+		// which would let a caller hide an arbitrary/nonexistent id.
+		_, view, err := r.channelView(ctx, req.Channel)
+		if err != nil {
+			return false, err
+		}
+		if view.Channel.ID == 0 || view.Channel.Deleted || view.Forbidden {
+			return false, channelInvalidErr(domain.ErrChannelPrivate)
+		}
+		channelID := view.Channel.ID
+		peer := domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}
 		// Bound the hidden set so getFeed/getHiddenChannels stay bounded; a
 		// re-hide of an already-hidden channel is still allowed.
 		existing, err := r.deps.Feed.ListFeedHiddenChannels(ctx, userID, domain.MaxFeedChannels+1)
@@ -343,6 +354,11 @@ func (r *Router) onFeedSetChannelHidden(ctx context.Context, req *tg.FeedSetChan
 		}
 		return true, nil
 	}
+	channelID, err := r.channelIDFromInput(ctx, userID, req.Channel)
+	if err != nil {
+		return false, err
+	}
+	peer := domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}
 	if err := r.deps.Feed.DeleteFeedHiddenChannel(ctx, userID, peer); err != nil {
 		return false, internalErr()
 	}

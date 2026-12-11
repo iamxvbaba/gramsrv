@@ -519,3 +519,15 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   (`ListFeedNewsChannels` with limit 1) instead of resolving the channel
   projections, and both `getFeed` and `readFeed` derive the read-watermark key
   from it, so a read-receipt call no longer pays a channel-projection fetch.
+
+### Twenty-fifth review follow-ups
+
+- `feed.getFeed` uses the same cheap tab check (`feedServedAdded`) for the content
+  decision and the read-watermark key, so they can no longer disagree; rows that
+  exist but resolve to no readable channel now serve an empty Added page (rather
+  than the regular feed under the Added key).
+- `feed.setChannelHidden` validates the channel with the caller's access
+  (`channelView`: `GetChannel` + access-hash check, rejecting deleted/forbidden
+  views) before storing a hidden entry.
+- `feed.getHiddenChannels` skips deleted/forbidden channel views when building the
+  response, so a guessed or stale id cannot surface channel metadata.

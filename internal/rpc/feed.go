@@ -259,37 +259,38 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	// of channels cannot make one getFeed unbounded.
 	perChannel := min(limit+req.AddOffset+1, domain.MaxFeedLimit)
 	// The News "Added" feed is served only when the viewer has selected the Added
-	// tab (feed.setSelectedTab(open_added)) *and* has resolvable News channels.
-	// Selecting Added with none falls back to the regular feed, so adding a
-	// channel to News never collapses the main feed.
+	// tab (feed.setSelectedTab(open_added)) *and* has News channels. The tab is
+	// decided by the same cheap check readFeed uses for the read-watermark key, so
+	// the content and the key can never disagree. Selecting Added with no News
+	// channels falls back to the regular feed.
+	servedAdded, err := r.feedServedAdded(ctx, userID, settings.OpenAdded)
+	if err != nil {
+		return nil, internalErr()
+	}
 	var posts []domain.ChannelMessage
 	var channelByID map[int64]domain.Channel
 	var senderIDs []int64
-	servedAdded := false
-	if settings.OpenAdded && LayerFrom(ctx) >= feedAddedMinLayer {
+	if servedAdded {
 		newsChannels, found, err := r.feedNewsCandidateChannels(ctx, userID)
 		if err != nil {
 			return nil, internalErr()
 		}
 		if found {
-			servedAdded = true
 			posts, channelByID, senderIDs = r.feedCollectChannelPosts(ctx, userID, newsChannels, perChannel, hiddenIDs)
+		} else {
+			// Rows exist but none resolve to a readable channel: serve an empty
+			// Added page rather than a different source, so the served tab still
+			// matches the read-watermark key.
+			channelByID = map[int64]domain.Channel{}
 		}
-	}
-	if !servedAdded {
+	} else {
 		posts, channelByID, senderIDs = r.feedCollectPosts(ctx, userID, filterIDs, perChannel, hiddenIDs)
 	}
 
 	// The read watermark is keyed by the client's filter_id plus the tab actually
 	// served, so the News "Added" tab and the regular feed keep independent read
-	// markers and a fallback to the regular feed reads the regular marker. The key
-	// uses the cheap existence check (shared with readFeed), not the channel
-	// resolution done for the page content above.
-	keyTab, err := r.feedServedAdded(ctx, userID, settings.OpenAdded)
-	if err != nil {
-		return nil, internalErr()
-	}
-	watermarkFilterID := feedWatermarkFilterID(req.FilterID, keyTab)
+	// markers and a fallback to the regular feed reads the regular marker.
+	watermarkFilterID := feedWatermarkFilterID(req.FilterID, servedAdded)
 	readState, readFound, err := r.feedReadState(ctx, userID, watermarkFilterID)
 	if err != nil {
 		return nil, internalErr()
@@ -746,10 +747,10 @@ const feedAddedMinLayer = 237
 // feedServedAdded reports whether the Added (News) tab is servable for this
 // session: it advertised at least the Layer 237 surface, the viewer selected it,
 // and has at least one News channel. It is a cheap existence check (no channel
-// projection) so a read-receipt call does not resolve the channels; the per-user
-// News rows are removed when a channel is left/deleted, so existence tracks
-// servability. feed.getFeed resolves the channels for content but derives the read
-// watermark key from this same check, so getFeed and readFeed agree on the key.
+// projection) so neither a page read nor a read-receipt resolves the channels;
+// the per-user News rows are removed when a channel is left/deleted, so existence
+// tracks servability. Both feed.getFeed's tab/content decision and the
+// read-watermark key derive from this same check, so they cannot disagree.
 func (r *Router) feedServedAdded(ctx context.Context, userID int64, openAdded bool) (bool, error) {
 	if !openAdded || LayerFrom(ctx) < feedAddedMinLayer || r.deps.Feed == nil {
 		return false, nil
