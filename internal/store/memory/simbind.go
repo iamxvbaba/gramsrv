@@ -117,6 +117,8 @@ func (s *SIMBindStore) MarkSIMBindBound(_ context.Context, userID int64, primary
 	state := s.states[userID]
 	state.UserID = userID
 	state.Bound = true
+	// A verified bind re-establishes trust after a reported SIM change.
+	state.Weak = false
 	// Only the primary bind records the binding session, so a non-primary outbound
 	// confirm cannot overwrite the recorded primary auth key.
 	if primary {

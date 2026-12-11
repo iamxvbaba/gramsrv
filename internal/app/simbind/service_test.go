@@ -175,9 +175,9 @@ func TestReportStateWeakensBound(t *testing.T) {
 	}
 }
 
-// A fresh bind updates only the bind fields, so a weak flag set by a concurrent
-// report is preserved.
-func TestRebindPreservesWeak(t *testing.T) {
+// A fresh, verified bind clears the weak flag a prior report set, so the primary
+// projection can be restored.
+func TestRebindClearsWeak(t *testing.T) {
 	ctx := context.Background()
 	service, _ := newTestService(t)
 	sent, _ := service.Request(ctx, 7)
@@ -192,8 +192,8 @@ func TestRebindPreservesWeak(t *testing.T) {
 		t.Fatalf("re-Confirm: %v", err)
 	}
 	state, _ := service.GetState(ctx, 7)
-	if !state.Weak {
-		t.Fatalf("state = %#v, want weak preserved across re-bind", state)
+	if state.Weak {
+		t.Fatalf("state = %#v, want weak cleared by a verified re-bind", state)
 	}
 }
 
@@ -249,7 +249,7 @@ func (s *countFailGetState) GetSIMBindState(ctx context.Context, userID int64) (
 }
 
 // A post-commit read failure must report the committed bind while preserving the
-// challenge-adjacent flags (here: weak) instead of dropping them.
+// state fields a bind does not touch (here: until_date) and clearing weak.
 func TestConfirmReadFailurePreservesFlags(t *testing.T) {
 	ctx := context.Background()
 	store := &countFailGetState{SIMBindStore: memory.NewSIMBindStore()}
@@ -259,8 +259,9 @@ func TestConfirmReadFailurePreservesFlags(t *testing.T) {
 	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345", [8]byte{1}); err != nil {
 		t.Fatalf("Confirm: %v", err)
 	}
-	if _, err := service.ReportState(ctx, 7, true, true); err != nil {
-		t.Fatalf("ReportState: %v", err)
+	// A weak, time-limited state the bind must clear/preserve respectively.
+	if err := store.SIMBindStore.SetSIMBindState(ctx, domain.SIMBindState{UserID: 7, Bound: true, Primary: true, Weak: true, UntilDate: 123}); err != nil {
+		t.Fatalf("SetSIMBindState: %v", err)
 	}
 	// The next Confirm reads GetState twice (pre-bind, post-bind); fail the
 	// post-bind read.
@@ -273,8 +274,11 @@ func TestConfirmReadFailurePreservesFlags(t *testing.T) {
 	if !state.Bound || !state.Primary {
 		t.Fatalf("state = %#v, want bound primary despite the read failure", state)
 	}
-	if !state.Weak {
-		t.Fatalf("state = %#v, want the weak flag preserved across the read failure", state)
+	if state.Weak {
+		t.Fatalf("state = %#v, want weak cleared across the read failure", state)
+	}
+	if state.UntilDate != 123 {
+		t.Fatalf("state = %#v, want until_date preserved across the read failure", state)
 	}
 }
 

@@ -501,7 +501,8 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   rather than `PREMIUM_ACCOUNT_REQUIRED`, via the new error-returning
   `userHasPremium`.
 - `sim_bind_primary` is no longer projected once the binding is `weak` (a reported
-  SIM change means the recorded session no longer holds a trusted primary bind).
+  SIM change means the recorded session no longer holds a trusted primary bind);
+  a fresh verified bind clears `weak` and restores the projection.
 
 ### Twenty-third review follow-ups
 
@@ -580,3 +581,11 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   longer rewrites (or echoes) the regular-feed source selection.
 - `simbind.New` returns nil when no Store is configured, so a miswired deployment
   fails closed with `SIM_BIND_UNAVAILABLE` instead of panicking on the first call.
+
+### Thirty-first review follow-ups
+
+- A verified `confirmSimBind`/`confirmSimBindOutbound` now clears `weak`
+  (`MarkSIMBindBound` sets `weak=false` in both stores), so a fresh bind restores
+  the `authorization.sim_bind_primary` projection instead of latching weak forever;
+  `mergeBoundState` matches, and `TestRebindClearsWeak` / the rebind assertion in
+  `TestLayer237SimBindPrimaryAuthKeyRecorded` cover it.

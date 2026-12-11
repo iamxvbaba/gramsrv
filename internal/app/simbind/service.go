@@ -231,8 +231,8 @@ func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token strin
 	return state, nil
 }
 
-// persistBind writes the bind fields only (via a targeted update, so it cannot
-// clobber a concurrent weak/required/restricted update). It must not read state:
+// persistBind writes the bind fields and clears weak via a targeted update (so it
+// cannot clobber a concurrent required/restricted update). It must not read state:
 // a successful write followed by a failed read would otherwise look like a failed
 // bind and cause the caller to resurrect the consumed challenge.
 func (s *Service) persistBind(ctx context.Context, userID int64, authKeyID [8]byte, primary bool) error {
@@ -245,13 +245,14 @@ func (s *Service) persistBind(ctx context.Context, userID int64, authKeyID [8]by
 
 // mergeBoundState overlays the just-committed bind onto the last known state. It
 // is used when the post-commit read fails so a committed bind is not reported as
-// failed while preserving the challenge-adjacent flags (weak/required/restricted/
-// until_date) that persistBind does not touch. Only the primary bind records the
-// binding session, matching persistBind.
+// failed while preserving the state fields a bind does not touch (required/
+// restricted/until_date). A verified bind clears weak, matching MarkSIMBindBound.
+// Only the primary bind records the binding session, matching persistBind.
 func mergeBoundState(prev domain.SIMBindState, userID int64, authKeyID [8]byte, primary bool) domain.SIMBindState {
 	out := prev
 	out.UserID = userID
 	out.Bound = true
+	out.Weak = false
 	if primary {
 		out.Primary = true
 		if authKeyID != ([8]byte{}) {

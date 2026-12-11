@@ -428,6 +428,18 @@ func TestLayer237SimBindPrimaryAuthKeyRecorded(t *testing.T) {
 	if got := r.simBindPrimaryAuthKey(ctx, 7); got != "" {
 		t.Fatalf("simBindPrimaryAuthKey after weak = %q, want empty", got)
 	}
+	// A fresh verified bind clears weak and restores the projection.
+	sent2, err := r.onAccountRequestSimBind(ctx, &tg.AccountRequestSimBindRequest{})
+	if err != nil {
+		t.Fatalf("re-requestSimBind: %v", err)
+	}
+	code2 := sent2.(*tg.AuthSentCode)
+	if _, err := r.onAccountConfirmSimBind(ctx, &tg.AccountConfirmSimBindRequest{PhoneCodeHash: code2.PhoneCodeHash, PhoneCode: "12345"}); err != nil {
+		t.Fatalf("re-confirmSimBind: %v", err)
+	}
+	if got := r.simBindPrimaryAuthKey(ctx, 7); got != "ab00000000000000" {
+		t.Fatalf("simBindPrimaryAuthKey after rebind = %q, want restored", got)
+	}
 }
 
 // A getFeed request cannot name an unbounded number of source folders (each would

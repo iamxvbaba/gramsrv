@@ -178,10 +178,11 @@ WHERE user_id=$1 AND bound = true`, userID); err != nil {
 	return nil
 }
 
-// MarkSIMBindBound atomically sets only the bind fields, preserving a concurrent
-// weak/required/restricted/until_date update. primary_auth_key is only
-// (re)assigned when primary is true, so a non-primary outbound confirm cannot
-// steal the sim_bind_primary projection.
+// MarkSIMBindBound atomically sets the bind fields and clears weak (a verified
+// bind re-establishes trust after a reported SIM change), preserving a concurrent
+// required/restricted/until_date update. primary_auth_key is only (re)assigned
+// when primary is true, so a non-primary confirm cannot steal the
+// sim_bind_primary projection.
 func (s *SIMBindStore) MarkSIMBindBound(ctx context.Context, userID int64, primary bool, primaryAuthKey string) error {
 	if s == nil || s.db == nil || userID == 0 {
 		return domain.ErrSIMBindStateInvalid
@@ -190,10 +191,11 @@ func (s *SIMBindStore) MarkSIMBindBound(ctx context.Context, userID int64, prima
 	if primary && primaryAuthKey != "" {
 		authKeyArg = &primaryAuthKey
 	}
-	_, err := s.db.Exec(ctx, `INSERT INTO sim_bind_state (user_id,bound,primary_sim,primary_auth_key,updated_at)
-VALUES($1,true,$2,COALESCE($3,''),now())
+	_, err := s.db.Exec(ctx, `INSERT INTO sim_bind_state (user_id,bound,weak,primary_sim,primary_auth_key,updated_at)
+VALUES($1,true,false,$2,COALESCE($3,''),now())
 ON CONFLICT (user_id) DO UPDATE SET
 bound = true,
+weak = false,
 primary_sim = sim_bind_state.primary_sim OR EXCLUDED.primary_sim,
 primary_auth_key = CASE WHEN $2 AND $3 IS NOT NULL THEN $3 ELSE sim_bind_state.primary_auth_key END,
 updated_at = now()`, userID, primary, authKeyArg)
