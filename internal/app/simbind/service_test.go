@@ -287,3 +287,21 @@ func TestConfirmWithoutProjectPrimary(t *testing.T) {
 		t.Fatalf("state = %#v, want no primary projection without the opt-in", state)
 	}
 }
+
+// With ProjectPrimary, a successful outbound bind also records the binding
+// session as primary.
+func TestOutboundProjectPrimary(t *testing.T) {
+	ctx := context.Background()
+	service := New(Config{Store: memory.NewSIMBindStore(), Code: "12345", Clock: func() time.Time { return time.Unix(1_700_000_000, 0) }, Rand: fixedRand, ProjectPrimary: true})
+	challenge, err := service.RequestOutbound(ctx, 9)
+	if err != nil {
+		t.Fatalf("RequestOutbound: %v", err)
+	}
+	state, err := service.ConfirmOutbound(ctx, 9, challenge.Token, [8]byte{0xAB})
+	if err != nil {
+		t.Fatalf("ConfirmOutbound: %v", err)
+	}
+	if !state.Bound || !state.Primary || state.PrimaryAuthKey == "" {
+		t.Fatalf("state = %#v, want bound primary with the recorded auth key", state)
+	}
+}

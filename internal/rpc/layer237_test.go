@@ -660,6 +660,33 @@ func TestLayer237FeedExcludeArchiveApplied(t *testing.T) {
 	}
 }
 
+// An explicit but all-invalid filter_ids must not overwrite the viewer's saved
+// source folders; the legacy fallback is served and the stored set is kept.
+func TestLayer237FeedAllInvalidFilterIDsKeepsStored(t *testing.T) {
+	f := newFeedFixture(t)
+	if err := f.feed.SetFeedSources(f.ctx, f.viewer.ID, []int{domain.DialogMainFolderID, 2}, false); err != nil {
+		t.Fatalf("SetFeedSources: %v", err)
+	}
+	req := &tg.FeedGetFeedRequest{Limit: 10}
+	src := tg.FeedSourcesSettings{}
+	src.SetFilterIDs([]int{-1, -2})
+	req.SetSettings(src)
+	page, err := f.router.onFeedGetFeed(f.viewerCtx(), req)
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	if ids := page.(*tg.FeedFeedMessages).Settings.GetFilterIDs(); len(ids) != 1 || ids[0] != domain.DialogMainFolderID {
+		t.Fatalf("served filter_ids = %v, want the legacy [%d]", ids, domain.DialogMainFolderID)
+	}
+	stored, found, err := f.feed.GetFeedSettings(f.ctx, f.viewer.ID)
+	if err != nil || !found {
+		t.Fatalf("GetFeedSettings found=%v err=%v", found, err)
+	}
+	if len(stored.FilterIDs) != 2 || stored.FilterIDs[0] != domain.DialogMainFolderID || stored.FilterIDs[1] != 2 {
+		t.Fatalf("stored filter_ids = %v, want [%d 2] (not overwritten)", stored.FilterIDs, domain.DialogMainFolderID)
+	}
+}
+
 // An exclude_archive-only FeedSourcesSettings (flag set, no filter_ids) is
 // applied and persisted, keeping the stored folders.
 func TestLayer237FeedExcludeArchiveOnlyPersists(t *testing.T) {

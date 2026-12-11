@@ -102,10 +102,11 @@ func (s *Service) Request(ctx context.Context, userID int64) (domain.SIMBindSent
 	return domain.SIMBindSentCode{PhoneCodeHash: hash, Length: length}, nil
 }
 
-// Confirm verifies the submitted code and marks the SIM bound as primary. The
-// auth key that completed the bind is recorded so authorization.sim_bind_primary
-// can be projected onto that session. Failed attempts are counted and the
-// challenge is consumed atomically so two concurrent confirms cannot both win.
+// Confirm verifies the submitted code and marks the SIM bound. When
+// Config.ProjectPrimary is set (a real verification channel) and the auth key is
+// supplied, the binding session is recorded so authorization.sim_bind_primary can
+// be projected onto it. Failed attempts are counted and the challenge is consumed
+// atomically so two concurrent confirms cannot both win.
 func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phoneCode string, authKeyID [8]byte) (domain.SIMBindState, error) {
 	challenge, found, err := s.store.GetSIMBindChallenge(ctx, userID, store.SIMBindMatchPhoneCodeHash)
 	if err != nil {
@@ -180,8 +181,10 @@ func (s *Service) RequestOutbound(ctx context.Context, userID int64) (domain.SIM
 	return challenge, nil
 }
 
-// ConfirmOutbound verifies the outbound token and marks the SIM bound. The
-// challenge is consumed atomically so a replay or concurrent confirm is rejected.
+// ConfirmOutbound verifies the outbound token and marks the SIM bound. Like
+// Confirm, it records the binding session for authorization.sim_bind_primary when
+// Config.ProjectPrimary is set. The challenge is consumed atomically so a replay
+// or concurrent confirm is rejected.
 func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token string, authKeyID [8]byte) (domain.SIMBindState, error) {
 	challenge, found, err := s.store.GetSIMBindChallenge(ctx, userID, store.SIMBindMatchToken)
 	if err != nil {
@@ -210,7 +213,7 @@ func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token strin
 		_ = s.store.RestoreSIMBindChallenge(ctx, consumed)
 		return domain.SIMBindState{}, err
 	}
-	if err := s.persistBind(ctx, userID, authKeyID, false); err != nil {
+	if err := s.persistBind(ctx, userID, authKeyID, s.projectPrimary); err != nil {
 		_ = s.store.RestoreSIMBindChallenge(ctx, consumed)
 		return domain.SIMBindState{}, err
 	}
@@ -218,7 +221,7 @@ func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token strin
 	// to the last known state merged with the bind fields.
 	state, err := s.GetState(ctx, userID)
 	if err != nil {
-		return mergeBoundState(prev, userID, authKeyID, false), nil
+		return mergeBoundState(prev, userID, authKeyID, s.projectPrimary), nil
 	}
 	return state, nil
 }

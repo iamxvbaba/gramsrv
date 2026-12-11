@@ -268,9 +268,10 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - `ConsumeSIMBindChallenge` is identity-matched (`SIMBindMatchPhoneCodeHash` /
   `SIMBindMatchToken`), so confirming a stale hash/token cannot consume a
   challenge that was reissued in the meantime.
-- `MarkSIMBindBound` only (re)assigns `primary_auth_key` when `primary` is true,
-  so a non-primary outbound confirm cannot steal the `sim_bind_primary`
-  projection from the session that performed the primary bind.
+- `MarkSIMBindBound` only (re)assigns `primary_auth_key` when `primary` is true.
+  Both confirm flows pass `ProjectPrimary` as that flag, so without the opt-in a
+  bind never records a primary session; with it, the most recent bind's session
+  becomes primary.
 - `feed_news_channels` gains a `channel_id` index for the channel-deletion delete.
 - An already-member `for_news` join now surfaces a News-write failure
   (`LIMIT_INVALID`/`INTERNAL`) instead of reporting a false success.
@@ -458,3 +459,18 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - An `exclude_archive`-only `FeedSourcesSettings` (flag set, no `filter_ids`) is
   now applied and persisted while keeping the stored folders; previously the
   explicit flag was discarded in that branch.
+
+### Twentieth review follow-ups
+
+- `ConfirmOutbound` now passes `Config.ProjectPrimary` (and the same merge flag),
+  so a successful outbound bind records the binding session for
+  `authorization.sim_bind_primary` when the option is set, instead of silently
+  discarding the auth key.
+- The test-only `TELESRV_TEST_POSTGRES_DSN` / `TELESRV_RUN_COMPOSE_INTEGRATION`
+  keys are exempt from the CFG-003 unregistered-key check, so
+  `go test ./internal/config` is hermetic even when the harness exports them.
+- `simBindPrimaryAuthKey` logs a store read failure instead of silently dropping
+  the projection.
+- An explicit empty/all-invalid `filter_ids` no longer overwrites the viewer's
+  saved source folders: the legacy fallback is served and the stored selection is
+  left untouched.
