@@ -371,12 +371,14 @@ func (s *FeedStore) SetFeedForYouSettings(ctx context.Context, userID int64, tra
 	}
 	// A nil translateToLang / doNotTranslateLangs leaves the column unchanged via
 	// COALESCE; a non-nil empty slice clears it. filter_ids keeps its default on
-	// insert and is untouched on conflict.
+	// insert and is untouched on conflict. Explicit casts are required because an
+	// untyped parameter in COALESCE would be inferred as text and fail against the
+	// text[] column (or as inconsistent across the two branches).
 	_, err := s.db.Exec(ctx, `INSERT INTO feed_settings (user_id,for_you_translate_to_lang,for_you_do_not_translate_langs,filter_ids,updated_at)
-VALUES($1,COALESCE($2,''),COALESCE($3,'{}'),'{}',now())
+VALUES($1,COALESCE($2::text,''),COALESCE($3::text[],'{}'::text[]),'{}',now())
 ON CONFLICT (user_id) DO UPDATE SET
-for_you_translate_to_lang=COALESCE($2, feed_settings.for_you_translate_to_lang),
-for_you_do_not_translate_langs=COALESCE($3, feed_settings.for_you_do_not_translate_langs),
+for_you_translate_to_lang=COALESCE($2::text, feed_settings.for_you_translate_to_lang),
+for_you_do_not_translate_langs=COALESCE($3::text[], feed_settings.for_you_do_not_translate_langs),
 updated_at=now()`, userID, translateToLang, doNotTranslateLangs)
 	if err != nil {
 		return fmt.Errorf("set feed for-you settings: %w", err)

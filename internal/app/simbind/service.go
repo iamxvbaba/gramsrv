@@ -72,6 +72,13 @@ func constantTimeEqual(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
+// ProjectPrimary reports whether a successful bind projects
+// authorization.sim_bind_primary onto the binding session (the
+// TELESRV_SIM_BIND_PROJECT_PRIMARY opt-in).
+func (s *Service) ProjectPrimary() bool {
+	return s != nil && s.projectPrimary
+}
+
 // GetState returns the account's SIM-bind state, defaulting to unbound.
 func (s *Service) GetState(ctx context.Context, userID int64) (domain.SIMBindState, error) {
 	state, found, err := s.store.GetSIMBindState(ctx, userID)

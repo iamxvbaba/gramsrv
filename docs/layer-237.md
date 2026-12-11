@@ -600,3 +600,14 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   stored source selection (falling back to the legacy `filter_id` only when none is
   stored), and the response echoes the folder selection rather than the
   archive-stripped effective set, so `feed.getFeed` and `feed.getSettings` agree.
+
+### Thirty-third review follow-ups
+
+- `SetFeedForYouSettings` and `MarkSIMBindBound` cast their parameters explicitly
+  (`$2::text`/`$3::text[]`, `$2::boolean`/`$3::text`) so PostgreSQL can resolve the
+  `COALESCE`/NullTest types instead of failing parse analysis (42P18) — these
+  paths are only covered by the DSN-gated integration test.
+- `simBindPrimaryAuthKey` now checks the `ProjectPrimary` opt-in (new
+  `SIMBindService.ProjectPrimary`), so turning `TELESRV_SIM_BIND_PROJECT_PRIMARY`
+  off stops the `authorization.sim_bind_primary` projection immediately instead of
+  continuing to project a stored bind.

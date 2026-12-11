@@ -191,13 +191,15 @@ func (s *SIMBindStore) MarkSIMBindBound(ctx context.Context, userID int64, prima
 	if primary && primaryAuthKey != "" {
 		authKeyArg = &primaryAuthKey
 	}
+	// Explicit casts: an untyped parameter in a NullTest/CASE condition cannot be
+	// resolved by PostgreSQL (42P18), so $2/$3 are cast in every position.
 	_, err := s.db.Exec(ctx, `INSERT INTO sim_bind_state (user_id,bound,weak,primary_sim,primary_auth_key,updated_at)
-VALUES($1,true,false,$2,COALESCE($3,''),now())
+VALUES($1,true,false,$2::boolean,COALESCE($3::text,''),now())
 ON CONFLICT (user_id) DO UPDATE SET
 bound = true,
 weak = false,
 primary_sim = sim_bind_state.primary_sim OR EXCLUDED.primary_sim,
-primary_auth_key = CASE WHEN $2 AND $3 IS NOT NULL THEN $3 ELSE sim_bind_state.primary_auth_key END,
+primary_auth_key = CASE WHEN $2::boolean AND $3::text IS NOT NULL THEN $3::text ELSE sim_bind_state.primary_auth_key END,
 updated_at = now()`, userID, primary, authKeyArg)
 	if err != nil {
 		return fmt.Errorf("mark sim bind bound: %w", err)

@@ -2220,7 +2220,9 @@ func (r *Router) tgAuthorization(loc geoip.Location, a domain.Authorization, cur
 // service, when the state is unavailable, or once the binding is weak (a reported
 // SIM change means the recorded session no longer holds a trusted primary bind).
 func (r *Router) simBindPrimaryAuthKey(ctx context.Context, userID int64) string {
-	if r.deps.SIMBind == nil {
+	if r.deps.SIMBind == nil || !r.deps.SIMBind.ProjectPrimary() {
+		// The projection is opt-in; without it the stored bind is never advertised,
+		// so disabling TELESRV_SIM_BIND_PROJECT_PRIMARY stops the flag immediately.
 		return ""
 	}
 	state, err := r.deps.SIMBind.GetState(ctx, userID)

@@ -442,6 +442,21 @@ func TestLayer237SimBindPrimaryAuthKeyRecorded(t *testing.T) {
 	}
 }
 
+// Without the ProjectPrimary opt-in a stored primary bind is never projected, so
+// turning TELESRV_SIM_BIND_PROJECT_PRIMARY off stops the flag immediately.
+func TestLayer237SimBindPrimaryHiddenWithoutOptIn(t *testing.T) {
+	ctx := context.Background()
+	store := memory.NewSIMBindStore()
+	if err := store.SetSIMBindState(ctx, domain.SIMBindState{UserID: 7, Bound: true, Primary: true, PrimaryAuthKey: "ab00000000000000"}); err != nil {
+		t.Fatalf("SetSIMBindState: %v", err)
+	}
+	service := simbindapp.New(simbindapp.Config{Store: store, Code: "12345", Clock: clock.System.Now}) // no ProjectPrimary
+	r := New(Config{}, Deps{SIMBind: service}, zaptest.NewLogger(t), clock.System)
+	if got := r.simBindPrimaryAuthKey(ctx, 7); got != "" {
+		t.Fatalf("simBindPrimaryAuthKey with opt-in off = %q, want empty", got)
+	}
+}
+
 // A getFeed request cannot name an unbounded number of source folders (each would
 // cost a dialog query).
 func TestLayer237FeedSourceFoldersBounded(t *testing.T) {

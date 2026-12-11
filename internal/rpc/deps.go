@@ -750,6 +750,9 @@ type SIMBindService interface {
 	ConfirmOutbound(ctx context.Context, userID int64, token string, authKeyID [8]byte) (domain.SIMBindState, error)
 	ReportState(ctx context.Context, userID int64, simPresent, simChanged bool) (domain.SIMBindState, error)
 	ReportDiagnostics(ctx context.Context, userID int64, events int) (domain.SIMBindState, error)
+	// ProjectPrimary reports whether the deployment opts into projecting
+	// authorization.sim_bind_primary (TELESRV_SIM_BIND_PROJECT_PRIMARY).
+	ProjectPrimary() bool
 }
 
 // AlbumGroupService is an optional, production-required MessagesService capability:
@@ -1291,7 +1294,7 @@ type Deps struct {
 	// PeerSpam persists the viewer-scoped messages.reportSpam marking that backs
 	// dialog.spam and peerSettings.spam (Layer 235). When nil the marking is
 	// skipped: reportSpam/reportNotSpam still succeed and the flags stay false.
-	PeerSpam    store.PeerSpamStore
+	PeerSpam store.PeerSpamStore
 	// SIMBind owns the Layer 237 account SIM-bind state machine. When nil the
 	// account.*simBind* methods fail closed with SIM_BIND_UNAVAILABLE rather
 	// than reaching the unhandled-RPC trace.
