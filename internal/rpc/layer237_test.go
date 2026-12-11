@@ -752,13 +752,47 @@ func (failInterestFeed) GetFeedInterestCategories(context.Context, int64) ([]int
 
 var errInterestStore = errors.New("interest store unavailable")
 
-// A GetFeedInterestCategories store failure fails the request with INTERNAL
-// rather than silently dropping the interest-categories prompt.
-func TestLayer237ForYouInterestStoreErrorFails(t *testing.T) {
+// A SetFeedSources failure on the read path is best-effort: the feed page is
+// still returned.
+func TestLayer237FeedSourcePersistFailureServesPage(t *testing.T) {
+	f := newFeedFixture(t)
+	channel := f.broadcast(f.viewer.ID, "", "Persist Fail")
+	f.post(channel.ID, f.viewer.ID, 1, "one", 1700000100)
+	f.router.deps.Feed = failSourcesFeed{f.feed}
+	req := &tg.FeedGetFeedRequest{Limit: 10}
+	src := tg.FeedSourcesSettings{}
+	src.SetFilterIDs([]int{domain.DialogMainFolderID})
+	req.SetSettings(src)
+	page, err := f.router.onFeedGetFeed(f.viewerCtx(), req)
+	if err != nil {
+		t.Fatalf("getFeed should still serve on a persist failure: %v", err)
+	}
+	if messages := page.(*tg.FeedFeedMessages).Messages; len(messages) != 1 {
+		t.Fatalf("getFeed messages = %d, want the served page", len(messages))
+	}
+}
+
+type failSourcesFeed struct{ *memory.FeedStore }
+
+func (failSourcesFeed) SetFeedSources(context.Context, int64, []int, bool) error {
+	return errSourcesStore
+}
+
+var errSourcesStore = errors.New("sources store unavailable")
+
+// A GetFeedInterestCategories store failure is best-effort: the For-You page is
+// still served, just without the interest-categories prompt.
+func TestLayer237ForYouInterestStoreErrorServesPage(t *testing.T) {
 	r := New(Config{}, Deps{Feed: failInterestFeed{memory.NewFeedStore()}}, zaptest.NewLogger(t), clock.System)
 	ctx := WithUserID(context.Background(), 42)
-	if _, err := r.onFeedGetForYou(ctx, &tg.FeedGetForYouRequest{Limit: 5}); !tgerr.Is(err, "INTERNAL_SERVER_ERROR") {
-		t.Fatalf("getForYou store error = %v, want INTERNAL", err)
+	result, err := r.onFeedGetForYou(ctx, &tg.FeedGetForYouRequest{Limit: 5})
+	if err != nil {
+		t.Fatalf("getForYou store error = %v, want a served page", err)
+	}
+	for _, item := range result.Items {
+		if _, ok := item.(*tg.FeedItemInterestCategories); ok {
+			t.Fatal("interest-categories prompt shown despite the store failure")
+		}
 	}
 }
 

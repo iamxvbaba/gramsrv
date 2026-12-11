@@ -230,10 +230,13 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	}
 	// Persist the effective selection when the request carried an explicit
 	// filter_ids (only if it changed), so a steady-state getFeed does not write on
-	// every page.
+	// every page. This is best-effort bookkeeping on a read path: a transient
+	// write failure must not blank the feed, so it is logged and the page is still
+	// returned.
 	if persistSources && r.deps.Feed != nil && (settings.ExcludeArchive != excludeArchive || !equalSourceFilterIDs(settings.FilterIDs, filterIDs)) {
 		if err := r.deps.Feed.SetFeedSources(ctx, userID, filterIDs, excludeArchive); err != nil {
-			return nil, internalErr()
+			r.log.Warn("persist feed sources failed",
+				zap.Int64("user_id", userID), zap.Error(err))
 		}
 	}
 	// The response settings describe the sources that produced this page: echo the
@@ -446,13 +449,12 @@ func (r *Router) onFeedGetForYou(ctx context.Context, req *tg.FeedGetForYouReque
 	if query == "" && r.deps.Feed != nil {
 		selected, err := r.deps.Feed.GetFeedInterestCategories(ctx, userID)
 		if err != nil {
-			// Surface the failure instead of silently suppressing the prompt (a
-			// dropped prompt is indistinguishable from "already selected").
+			// Best-effort: the prompt is decorative relative to the posts, so a
+			// store read failure is logged and the page is served without it
+			// rather than taking the whole For-You feed down.
 			r.log.Warn("load for-you interest categories failed",
 				zap.Int64("user_id", userID), zap.Error(err))
-			return nil, internalErr()
-		}
-		if len(selected) == 0 {
+		} else if len(selected) == 0 {
 			promptInterest = true
 		}
 	}

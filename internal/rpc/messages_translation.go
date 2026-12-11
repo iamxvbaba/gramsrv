@@ -108,6 +108,9 @@ func (r *Router) requireTranslationUser(ctx context.Context, userID int64) error
 // errTranslationPeerInvalid marks a peer that cannot be resolved (unknown,
 // forbidden or malformed), as opposed to an internal store failure. Callers map
 // it to PEER_ID_INVALID; any other error is surfaced as INTERNAL and logged.
+// CHANNEL_PRIVATE is folded in here deliberately: it matches the mapping
+// translationRPCErr already applies to domain.ErrChannelPrivate for a peer
+// resolved further down the translation path.
 var errTranslationPeerInvalid = errors.New("translation peer invalid")
 
 func (r *Router) checkedTranslationPeer(ctx context.Context, userID int64, input tg.InputPeerClass) (domain.Peer, error) {
@@ -132,7 +135,9 @@ func (r *Router) checkedTranslationPeer(ctx context.Context, userID int64, input
 	}
 	_, found, err := r.userFromInput(ctx, userID, userInput)
 	if err != nil {
-		return domain.Peer{}, err
+		// Wrap so an unwrapped caller still answers INTERNAL rather than leaking
+		// the raw store error.
+		return domain.Peer{}, internalErr()
 	}
 	if !found {
 		return domain.Peer{}, errTranslationPeerInvalid

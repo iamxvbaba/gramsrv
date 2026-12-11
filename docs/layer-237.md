@@ -474,3 +474,16 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - An explicit empty/all-invalid `filter_ids` no longer overwrites the viewer's
   saved source folders: the legacy fallback is served and the stored selection is
   left untouched.
+
+### Twenty-first review follow-ups
+
+- `feed.getFeed`'s `SetFeedSources` persistence is best-effort again: a transient
+  write failure is logged and the page is still returned, so a read RPC cannot be
+  blanked by a bookkeeping write.
+- `feed.getForYou` serves the page without the interest-categories prompt when the
+  category read fails, rather than failing the whole feed.
+- The Docker build image is `golang:1.26.12-alpine`, matching the `go` directive
+  so no toolchain download is needed (and `GOTOOLCHAIN=local` images build).
+- `checkedTranslationPeer` wraps an internal user-store failure as `INTERNAL` so an
+  unwrapped caller cannot leak a raw store error; `CHANNEL_PRIVATE` stays folded
+  into `PEER_ID_INVALID`, matching `translationRPCErr`'s existing mapping.
