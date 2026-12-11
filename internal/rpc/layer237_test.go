@@ -858,6 +858,33 @@ func TestLayer237FeedEmptySourcesHonorsExcludeFlag(t *testing.T) {
 	}
 }
 
+// An explicit empty/all-invalid filter_ids plus exclude_archive persists the
+// exclusion while keeping the stored folders.
+func TestLayer237FeedInvalidSourcesPersistsExcludeFlag(t *testing.T) {
+	f := newFeedFixture(t)
+	if err := f.feed.SetFeedSources(f.ctx, f.viewer.ID, []int{domain.DialogMainFolderID, 2}, false); err != nil {
+		t.Fatalf("SetFeedSources: %v", err)
+	}
+	req := &tg.FeedGetFeedRequest{Limit: 10}
+	src := tg.FeedSourcesSettings{}
+	src.SetFilterIDs([]int{-1}) // canonicalizes to empty
+	src.SetExcludeArchive(true)
+	req.SetSettings(src)
+	if _, err := f.router.onFeedGetFeed(f.viewerCtx(), req); err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	stored, found, err := f.feed.GetFeedSettings(f.ctx, f.viewer.ID)
+	if err != nil || !found {
+		t.Fatalf("GetFeedSettings found=%v err=%v", found, err)
+	}
+	if !stored.ExcludeArchive {
+		t.Fatal("explicit exclude_archive flag was not persisted")
+	}
+	if len(stored.FilterIDs) != 2 || stored.FilterIDs[1] != 2 {
+		t.Fatalf("stored filter_ids = %v, want the stored folders kept", stored.FilterIDs)
+	}
+}
+
 // An exclude_archive-only FeedSourcesSettings (flag set, no filter_ids) is
 // applied and persisted, keeping the stored folders.
 func TestLayer237FeedExcludeArchiveOnlyPersists(t *testing.T) {

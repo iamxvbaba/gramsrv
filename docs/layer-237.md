@@ -565,3 +565,9 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - Leaving a channel (and being kicked/banned) now also removes the hidden-from-feed
   row, so an unreadable hidden entry cannot linger and count against
   `MaxFeedChannels`.
+
+### Twenty-ninth review follow-ups
+
+- An explicit `exclude_archive` is now persisted even when `filter_ids`
+  canonicalizes to empty: the folder list written is the stored one (or the legacy
+  fallback), so the exclusion sticks without overwriting the saved folders.
