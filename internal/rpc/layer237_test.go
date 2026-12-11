@@ -947,6 +947,15 @@ func TestLayer237FeedExcludeArchiveEmptyFallsBack(t *testing.T) {
 	if out.Settings.GetExcludeArchive() {
 		t.Fatal("exclude_archive = true, want false (exclusion could not be honored)")
 	}
+	// The stored selection matches the served one, so feed.getSettings cannot
+	// later serve the archive the caller asked to exclude.
+	stored, found, err := f.feed.GetFeedSettings(f.ctx, f.viewer.ID)
+	if err != nil || !found {
+		t.Fatalf("GetFeedSettings found=%v err=%v", found, err)
+	}
+	if len(stored.FilterIDs) != 1 || stored.FilterIDs[0] != domain.DialogMainFolderID || stored.ExcludeArchive {
+		t.Fatalf("stored = %+v, want the effective legacy selection with no exclusion", stored)
+	}
 }
 
 // A getFeed without FeedSourcesSettings uses the legacy filter_id source and

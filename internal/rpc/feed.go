@@ -216,7 +216,9 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	selectionFilterIDs := append([]int{}, filterIDs...)
 	// Apply exclude_archive to the effective source set. If nothing is left, the
 	// exclusion cannot be honored (only the archive was selected), so fall back to
-	// the legacy source and report the exclusion as not applied.
+	// the legacy source and report the exclusion as not applied. In that case the
+	// persisted selection is also the effective fallback, so feed.getSettings and
+	// the served page cannot disagree.
 	if excludeArchive {
 		filtered := make([]int, 0, len(filterIDs))
 		for _, id := range filterIDs {
@@ -226,6 +228,7 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 		}
 		if len(filtered) == 0 {
 			filterIDs = []int{req.FilterID}
+			selectionFilterIDs = append([]int{}, filterIDs...)
 			excludeArchive = false
 		} else {
 			filterIDs = filtered

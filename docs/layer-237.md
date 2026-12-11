@@ -224,8 +224,9 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   `subtle.ConstantTimeCompare`.
 - The For-You interest-category prompt reserves a slot before the page fetch, so
   the response never exceeds `domain.MaxForYouItems`.
-- An Added tab whose News channels are all unresolvable falls back to the regular
-  feed instead of serving an empty page.
+- An Added tab whose News channels are all unresolvable serves an empty Added page
+  (the same cheap existence check decides the content and the read-watermark key,
+  so the two cannot disagree).
 
 ### Third review follow-ups
 
@@ -420,9 +421,9 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - A `FeedSourcesSettings` without `filter_ids` (empty or `exclude_archive`-only)
   keeps the viewer's stored source folders and does not reset them; only an
   explicit `filter_ids` is authoritative and persisted.
-- The read watermark is keyed by the tab *actually served*: selecting Added with
-  no resolvable News channels falls back to the regular feed, and both `getFeed`
-  and `readFeed` then use the regular-feed marker (via `feedServedAdded`).
+- The read watermark is keyed by the tab *actually served*: both `getFeed` and
+  `readFeed` derive it from `feedServedAdded`, which is false when the viewer has
+  no News channels, so an Added selection with none uses the regular-feed marker.
 - The SIM-bind post-commit read fallback merges the last known state, preserving
   `weak`/`required`/`restricted`/`until_date` instead of dropping them.
 - A deleted linked monoforum's News/hidden cleanup failures are logged (not
@@ -542,3 +543,14 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - The Postgres integration test now covers the targeted setters
   (`SetFeedOpenAdded`, `SetFeedExpandedView`, `SetFeedForYouSettings` with nil
   args, `SetFeedSources` with nil/empty `filter_ids`).
+
+### Twenty-seventh review follow-ups
+
+- The archive-only `exclude_archive` fallback now persists the effective
+  (fallback) selection, so `feed.getSettings` and the served page cannot disagree
+  and a later `getFeed` cannot serve the archive the caller excluded.
+- `simBindPrimaryAuthKey`'s comment now states the actual fail-closed behavior:
+  a store failure drops the flag for that response (logged), rather than claiming
+  it is preserved.
+- Corrected the `docs/layer-237.md` Added-tab note: an Added tab whose News
+  channels are all unresolvable serves an empty Added page, not the regular feed.

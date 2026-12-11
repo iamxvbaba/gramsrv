@@ -2225,7 +2225,8 @@ func (r *Router) simBindPrimaryAuthKey(ctx context.Context, userID int64) string
 	}
 	state, err := r.deps.SIMBind.GetState(ctx, userID)
 	if err != nil {
-		// Best-effort projection: a store failure must not drop the flag silently.
+		// Fail closed: without the state we cannot assert the primary flag, so it
+		// is dropped for this response (logged so the failure is observable).
 		r.log.Warn("load sim-bind state for authorization projection failed",
 			zap.Int64("user_id", userID), zap.Error(err))
 		return ""
