@@ -170,18 +170,22 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	// so the persistence change-detection compares against what is actually stored.
 	storedFilterIDs := settings.FilterIDs
 	storedExclude := settings.ExcludeArchive
-	// The optional FeedSourcesSettings selects the source folders; when absent
-	// the legacy single filter_id applies. When present with a non-empty
-	// filter_ids the selection is authoritative and persisted, so
-	// feed.getSettings reports it back. An omitted filter_ids keeps the viewer's
-	// stored folders; an explicitly empty/all-invalid vector serves the legacy
-	// filter_id but leaves the stored folders untouched. A present
-	// exclude_archive flag is always persisted (keeping the stored folders when
-	// filter_ids did not resolve).
-	contentBase := []int{req.FilterID} // folders used for the page
-	persistFilterIDs := []int{req.FilterID}
-	excludeArchive := false
+	// The source folders for the regular feed. When FeedSourcesSettings is absent,
+	// the viewer's stored selection is served and echoed, so feed.getFeed and
+	// feed.getSettings agree (only a viewer with no stored selection falls back to
+	// the legacy single filter_id). When it is present, a non-empty filter_ids is
+	// authoritative; an omitted filter_ids keeps the stored folders; an explicitly
+	// empty/all-invalid vector serves the legacy fallback without overwriting the
+	// stored folders; and exclude_archive is authoritative (its absence is false, so
+	// a client can turn the exclusion off). Only a present settings object that
+	// changes the selection is persisted.
+	selection := []int{req.FilterID}
+	excludeArchive := storedExclude
 	persistSources := false
+	if len(storedFilterIDs) > 0 {
+		selection = append([]int{}, storedFilterIDs...)
+	}
+	persistSelection := append([]int{}, selection...)
 	if sourceSettings, ok := req.GetSettings(); ok {
 		valid := false
 		if ids, ok := sourceSettings.GetFilterIDs(); ok {
@@ -194,36 +198,23 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 			}
 			if len(canonical) > 0 {
 				valid = true
-				contentBase = canonical
-				persistFilterIDs = append([]int{}, canonical...)
-				persistSources = true
-			}
-			// present but empty/all-invalid: the page falls back to the legacy
-			// filter_id and the stored folders are left untouched.
-		} else if len(settings.FilterIDs) > 0 {
-			// Omitted filter_ids keeps the stored folders for the page.
-			contentBase = append([]int{}, settings.FilterIDs...)
-		}
-		if !valid {
-			// The folder list to persist is the stored selection (or the legacy
-			// fallback when the viewer has none).
-			if len(settings.FilterIDs) > 0 {
-				persistFilterIDs = append([]int{}, settings.FilterIDs...)
+				selection = canonical
+				persistSelection = append([]int{}, canonical...)
 			} else {
-				persistFilterIDs = []int{req.FilterID}
+				// Explicit but empty/all-invalid: serve the legacy fallback and keep
+				// the stored folders for persistence.
+				selection = []int{req.FilterID}
 			}
 		}
-		if sourceSettings.Flags.Has(0) {
-			excludeArchive = sourceSettings.GetExcludeArchive()
-			persistSources = true
-		} else {
-			excludeArchive = settings.ExcludeArchive
-		}
+		// A present settings object is authoritative for exclude_archive; its
+		// absence is false, so the exclusion can be turned off.
+		excludeArchive = sourceSettings.Flags.Has(0)
+		persistSources = valid || excludeArchive != storedExclude
 	}
-	// The effective source set for collection/echo strips the archive folder when
-	// excluded; if nothing is left the exclusion cannot be honored, so fall back
-	// to the legacy source and persist that effective fallback.
-	filterIDs := append([]int{}, contentBase...)
+	// Effective source set for collection: strip the archive folder when excluded;
+	// if nothing is left the exclusion cannot be honored, so serve the legacy source
+	// and persist that effective fallback.
+	filterIDs := append([]int{}, selection...)
 	if excludeArchive {
 		filtered := make([]int, 0, len(filterIDs))
 		for _, id := range filterIDs {
@@ -233,19 +224,19 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 		}
 		if len(filtered) == 0 {
 			filterIDs = []int{req.FilterID}
-			persistFilterIDs = append([]int{}, filterIDs...)
 			excludeArchive = false
+			if persistSources {
+				persistSelection = append([]int{}, filterIDs...)
+			}
 		} else {
 			filterIDs = filtered
 		}
 	}
-	// The response settings describe the sources that produced this page: echo the
-	// effective set (the legacy filter_id source when the request carried no
-	// FeedSourcesSettings; the kept stored selection when filter_ids was omitted;
-	// the honored selection otherwise). The Added tab leaves the stored settings
-	// untouched.
+	// Echo the folder selection (not the archive-stripped effective set) plus the
+	// exclude flag, so feed.getFeed and feed.getSettings agree. The Added tab leaves
+	// the stored settings untouched.
 	if !servedAdded {
-		settings.FilterIDs = append([]int{}, filterIDs...)
+		settings.FilterIDs = append([]int{}, persistSelection...)
 		settings.ExcludeArchive = excludeArchive
 	}
 	hiddenIDs, err := r.feedHiddenChannelIDs(ctx, userID)
@@ -346,8 +337,8 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	// succeeded, so a getFeed that failed earlier did not mutate stored state;
 	// never while the Added tab is served. Best-effort: a transient write failure is
 	// logged and the page is still returned.
-	if !servedAdded && persistSources && r.deps.Feed != nil && (storedExclude != excludeArchive || !equalSourceFilterIDs(storedFilterIDs, persistFilterIDs)) {
-		if err := r.deps.Feed.SetFeedSources(ctx, userID, persistFilterIDs, excludeArchive); err != nil {
+	if !servedAdded && persistSources && r.deps.Feed != nil && (storedExclude != excludeArchive || !equalSourceFilterIDs(storedFilterIDs, persistSelection)) {
+		if err := r.deps.Feed.SetFeedSources(ctx, userID, persistSelection, excludeArchive); err != nil {
 			r.log.Warn("persist feed sources failed",
 				zap.Int64("user_id", userID), zap.Error(err))
 		}

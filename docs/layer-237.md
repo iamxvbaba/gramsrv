@@ -237,9 +237,9 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - `ReportState` weakens a bound state with an atomic `MarkSIMBindWeak`
   (`weak = weak OR bound`) and never writes the whole state, so it cannot clobber a
   concurrent bind.
-- `for_news` resolves the channel id from the join result and treats the News
-  bookkeeping as best-effort after a completed join, so the two states cannot
-  diverge into a reported failure.
+- `for_news` resolves the target channel id from the input (`inputChannelRef`,
+  without a member-scoped access check) before joining; the join itself validates
+  the access hash, and the News write is the last step.
 - `feedHiddenChannelIDs` propagates a store error instead of silently un-hiding
   channels, the hidden set is bounded by `domain.MaxFeedChannels`, and
   `ListFeedHiddenChannels` takes a limit.
@@ -305,7 +305,8 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   `Deps.SIMBind` is nil and the family fails closed with `SIM_BIND_UNAVAILABLE`
   instead of returning an undelivered code. `authorization.sim_bind_primary` is
   projected only with the additional `TELESRV_SIM_BIND_PROJECT_PRIMARY` opt-in.
-- A fresh `for_news` join logs when the channel id cannot be resolved.
+- A fresh `for_news` join resolves the id from the input without a member-scoped
+  check and surfaces the join error before writing the News entry.
 - The News-list bound is documented as best-effort under concurrency;
   `feedNewsCandidateChannels` serves at most `MaxFeedChannels`.
 - `feed.translatePosts` batches caller text into one provider call and message
@@ -589,3 +590,13 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   the `authorization.sim_bind_primary` projection instead of latching weak forever;
   `mergeBoundState` matches, and `TestRebindClearsWeak` / the rebind assertion in
   `TestLayer237SimBindPrimaryAuthKeyRecorded` cover it.
+
+### Thirty-second review follow-ups
+
+- `exclude_archive` is authoritative whenever a `FeedSourcesSettings` object is
+  present: the flag's absence means false, so a client can turn the exclusion off
+  (it no longer latches on). Only an absent settings object leaves it untouched.
+- A `feed.getFeed` without `FeedSourcesSettings` now serves and echoes the viewer's
+  stored source selection (falling back to the legacy `filter_id` only when none is
+  stored), and the response echoes the folder selection rather than the
+  archive-stripped effective set, so `feed.getFeed` and `feed.getSettings` agree.
