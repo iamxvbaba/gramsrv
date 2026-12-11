@@ -448,7 +448,8 @@ type Config struct {
 	PhoneCodeDeliveryProvider string
 	// NewsFeed is the News feed availability published to clients as the app-config news_feed key and enforced
 	// server-side on feed.* and channels.joinChannel for_news: enabled (every account), premium (active Premium
-	// subscribers only) or disabled (off for everyone). An unknown value falls back to enabled.
+	// subscribers only) or disabled (off for everyone). Leave unset for the enabled default; an unrecognised
+	// value is rejected by Load (and, defensively, resolved to disabled by the serving paths).
 	NewsFeed domain.NewsFeedMode
 	// SIMBind enables the Layer 237 account SIM-bind family. It is off by default:
 	// this deployment has no telephony backend, so a bind verifies the fixed

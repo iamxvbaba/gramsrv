@@ -34,6 +34,21 @@ func ParseNewsFeedMode(value string) (NewsFeedMode, bool) {
 	}
 }
 
+// ResolveNewsFeedMode resolves a configured mode for the serving paths. An unset
+// (empty) value is the enabled default; a valid value is itself; a non-empty
+// unrecognised value is disabled, so a typo fails closed instead of opening the
+// News surface. The config loader additionally rejects an unrecognised
+// TELESRV_NEWS_FEED at startup, so in production this only guards a
+// programmatically-built config.
+func ResolveNewsFeedMode(value string) NewsFeedMode {
+	if strings.TrimSpace(value) == "" {
+		return NewsFeedEnabled
+	}
+	if mode, ok := ParseNewsFeedMode(value); ok {
+		return mode
+	}
+	return NewsFeedDisabled
+}
 
 // Layer 235 feed bounds. They keep pagination and telemetry work deterministic
 // and independent of how many channels a viewer follows.

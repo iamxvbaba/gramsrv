@@ -123,7 +123,10 @@ missing key turns News off for every account. The mode is an `.env` setting:
 - `TELESRV_NEWS_FEED=premium` — active Premium subscribers only.
 - `TELESRV_NEWS_FEED=disabled` — off for everyone.
 
-An unknown value falls back to `enabled`. The value is parsed in
+An unrecognised value fails startup (`config.Load` rejects it); the serving paths
+additionally resolve a non-empty unrecognised value to `disabled` (fail closed) so
+a typo can never open the News surface, while an unset value is `enabled`. The
+value is parsed in
 `internal/config` (`Config.NewsFeed`, `domain.NewsFeedMode`), published to clients
 by `internal/app/help` (`WithNewsFeed` → the `news_feed` app-config key, with the
 default app-config hash bumped 37 → 38 and a mode-dependent hash modifier), and
@@ -498,3 +501,11 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   `userHasPremium`.
 - `sim_bind_primary` is no longer projected once the binding is `weak` (a reported
   SIM change means the recorded session no longer holds a trusted primary bind).
+
+### Twenty-third review follow-ups
+
+- `TELESRV_NEWS_FEED` documentation now matches the code: an unrecognised value
+  fails startup (`config.Load`), and the serving paths (`Router.newsFeedMode`,
+  `app/help` `WithNewsFeed`/`newsFeedAppConfigFragment`/`ensureNewsFeed`) resolve a
+  non-empty unrecognised value to `disabled` via `domain.ResolveNewsFeedMode`, so a
+  typo can never open the News surface from any entry point.

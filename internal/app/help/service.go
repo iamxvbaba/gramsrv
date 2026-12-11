@@ -166,12 +166,11 @@ func WithInternalWalletTransfers(enabled bool) Option {
 }
 
 // WithNewsFeed publishes the deployment's News feed availability as the
-// app-config news_feed key. An empty mode keeps the default (enabled).
+// app-config news_feed key. An unset mode keeps the default (enabled); a
+// non-empty unrecognised mode fails closed (disabled).
 func WithNewsFeed(mode domain.NewsFeedMode) Option {
 	return func(s *Service) {
-		if parsed, ok := domain.ParseNewsFeedMode(string(mode)); ok {
-			s.newsFeed = parsed
-		}
+		s.newsFeed = domain.ResolveNewsFeedMode(string(mode))
 	}
 }
 
@@ -208,14 +207,11 @@ func defaultAppConfigWithPremiumBot(mapboxToken, premiumBotUsername string, wall
 	}
 }
 
-// newsFeedAppConfigFragment is the app-config news_feed key. The mode is
-// validated by the caller; an unknown value is published as enabled.
+// newsFeedAppConfigFragment is the app-config news_feed key. An unset mode is
+// published as enabled and a non-empty unrecognised mode as disabled, matching
+// the server-side gate.
 func newsFeedAppConfigFragment(mode domain.NewsFeedMode) string {
-	parsed, ok := domain.ParseNewsFeedMode(string(mode))
-	if !ok {
-		parsed = domain.NewsFeedEnabled
-	}
-	return `,"news_feed":"` + string(parsed) + `"`
+	return `,"news_feed":"` + string(domain.ResolveNewsFeedMode(string(mode))) + `"`
 }
 
 func defaultAppConfigJSONWithPremiumBot(mapboxToken, premiumBotUsername string, walletAvailable bool, newsFeed domain.NewsFeedMode) []byte {
@@ -257,9 +253,10 @@ func defaultAppConfigHashForPremiumBot(mapboxToken, premiumBotUsername string, w
 		hash += 3
 	}
 	// The news_feed value is part of the published JSON, so a non-default mode
-	// must move the hash to force a refetch.
-	if parsed, ok := domain.ParseNewsFeedMode(string(newsFeed)); ok && parsed != domain.NewsFeedEnabled {
-		hash += 5 + int(crc32.ChecksumIEEE([]byte(parsed))&0x1fffffff)
+	// must move the hash to force a refetch. An unrecognised value resolves to
+	// disabled and also moves the hash.
+	if mode := domain.ResolveNewsFeedMode(string(newsFeed)); mode != domain.NewsFeedEnabled {
+		hash += 5 + int(crc32.ChecksumIEEE([]byte(mode))&0x1fffffff)
 	}
 	if mapboxToken == "" {
 		return hash
@@ -369,10 +366,7 @@ func (s *Service) loadAppConfig(ctx context.Context) domain.AppConfig {
 // clients refetch. Only the news_feed key is touched — other operator values are
 // preserved.
 func ensureNewsFeed(cfg domain.AppConfig, mode domain.NewsFeedMode) domain.AppConfig {
-	desired, ok := domain.ParseNewsFeedMode(string(mode))
-	if !ok {
-		desired = domain.NewsFeedEnabled
-	}
+	desired := domain.ResolveNewsFeedMode(string(mode))
 	var values map[string]json.RawMessage
 	if err := json.Unmarshal(cfg.JSON, &values); err != nil {
 		return cfg

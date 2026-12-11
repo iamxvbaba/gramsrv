@@ -61,3 +61,13 @@ func TestNewsFeedModeMergesIntoNullOperatorConfig(t *testing.T) {
 		t.Fatalf("news_feed = %v, want disabled", values["news_feed"])
 	}
 }
+
+// An unrecognised mode fails closed: the published news_feed key is disabled, not
+// enabled, so a typo cannot open the News surface.
+func TestNewsFeedModeUnrecognisedFailsClosed(t *testing.T) {
+	custom := walletOperatorConfig{domain.AppConfig{Client: "tdesktop", Hash: defaultAppConfigHash + 100, JSON: []byte(`{}`)}}
+	values := walletConfigValues(t, NewService(custom, nil, WithNewsFeed("premimum")))
+	if values["news_feed"] != "disabled" {
+		t.Fatalf("news_feed = %v, want disabled for an unrecognised mode", values["news_feed"])
+	}
+}
