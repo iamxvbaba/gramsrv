@@ -571,3 +571,12 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - An explicit `exclude_archive` is now persisted even when `filter_ids`
   canonicalizes to empty: the folder list written is the stored one (or the legacy
   fallback), so the exclusion sticks without overwriting the saved folders.
+
+### Thirtieth review follow-ups
+
+- `feed.getFeed` decides the served tab before parsing the source selection, and
+  persists the selection only after every fallible read has succeeded. A getFeed
+  that fails later no longer mutates stored settings, and serving the Added tab no
+  longer rewrites (or echoes) the regular-feed source selection.
+- `simbind.New` returns nil when no Store is configured, so a miswired deployment
+  fails closed with `SIM_BIND_UNAVAILABLE` instead of panicking on the first call.

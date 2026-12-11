@@ -17,6 +17,14 @@ func fixedRand(buf []byte) (int, error) {
 	return len(buf), nil
 }
 
+// New with no store returns nil so a miswired deployment fails closed instead of
+// panicking on the first call.
+func TestNewNilStoreReturnsNil(t *testing.T) {
+	if svc := New(Config{}); svc != nil {
+		t.Fatalf("New(no store) = %v, want nil", svc)
+	}
+}
+
 func newTestService(t *testing.T) (*Service, *time.Time) {
 	t.Helper()
 	now := time.Unix(1_700_000_000, 0)

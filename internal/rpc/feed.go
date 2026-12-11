@@ -159,6 +159,17 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	if err != nil {
 		return nil, err
 	}
+	// The served tab is decided up front (a cheap News-row existence check), so the
+	// regular-feed source selection is only parsed and persisted while the regular
+	// feed is actually served.
+	servedAdded, err := r.feedServedAdded(ctx, userID, settings.OpenAdded)
+	if err != nil {
+		return nil, internalErr()
+	}
+	// The stored source selection, captured before the response echo overwrites it,
+	// so the persistence change-detection compares against what is actually stored.
+	storedFilterIDs := settings.FilterIDs
+	storedExclude := settings.ExcludeArchive
 	// The optional FeedSourcesSettings selects the source folders; when absent
 	// the legacy single filter_id applies. When present with a non-empty
 	// filter_ids the selection is authoritative and persisted, so
@@ -228,23 +239,15 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 			filterIDs = filtered
 		}
 	}
-	// Persist the selection (raw, before the archive strip) when the request
-	// carried an explicit selection or exclude flag (only if it changed), so a
-	// steady-state getFeed does not write on every page. Best-effort bookkeeping
-	// on a read path: a transient write failure is logged and the page is still
-	// returned.
-	if persistSources && r.deps.Feed != nil && (settings.ExcludeArchive != excludeArchive || !equalSourceFilterIDs(settings.FilterIDs, persistFilterIDs)) {
-		if err := r.deps.Feed.SetFeedSources(ctx, userID, persistFilterIDs, excludeArchive); err != nil {
-			r.log.Warn("persist feed sources failed",
-				zap.Int64("user_id", userID), zap.Error(err))
-		}
-	}
 	// The response settings describe the sources that produced this page: echo the
 	// effective set (the legacy filter_id source when the request carried no
 	// FeedSourcesSettings; the kept stored selection when filter_ids was omitted;
-	// the honored selection otherwise).
-	settings.FilterIDs = append([]int{}, filterIDs...)
-	settings.ExcludeArchive = excludeArchive
+	// the honored selection otherwise). The Added tab leaves the stored settings
+	// untouched.
+	if !servedAdded {
+		settings.FilterIDs = append([]int{}, filterIDs...)
+		settings.ExcludeArchive = excludeArchive
+	}
 	hiddenIDs, err := r.feedHiddenChannelIDs(ctx, userID)
 	if err != nil {
 		return nil, internalErr()
@@ -259,10 +262,6 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	// decided by the same cheap check readFeed uses for the read-watermark key, so
 	// the content and the key can never disagree. Selecting Added with no News
 	// channels falls back to the regular feed.
-	servedAdded, err := r.feedServedAdded(ctx, userID, settings.OpenAdded)
-	if err != nil {
-		return nil, internalErr()
-	}
 	var posts []domain.ChannelMessage
 	var channelByID map[int64]domain.Channel
 	var senderIDs []int64
@@ -341,6 +340,17 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	}
 	if len(candidates) > limit {
 		candidates = candidates[:limit]
+	}
+
+	// Persist the requested source selection now that every fallible read has
+	// succeeded, so a getFeed that failed earlier did not mutate stored state;
+	// never while the Added tab is served. Best-effort: a transient write failure is
+	// logged and the page is still returned.
+	if !servedAdded && persistSources && r.deps.Feed != nil && (storedExclude != excludeArchive || !equalSourceFilterIDs(storedFilterIDs, persistFilterIDs)) {
+		if err := r.deps.Feed.SetFeedSources(ctx, userID, persistFilterIDs, excludeArchive); err != nil {
+			r.log.Warn("persist feed sources failed",
+				zap.Int64("user_id", userID), zap.Error(err))
+		}
 	}
 
 	positions := make([]feedPos, 0, len(candidates))

@@ -16,6 +16,7 @@ import (
 	simbindapp "telesrv/internal/app/simbind"
 	appusers "telesrv/internal/app/users"
 	"telesrv/internal/domain"
+	"telesrv/internal/store"
 	"telesrv/internal/store/memory"
 )
 
@@ -977,6 +978,72 @@ func (failSourcesFeed) SetFeedSources(context.Context, int64, []int, bool) error
 }
 
 var errSourcesStore = errors.New("sources store unavailable")
+
+// trackerFeed counts SetFeedSources calls and can fail the hidden-channel read.
+type trackerFeed struct {
+	*memory.FeedStore
+	setSourcesCalls int
+	failHidden      bool
+}
+
+func (t *trackerFeed) SetFeedSources(ctx context.Context, userID int64, ids []int, exclude bool) error {
+	t.setSourcesCalls++
+	return t.FeedStore.SetFeedSources(ctx, userID, ids, exclude)
+}
+
+func (t *trackerFeed) ListFeedHiddenChannels(ctx context.Context, userID int64, limit int) ([]store.FeedHiddenChannel, error) {
+	if t.failHidden {
+		return nil, errors.New("hidden read failed")
+	}
+	return t.FeedStore.ListFeedHiddenChannels(ctx, userID, limit)
+}
+
+// A getFeed that fails after parsing the source selection must not persist it.
+func TestLayer237FeedFailureDoesNotPersistSources(t *testing.T) {
+	f := newFeedFixture(t)
+	tr := &trackerFeed{FeedStore: f.feed, failHidden: true}
+	f.router.deps.Feed = tr
+	req := &tg.FeedGetFeedRequest{Limit: 10}
+	src := tg.FeedSourcesSettings{}
+	src.SetFilterIDs([]int{domain.DialogMainFolderID, 2})
+	req.SetSettings(src)
+	if _, err := f.router.onFeedGetFeed(f.viewerCtx(), req); err == nil {
+		t.Fatal("getFeed should fail on the hidden-channel read")
+	}
+	if tr.setSourcesCalls != 0 {
+		t.Fatalf("SetFeedSources called %d times despite the failure", tr.setSourcesCalls)
+	}
+}
+
+// Serving the Added tab must not rewrite the regular-feed source selection.
+func TestLayer237FeedAddedTabDoesNotPersistSources(t *testing.T) {
+	f := newFeedFixture(t)
+	news := f.broadcast(f.viewer.ID, "", "Added Persist")
+	if err := f.feed.AddFeedNewsChannel(f.ctx, f.viewer.ID, news.ID, 1); err != nil {
+		t.Fatalf("AddFeedNewsChannel: %v", err)
+	}
+	if err := f.feed.SetFeedSources(f.ctx, f.viewer.ID, []int{domain.DialogMainFolderID, 2}, false); err != nil {
+		t.Fatalf("SetFeedSources: %v", err)
+	}
+	ctx := WithLayer(f.viewerCtx(), 237)
+	if _, err := f.router.onFeedSetSelectedTab(ctx, &tg.FeedSetSelectedTabRequest{OpenAdded: true}); err != nil {
+		t.Fatalf("setSelectedTab: %v", err)
+	}
+	req := &tg.FeedGetFeedRequest{Limit: 10}
+	src := tg.FeedSourcesSettings{}
+	src.SetFilterIDs([]int{7})
+	req.SetSettings(src)
+	if _, err := f.router.onFeedGetFeed(ctx, req); err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	stored, found, err := f.feed.GetFeedSettings(f.ctx, f.viewer.ID)
+	if err != nil || !found {
+		t.Fatalf("GetFeedSettings found=%v err=%v", found, err)
+	}
+	if len(stored.FilterIDs) != 2 || stored.FilterIDs[1] != 2 {
+		t.Fatalf("stored filter_ids = %v, want the regular selection untouched on the Added tab", stored.FilterIDs)
+	}
+}
 
 // A GetFeedInterestCategories store failure is best-effort: the For-You page is
 // still served, just without the interest-categories prompt.

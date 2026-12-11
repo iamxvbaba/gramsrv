@@ -2474,7 +2474,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 			if !cfg.SIMBind || cfg.PhoneCodeDeliveryProvider != "development" {
 				return nil
 			}
-			return simbindapp.New(simbindapp.Config{
+			svc := simbindapp.New(simbindapp.Config{
 				Store: simBindStore,
 				Code:  cfg.DevAuthCode,
 				Clock: time.Now,
@@ -2482,6 +2482,10 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 				// opt-in; the development code is not a real verification channel.
 				ProjectPrimary: cfg.SIMBindProjectPrimary,
 			})
+			if svc == nil {
+				return nil
+			}
+			return svc
 		}(),
 		PushTokens: pushTokenStore,
 		Limiter:    rateLimiter,
