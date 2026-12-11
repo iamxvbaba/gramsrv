@@ -197,19 +197,40 @@ func TestLayer237FeedSettingsRoundTrip(t *testing.T) {
 
 // getHiddenChannels reflects the persisted hidden set and honors limit/offset.
 func TestLayer237FeedHiddenChannels(t *testing.T) {
-	feed := memory.NewFeedStore()
-	r := New(Config{}, Deps{Feed: feed}, zaptest.NewLogger(t), clock.System)
-	ctx := WithUserID(context.Background(), 42)
-	peer := domain.Peer{Type: domain.PeerTypeChannel, ID: 100}
-	if err := feed.SetFeedHiddenChannel(ctx, 42, peer, 10); err != nil {
+	f := newFeedFixture(t)
+	channel := f.broadcast(f.viewer.ID, "", "Hidden One")
+	peer := domain.Peer{Type: domain.PeerTypeChannel, ID: channel.ID}
+	if err := f.feed.SetFeedHiddenChannel(f.ctx, f.viewer.ID, peer, 10); err != nil {
 		t.Fatalf("SetFeedHiddenChannel: %v", err)
 	}
-	result, err := r.onFeedGetHiddenChannels(ctx, &tg.FeedGetHiddenChannelsRequest{Limit: 20})
+	result, err := f.router.onFeedGetHiddenChannels(f.viewerCtx(), &tg.FeedGetHiddenChannelsRequest{Limit: 20})
 	if err != nil {
 		t.Fatalf("getHiddenChannels: %v", err)
 	}
 	if result.Count != 1 || len(result.Items) != 1 || result.Items[0].HiddenAt != 10 {
 		t.Fatalf("hidden channels = %#v", result)
+	}
+}
+
+// getHiddenChannels omits entries whose channel no longer resolves to a readable
+// channel, so Count/Items match the chats vector.
+func TestLayer237FeedHiddenChannelsSkipsUnresolvable(t *testing.T) {
+	f := newFeedFixture(t)
+	channel := f.broadcast(f.viewer.ID, "", "Hidden Resolvable")
+	resolvable := domain.Peer{Type: domain.PeerTypeChannel, ID: channel.ID}
+	unknown := domain.Peer{Type: domain.PeerTypeChannel, ID: 999999}
+	if err := f.feed.SetFeedHiddenChannel(f.ctx, f.viewer.ID, unknown, 5); err != nil {
+		t.Fatalf("SetFeedHiddenChannel(unknown): %v", err)
+	}
+	if err := f.feed.SetFeedHiddenChannel(f.ctx, f.viewer.ID, resolvable, 10); err != nil {
+		t.Fatalf("SetFeedHiddenChannel(resolvable): %v", err)
+	}
+	result, err := f.router.onFeedGetHiddenChannels(f.viewerCtx(), &tg.FeedGetHiddenChannelsRequest{Limit: 20})
+	if err != nil {
+		t.Fatalf("getHiddenChannels: %v", err)
+	}
+	if result.Count != 1 || len(result.Items) != 1 {
+		t.Fatalf("hidden channels = %#v, want only the resolvable one", result)
 	}
 }
 
@@ -755,6 +776,24 @@ func TestLayer237FeedAllInvalidFilterIDsKeepsStored(t *testing.T) {
 	}
 	if len(stored.FilterIDs) != 2 || stored.FilterIDs[0] != domain.DialogMainFolderID || stored.FilterIDs[1] != 2 {
 		t.Fatalf("stored filter_ids = %v, want [%d 2] (not overwritten)", stored.FilterIDs, domain.DialogMainFolderID)
+	}
+}
+
+// An explicit empty/all-invalid filter_ids still honors a present exclude_archive
+// flag in the fallback branch.
+func TestLayer237FeedEmptySourcesHonorsExcludeFlag(t *testing.T) {
+	f := newFeedFixture(t)
+	req := &tg.FeedGetFeedRequest{Limit: 10}
+	src := tg.FeedSourcesSettings{}
+	src.SetFilterIDs([]int{-1}) // canonicalizes to empty
+	src.SetExcludeArchive(true)
+	req.SetSettings(src)
+	page, err := f.router.onFeedGetFeed(f.viewerCtx(), req)
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	if !page.(*tg.FeedFeedMessages).Settings.GetExcludeArchive() {
+		t.Fatal("exclude_archive flag ignored in the empty-vector fallback")
 	}
 }
 

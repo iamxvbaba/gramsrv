@@ -262,14 +262,15 @@ func (r *Router) onFeedGetHiddenChannels(ctx context.Context, req *tg.FeedGetHid
 
 	matched := make([]store.FeedHiddenChannel, 0, len(entries))
 	for _, entry := range entries {
-		if query != "" {
-			title := ""
-			if channel, ok := channelByID[entry.Peer.ID]; ok {
-				title = strings.ToLower(channel.Title)
-			}
-			if !strings.Contains(title, query) {
-				continue
-			}
+		// Only emit entries whose channel still resolves to a readable channel:
+		// otherwise Count/Items advertise a peer whose chat is absent from the
+		// response and the client cannot resolve it.
+		channel, ok := channelByID[entry.Peer.ID]
+		if !ok {
+			continue
+		}
+		if query != "" && !strings.Contains(strings.ToLower(channel.Title), query) {
+			continue
 		}
 		matched = append(matched, entry)
 	}

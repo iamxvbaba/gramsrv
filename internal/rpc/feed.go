@@ -182,17 +182,15 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 				// viewer's saved folders: serve the legacy filter_id fallback and
 				// leave the stored selection untouched (no persist).
 				filterIDs = []int{req.FilterID}
-				excludeArchive = settings.ExcludeArchive
 			} else {
-				// Only an exclude_archive flag that is actually present is
-				// authoritative; an omitted flag keeps the stored preference, so a
-				// client that only re-selects folders does not silently clear it.
-				if sourceSettings.Flags.Has(0) {
-					excludeArchive = sourceSettings.GetExcludeArchive()
-				} else {
-					excludeArchive = settings.ExcludeArchive
-				}
 				persistSources = true
+			}
+			// A present exclude_archive flag is authoritative whether or not
+			// filter_ids resolved; an omitted flag keeps the stored preference.
+			if sourceSettings.Flags.Has(0) {
+				excludeArchive = sourceSettings.GetExcludeArchive()
+			} else {
+				excludeArchive = settings.ExcludeArchive
 			}
 		} else {
 			// Omitted filter_ids: keep the stored folders (or, when the viewer has

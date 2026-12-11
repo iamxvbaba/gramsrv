@@ -531,3 +531,14 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   views) before storing a hidden entry.
 - `feed.getHiddenChannels` skips deleted/forbidden channel views when building the
   response, so a guessed or stale id cannot surface channel metadata.
+
+### Twenty-sixth review follow-ups
+
+- The empty/all-invalid `filter_ids` fallback branch now honors a present
+  `exclude_archive` flag (it previously fell back to the stored value).
+- `feed.getHiddenChannels` filters the entry list to channels that resolve to a
+  readable channel *before* computing `count`/pagination/`items`, so the count and
+  chats vector stay consistent.
+- The Postgres integration test now covers the targeted setters
+  (`SetFeedOpenAdded`, `SetFeedExpandedView`, `SetFeedForYouSettings` with nil
+  args, `SetFeedSources` with nil/empty `filter_ids`).

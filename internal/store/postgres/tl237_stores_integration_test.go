@@ -60,6 +60,54 @@ func TestTL237FeedSettingsSimBindStoresPostgres(t *testing.T) {
 		t.Fatalf("GetFeedSettings(nil langs) = %+v found=%v err=%v", got, found, err)
 	}
 
+	// The targeted setters touch only their own column(s); a regression in their
+	// SQL (COALESCE / NOT NULL array handling) must not ship undetected. Re-seed
+	// the full row first.
+	if err := feed.SetFeedSettings(ctx, settings); err != nil {
+		t.Fatalf("re-seed SetFeedSettings: %v", err)
+	}
+	if err := feed.SetFeedOpenAdded(ctx, feedUser, false); err != nil {
+		t.Fatalf("SetFeedOpenAdded: %v", err)
+	}
+	if got, _, _ := feed.GetFeedSettings(ctx, feedUser); got.OpenAdded || !got.ExpandedView || got.ForYouTranslateToLang != "en" {
+		t.Fatalf("SetFeedOpenAdded clobbered other fields: %+v", got)
+	}
+	if err := feed.SetFeedExpandedView(ctx, feedUser, false); err != nil {
+		t.Fatalf("SetFeedExpandedView: %v", err)
+	}
+	if got, _, _ := feed.GetFeedSettings(ctx, feedUser); got.ExpandedView || got.ForYouTranslateToLang != "en" {
+		t.Fatalf("SetFeedExpandedView clobbered other fields: %+v", got)
+	}
+	// A nil translateToLang / doNotTranslateLangs leaves that column unchanged; a
+	// non-nil empty doNotTranslateLangs clears it.
+	lang := "es"
+	if err := feed.SetFeedForYouSettings(ctx, feedUser, &lang, nil); err != nil {
+		t.Fatalf("SetFeedForYouSettings(lang, nil): %v", err)
+	}
+	if got, _, _ := feed.GetFeedSettings(ctx, feedUser); got.ForYouTranslateToLang != "es" || len(got.ForYouDoNotTranslateLangs) != 2 {
+		t.Fatalf("SetFeedForYouSettings(nil langs) = %+v", got)
+	}
+	if err := feed.SetFeedForYouSettings(ctx, feedUser, nil, []string{}); err != nil {
+		t.Fatalf("SetFeedForYouSettings(nil, empty): %v", err)
+	}
+	if got, _, _ := feed.GetFeedSettings(ctx, feedUser); got.ForYouTranslateToLang != "es" || len(got.ForYouDoNotTranslateLangs) != 0 {
+		t.Fatalf("SetFeedForYouSettings(empty langs) = %+v", got)
+	}
+	// SetFeedSources writes only the source selection; a nil/empty filter_ids must
+	// not push SQL NULL into the NOT NULL int[] column.
+	if err := feed.SetFeedSources(ctx, feedUser, []int{0, 3}, true); err != nil {
+		t.Fatalf("SetFeedSources: %v", err)
+	}
+	if got, _, _ := feed.GetFeedSettings(ctx, feedUser); len(got.FilterIDs) != 2 || got.FilterIDs[1] != 3 || !got.ExcludeArchive || got.ForYouTranslateToLang != "es" {
+		t.Fatalf("SetFeedSources = %+v", got)
+	}
+	if err := feed.SetFeedSources(ctx, feedUser, nil, false); err != nil {
+		t.Fatalf("SetFeedSources(nil): %v", err)
+	}
+	if got, _, _ := feed.GetFeedSettings(ctx, feedUser); len(got.FilterIDs) != 0 || got.ExcludeArchive {
+		t.Fatalf("SetFeedSources(nil) = %+v", got)
+	}
+
 	peer := domain.Peer{Type: domain.PeerTypeChannel, ID: 555}
 	if err := feed.SetFeedHiddenChannel(ctx, feedUser, peer, 100); err != nil {
 		t.Fatalf("SetFeedHiddenChannel: %v", err)
