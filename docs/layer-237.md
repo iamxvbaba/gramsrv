@@ -487,3 +487,14 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - `checkedTranslationPeer` wraps an internal user-store failure as `INTERNAL` so an
   unwrapped caller cannot leak a raw store error; `CHANNEL_PRIVATE` stays folded
   into `PEER_ID_INVALID`, matching `translationRPCErr`'s existing mapping.
+
+### Twenty-second review follow-ups
+
+- `TELESRV_NEWS_FEED` is parsed strictly: an unset value defaults to `enabled`,
+  but an unrecognised value fails `config.Load` instead of fail-opening the News
+  surface (`TestNewsFeedModeStrictParse`).
+- The premium News gate surfaces a users-store failure as `INTERNAL` (logged)
+  rather than `PREMIUM_ACCOUNT_REQUIRED`, via the new error-returning
+  `userHasPremium`.
+- `sim_bind_primary` is no longer projected once the binding is `weak` (a reported
+  SIM change means the recorded session no longer holds a trusted primary bind).

@@ -369,6 +369,16 @@ func TestLayer237SimBindPrimaryAuthKeyRecorded(t *testing.T) {
 	if got := r.simBindPrimaryAuthKey(ctx, 7); got != "ab00000000000000" {
 		t.Fatalf("simBindPrimaryAuthKey = %q, want ab00000000000000", got)
 	}
+	// A reported SIM change marks the binding weak, so the projection is dropped.
+	weakReq := &tg.AccountReportSimStateRequest{}
+	weakReq.SetSimPresent(true)
+	weakReq.SetSimChanged(true)
+	if _, err := r.onAccountReportSimState(ctx, weakReq); err != nil {
+		t.Fatalf("reportSimState(changed): %v", err)
+	}
+	if got := r.simBindPrimaryAuthKey(ctx, 7); got != "" {
+		t.Fatalf("simBindPrimaryAuthKey after weak = %q, want empty", got)
+	}
 }
 
 // A getFeed request cannot name an unbounded number of source folders (each would

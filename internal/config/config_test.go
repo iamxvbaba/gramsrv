@@ -2110,3 +2110,29 @@ func TestWebhookPrivateNetworksRequireExplicitOptIn(t *testing.T) {
 		t.Fatal("explicit private webhook opt-in ignored")
 	}
 }
+
+// TELESRV_NEWS_FEED gates an access policy, so an unrecognised value must fail
+// startup rather than silently enabling the News surface.
+func TestNewsFeedModeStrictParse(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_NEWS_FEED", "premimum") // typo
+	if _, err := Load(); err == nil {
+		t.Fatal("Load accepted an invalid TELESRV_NEWS_FEED, want an error")
+	}
+	t.Setenv("TELESRV_NEWS_FEED", "premium")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.NewsFeed != domain.NewsFeedPremium {
+		t.Fatalf("NewsFeed = %q, want premium", cfg.NewsFeed)
+	}
+	t.Setenv("TELESRV_NEWS_FEED", "")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load(unset): %v", err)
+	}
+	if cfg.NewsFeed != domain.NewsFeedEnabled {
+		t.Fatalf("NewsFeed(unset) = %q, want enabled", cfg.NewsFeed)
+	}
+}

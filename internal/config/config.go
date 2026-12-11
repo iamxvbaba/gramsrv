@@ -1270,6 +1270,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	newsFeed, err := parseNewsFeedMode(envOr("TELESRV_NEWS_FEED", ""))
+	if err != nil {
+		return Config{}, err
+	}
 
 	cfg := Config{
 		ListenAddr:      envOr("TELESRV_LISTEN", "0.0.0.0:2398"),
@@ -1445,7 +1449,7 @@ func Load() (Config, error) {
 		WelcomeMessageEmailTemplate:       envOr("TELESRV_WELCOME_MESSAGE_EMAIL_TEMPLATE", domain.DefaultWelcomeMessageEmailTemplate),
 		LoginCodeMessageTemplate:          envOr("TELESRV_LOGIN_CODE_MESSAGE_TEMPLATE", domain.DefaultLoginCodeMessageTemplate),
 		PhoneCodeDeliveryProvider:         strings.ToLower(strings.TrimSpace(envOr("TELESRV_PHONE_CODE_DELIVERY_PROVIDER", "development"))),
-		NewsFeed:                          parseNewsFeedMode(envOr("TELESRV_NEWS_FEED", string(domain.NewsFeedEnabled))),
+		NewsFeed:                          newsFeed,
 		SIMBind:                           envBoolOr("TELESRV_SIM_BIND_ENABLE", false),
 		SIMBindProjectPrimary:             envBoolOr("TELESRV_SIM_BIND_PROJECT_PRIMARY", false),
 		EmailCodeDeliveryProvider:         strings.ToLower(strings.TrimSpace(envOr("TELESRV_EMAIL_CODE_DELIVERY_PROVIDER", "smtp"))),
@@ -2447,13 +2451,17 @@ func parseOnrampProviders(env envSource) ([]OnrampProviderConfig, error) {
 	return providers, nil
 }
 
-// parseNewsFeedMode maps TELESRV_NEWS_FEED to a NewsFeedMode. An empty or
-// unknown value falls back to enabled so a typo does not silently disable News.
-func parseNewsFeedMode(value string) domain.NewsFeedMode {
-	if mode, ok := domain.ParseNewsFeedMode(value); ok {
-		return mode
+// parseNewsFeedMode maps TELESRV_NEWS_FEED to a NewsFeedMode. An unset value
+// defaults to enabled; an unrecognised value is a configuration error rather
+// than a silent fail-open, because this key gates an access policy.
+func parseNewsFeedMode(value string) (domain.NewsFeedMode, error) {
+	if strings.TrimSpace(value) == "" {
+		return domain.NewsFeedEnabled, nil
 	}
-	return domain.NewsFeedEnabled
+	if mode, ok := domain.ParseNewsFeedMode(value); ok {
+		return mode, nil
+	}
+	return "", fmt.Errorf("invalid TELESRV_NEWS_FEED %q: want enabled, premium or disabled", value)
 }
 
 func envIntStrict(env envSource, key string, def int) (int, error) {

@@ -2217,7 +2217,8 @@ func (r *Router) tgAuthorization(loc geoip.Location, a domain.Authorization, cur
 
 // simBindPrimaryAuthKey returns the hex auth-key id of the session that bound the
 // account's primary SIM, or "" when unbound. It is empty without a SIM-bind
-// service or when the state is unavailable.
+// service, when the state is unavailable, or once the binding is weak (a reported
+// SIM change means the recorded session no longer holds a trusted primary bind).
 func (r *Router) simBindPrimaryAuthKey(ctx context.Context, userID int64) string {
 	if r.deps.SIMBind == nil {
 		return ""
@@ -2229,7 +2230,7 @@ func (r *Router) simBindPrimaryAuthKey(ctx context.Context, userID int64) string
 			zap.Int64("user_id", userID), zap.Error(err))
 		return ""
 	}
-	if !state.Bound || !state.Primary {
+	if !state.Bound || !state.Primary || state.Weak {
 		return ""
 	}
 	return state.PrimaryAuthKey

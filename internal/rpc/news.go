@@ -6,6 +6,7 @@ import (
 	"github.com/iamxvbaba/td/bin"
 	"github.com/iamxvbaba/td/tgerr"
 	"github.com/iamxvbaba/td/tlprofile"
+	"go.uber.org/zap"
 
 	"telesrv/internal/domain"
 )
@@ -31,7 +32,14 @@ func (r *Router) gateNewsFeed(ctx context.Context) error {
 		if err != nil {
 			return internalErr()
 		}
-		if !r.userIsPremium(ctx, userID) {
+		premium, err := r.userHasPremium(ctx, userID)
+		if err != nil {
+			// A users-store failure must not masquerade as a non-premium caller.
+			r.log.Warn("news feed premium check failed",
+				zap.Int64("user_id", userID), zap.Error(err))
+			return internalErr()
+		}
+		if !premium {
 			return premiumAccountRequiredErr()
 		}
 	}
