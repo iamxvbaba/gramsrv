@@ -487,6 +487,67 @@ func TestLayer237LeaveChannelRemovesFromNews(t *testing.T) {
 	}
 }
 
+// For-You skips channels hidden via feed.setChannelHidden.
+func TestLayer237ForYouSkipsHiddenChannels(t *testing.T) {
+	f := newFeedFixture(t)
+	hidden := f.broadcast(f.owner.ID, "foryou_hidden_public", "ForYou Hidden")
+	f.post(hidden.ID, f.owner.ID, 1, "hidden post", 1700000100)
+	if err := f.feed.SetFeedHiddenChannel(f.ctx, f.viewer.ID, domain.Peer{Type: domain.PeerTypeChannel, ID: hidden.ID}, 10); err != nil {
+		t.Fatalf("SetFeedHiddenChannel: %v", err)
+	}
+	result, err := f.router.onFeedGetForYou(f.viewerCtx(), &tg.FeedGetForYouRequest{Limit: 5})
+	if err != nil {
+		t.Fatalf("getForYou: %v", err)
+	}
+	for _, chat := range result.Chats {
+		if channel, ok := chat.(*tg.Channel); ok && channel.ID == hidden.ID {
+			t.Fatal("hidden channel surfaced in For-You chats")
+		}
+	}
+	for _, item := range result.Items {
+		if msg, ok := item.(*tg.FeedItemMessage); ok {
+			if m, ok := msg.Message.(*tg.Message); ok && m.Message == "hidden post" {
+				t.Fatal("hidden channel post surfaced in For-You")
+			}
+		}
+	}
+}
+
+// For-You never returns more items than the requested limit, even with the prompt.
+func TestLayer237ForYouCappedToLimit(t *testing.T) {
+	f := newFeedFixture(t)
+	for i := 0; i < 3; i++ {
+		channel := f.broadcast(f.owner.ID, "", "ForYou Cap")
+		f.post(channel.ID, f.owner.ID, int64(i+1), "post", 1700000100+i)
+	}
+	result, err := f.router.onFeedGetForYou(f.viewerCtx(), &tg.FeedGetForYouRequest{Limit: 2})
+	if err != nil {
+		t.Fatalf("getForYou: %v", err)
+	}
+	if len(result.Items) > 2 {
+		t.Fatalf("getForYou items = %d, want <= 2", len(result.Items))
+	}
+}
+
+// Leaving a channel also removes it from the viewer's hidden-from-feed set.
+func TestLayer237LeaveChannelRemovesFromHidden(t *testing.T) {
+	f := newFeedFixture(t)
+	channel := f.broadcast(f.owner.ID, "hidden_leave_public", "Hidden Leave")
+	input := &tg.InputChannel{ChannelID: channel.ID, AccessHash: channel.AccessHash}
+	if _, err := f.router.onChannelsJoinChannelForNews(f.viewerCtx(), input); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if err := f.feed.SetFeedHiddenChannel(f.ctx, f.viewer.ID, domain.Peer{Type: domain.PeerTypeChannel, ID: channel.ID}, 10); err != nil {
+		t.Fatalf("SetFeedHiddenChannel: %v", err)
+	}
+	if _, err := f.router.onChannelsLeaveChannel(f.viewerCtx(), input); err != nil {
+		t.Fatalf("leave: %v", err)
+	}
+	if entries, _ := f.feed.ListFeedHiddenChannels(f.ctx, f.viewer.ID, 10); len(entries) != 0 {
+		t.Fatalf("hidden entry survived leave: %+v", entries)
+	}
+}
+
 // The per-user News list is bounded: a new for_news join is rejected once full,
 // while re-adding an existing channel is allowed.
 func TestLayer237NewsListBounded(t *testing.T) {

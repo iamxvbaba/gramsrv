@@ -554,3 +554,14 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   it is preserved.
 - Corrected the `docs/layer-237.md` Added-tab note: an Added tab whose News
   channels are all unresolvable serves an empty Added page, not the regular feed.
+
+### Twenty-eighth review follow-ups
+
+- `feed.getForYou` now loads the hidden-from-feed set and `feedForYouPosts` skips
+  hidden channels before reading their history and before they enter the chats
+  vector, so `setChannelHidden` is honored on For-You too.
+- For-You caps the returned item list to the requested limit after prepending the
+  interest prompt, so the prompt can never push the page over the limit.
+- Leaving a channel (and being kicked/banned) now also removes the hidden-from-feed
+  row, so an unreadable hidden entry cannot linger and count against
+  `MaxFeedChannels`.

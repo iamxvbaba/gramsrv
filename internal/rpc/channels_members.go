@@ -505,10 +505,14 @@ func (r *Router) onChannelsLeaveChannel(ctx context.Context, input tg.InputChann
 	if err != nil {
 		return nil, channelAdminErr(err)
 	}
-	// Leaving drops the channel from the viewer's News "Added" list too.
+	// Leaving drops the channel from the viewer's News "Added" list and hidden set.
 	if r.deps.Feed != nil {
 		if err := r.deps.Feed.RemoveFeedNewsChannel(ctx, userID, res.Channel.ID); err != nil {
 			r.log.Warn("remove news channel after leave failed",
+				zap.Int64("user_id", userID), zap.Int64("channel_id", res.Channel.ID), zap.Error(err))
+		}
+		if err := r.deps.Feed.DeleteFeedHiddenChannel(ctx, userID, domain.Peer{Type: domain.PeerTypeChannel, ID: res.Channel.ID}); err != nil {
+			r.log.Warn("remove hidden channel after leave failed",
 				zap.Int64("user_id", userID), zap.Int64("channel_id", res.Channel.ID), zap.Error(err))
 		}
 	}
@@ -653,10 +657,15 @@ func (r *Router) onChannelsEditBanned(ctx context.Context, req *tg.ChannelsEditB
 		r.addOnlineChannelMemberships(res.Channel.ID, res.Participant.UserID)
 	} else {
 		r.removeOnlineChannelMemberships(res.Channel.ID, res.Participant.UserID)
-		// A kicked/banned member is dropped from their News "Added" list too.
+		// A kicked/banned member is dropped from their News "Added" list and hidden
+		// set too.
 		if r.deps.Feed != nil {
 			if err := r.deps.Feed.RemoveFeedNewsChannel(ctx, res.Participant.UserID, res.Channel.ID); err != nil {
 				r.log.Warn("remove news channel after kick/ban failed",
+					zap.Int64("user_id", res.Participant.UserID), zap.Int64("channel_id", res.Channel.ID), zap.Error(err))
+			}
+			if err := r.deps.Feed.DeleteFeedHiddenChannel(ctx, res.Participant.UserID, domain.Peer{Type: domain.PeerTypeChannel, ID: res.Channel.ID}); err != nil {
+				r.log.Warn("remove hidden channel after kick/ban failed",
 					zap.Int64("user_id", res.Participant.UserID), zap.Int64("channel_id", res.Channel.ID), zap.Error(err))
 			}
 		}

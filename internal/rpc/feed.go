@@ -479,7 +479,11 @@ func (r *Router) onFeedGetForYou(ctx context.Context, req *tg.FeedGetForYouReque
 	var channelByID map[int64]domain.Channel
 	var senderIDs []int64
 	if fetchLimit > 0 {
-		posts, channelByID, senderIDs = r.feedForYouPosts(ctx, userID, fetchLimit, query)
+		hiddenIDs, err := r.feedHiddenChannelIDs(ctx, userID)
+		if err != nil {
+			return nil, internalErr()
+		}
+		posts, channelByID, senderIDs = r.feedForYouPosts(ctx, userID, fetchLimit, query, hiddenIDs)
 	} else {
 		// The prompt alone fills the page; skip the per-channel history reads.
 		channelByID = map[int64]domain.Channel{}
@@ -525,10 +529,14 @@ func (r *Router) onFeedGetForYou(ctx context.Context, req *tg.FeedGetForYouReque
 	}
 
 	// Layer 235 feedItemInterestCategories: prompt the viewer to pick interest
-	// categories at the top of For-You until they have selected any (the slot was
-	// reserved before the page fetch, so the total stays within the limit).
+	// categories at the top of For-You until they have selected any. The prompt is
+	// prepended, then the list is capped to the caller's limit so the response
+	// never exceeds it.
 	if promptInterest {
 		items = append([]tg.FeedItemClass{&tg.FeedItemInterestCategories{}}, items...)
+	}
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
 	}
 
 	out := &tg.FeedForYouFeed{
@@ -954,7 +962,7 @@ func (r *Router) feedCandidateChannels(ctx context.Context, userID int64, filter
 // optionally filtered by a body substring. When no public channel recommendation
 // is available it falls back to the viewer's own channels so the surface stays
 // useful on a small server.
-func (r *Router) feedForYouPosts(ctx context.Context, userID int64, limit int, query string) ([]domain.ChannelMessage, map[int64]domain.Channel, []int64) {
+func (r *Router) feedForYouPosts(ctx context.Context, userID int64, limit int, query string, hiddenIDs map[int64]struct{}) ([]domain.ChannelMessage, map[int64]domain.Channel, []int64) {
 	if r.deps.Channels == nil {
 		return nil, map[int64]domain.Channel{}, nil
 	}
@@ -972,6 +980,18 @@ func (r *Router) feedForYouPosts(ctx context.Context, userID int64, limit int, q
 	}
 	if len(channels) == 0 {
 		channels = r.feedCandidateChannels(ctx, userID, domain.DialogMainFolderID)
+	}
+	// Drop channels the viewer hid from the feed, before their history is read and
+	// before they enter the chats vector, so For-You honors setChannelHidden.
+	if len(hiddenIDs) > 0 {
+		visible := channels[:0]
+		for _, channel := range channels {
+			if _, hidden := hiddenIDs[channel.ID]; hidden {
+				continue
+			}
+			visible = append(visible, channel)
+		}
+		channels = visible
 	}
 
 	posts := make([]domain.ChannelMessage, 0, len(channels)*3)
