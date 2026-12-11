@@ -211,6 +211,11 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 			}
 		}
 	}
+	// The selection as received (before the exclude_archive strip) is what gets
+	// persisted, so a later exclude_archive toggle can restore the archive folder;
+	// filterIDs stays the effective set used for collection and echoed to the
+	// client.
+	selectionFilterIDs := append([]int{}, filterIDs...)
 	// Apply exclude_archive to the effective source set. If nothing is left, the
 	// exclusion cannot be honored (only the archive was selected), so fall back to
 	// the legacy source and report the exclusion as not applied.
@@ -228,13 +233,12 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 			filterIDs = filtered
 		}
 	}
-	// Persist the effective selection when the request carried an explicit
-	// filter_ids (only if it changed), so a steady-state getFeed does not write on
-	// every page. This is best-effort bookkeeping on a read path: a transient
-	// write failure must not blank the feed, so it is logged and the page is still
-	// returned.
-	if persistSources && r.deps.Feed != nil && (settings.ExcludeArchive != excludeArchive || !equalSourceFilterIDs(settings.FilterIDs, filterIDs)) {
-		if err := r.deps.Feed.SetFeedSources(ctx, userID, filterIDs, excludeArchive); err != nil {
+	// Persist the selection (raw, before the archive strip) when the request
+	// carried an explicit filter_ids (only if it changed), so a steady-state
+	// getFeed does not write on every page. Best-effort bookkeeping on a read
+	// path: a transient write failure is logged and the page is still returned.
+	if persistSources && r.deps.Feed != nil && (settings.ExcludeArchive != excludeArchive || !equalSourceFilterIDs(settings.FilterIDs, selectionFilterIDs)) {
+		if err := r.deps.Feed.SetFeedSources(ctx, userID, selectionFilterIDs, excludeArchive); err != nil {
 			r.log.Warn("persist feed sources failed",
 				zap.Int64("user_id", userID), zap.Error(err))
 		}
@@ -278,8 +282,14 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 
 	// The read watermark is keyed by the client's filter_id plus the tab actually
 	// served, so the News "Added" tab and the regular feed keep independent read
-	// markers and a fallback to the regular feed reads the regular marker.
-	watermarkFilterID := feedWatermarkFilterID(req.FilterID, servedAdded)
+	// markers and a fallback to the regular feed reads the regular marker. The key
+	// uses the cheap existence check (shared with readFeed), not the channel
+	// resolution done for the page content above.
+	keyTab, err := r.feedServedAdded(ctx, userID, settings.OpenAdded)
+	if err != nil {
+		return nil, internalErr()
+	}
+	watermarkFilterID := feedWatermarkFilterID(req.FilterID, keyTab)
 	readState, readFound, err := r.feedReadState(ctx, userID, watermarkFilterID)
 	if err != nil {
 		return nil, internalErr()
@@ -733,20 +743,22 @@ func feedWatermarkFilterID(filterID int, openAdded bool) int {
 // the regular read marker.
 const feedAddedMinLayer = 237
 
-// feedServedAdded reports whether the Added (News) tab is actually servable for
-// this session: it advertised at least the Layer 237 surface, the viewer selected
-// it, and it has at least one resolvable News channel. feed.getFeed and
-// feed.readFeed agree on this so their read-watermark keys match even when a
-// getFeed falls back to the regular feed.
+// feedServedAdded reports whether the Added (News) tab is servable for this
+// session: it advertised at least the Layer 237 surface, the viewer selected it,
+// and has at least one News channel. It is a cheap existence check (no channel
+// projection) so a read-receipt call does not resolve the channels; the per-user
+// News rows are removed when a channel is left/deleted, so existence tracks
+// servability. feed.getFeed resolves the channels for content but derives the read
+// watermark key from this same check, so getFeed and readFeed agree on the key.
 func (r *Router) feedServedAdded(ctx context.Context, userID int64, openAdded bool) (bool, error) {
-	if !openAdded || LayerFrom(ctx) < feedAddedMinLayer {
+	if !openAdded || LayerFrom(ctx) < feedAddedMinLayer || r.deps.Feed == nil {
 		return false, nil
 	}
-	_, found, err := r.feedNewsCandidateChannels(ctx, userID)
+	entries, err := r.deps.Feed.ListFeedNewsChannels(ctx, userID, 1)
 	if err != nil {
 		return false, err
 	}
-	return found, nil
+	return len(entries) > 0, nil
 }
 
 // equalSourceFilterIDs reports whether two canonical source-folder lists match.

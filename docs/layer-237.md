@@ -509,3 +509,13 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   `app/help` `WithNewsFeed`/`newsFeedAppConfigFragment`/`ensureNewsFeed`) resolve a
   non-empty unrecognised value to `disabled` via `domain.ResolveNewsFeedMode`, so a
   typo can never open the News surface from any entry point.
+
+### Twenty-fourth review follow-ups
+
+- `feed.getFeed` persists the source selection *before* the `exclude_archive`
+  strip, so the archive folder is never lost from storage; the strip only affects
+  the in-memory set used for collection/echo, and a later toggle can restore it.
+- `feedServedAdded` is now a cheap News-row existence check
+  (`ListFeedNewsChannels` with limit 1) instead of resolving the channel
+  projections, and both `getFeed` and `readFeed` derive the read-watermark key
+  from it, so a read-receipt call no longer pays a channel-projection fetch.

@@ -641,8 +641,9 @@ func TestLayer237FeedHiddenChannelsNotRead(t *testing.T) {
 	}
 }
 
-// exclude_archive is applied to the effective source set and echoed/persisted
-// consistently: the archive folder is removed from filter_ids.
+// exclude_archive is applied to the effective source set for collection/echo,
+// while the raw selection (including the archive folder) is what gets stored, so
+// toggling exclude_archive off can restore it.
 func TestLayer237FeedExcludeArchiveApplied(t *testing.T) {
 	f := newFeedFixture(t)
 	req := &tg.FeedGetFeedRequest{Limit: 10}
@@ -656,7 +657,7 @@ func TestLayer237FeedExcludeArchiveApplied(t *testing.T) {
 	}
 	settings := page.(*tg.FeedFeedMessages).Settings
 	if ids := settings.GetFilterIDs(); len(ids) != 1 || ids[0] != domain.DialogMainFolderID {
-		t.Fatalf("filter_ids = %v, want [%d] (archive removed)", ids, domain.DialogMainFolderID)
+		t.Fatalf("echoed filter_ids = %v, want [%d] (archive removed)", ids, domain.DialogMainFolderID)
 	}
 	if !settings.GetExcludeArchive() {
 		t.Fatal("exclude_archive = false, want true")
@@ -665,8 +666,41 @@ func TestLayer237FeedExcludeArchiveApplied(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getSettings: %v", err)
 	}
-	if ids := got.GetFilterIDs(); len(ids) != 1 || ids[0] != domain.DialogMainFolderID {
-		t.Fatalf("persisted filter_ids = %v, want archive removed", ids)
+	// The stored selection keeps the archive folder; only the effective set strips it.
+	if ids := got.GetFilterIDs(); len(ids) != 2 || ids[0] != domain.DialogMainFolderID || ids[1] != domain.DialogArchiveFolderID {
+		t.Fatalf("stored filter_ids = %v, want [%d %d] (archive kept)", ids, domain.DialogMainFolderID, domain.DialogArchiveFolderID)
+	}
+	if !got.GetExcludeArchive() {
+		t.Fatal("stored exclude_archive = false, want true")
+	}
+}
+
+// A later folder-only request (no exclude_archive flag) keeps the stored archive
+// folder: persisting the effective set would erase it permanently.
+func TestLayer237FeedArchiveFolderNotErased(t *testing.T) {
+	f := newFeedFixture(t)
+	req := &tg.FeedGetFeedRequest{Limit: 10}
+	src := tg.FeedSourcesSettings{}
+	src.SetFilterIDs([]int{domain.DialogMainFolderID, domain.DialogArchiveFolderID})
+	src.SetExcludeArchive(true)
+	req.SetSettings(src)
+	if _, err := f.router.onFeedGetFeed(f.viewerCtx(), req); err != nil {
+		t.Fatalf("getFeed 1: %v", err)
+	}
+	// Re-select the same folders without the exclude flag.
+	req2 := &tg.FeedGetFeedRequest{Limit: 10}
+	src2 := tg.FeedSourcesSettings{}
+	src2.SetFilterIDs([]int{domain.DialogMainFolderID, domain.DialogArchiveFolderID})
+	req2.SetSettings(src2)
+	if _, err := f.router.onFeedGetFeed(f.viewerCtx(), req2); err != nil {
+		t.Fatalf("getFeed 2: %v", err)
+	}
+	stored, found, err := f.feed.GetFeedSettings(f.ctx, f.viewer.ID)
+	if err != nil || !found {
+		t.Fatalf("GetFeedSettings found=%v err=%v", found, err)
+	}
+	if len(stored.FilterIDs) != 2 || stored.FilterIDs[1] != domain.DialogArchiveFolderID {
+		t.Fatalf("stored filter_ids = %v, want the archive folder retained", stored.FilterIDs)
 	}
 }
 
