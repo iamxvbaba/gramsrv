@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"io"
 	"time"
 
 	"go.uber.org/zap"
@@ -69,8 +70,18 @@ func (s *Service) now() int {
 
 func (s *Service) randomHex(n int) (string, error) {
 	buf := make([]byte, n)
-	if _, err := s.rand(buf); err != nil {
-		return "", err
+	// Fill the whole buffer, so a short read from an injected Rand cannot leave the
+	// tail zeroed and yield a low-entropy challenge; a reader that makes no progress
+	// is an error rather than an infinite loop.
+	for filled := 0; filled < n; {
+		read, err := s.rand(buf[filled:])
+		filled += read
+		if err != nil {
+			return "", err
+		}
+		if read == 0 {
+			return "", io.ErrUnexpectedEOF
+		}
 	}
 	return hex.EncodeToString(buf), nil
 }

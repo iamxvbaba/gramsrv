@@ -42,6 +42,20 @@ func newTestService(t *testing.T) (*Service, *time.Time) {
 	return service, &now
 }
 
+// A Rand that returns a short read must fail rather than leave the challenge
+// buffer partly zeroed (a low-entropy token/hash).
+func TestRequestRejectsShortRandomRead(t *testing.T) {
+	service := New(Config{
+		Store: memory.NewSIMBindStore(),
+		Code:  "12345",
+		Clock: func() time.Time { return time.Unix(1_700_000_000, 0) },
+		Rand:  func(buf []byte) (int, error) { return len(buf) / 2, nil },
+	})
+	if _, err := service.Request(context.Background(), 7); err == nil {
+		t.Fatal("Request succeeded with a short random read, want an error")
+	}
+}
+
 func TestConfirmBindsPrimary(t *testing.T) {
 	ctx := context.Background()
 	service, _ := newTestService(t)

@@ -1288,8 +1288,10 @@ type Deps struct {
 	// default for the read paths and reject the stateful ones.
 	Feed store.FeedStore
 	// NewsFeed is the deployment's News feed availability published as the app
-	// config news_feed key and enforced on feed.* and the for_news join. The zero
-	// value is treated as enabled.
+	// config news_feed key and enforced on feed.* and the for_news join. It is
+	// wired from Config.NewsFeed via config.Load; the zero value fails closed
+	// (disabled), so a Deps built without it answers ACCESS_DENIED for feed.* and
+	// for_news rather than silently opening the surface.
 	NewsFeed domain.NewsFeedMode
 	// PeerSpam persists the viewer-scoped messages.reportSpam marking that backs
 	// dialog.spam and peerSettings.spam (Layer 235). When nil the marking is

@@ -847,3 +847,14 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   consistent and the `sim_bind_primary` projection is never half-set.
 - `sim_bind_state.primary_auth_key` gained `CHECK (length(...) <= 16)` so the
   column cannot hold a value the hex encoding never produces.
+
+### Fifty-fourth review follow-ups
+
+- `simbind.randomHex` fills the whole buffer (looping, and erroring on a
+  zero-progress read) instead of ignoring the count returned by the injectable
+  `Config.Rand`, so a short read cannot leave the challenge buffer partly zeroed
+  and yield a low-entropy token/hash (`TestRequestRejectsShortRandomRead`).
+- The `rpc.Deps.NewsFeed` comment now states the actual contract: the zero value
+  fails closed (disabled), so a `Deps` built without it answers `ACCESS_DENIED`
+  for `feed.*` and `for_news` rather than silently opening the surface; it is
+  wired from `config.Load`, whose unset-env default is `enabled`.
