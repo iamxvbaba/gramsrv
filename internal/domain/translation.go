@@ -13,6 +13,9 @@ const (
 	// untrusted provider response before TL encoding.
 	MaxTranslationOutputBytes = 4 * MaxTranslationInputBytes
 	MaxTranslationToneRunes   = 64
+	// MaxTranslationLanguageBytes bounds a language tag before it reaches the
+	// translation provider (BCP-47 tags are far shorter than this).
+	MaxTranslationLanguageBytes = 35
 )
 
 var (

@@ -9,6 +9,7 @@ import (
 	"github.com/iamxvbaba/td/clock"
 	"go.uber.org/zap"
 
+	simbindapp "telesrv/internal/app/simbind"
 	telegramloginapp "telesrv/internal/app/telegramlogin"
 )
 
@@ -29,6 +30,24 @@ func TestAssertNoTypedNilDepsRejectsTelegramLogin(t *testing.T) {
 
 func TestAssertNoTypedNilDepsAcceptsAbsentTelegramLogin(t *testing.T) {
 	assertNoTypedNilDeps(Deps{})
+}
+
+// A typed-nil *simbind.Service in Deps.SIMBind is rejected at construction with a
+// diagnostic, so it can never reach a handler (where it would otherwise panic on
+// the first store dereference).
+func TestAssertNoTypedNilDepsRejectsSimBind(t *testing.T) {
+	var service *simbindapp.Service
+	defer func() {
+		value := recover()
+		if value == nil {
+			t.Fatal("assertNoTypedNilDeps accepted a typed-nil SIM-bind service")
+		}
+		message := fmt.Sprint(value)
+		if !strings.Contains(message, "dependency SIMBind is a typed nil *simbind.Service") {
+			t.Fatalf("panic = %q, want SIMBind typed-nil diagnostic", message)
+		}
+	}()
+	New(Config{}, Deps{SIMBind: service}, zap.NewNop(), clock.System)
 }
 
 func TestDisabledTelegramLoginWebAuthorizationRPCs(t *testing.T) {

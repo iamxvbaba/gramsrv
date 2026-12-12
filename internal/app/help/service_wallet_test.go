@@ -53,6 +53,16 @@ func TestAppConfigWalletKeysFollowAvailability(t *testing.T) {
 	}
 }
 
+// A service built without WithNewsFeed fails closed: it publishes news_feed
+// "disabled", matching rpc.Deps.NewsFeed's zero value, so the published mode and
+// the server-side gate cannot disagree.
+func TestAppConfigNewsFeedDefaultsDisabled(t *testing.T) {
+	values := walletConfigValues(t, NewService(nil, nil))
+	if values["news_feed"] != "disabled" {
+		t.Fatalf("news_feed default = %v, want disabled", values["news_feed"])
+	}
+}
+
 // The hash has to move with the flag. A client holding the previous hash is
 // answered with appConfigNotModified and never sees the keys at all, so a config
 // that changes without a matching hash change is indistinguishable from one that
