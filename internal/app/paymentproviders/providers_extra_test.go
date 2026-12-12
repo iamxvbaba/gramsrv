@@ -56,6 +56,7 @@ func TestAllFactoriesBuildWithMinimalSettings(t *testing.T) {
 		"coingate":      {"api_token": "t", "webhook_secret": "s"},
 		"nowpayments":   {"api_key": "k", "ipn_secret": "s"},
 		"opennode":      {"api_key": "k"},
+		"nano":          {"account": nanoGenesis, "node_url": "http://127.0.0.1:7076", "price": "1"},
 		"alipay":        {"app_id": "a", "private_key": string(privPEM), "alipay_public_key": string(pubPEM)},
 		"wechatpay":     {"mch_id": "m", "app_id": "a", "serial_no": "s", "private_key": string(privPEM), "api_v3_key": "0123456789abcdef0123456789abcdef", "platform_cert": string(pubPEM)},
 	}
