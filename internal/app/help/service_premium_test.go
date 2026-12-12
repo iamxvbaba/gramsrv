@@ -18,16 +18,21 @@ func TestAppConfigPremiumKeys(t *testing.T) {
 	if err != nil || notModified {
 		t.Fatalf("GetAppConfig = notModified %v err %v", notModified, err)
 	}
-	if cfg.Hash != defaultAppConfigHash || cfg.Hash < 10 {
-		t.Fatalf("hash = %d, want defaultAppConfigHash(≥10)", cfg.Hash)
+	// The nil-service fallback fails closed: news_feed is disabled, so the hash is
+	// the disabled-mode hash rather than the bare content hash.
+	if cfg.Hash == defaultAppConfigHash || cfg.Hash < 10 {
+		t.Fatalf("hash = %d, want the fail-closed (disabled-news) default hash", cfg.Hash)
 	}
-	oldCfg, oldNotModified, err := (*Service)(nil).GetAppConfig(context.Background(), 0, defaultAppConfigHash-1)
-	if err != nil || oldNotModified || oldCfg.Hash != defaultAppConfigHash {
+	oldCfg, oldNotModified, err := (*Service)(nil).GetAppConfig(context.Background(), 0, cfg.Hash-1)
+	if err != nil || oldNotModified || oldCfg.Hash != cfg.Hash {
 		t.Fatalf("GetAppConfig(old hash) = hash %d notModified %v err %v, want refreshed config", oldCfg.Hash, oldNotModified, err)
 	}
 	var decoded map[string]any
 	if err := json.Unmarshal(cfg.JSON, &decoded); err != nil {
 		t.Fatalf("app config json invalid: %v", err)
+	}
+	if decoded["news_feed"] != "disabled" {
+		t.Fatalf("nil-service news_feed = %v, want disabled (fail closed)", decoded["news_feed"])
 	}
 	if got := decoded["ephemeral_welcome_messages_max"]; got != float64(domain.MaxWelcomeMessagesPerPeer) {
 		t.Fatalf("ephemeral_welcome_messages_max = %v, want %d", got, domain.MaxWelcomeMessagesPerPeer)

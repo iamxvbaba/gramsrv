@@ -446,6 +446,21 @@ type Config struct {
 	// PhoneCodeDeliveryProvider selects the delivery method for ordinary login/registration and number-change codes:
 	// development keeps the fixed code and 777000 app-code; webhook uses a random SMS code.
 	PhoneCodeDeliveryProvider string
+	// NewsFeed is the News feed availability published to clients as the app-config news_feed key and enforced
+	// server-side on feed.* and channels.joinChannel for_news: enabled (every account), premium (active Premium
+	// subscribers only) or disabled (off for everyone). Leave unset for the enabled default; an unrecognised
+	// value is rejected by Load (and, defensively, resolved to disabled by the serving paths).
+	NewsFeed domain.NewsFeedMode
+	// SIMBind enables the Layer 237 account SIM-bind family. It is off by default:
+	// this deployment has no telephony backend, so a bind verifies the fixed
+	// development code, and enabling it lets any authenticated session claim the
+	// per-account SIM state. Turn it on only for development/testing.
+	SIMBind bool
+	// SIMBindProjectPrimary additionally allows a successful bind to project
+	// authorization.sim_bind_primary onto the binding session. It requires a real
+	// verification channel; with the development code it stays off by default so a
+	// well-known code cannot claim the primary-SIM authorization flag.
+	SIMBindProjectPrimary bool
 	// EmailCodeDeliveryProvider selects the delivery method for the login email and email setup/change.
 	EmailCodeDeliveryProvider string
 	// OTPWebhook* define the endpoint, HMAC secret and request timeout of the fixed v1 webhook protocol.
@@ -1256,6 +1271,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	newsFeed, err := parseNewsFeedMode(envOr("TELESRV_NEWS_FEED", ""))
+	if err != nil {
+		return Config{}, err
+	}
 
 	cfg := Config{
 		ListenAddr:      envOr("TELESRV_LISTEN", "0.0.0.0:2398"),
@@ -1431,6 +1450,9 @@ func Load() (Config, error) {
 		WelcomeMessageEmailTemplate:       envOr("TELESRV_WELCOME_MESSAGE_EMAIL_TEMPLATE", domain.DefaultWelcomeMessageEmailTemplate),
 		LoginCodeMessageTemplate:          envOr("TELESRV_LOGIN_CODE_MESSAGE_TEMPLATE", domain.DefaultLoginCodeMessageTemplate),
 		PhoneCodeDeliveryProvider:         strings.ToLower(strings.TrimSpace(envOr("TELESRV_PHONE_CODE_DELIVERY_PROVIDER", "development"))),
+		NewsFeed:                          newsFeed,
+		SIMBind:                           envBoolOr("TELESRV_SIM_BIND_ENABLE", false),
+		SIMBindProjectPrimary:             envBoolOr("TELESRV_SIM_BIND_PROJECT_PRIMARY", false),
 		EmailCodeDeliveryProvider:         strings.ToLower(strings.TrimSpace(envOr("TELESRV_EMAIL_CODE_DELIVERY_PROVIDER", "smtp"))),
 		OTPWebhookURL:                     envOr("TELESRV_OTP_WEBHOOK_URL", ""),
 		OTPWebhookSecret:                  envOr("TELESRV_OTP_WEBHOOK_SECRET", ""),
@@ -1910,6 +1932,12 @@ func Load() (Config, error) {
 	}
 	if cfg.PresenceLastSeenDrainTimeout <= 0 || cfg.PresenceLastSeenDrainTimeout > time.Minute {
 		return Config{}, fmt.Errorf("TELESRV_PRESENCE_LAST_SEEN_DRAIN_TIMEOUT must be greater than zero and at most 1m")
+	}
+	// The SIM-bind family verifies the fixed development code, which is only
+	// delivered in development mode; enabling it with another provider would
+	// silently degrade to SIM_BIND_UNAVAILABLE, so reject the combination.
+	if cfg.SIMBind && cfg.PhoneCodeDeliveryProvider != "development" {
+		return Config{}, fmt.Errorf("TELESRV_SIM_BIND_ENABLE requires TELESRV_PHONE_CODE_DELIVERY_PROVIDER=development")
 	}
 	return cfg, nil
 }
@@ -2428,6 +2456,19 @@ func parseOnrampProviders(env envSource) ([]OnrampProviderConfig, error) {
 		seen[key] = struct{}{}
 	}
 	return providers, nil
+}
+
+// parseNewsFeedMode maps TELESRV_NEWS_FEED to a NewsFeedMode. An unset value
+// defaults to enabled; an unrecognised value is a configuration error rather
+// than a silent fail-open, because this key gates an access policy.
+func parseNewsFeedMode(value string) (domain.NewsFeedMode, error) {
+	if strings.TrimSpace(value) == "" {
+		return domain.NewsFeedEnabled, nil
+	}
+	if mode, ok := domain.ParseNewsFeedMode(value); ok {
+		return mode, nil
+	}
+	return "", fmt.Errorf("invalid TELESRV_NEWS_FEED %q: want enabled, premium or disabled", value)
 }
 
 func envIntStrict(env envSource, key string, def int) (int, error) {

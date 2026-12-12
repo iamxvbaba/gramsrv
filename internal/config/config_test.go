@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -2108,5 +2109,48 @@ func TestWebhookPrivateNetworksRequireExplicitOptIn(t *testing.T) {
 	}
 	if !cfg.BotAPIWebhookAllowPrivateNetworks {
 		t.Fatal("explicit private webhook opt-in ignored")
+	}
+}
+
+// TELESRV_NEWS_FEED gates an access policy, so an unrecognised value must fail
+// startup rather than silently enabling the News surface.
+func TestNewsFeedModeStrictParse(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_NEWS_FEED", "premimum") // typo
+	if _, err := Load(); err == nil {
+		t.Fatal("Load accepted an invalid TELESRV_NEWS_FEED, want an error")
+	}
+	t.Setenv("TELESRV_NEWS_FEED", "premium")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.NewsFeed != domain.NewsFeedPremium {
+		t.Fatalf("NewsFeed = %q, want premium", cfg.NewsFeed)
+	}
+	t.Setenv("TELESRV_NEWS_FEED", "")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load(unset): %v", err)
+	}
+	if cfg.NewsFeed != domain.NewsFeedEnabled {
+		t.Fatalf("NewsFeed(unset) = %q, want enabled", cfg.NewsFeed)
+	}
+}
+
+// SIM-bind requires the development provider (the bind verifies the fixed dev
+// code), so the combination is rejected rather than silently degraded.
+func TestSIMBindRequiresDevelopmentProvider(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_SIM_BIND_ENABLE", "true")
+	t.Setenv("TELESRV_PHONE_CODE_DELIVERY_PROVIDER", "webhook")
+	t.Setenv("TELESRV_OTP_WEBHOOK_URL", "https://example.com/otp")
+	t.Setenv("TELESRV_OTP_WEBHOOK_SECRET", "test-secret")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "TELESRV_SIM_BIND_ENABLE") {
+		t.Fatalf("Load(sim bind, webhook) err = %v, want a SIM_BIND_ENABLE rejection", err)
+	}
+	t.Setenv("TELESRV_PHONE_CODE_DELIVERY_PROVIDER", "development")
+	if _, err := Load(); err != nil {
+		t.Fatalf("Load(sim bind, development): %v", err)
 	}
 }
