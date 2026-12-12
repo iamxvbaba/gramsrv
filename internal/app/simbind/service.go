@@ -211,8 +211,15 @@ func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token strin
 	if err != nil {
 		return domain.SIMBindState{}, err
 	}
-	if !found || challenge.Token == "" || !constantTimeEqual(challenge.Token, token) {
-		// A stale or foreign token must not touch the current challenge.
+	if !found || challenge.Token == "" {
+		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
+	}
+	if !constantTimeEqual(challenge.Token, token) {
+		// Surface a counting failure rather than accept the guess un-counted; the
+		// stored token identifies the challenge to increment/invalidate.
+		if err := s.recordFailedAttempt(ctx, userID, store.SIMBindMatchToken, challenge.Token); err != nil {
+			return domain.SIMBindState{}, err
+		}
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
 	if challenge.Expires != 0 && challenge.Expires < s.now() {

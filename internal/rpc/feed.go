@@ -246,7 +246,11 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 			}
 		}
 		if len(filtered) == 0 {
+			// The exclusion removes every selected source, so it cannot be
+			// honored: serve the legacy source, drop the exclusion and report the
+			// served selection (the archive-only selection is gone).
 			filterIDs = []int{req.FilterID}
+			selection = append([]int{}, filterIDs...)
 			excludeArchive = false
 			if persistSources {
 				persistSelection = append([]int{}, filterIDs...)
@@ -255,12 +259,14 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 			filterIDs = filtered
 		}
 	}
-	// Echo the effective folder selection (the one that produced this page) plus
-	// the exclude flag, so the required settings field describes the served
-	// content. The stored selection is left untouched (feed.getSettings reports the
-	// persisted preference); the Added tab leaves the stored settings alone.
+	// Echo the viewer's source selection (the folders that are selected, before
+	// the archive-strip that only affects collection) plus the exclude flag, so a
+	// client that sends the returned settings back does not drop a stored folder;
+	// the fallback branches above set `selection` to the source actually served, so
+	// the echo never describes a source the page was not built from. The Added tab
+	// leaves the stored settings alone.
 	if !servedAdded {
-		settings.FilterIDs = append([]int{}, filterIDs...)
+		settings.FilterIDs = append([]int{}, selection...)
 		settings.ExcludeArchive = excludeArchive
 	}
 	hiddenIDs, err := r.feedHiddenChannelIDs(ctx, userID)
@@ -434,8 +440,10 @@ func (r *Router) onFeedReadFeed(ctx context.Context, req *tg.FeedReadFeedRequest
 		return nil, inputRequestInvalidErr()
 	}
 	// Match getFeed's filter_id validation: a negative id would otherwise map to
-	// an unreachable (or, under the Added tab, the regular feed's) watermark key.
-	if req.FilterID < 0 {
+	// an unreachable (or, under the Added tab, the regular feed's) watermark key,
+	// and an id above math.MaxInt32 could not round-trip through the stored
+	// `integer` key.
+	if req.FilterID < 0 || req.FilterID > math.MaxInt32 {
 		return nil, limitInvalidErr()
 	}
 	if r.deps.Feed != nil {

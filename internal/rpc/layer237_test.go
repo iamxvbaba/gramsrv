@@ -1082,9 +1082,11 @@ func TestLayer237FeedExcludeArchiveApplied(t *testing.T) {
 		t.Fatalf("getFeed: %v", err)
 	}
 	settings := page.(*tg.FeedFeedMessages).Settings
-	// The response echoes the effective set (archive stripped) that produced the page.
-	if ids := settings.GetFilterIDs(); len(ids) != 1 || ids[0] != domain.DialogMainFolderID {
-		t.Fatalf("echoed filter_ids = %v, want the effective [%d]", ids, domain.DialogMainFolderID)
+	// The response echoes the selection (archive folder retained) with the
+	// exclusion as a separate flag, so a client echoing it back cannot drop the
+	// archive folder; the effective collection set strips it.
+	if ids := settings.GetFilterIDs(); len(ids) != 2 || ids[0] != domain.DialogMainFolderID || ids[1] != domain.DialogArchiveFolderID {
+		t.Fatalf("echoed filter_ids = %v, want the selection [%d %d]", ids, domain.DialogMainFolderID, domain.DialogArchiveFolderID)
 	}
 	if !settings.GetExcludeArchive() {
 		t.Fatal("exclude_archive = false, want true")

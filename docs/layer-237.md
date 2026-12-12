@@ -415,7 +415,10 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - `feed.getFeed` echoes the effective source selection in the returned settings
   even when the request has no `FeedSourcesSettings` (the legacy `filter_id`, no
   archive exclusion), so the settings always describe the sources that produced
-  the page rather than an unrelated persisted selection.
+  the page rather than an unrelated persisted selection. *(The fifty-second review
+  refined this: the echo is the *logical selection* — archive folder retained —
+  with `exclude_archive` as the separate flag; only the fallback branches echo the
+  served legacy source.)*
 
 ### Sixteenth review follow-ups
 
@@ -785,9 +788,10 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   session using the legacy `filter_id` is served that folder and can switch
   folders on a later call, while a stored multi-folder selection is still not
   overwritten by a settings-less read.
-- Corrected the stale "Thirty-second review follow-ups" note: the response echo is
-  the effective archive-stripped selection (changed in the forty-sixth
-  follow-ups), not the stored folder selection.
+- Corrected the stale "Thirty-second review follow-ups" note: the response echo
+  was the effective archive-stripped selection (changed in the forty-sixth
+  follow-ups), not the stored folder selection. *(Superseded by the fifty-second
+  review: the echo is now the logical selection with `exclude_archive` separate.)*
 
 ### Fifty-first review follow-ups
 
@@ -803,3 +807,18 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - `feed.getFeed` rejects a `filter_id` or a `FeedSourcesSettings.filter_ids` entry
   above `math.MaxInt32` with `LIMIT_INVALID` (defense in depth — the wire vector is
   32-bit — so the store's `integer` cast can never silently truncate a value).
+
+### Fifty-second review follow-ups
+
+- `feed.getFeed` echoes the *logical* source selection (archive folder retained)
+  with `exclude_archive` as the separate flag, instead of the archive-stripped
+  effective set, so a client that echoes the returned settings back (e.g. to turn
+  the exclusion off) cannot permanently drop the stored archive folder. The
+  fallback branches set the echoed selection to the legacy source they actually
+  served, so the echo never describes a source the page was not built from.
+- `ConfirmOutbound` now counts a wrong-token attempt and invalidates the challenge
+  at `MaxSIMBindAttempts`, mirroring `Confirm`, so the documented attempt cap
+  applies to the outbound flow too (`TestConfirmOutboundLocksAfterMaxAttempts`).
+- `feed.readFeed` validates the upper bound of `filter_id` (`> math.MaxInt32`)
+  like `feed.getFeed`, so a non-wire caller cannot send a value that fails the
+  store's `integer` encoding as INTERNAL.

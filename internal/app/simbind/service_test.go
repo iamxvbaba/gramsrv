@@ -88,6 +88,27 @@ func TestConfirmLocksAfterMaxAttempts(t *testing.T) {
 	}
 }
 
+// The outbound token confirm is bounded by the same attempt cap as the code
+// confirm: repeated wrong tokens invalidate the challenge at the threshold.
+func TestConfirmOutboundLocksAfterMaxAttempts(t *testing.T) {
+	ctx := context.Background()
+	service, _ := newTestService(t)
+	challenge, err := service.RequestOutbound(ctx, 7)
+	if err != nil {
+		t.Fatalf("RequestOutbound: %v", err)
+	}
+	for i := 0; i < domain.MaxSIMBindAttempts; i++ {
+		if _, err := service.ConfirmOutbound(ctx, 7, "wrong-token", [8]byte{1}); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
+			t.Fatalf("attempt %d err = %v, want ErrSIMBindChallengeInvalid", i, err)
+		}
+	}
+	// The challenge is invalidated at the threshold, so even the correct token
+	// now fails with the challenge error.
+	if _, err := service.ConfirmOutbound(ctx, 7, challenge.Token, [8]byte{1}); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
+		t.Fatalf("after max attempts err = %v, want ErrSIMBindChallengeInvalid", err)
+	}
+}
+
 // Confirming a stale challenge hash must not consume a challenge that was
 // reissued in the meantime (the consume is identity-matched).
 func TestConfirmDoesNotConsumeReissuedChallenge(t *testing.T) {
