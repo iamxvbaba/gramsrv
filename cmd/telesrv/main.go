@@ -1716,6 +1716,11 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 	intentSettler := &paymentIntentSettler{stars: starsService, premium: premiumService, now: time.Now}
 	paymentProviderService.SetSettler(intentSettler)
 	starGiftStore := postgres.NewStarGiftStore(pool)
+	if err := starGiftStore.SeedCatalogIfEmpty(ctx, func(seedStore *postgres.StarGiftStore) error {
+		return stargifts.NewService(seedStore, blobBackend, cfg.DC).CreateStarterCatalog(ctx)
+	}); err != nil {
+		return fmt.Errorf("seed starter star gifts: %w", err)
+	}
 	starGiftUpgradeStore := postgres.NewStarGiftUpgradeStore(pool, messageStore, postgres.WithStarGiftLifecyclePolicy(domain.StarGiftLifecyclePolicy{
 		TransferStars: cfg.StarGiftTransferStars, DropOriginalDetailsStars: cfg.StarGiftDropOriginalDetailsStars,
 		OfferMinStars:      cfg.StarGiftOfferMinStars,
