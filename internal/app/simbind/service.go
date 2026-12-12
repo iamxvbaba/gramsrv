@@ -352,9 +352,12 @@ func (s *Service) ReportState(ctx context.Context, userID int64, simChanged bool
 	}
 	state, err := s.GetState(ctx, userID)
 	if err != nil {
-		// The weaken is committed; MarkSIMBindWeak only sets weak, so overlay it on
-		// the pre-write snapshot rather than reporting an error.
-		prev.Weak = true
+		// The write is committed, but MarkSIMBindWeak is a no-op on an unbound
+		// account (both stores only weaken a bound row), so only overlay weak when
+		// the snapshot was bound; otherwise the committed write changed nothing.
+		if prev.Bound {
+			prev.Weak = true
+		}
 		return prev, nil
 	}
 	return state, nil

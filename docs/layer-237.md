@@ -912,3 +912,10 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   `*help.Service` cannot advertise a News mode the RPC gate denies. The unused
   `defaultAppConfigHashFor` helper (which hardcoded `NewsFeedEnabled`) was
   removed; `TestAppConfigPremiumKeys` asserts the nil-service config is disabled.
+
+### Fifty-ninth review follow-ups
+
+- `simbind.ReportState`'s post-write read fallback only overlays `weak` when the
+  pre-write snapshot was bound: both stores' `MarkSIMBindWeak` is a no-op on an
+  unbound account, so the response can no longer claim a weakening the store did
+  not apply (`TestReportStateReadFailureUnboundStaysUnweakened`).

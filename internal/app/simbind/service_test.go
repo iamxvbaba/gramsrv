@@ -342,6 +342,24 @@ func TestReportStateReadFailureReportsCommittedWeak(t *testing.T) {
 	}
 }
 
+// reportSimState must not report weak for an account that was never bound: the
+// store's MarkSIMBindWeak is a no-op there, so the post-write read fallback cannot
+// claim a weakening the store did not apply.
+func TestReportStateReadFailureUnboundStaysUnweakened(t *testing.T) {
+	ctx := context.Background()
+	store := &countFailGetState{SIMBindStore: memory.NewSIMBindStore()}
+	service := New(Config{Store: store, Code: "12345", Clock: func() time.Time { return time.Unix(1_700_000_000, 0) }, Rand: fixedRand})
+	// No stored state (unbound); fail the post-write read.
+	store.failOnCall = store.calls + 2
+	state, err := service.ReportState(ctx, 7, true)
+	if err != nil {
+		t.Fatalf("ReportState with failing post-read: %v", err)
+	}
+	if state.Weak {
+		t.Fatalf("state = %#v, want not weak for an unbound account", state)
+	}
+}
+
 // Without the ProjectPrimary opt-in a bind is recorded but primary is not
 // projected (the development code is not a real verification channel).
 func TestConfirmWithoutProjectPrimary(t *testing.T) {
