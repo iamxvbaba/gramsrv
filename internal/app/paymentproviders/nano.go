@@ -39,6 +39,9 @@ type Nano struct {
 	history  int
 	client   *http.Client
 	tag      func() (uint64, error)
+	// pages and budget bound the receivable walk in Check (see receivableHas).
+	pages  int
+	budget time.Duration
 }
 
 // NanoConfig configures the Nano provider. Price is the price of one XNO in
@@ -91,6 +94,7 @@ func NewNano(cfg NanoConfig) (*Nano, error) {
 	return &Nano{
 		account: nanoEncodeAccount(pub), pubKey: pub, nodeURL: node, currency: currency,
 		price: price, history: history, client: client, tag: nanoRandomTag,
+		pages: nanoReceivableMaxPages, budget: nanoReceivableBudget,
 	}, nil
 }
 
@@ -256,28 +260,12 @@ func (p *Nano) Check(ctx context.Context, providerPaymentID string) (Callback, e
 	if !ok {
 		return Callback{}, fmt.Errorf("nano: invalid payment id")
 	}
-	var receivable struct {
-		Blocks json.RawMessage `json:"blocks"`
-	}
-	if err := p.rpc(ctx, map[string]string{
-		"action": "receivable", "account": p.account, "count": "1000", "threshold": want,
-		"source": "true", "include_only_confirmed": "true",
-	}, &receivable); err != nil {
+	found, complete, err := p.receivableHas(ctx, want)
+	if err != nil {
 		return Callback{}, err
 	}
-	pending := map[string]struct {
-		Amount string `json:"amount"`
-	}{}
-	// An empty result is "" rather than {} on some node versions.
-	if b := bytes.TrimSpace(receivable.Blocks); len(b) > 0 && b[0] == '{' {
-		if err := json.Unmarshal(b, &pending); err != nil {
-			return Callback{}, fmt.Errorf("nano: decode receivable: %w", err)
-		}
-	}
-	for _, entry := range pending {
-		if entry.Amount == want {
-			return p.paid(want), nil
-		}
+	if found {
+		return p.paid(want), nil
 	}
 	var history struct {
 		History json.RawMessage `json:"history"`
@@ -316,7 +304,99 @@ func (p *Nano) Check(ctx context.Context, providerPaymentID string) (Callback, e
 			return p.paid(want), nil
 		}
 	}
+	if !complete {
+		// Part of the receivable list was never read, so "unpaid" would be a
+		// guess. The error leaves the intent pending and makes the webhook
+		// fail visibly instead of answering as if the account had been read.
+		return Callback{}, errNanoReceivableIncomplete
+	}
 	return Callback{ProviderPaymentID: want, Status: "unpaid"}, nil
+}
+
+const (
+	// nanoReceivablePage is how many receivable blocks Check advances per node
+	// call. Each call asks for one more (count = page+1) so that a page of
+	// page+1 blocks or fewer is known to be the last one without another call.
+	nanoReceivablePage = 1000
+	// nanoReceivableMaxPages caps the walk at 20,000 receivable blocks.
+	nanoReceivableMaxPages = 20
+	// nanoReceivableBudget caps the time the walk may take, leaving room under
+	// the 15 s webhook write timeout for the history read that follows it.
+	nanoReceivableBudget = 8 * time.Second
+)
+
+// errNanoReceivableIncomplete is returned by Check when the payment was not
+// found and the receivable list could not be read to its end (page cap,
+// deadline, or a node that ignores offset). It never reports a payment.
+var errNanoReceivableIncomplete = errors.New("nano: receivable list not read to the end; payment state unknown")
+
+// receivableHas reports whether a confirmed, not yet received send of exactly
+// want raw is waiting on the account, and whether the whole receivable list
+// was read (complete). It returns found=true only on an exact amount match.
+//
+// The request carries no threshold: released nodes consume offset for every
+// confirmed receivable before they apply threshold, so thresholded pages
+// overlap and an offset walk over them can stop before the payment. Without a
+// threshold, offset and count count the same blocks on every node version, and
+// the amount is matched here instead.
+//
+// The node returns blocks in send-hash order. Each call asks for page+1 blocks
+// at offset k*page, so consecutive pages share one block: a reply of at most
+// page blocks is the last page, and a reply with no block outside the previous
+// page means the node ignored offset. Only the previous page's hashes are kept,
+// so memory stays bounded by one page whatever the account holds. The walk
+// stops, incomplete, after nanoReceivableMaxPages pages, after
+// nanoReceivableBudget, or on a node that ignores offset.
+func (p *Nano) receivableHas(ctx context.Context, want string) (found, complete bool, err error) {
+	walkCtx, cancel := context.WithTimeout(ctx, p.budget)
+	defer cancel()
+	var prev map[string]struct{}
+	for i := 0; i < p.pages; i++ {
+		if walkCtx.Err() != nil {
+			break
+		}
+		var receivable struct {
+			Blocks json.RawMessage `json:"blocks"`
+		}
+		if err := p.rpc(walkCtx, map[string]string{
+			"action": "receivable", "account": p.account,
+			"count": fmt.Sprint(nanoReceivablePage + 1), "offset": fmt.Sprint(i * nanoReceivablePage),
+			"source": "true", "include_only_confirmed": "true",
+		}, &receivable); err != nil {
+			if ctx.Err() == nil && walkCtx.Err() != nil {
+				break // the walk's own deadline, not the caller's
+			}
+			return false, false, err
+		}
+		page := map[string]struct {
+			Amount string `json:"amount"`
+		}{}
+		// An empty result is "" rather than {} on some node versions.
+		if b := bytes.TrimSpace(receivable.Blocks); len(b) > 0 && b[0] == '{' {
+			if err := json.Unmarshal(b, &page); err != nil {
+				return false, false, fmt.Errorf("nano: decode receivable: %w", err)
+			}
+		}
+		fresh := 0
+		hashes := make(map[string]struct{}, len(page))
+		for hash, entry := range page {
+			if entry.Amount == want {
+				return true, true, nil
+			}
+			hashes[hash] = struct{}{}
+			if _, ok := prev[hash]; !ok {
+				fresh++
+			}
+		}
+		if len(page) <= nanoReceivablePage {
+			return false, true, nil
+		}
+		if fresh == 0 {
+			break // the same page again: the node ignores offset
+		}
+		prev = hashes
+	}
+	return false, false, nil
 }
 
 func (p *Nano) paid(raw string) Callback {

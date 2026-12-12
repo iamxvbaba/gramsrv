@@ -231,7 +231,16 @@ Per-gateway fields (see `.env.example` for the full list):
   node down, request dropped) is not recognised on its own. Once more than
   `HISTORY` later transactions have reached the account, an already received
   payment also falls out of the window `Check` reads; raise `HISTORY` on a
-  busy account. An invoice whose raw amount would not fit in one Nano block
+  busy account. `Check` reads the receivable list in pages of 1000 blocks
+  (`count`/`offset`, no `threshold`, since released nodes count `offset`
+  before they apply `threshold`) and matches the amount itself. It reads at
+  most 20 pages (20,000 receivable blocks) within 8 seconds, so the walk ends
+  well inside the 15 s webhook timeout. If the payment is not found and the list
+  could not be read to its end (page cap, deadline, or a node that ignores
+  `offset`), `Check` returns an error instead of "unpaid": the intent stays
+  pending and the webhook fails, so nothing is ever marked paid by guess.
+  Receive (pocket) incoming dust and unrelated sends so the receivable list
+  stays short. An invoice whose raw amount would not fit in one Nano block
   (at or above 2^128 raw, e.g. a very small `PRICE` with a large basket) is
   refused at checkout rather than stored.
 - The webhook answers `429` when rate-limited (gateways retry) and `404` for an
