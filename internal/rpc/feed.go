@@ -186,7 +186,7 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 		selection = append([]int{}, storedFilterIDs...)
 	}
 	persistSelection := append([]int{}, selection...)
-	if sourceSettings, ok := req.GetSettings(); ok {
+	if sourceSettings, ok := req.GetSettings(); ok && !servedAdded {
 		valid := false
 		if ids, ok := sourceSettings.GetFilterIDs(); ok {
 			if len(ids) > domain.MaxFeedSourceFolders {
@@ -337,7 +337,12 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	// succeeded, so a getFeed that failed earlier did not mutate stored state;
 	// never while the Added tab is served. Best-effort: a transient write failure is
 	// logged and the page is still returned.
-	if !servedAdded && persistSources && r.deps.Feed != nil && (storedExclude != excludeArchive || !equalSourceFilterIDs(storedFilterIDs, persistSelection)) {
+	// Persist the requested/effective selection now that every fallible read has
+	// succeeded (or adopt the legacy fallback on first use, so feed.getSettings
+	// agrees with the echoed settings); never while the Added tab is served.
+	// Best-effort: a transient write failure is logged and the page is still
+	// returned.
+	if !servedAdded && (persistSources || len(storedFilterIDs) == 0) && r.deps.Feed != nil && (storedExclude != excludeArchive || !equalSourceFilterIDs(storedFilterIDs, persistSelection)) {
 		if err := r.deps.Feed.SetFeedSources(ctx, userID, persistSelection, excludeArchive); err != nil {
 			r.log.Warn("persist feed sources failed",
 				zap.Int64("user_id", userID), zap.Error(err))

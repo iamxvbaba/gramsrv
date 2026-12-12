@@ -478,6 +478,62 @@ func TestLayer237FeedSourceFoldersBounded(t *testing.T) {
 	}
 }
 
+// On the Added tab the regular source selection is unused, so an oversized
+// filter_ids must not fail the request.
+func TestLayer237FeedAddedTabIgnoresSourceValidation(t *testing.T) {
+	f := newFeedFixture(t)
+	news := f.broadcast(f.viewer.ID, "", "Added Ignore")
+	if err := f.feed.AddFeedNewsChannel(f.ctx, f.viewer.ID, news.ID, 1); err != nil {
+		t.Fatalf("AddFeedNewsChannel: %v", err)
+	}
+	ctx := WithLayer(f.viewerCtx(), 237)
+	if _, err := f.router.onFeedSetSelectedTab(ctx, &tg.FeedSetSelectedTabRequest{OpenAdded: true}); err != nil {
+		t.Fatalf("setSelectedTab: %v", err)
+	}
+	req := &tg.FeedGetFeedRequest{Limit: 10}
+	ids := make([]int, 0, domain.MaxFeedSourceFolders+1)
+	for i := 1; i <= domain.MaxFeedSourceFolders+1; i++ {
+		ids = append(ids, i)
+	}
+	source := tg.FeedSourcesSettings{}
+	source.SetFilterIDs(ids)
+	req.SetSettings(source)
+	if _, err := f.router.onFeedGetFeed(ctx, req); err != nil {
+		t.Fatalf("Added-tab getFeed with oversized filter_ids errored: %v", err)
+	}
+}
+
+// The first getFeed adopts the legacy filter_id as the stored selection, so
+// feed.getSettings agrees with the echoed settings.
+func TestLayer237FeedFirstReadPersistsLegacySelection(t *testing.T) {
+	f := newFeedFixture(t)
+	page, err := f.router.onFeedGetFeed(f.viewerCtx(), &tg.FeedGetFeedRequest{Limit: 10, FilterID: domain.DialogMainFolderID})
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	if ids := page.(*tg.FeedFeedMessages).Settings.GetFilterIDs(); len(ids) != 1 || ids[0] != domain.DialogMainFolderID {
+		t.Fatalf("echoed filter_ids = %v, want [%d]", ids, domain.DialogMainFolderID)
+	}
+	got, err := f.router.onFeedGetSettings(f.viewerCtx(), &tg.FeedGetSettingsRequest{})
+	if err != nil {
+		t.Fatalf("getSettings: %v", err)
+	}
+	if ids := got.GetFilterIDs(); len(ids) != 1 || ids[0] != domain.DialogMainFolderID {
+		t.Fatalf("getSettings filter_ids = %v, want the persisted [%d]", ids, domain.DialogMainFolderID)
+	}
+}
+
+// An invalid-UTF-8 translate_to_lang is rejected like the do-not-translate list.
+func TestLayer237SetForYouRejectsInvalidLang(t *testing.T) {
+	r := New(Config{}, Deps{Feed: memory.NewFeedStore()}, zaptest.NewLogger(t), clock.System)
+	ctx := WithUserID(context.Background(), 42)
+	req := &tg.FeedSetForYouSettingsRequest{}
+	req.SetTranslateToLang("\xff\xfe")
+	if _, err := r.onFeedSetForYouSettings(ctx, req); !tgerr.Is(err, "LIMIT_INVALID") {
+		t.Fatalf("invalid translate_to_lang err = %v, want LIMIT_INVALID", err)
+	}
+}
+
 // The interest-category prompt counts against the For-You limit instead of
 // pushing the page one item past it.
 func TestLayer237ForYouPromptWithinLimit(t *testing.T) {

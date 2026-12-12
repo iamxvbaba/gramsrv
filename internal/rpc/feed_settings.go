@@ -150,7 +150,7 @@ func (r *Router) onFeedSetForYouSettings(ctx context.Context, req *tg.FeedSetFor
 	// touches only the For-You columns, so it cannot clobber a concurrent update.
 	var translateToLang *string
 	if value, ok := req.GetTranslateToLang(); ok {
-		if len(value) > domain.MaxTranslationLanguageBytes {
+		if !utf8.ValidString(value) || len(value) > domain.MaxTranslationLanguageBytes {
 			return nil, limitInvalidErr()
 		}
 		translateToLang = &value

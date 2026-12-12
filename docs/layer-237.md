@@ -643,3 +643,15 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   `feed.setChannelHidden`/`for_news` surface it as `LIMIT_INVALID` instead of a
   false success; the interface doc for `MarkSIMBindBound` now states it clears
   `weak`.
+
+### Thirty-seventh review follow-ups
+
+- `feed.getFeed` skips parsing/validating `FeedSourcesSettings` while the Added tab
+  is served, so an oversized `filter_ids` no longer errors on a field the server
+  ignores there.
+- The first regular `getFeed` adopts the legacy `filter_id` as the stored selection
+  (persisted once), so `feed.getFeed`'s echoed settings and `feed.getSettings`
+  agree for viewers with no stored settings.
+- `feed.setForYouSettings` validates UTF-8 on `translate_to_lang`, matching the
+  `do_not_translate_langs` list, so invalid bytes are rejected with `LIMIT_INVALID`
+  instead of reaching the store.
