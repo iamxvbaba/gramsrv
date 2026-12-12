@@ -372,24 +372,33 @@ func (r *Router) onChannelsInviteToChannel(ctx context.Context, req *tg.Channels
 }
 
 func (r *Router) onChannelsJoinChannel(ctx context.Context, input tg.InputChannelClass) (tg.MessagesChatInviteJoinResultClass, error) {
+	result, _, err := r.onChannelsJoinChannelResolved(ctx, input)
+	return result, err
+}
+
+// onChannelsJoinChannelResolved is onChannelsJoinChannel plus the resolved
+// channel/membership the store returned, so a caller (the Layer 235 for_news
+// path) can key follow-on state on the channel the join actually committed
+// instead of the client-supplied wire id.
+func (r *Router) onChannelsJoinChannelResolved(ctx context.Context, input tg.InputChannelClass) (tg.MessagesChatInviteJoinResultClass, domain.CreateChannelResult, error) {
 	if r.deps.Channels == nil {
-		return nil, notImplementedErr()
+		return nil, domain.CreateChannelResult{}, notImplementedErr()
 	}
 	userID, _, err := r.currentUserID(ctx)
 	if err != nil {
-		return nil, internalErr()
+		return nil, domain.CreateChannelResult{}, internalErr()
 	}
 	ref, ok := inputChannelRef(input)
 	if !ok {
-		return nil, channelInvalidErr(domain.ErrChannelInvalid)
+		return nil, domain.CreateChannelResult{}, channelInvalidErr(domain.ErrChannelInvalid)
 	}
 	if ref.CheckAccessHash {
 		channel, err := r.deps.Channels.GetJoinableChannel(ctx, userID, ref.ID)
 		if err != nil {
-			return nil, channelInvalidErr(err)
+			return nil, domain.CreateChannelResult{}, channelInvalidErr(err)
 		}
 		if !inputChannelAccessHashMatches(ref, channel) {
-			return nil, channelInvalidErr(domain.ErrChannelPrivate)
+			return nil, domain.CreateChannelResult{}, channelInvalidErr(domain.ErrChannelPrivate)
 		}
 	}
 	res, err := r.deps.Channels.JoinChannel(ctx, userID, ref.ID, int(r.clock.Now().Unix()))
@@ -397,7 +406,7 @@ func (r *Router) onChannelsJoinChannel(ctx context.Context, input tg.InputChanne
 		if errors.Is(err, domain.ErrInviteRequestSent) && res.Channel.ID != 0 {
 			r.pushPendingJoinRequestsToAdmins(ctx, res.Channel)
 		}
-		return nil, channelInviteErr(err)
+		return nil, res, channelInviteErr(err)
 	}
 	r.invalidateChannelFullBotInfoCacheForChannel(res.Channel.ID)
 	r.addOnlineChannelMemberships(res.Channel.ID, channelMemberUserIDs(res.Members)...)
@@ -407,7 +416,7 @@ func (r *Router) onChannelsJoinChannel(ctx context.Context, input tg.InputChanne
 	})
 	// Layer 227: channels.joinChannel returns messages.ChatInviteJoinResult; a normal join is
 	// chatInviteJoinResultOk wrapping this operation's updates.
-	return &tg.MessagesChatInviteJoinResultOk{Updates: updates}, nil
+	return &tg.MessagesChatInviteJoinResultOk{Updates: updates}, res, nil
 }
 
 // onChannelsJoinChannelForNews handles channels.joinChannel with the Layer 235
@@ -431,8 +440,11 @@ func (r *Router) onChannelsJoinChannelForNews(ctx context.Context, input tg.Inpu
 	// Resolve the target id the same way the join does, without the member-scoped
 	// access check: the caller is not a member yet, so ResolveChannel would reject
 	// a private channel with CHANNEL_PRIVATE before the join that would have
-	// succeeded. The join itself validates the access hash; a failure returns
-	// before the News entry is written.
+	// succeeded. The join resolves the channel by id (a bogus id fails with
+	// CHANNEL_INVALID before the News entry is written); the access hash itself is
+	// only checked for the forms that carry one (`InputChannelWithAccessHash`),
+	// matching the plain join. The News write below keys on the id the join
+	// actually committed, not the client-supplied wire id.
 	ref, ok := inputChannelRef(input)
 	if !ok {
 		return nil, channelInvalidErr(domain.ErrChannelInvalid)
@@ -442,22 +454,27 @@ func (r *Router) onChannelsJoinChannelForNews(ctx context.Context, input tg.Inpu
 		return nil, err
 	}
 
-	result, joinErr := r.onChannelsJoinChannel(ctx, input)
+	result, resolved, joinErr := r.onChannelsJoinChannelResolved(ctx, input)
 	alreadyMember := tgerr.Is(joinErr, "USER_ALREADY_PARTICIPANT")
 	if joinErr != nil && !alreadyMember {
 		return nil, joinErr
 	}
 	// Resolve the already-member projection *before* the News write, so a
 	// projection failure cannot report an error after the News list was changed.
+	// A fresh join already carries the committed channel, so use it as the
+	// authoritative id (`res.Channel` is the row the store joined).
 	var memberResult tg.MessagesChatInviteJoinResultClass
 	if alreadyMember {
 		view, err := r.deps.Channels.GetChannel(ctx, userID, channelID)
 		if err != nil {
 			return nil, channelInvalidErr(err)
 		}
+		channelID = view.Channel.ID
 		memberResult = &tg.MessagesChatInviteJoinResultOk{
 			Updates: r.channelOperationUpdates(ctx, userID, domain.CreateChannelResult{Channel: view.Channel}),
 		}
+	} else if resolved.Channel.ID != 0 {
+		channelID = resolved.Channel.ID
 	}
 	// The News write is the last step. The add is an idempotent upsert, so retry
 	// it once for a transient store failure; if it still fails, surface the error

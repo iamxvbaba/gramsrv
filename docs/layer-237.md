@@ -750,3 +750,13 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   the idempotent add is retried once, then the error is surfaced, so the client
   re-issues `joinChannel`, lands in the already-member path and retries the News
   write instead of silently leaving the channel out of the "Added" feed.
+
+### Forty-eighth review follow-ups
+
+- `for_news` now keys the News "Added" entry on the channel the join actually
+  committed (`onChannelsJoinChannelResolved` returns the store's
+  `CreateChannelResult`) rather than the client-supplied wire id, and the
+  overstated "the join validates the access hash" comment was corrected: the join
+  resolves the channel by id (a bogus id fails with `CHANNEL_INVALID`), while the
+  access hash is only enforced for the `InputChannel` form that carries one —
+  the same as the plain `channels.joinChannel`, which this path shares.
