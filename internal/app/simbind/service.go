@@ -12,6 +12,8 @@ import (
 	"encoding/hex"
 	"time"
 
+	"go.uber.org/zap"
+
 	"telesrv/internal/domain"
 	"telesrv/internal/store"
 )
@@ -20,12 +22,14 @@ import (
 // verification code; Clock and Rand are injectable for tests. ProjectPrimary
 // gates whether a successful bind records the primary-SIM authorization
 // projection: it must stay false unless a real verification channel exists.
+// Logger is optional (defaults to a no-op logger).
 type Config struct {
 	Store          store.SIMBindStore
 	Code           string
 	Clock          func() time.Time
 	Rand           func([]byte) (int, error)
 	ProjectPrimary bool
+	Logger         *zap.Logger
 }
 
 // Service owns the SIM-bind state machine.
@@ -35,6 +39,7 @@ type Service struct {
 	clock          func() time.Time
 	rand           func([]byte) (int, error)
 	projectPrimary bool
+	log            *zap.Logger
 }
 
 // New builds a SIM-bind service, applying defaults for the optional fields. It
@@ -45,12 +50,15 @@ func New(cfg Config) *Service {
 	if cfg.Store == nil || cfg.Code == "" {
 		return nil
 	}
-	service := &Service{store: cfg.Store, code: cfg.Code, clock: cfg.Clock, rand: cfg.Rand, projectPrimary: cfg.ProjectPrimary}
+	service := &Service{store: cfg.Store, code: cfg.Code, clock: cfg.Clock, rand: cfg.Rand, projectPrimary: cfg.ProjectPrimary, log: cfg.Logger}
 	if service.clock == nil {
 		service.clock = time.Now
 	}
 	if service.rand == nil {
 		service.rand = rand.Read
+	}
+	if service.log == nil {
+		service.log = zap.NewNop()
 	}
 	return service
 }
@@ -133,7 +141,7 @@ func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phon
 	if challenge.Expires != 0 && challenge.Expires < s.now() {
 		// Best-effort cleanup of the expired challenge; the expiry check itself is
 		// authoritative, so a cleanup failure does not change the response.
-		_ = s.store.DeleteSIMBindChallenge(ctx, userID, store.SIMBindMatchPhoneCodeHash, phoneCodeHash)
+		s.deleteChallenge(ctx, userID, store.SIMBindMatchPhoneCodeHash, phoneCodeHash)
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
 	if s.code == "" || !constantTimeEqual(s.code, phoneCode) {
@@ -158,11 +166,11 @@ func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phon
 	// does not touch.
 	prev, err := s.GetState(ctx, userID)
 	if err != nil {
-		_ = s.store.RestoreSIMBindChallenge(ctx, consumed)
+		s.restoreChallenge(ctx, consumed)
 		return domain.SIMBindState{}, err
 	}
 	if err := s.persistBind(ctx, userID, authKeyID, s.projectPrimary); err != nil {
-		_ = s.store.RestoreSIMBindChallenge(ctx, consumed)
+		s.restoreChallenge(ctx, consumed)
 		return domain.SIMBindState{}, err
 	}
 	// The bind is committed and the challenge consumed. A post-commit read failure
@@ -208,7 +216,7 @@ func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token strin
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
 	if challenge.Expires != 0 && challenge.Expires < s.now() {
-		_ = s.store.DeleteSIMBindChallenge(ctx, userID, store.SIMBindMatchToken, token)
+		s.deleteChallenge(ctx, userID, store.SIMBindMatchToken, token)
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
 	// Consume first; only the winner binds (see Confirm).
@@ -223,11 +231,11 @@ func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token strin
 	// preserves the challenge-adjacent flags.
 	prev, err := s.GetState(ctx, userID)
 	if err != nil {
-		_ = s.store.RestoreSIMBindChallenge(ctx, consumed)
+		s.restoreChallenge(ctx, consumed)
 		return domain.SIMBindState{}, err
 	}
 	if err := s.persistBind(ctx, userID, authKeyID, s.projectPrimary); err != nil {
-		_ = s.store.RestoreSIMBindChallenge(ctx, consumed)
+		s.restoreChallenge(ctx, consumed)
 		return domain.SIMBindState{}, err
 	}
 	// See Confirm: the bind is committed, so a post-commit read failure falls back
@@ -237,6 +245,24 @@ func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token strin
 		return mergeBoundState(prev, userID, authKeyID, s.projectPrimary), nil
 	}
 	return state, nil
+}
+
+// restoreChallenge puts a consumed challenge back after a failed bind, logging a
+// failure so a lost still-valid challenge is observable (the client then has to
+// re-request it).
+func (s *Service) restoreChallenge(ctx context.Context, consumed domain.SIMBindChallenge) {
+	if err := s.store.RestoreSIMBindChallenge(ctx, consumed); err != nil {
+		s.log.Warn("restore sim bind challenge failed",
+			zap.Int64("user_id", consumed.UserID), zap.Error(err))
+	}
+}
+
+// deleteChallenge is a best-effort cleanup of an expired challenge, logged so a
+// store failure is visible.
+func (s *Service) deleteChallenge(ctx context.Context, userID int64, match store.SIMBindChallengeMatch, value string) {
+	if err := s.store.DeleteSIMBindChallenge(ctx, userID, match, value); err != nil {
+		s.log.Warn("delete sim bind challenge failed", zap.Int64("user_id", userID), zap.Error(err))
+	}
 }
 
 // persistBind writes the bind fields and clears weak via a targeted update (so it

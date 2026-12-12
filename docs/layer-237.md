@@ -157,13 +157,13 @@ channel-wide "is a news source" flag.
 - `internal/app/simbind/service_test.go` covers request/confirm, wrong code,
   unknown/expired challenge, outbound, report state and diagnostics bounds.
 
-## 7. Module pin
+## 8. Module pin
 
 `go.mod` pins `github.com/iamxvbaba/td v1.12.0` (Layer 237, tagged at merge
 commit `db69ec55`), with no `replace`. The dev-time `replace` used while `td` PR
 #10 was open has been removed and `go.sum` updated.
 
-## 8. Layer 235–237 gap audit
+## 9. Layer 235-237 gap audit
 
 Every method added in Layers 235/236/237 (17 + 4 + 14) is registered and served by
 a real handler; the layer-scoped registration tests enumerate the exact method
@@ -730,3 +730,16 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   same expression); the service/handler now take only `simChanged`.
 - `feed.getFeed` rejects an `add_offset` above `MaxFeedLimit`, preventing the
   `limit + add_offset + 1` capacity computation from overflowing.
+
+### Forty-sixth review follow-ups
+
+- A fresh `for_news` join treats a News-write failure as best-effort (logged and
+  the join result returned) since the membership is already committed; the
+  already-member path still surfaces the News-write error.
+- `simbind` restore/cleanup failures (`RestoreSIMBindChallenge`,
+  `DeleteSIMBindChallenge`) are logged at Warn via a service logger (wired from
+  `main`), so a lost challenge is observable.
+- `feed.getFeed` echoes the *effective* source selection (the one that produced the
+  page) in the required `settings`, leaving the stored selection untouched;
+  previously the all-negative and pre-237 fallbacks echoed a stored selection the
+  page was not built from.

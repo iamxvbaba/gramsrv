@@ -244,11 +244,12 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 			filterIDs = filtered
 		}
 	}
-	// Echo the folder selection (not the archive-stripped effective set) plus the
-	// exclude flag, so feed.getFeed and feed.getSettings agree. The Added tab leaves
-	// the stored settings untouched.
+	// Echo the effective folder selection (the one that produced this page) plus
+	// the exclude flag, so the required settings field describes the served
+	// content. The stored selection is left untouched (feed.getSettings reports the
+	// persisted preference); the Added tab leaves the stored settings alone.
 	if !servedAdded {
-		settings.FilterIDs = append([]int{}, persistSelection...)
+		settings.FilterIDs = append([]int{}, filterIDs...)
 		settings.ExcludeArchive = excludeArchive
 	}
 	hiddenIDs, err := r.feedHiddenChannelIDs(ctx, userID)

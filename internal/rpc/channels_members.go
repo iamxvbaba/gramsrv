@@ -459,16 +459,20 @@ func (r *Router) onChannelsJoinChannelForNews(ctx context.Context, input tg.Inpu
 			Updates: r.channelOperationUpdates(ctx, userID, domain.CreateChannelResult{Channel: view.Channel}),
 		}
 	}
-	// The News write is the last step, so a partial failure is at worst a missing
-	// News entry rather than a changed list plus an error. For a fresh join the
-	// membership is committed (the join is idempotent, so a retry lands in the
-	// already-member path and retries the News write); for an already-member
-	// caller the only requested side effect is the News add.
+	// The News write is the last step. For a fresh join the membership is already
+	// committed (the join is idempotent), so a News-write failure is at worst a
+	// missing News row: log it and return the join result rather than failing an
+	// operation that already succeeded. For an already-member caller the News add
+	// is the only requested side effect, so its failure is surfaced.
 	if err := r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, now); err != nil {
-		if errors.Is(err, store.ErrFeedCapExceeded) {
-			return nil, limitInvalidErr()
+		if alreadyMember {
+			if errors.Is(err, store.ErrFeedCapExceeded) {
+				return nil, limitInvalidErr()
+			}
+			return nil, internalErr()
 		}
-		return nil, internalErr()
+		r.log.Warn("record news channel after join failed",
+			zap.Int64("user_id", userID), zap.Int64("channel_id", channelID), zap.Error(err))
 	}
 	if alreadyMember {
 		return memberResult, nil

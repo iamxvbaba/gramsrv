@@ -573,9 +573,9 @@ func TestLayer237FeedLegacyFilterIDNotPersistedForPre237(t *testing.T) {
 	if len(stored.FilterIDs) != 2 || stored.FilterIDs[1] != 2 {
 		t.Fatalf("pre-237 refresh overwrote the stored selection: %v", stored.FilterIDs)
 	}
-	// The response echoes the stored selection, so feed.getSettings agrees.
-	if ids := page.(*tg.FeedFeedMessages).Settings.GetFilterIDs(); len(ids) != 2 || ids[1] != 2 {
-		t.Fatalf("pre-237 echoed filter_ids = %v, want the stored [%d 2]", ids, domain.DialogMainFolderID)
+	// The response echoes the effective (legacy) source that produced the page.
+	if ids := page.(*tg.FeedFeedMessages).Settings.GetFilterIDs(); len(ids) != 1 || ids[0] != domain.DialogMainFolderID {
+		t.Fatalf("pre-237 echoed filter_ids = %v, want the effective [%d]", ids, domain.DialogMainFolderID)
 	}
 }
 
@@ -1051,10 +1051,9 @@ func TestLayer237FeedExcludeArchiveApplied(t *testing.T) {
 		t.Fatalf("getFeed: %v", err)
 	}
 	settings := page.(*tg.FeedFeedMessages).Settings
-	// The response echoes the folder selection (archive kept) plus exclude_archive,
-	// matching feed.getSettings; the effective set strips the archive for collection.
-	if ids := settings.GetFilterIDs(); len(ids) != 2 || ids[0] != domain.DialogMainFolderID || ids[1] != domain.DialogArchiveFolderID {
-		t.Fatalf("echoed filter_ids = %v, want [%d %d]", ids, domain.DialogMainFolderID, domain.DialogArchiveFolderID)
+	// The response echoes the effective set (archive stripped) that produced the page.
+	if ids := settings.GetFilterIDs(); len(ids) != 1 || ids[0] != domain.DialogMainFolderID {
+		t.Fatalf("echoed filter_ids = %v, want the effective [%d]", ids, domain.DialogMainFolderID)
 	}
 	if !settings.GetExcludeArchive() {
 		t.Fatal("exclude_archive = false, want true")
@@ -1116,8 +1115,8 @@ func TestLayer237FeedAllInvalidFilterIDsKeepsStored(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getFeed: %v", err)
 	}
-	if ids := page.(*tg.FeedFeedMessages).Settings.GetFilterIDs(); len(ids) != 2 || ids[0] != domain.DialogMainFolderID || ids[1] != 2 {
-		t.Fatalf("echoed filter_ids = %v, want the stored [%d 2]", ids, domain.DialogMainFolderID)
+	if ids := page.(*tg.FeedFeedMessages).Settings.GetFilterIDs(); len(ids) != 1 || ids[0] != domain.DialogMainFolderID {
+		t.Fatalf("echoed filter_ids = %v, want the effective legacy [%d]", ids, domain.DialogMainFolderID)
 	}
 	stored, found, err := f.feed.GetFeedSettings(f.ctx, f.viewer.ID)
 	if err != nil || !found {

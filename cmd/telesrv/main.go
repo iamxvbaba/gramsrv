@@ -2481,6 +2481,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 				// authorization.sim_bind_primary is only projected with an explicit
 				// opt-in; the development code is not a real verification channel.
 				ProjectPrimary: cfg.SIMBindProjectPrimary,
+				Logger:         logger.Named("simbind"),
 			})
 			if svc == nil {
 				return nil
