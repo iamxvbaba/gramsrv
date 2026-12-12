@@ -596,10 +596,11 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - `exclude_archive` is authoritative whenever a `FeedSourcesSettings` object is
   present: the flag's absence means false, so a client can turn the exclusion off
   (it no longer latches on). Only an absent settings object leaves it untouched.
-- A `feed.getFeed` without `FeedSourcesSettings` now serves and echoes the viewer's
-  stored source selection (falling back to the legacy `filter_id` only when none is
-  stored), and the response echoes the folder selection rather than the
-  archive-stripped effective set, so `feed.getFeed` and `feed.getSettings` agree.
+- A `feed.getFeed` without `FeedSourcesSettings` serves the viewer's stored
+  source selection, falling back to the legacy `filter_id` only when none is
+  stored. (The response echo changed later, in the forty-sixth follow-ups, to the
+  effective archive-stripped selection that produced the page rather than the
+  stored one.)
 
 ### Thirty-third review follow-ups
 
@@ -773,3 +774,15 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   is returned rather than failing the RPC; only the already-member caller gets
   `LIMIT_INVALID`. The capacity pre-check uses `ref.ID`, which is the id the
   store commits (it resolves the channel by id).
+
+### Fiftieth review follow-ups
+
+- A settings-less `feed.getFeed` no longer adopts the legacy `filter_id` for a
+  237+ session: the `len(storedFilterIDs) == 0` adoption term was removed, so only
+  the pre-237 branch (or a settings-bearing request) persists a selection. A 237+
+  session using the legacy `filter_id` is served that folder and can switch
+  folders on a later call, while a stored multi-folder selection is still not
+  overwritten by a settings-less read.
+- Corrected the stale "Thirty-second review follow-ups" note: the response echo is
+  the effective archive-stripped selection (changed in the forty-sixth
+  follow-ups), not the stored folder selection.

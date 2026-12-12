@@ -579,6 +579,31 @@ func TestLayer237FeedLegacyFilterIDNotPersistedForPre237(t *testing.T) {
 	}
 }
 
+// A 237+ session with no stored selection and no FeedSourcesSettings still picks
+// its folder with the legacy filter_id, and that choice is not adopted (a 237
+// session only stores a selection through FeedSourcesSettings), so a later call
+// with a different filter_id is served that folder.
+func TestLayer237Feed237NoStoredHonoursFilterID(t *testing.T) {
+	f := newFeedFixture(t)
+	page, err := f.router.onFeedGetFeed(WithLayer(f.viewerCtx(), 237), &tg.FeedGetFeedRequest{Limit: 10, FilterID: 2})
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	if ids := page.(*tg.FeedFeedMessages).Settings.GetFilterIDs(); len(ids) != 1 || ids[0] != 2 {
+		t.Fatalf("237 no-settings filter_ids = %v, want the legacy [2]", ids)
+	}
+	if _, found, err := f.feed.GetFeedSettings(f.ctx, f.viewer.ID); err != nil || found {
+		t.Fatalf("237 legacy filter_id was adopted: found=%v err=%v", found, err)
+	}
+	page2, err := f.router.onFeedGetFeed(WithLayer(f.viewerCtx(), 237), &tg.FeedGetFeedRequest{Limit: 10, FilterID: domain.DialogMainFolderID})
+	if err != nil {
+		t.Fatalf("getFeed second: %v", err)
+	}
+	if ids := page2.(*tg.FeedFeedMessages).Settings.GetFilterIDs(); len(ids) != 1 || ids[0] != domain.DialogMainFolderID {
+		t.Fatalf("237 second call filter_ids = %v, want the switched [%d]", ids, domain.DialogMainFolderID)
+	}
+}
+
 // A 237+ session without FeedSourcesSettings keeps its stored selection.
 func TestLayer237Feed237WithoutSettingsKeepsStored(t *testing.T) {
 	f := newFeedFixture(t)

@@ -174,14 +174,16 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	storedFilterIDs := settings.FilterIDs
 	storedExclude := settings.ExcludeArchive
 	// The source folders for the regular feed. When FeedSourcesSettings is absent,
-	// the viewer's stored selection is served and echoed, so feed.getFeed and
-	// feed.getSettings agree (only a viewer with no stored selection falls back to
-	// the legacy single filter_id). When it is present, a non-empty filter_ids is
-	// authoritative; an omitted filter_ids keeps the stored folders; an explicitly
-	// empty/all-invalid vector serves the legacy fallback without overwriting the
-	// stored folders; and exclude_archive is authoritative (its absence is false, so
-	// a client can turn the exclusion off). Only a present settings object that
-	// changes the selection is persisted.
+	// the viewer's stored selection is served (only a viewer with no stored
+	// selection falls back to the legacy single filter_id, which a 237+ session is
+	// served but does not adopt, so folder switching keeps working without
+	// disturbing a stored multi-folder selection). When it is present, a non-empty
+	// filter_ids is authoritative; an omitted filter_ids keeps the stored folders;
+	// an explicitly empty/all-invalid vector serves the legacy fallback without
+	// overwriting the stored folders; and exclude_archive is authoritative (its
+	// absence is false, so a client can turn the exclusion off). Only a present
+	// settings object that changes the selection, or a pre-237 legacy `filter_id`
+	// on a viewer with no stored selection, is persisted.
 	selection := []int{req.FilterID}
 	excludeArchive := storedExclude
 	persistSources := false
@@ -348,14 +350,13 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 
 	// Persist the requested source selection now that every fallible read has
 	// succeeded, so a getFeed that failed earlier did not mutate stored state;
-	// never while the Added tab is served. Best-effort: a transient write failure is
-	// logged and the page is still returned.
-	// Persist the requested/effective selection now that every fallible read has
-	// succeeded (or adopt the legacy fallback on first use, so feed.getSettings
-	// agrees with the echoed settings); never while the Added tab is served.
-	// Best-effort: a transient write failure is logged and the page is still
-	// returned.
-	if !servedAdded && (persistSources || len(storedFilterIDs) == 0) && r.deps.Feed != nil && (storedExclude != excludeArchive || !equalSourceFilterIDs(storedFilterIDs, persistSelection)) {
+	// never while the Added tab is served. A legacy `filter_id` is adopted only by
+	// the pre-237 branch above (persistSources) or by a settings-bearing request; a
+	// 237+ session stores a selection solely through FeedSourcesSettings, so a
+	// settings-less read is served but never adopted, letting the session switch
+	// folders on a later call. Best-effort: a transient write failure is logged and
+	// the page is still returned.
+	if !servedAdded && persistSources && r.deps.Feed != nil && (storedExclude != excludeArchive || !equalSourceFilterIDs(storedFilterIDs, persistSelection)) {
 		if err := r.deps.Feed.SetFeedSources(ctx, userID, persistSelection, excludeArchive); err != nil {
 			r.log.Warn("persist feed sources failed",
 				zap.Int64("user_id", userID), zap.Error(err))
