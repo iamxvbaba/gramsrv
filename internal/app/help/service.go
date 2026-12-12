@@ -354,7 +354,7 @@ func (s *Service) loadAppConfig(ctx context.Context) domain.AppConfig {
 	}
 	s.appConfigOnce.Do(func() {
 		if s.appConfigs == nil {
-			s.appConfigCache = s.ensureNewsFeed(defaultCfg, s.newsFeed)
+			s.appConfigCache = s.ensureNewsFeed(defaultCfg, s.newsFeed, defaultCfg)
 			return
 		}
 		cfg, found, err := s.appConfigs.GetAppConfig(ctx, tdesktopClient)
@@ -370,7 +370,7 @@ func (s *Service) loadAppConfig(ctx context.Context) domain.AppConfig {
 		if err != nil || !found || cfg.Hash < defaultAppConfigHash {
 			cfg = defaultCfg
 		}
-		s.appConfigCache = s.ensureNewsFeed(cfg, s.newsFeed)
+		s.appConfigCache = s.ensureNewsFeed(cfg, s.newsFeed, defaultCfg)
 	})
 	return s.appConfigCache
 }
@@ -379,26 +379,27 @@ func (s *Service) loadAppConfig(ctx context.Context) domain.AppConfig {
 // It is a no-op when the key already matches, so a stable config keeps its hash
 // and byte-for-byte value; when it differs, the hash is recomputed so caching
 // clients refetch. Only the news_feed key is touched — other operator values are
-// preserved, except that a non-object body cannot be preserved and is logged
-// before it is replaced by a minimal object.
-func (s *Service) ensureNewsFeed(cfg domain.AppConfig, mode domain.NewsFeedMode) domain.AppConfig {
+// preserved. A body that is not a JSON object (or is `null`) cannot be merged, so
+// the caller-supplied `fallback` (the fully-synthesized default, including any
+// feature injection such as internal wallet transfers) is served instead and the
+// corrupt row is logged.
+func (s *Service) ensureNewsFeed(cfg domain.AppConfig, mode domain.NewsFeedMode, fallback domain.AppConfig) domain.AppConfig {
 	desired := domain.ResolveNewsFeedMode(string(mode))
 	var values map[string]json.RawMessage
 	if err := json.Unmarshal(cfg.JSON, &values); err != nil {
 		// A body that is not a JSON object (empty, [], malformed) cannot carry the
 		// key. Replacing it with a minimal object would drop every default/operator
-		// key the client expects, so fall back to the known-good synthesized default,
-		// which already carries the correct news_feed value. Log the corrupt row so
-		// it is observable.
-		s.log.Warn("stored app config body is not a JSON object; falling back to the default config",
+		// key the client expects, so serve the known-good fallback instead. Log the
+		// corrupt row so it is observable.
+		s.log.Warn("stored app config body is not a JSON object; serving the default config",
 			zap.Int("hash", cfg.Hash), zap.Error(err))
-		return defaultAppConfigWithPremiumBot(s.mapboxToken, s.premiumBot, s.walletEnabled, mode)
+		return fallback
 	}
 	if values == nil {
-		// A JSON `null` body unmarshals to a nil map; fall back to the default too.
-		s.log.Warn("stored app config body is JSON null; falling back to the default config",
+		// A JSON `null` body unmarshals to a nil map; serve the fallback too.
+		s.log.Warn("stored app config body is JSON null; serving the default config",
 			zap.Int("hash", cfg.Hash))
-		return defaultAppConfigWithPremiumBot(s.mapboxToken, s.premiumBot, s.walletEnabled, mode)
+		return fallback
 	}
 	current := ""
 	if raw, exists := values["news_feed"]; exists {

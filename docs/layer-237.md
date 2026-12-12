@@ -974,3 +974,10 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   `history.Channel`/`history.Channels` referenced-channel projections, so a hidden
   channel cannot surface (or enter the response hash) via a linked channel
   (`TestLayer237FeedHiddenLinkedChannelNotSurfaced`).
+
+### Sixty-fourth review follow-ups
+
+- `help.ensureNewsFeed` takes the already-finalized default config as the fallback
+  for a malformed/`null` stored body, so the fallback keeps feature injections the
+  synthesized helper does not apply (e.g. the internal-wallet-transfer keys), not
+  just `news_feed` (`TestCorruptOperatorConfigKeepsInternalTransferKeys`).

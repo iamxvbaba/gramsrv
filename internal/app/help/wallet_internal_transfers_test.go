@@ -39,6 +39,16 @@ func TestInternalWalletTransfersAreExplicitAndPreserveOperatorConfig(t *testing.
 	}
 }
 
+// A corrupt stored body falls back to the full synthesized default, including the
+// injected internal-wallet-transfer keys, so the feature is not silently dropped.
+func TestCorruptOperatorConfigKeepsInternalTransferKeys(t *testing.T) {
+	custom := walletOperatorConfig{domain.AppConfig{Client: "tdesktop", Hash: defaultAppConfigHash + 100, JSON: []byte(`null`)}}
+	values := walletConfigValues(t, NewService(custom, nil, WithWalletAvailable(true), WithInternalWalletTransfers(true)))
+	if values["wallet_internal_gram"] != true || values["wallet_internal_gram_transfer_version"] != float64(1) || values["wallet_transfer_requires_password"] != true {
+		t.Fatalf("internal-transfer keys lost on a corrupt stored body: %v", values)
+	}
+}
+
 // The configured news_feed mode is merged into a served operator config that
 // predates or omits the key, so the published mode matches the server-side gate;
 // other operator values are preserved.
