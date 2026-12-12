@@ -489,8 +489,11 @@ func (r *Router) onFeedReadFeed(ctx context.Context, req *tg.FeedReadFeedRequest
 		// The Added tab's read marker is server-internal (a negative filter_id key)
 		// and is not representable as a client filter_id. Emitting updateReadFeed
 		// with req.FilterID would advance the client's regular-feed read state to a
-		// position the server never recorded for the regular feed, so suppress it;
-		// the stored marker still backs a later Added-tab offset_to_max_read.
+		// position the server never recorded for the regular feed, so suppress it.
+		// The marker still backs a later Added-tab offset_to_max_read, and its
+		// position is surfaced to the client by feed.getFeed's read_max_position
+		// (set from the same tab-aware marker), so the News unread badge clears on
+		// the next getFeed rather than from this update.
 		return &tg.Updates{Date: int(r.clock.Now().Unix())}, nil
 	}
 	return &tg.Updates{

@@ -2394,6 +2394,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		Account:              accountService,
 		Privacy:              privacyService,
 		Help: help.NewService(helpStore, helpStore,
+			help.WithLogger(logger.Named("help")),
 			help.WithMapboxToken(cfg.MapboxToken),
 			help.WithPremiumBotUsername(cfg.PremiumBotUsername),
 			// The wallet requires an explicit state directory; an empty directory is how an

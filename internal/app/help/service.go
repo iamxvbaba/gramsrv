@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 
+	"go.uber.org/zap"
+
 	compatandroid "telesrv/internal/compat/android"
 	"telesrv/internal/domain"
 	"telesrv/internal/seed/catalog"
@@ -112,6 +114,7 @@ type Service struct {
 	walletEnabled           bool
 	walletInternalTransfers bool
 	newsFeed                domain.NewsFeedMode
+	log                     *zap.Logger
 
 	appConfigOnce  sync.Once
 	appConfigCache domain.AppConfig
@@ -121,6 +124,16 @@ type Service struct {
 
 // Option configures the help service's runtime default catalogs.
 type Option func(*Service)
+
+// WithLogger sets the service logger (defaults to a no-op). It is used to make a
+// broken stored app-config row observable.
+func WithLogger(logger *zap.Logger) Option {
+	return func(s *Service) {
+		if logger != nil {
+			s.log = logger
+		}
+	}
+}
 
 // AccountFreezeProvider supplies account-specific read-only state without
 // exposing protocol types to the help application service.
@@ -185,6 +198,7 @@ func NewService(appConfigs store.AppConfigStore, countries store.CountryStore, o
 		// published mode and the server-side gate cannot disagree. cmd/telesrv wires
 		// both from Config.NewsFeed, whose unset-env default is enabled.
 		newsFeed: domain.NewsFeedDisabled,
+		log:      zap.NewNop(),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -340,7 +354,7 @@ func (s *Service) loadAppConfig(ctx context.Context) domain.AppConfig {
 	}
 	s.appConfigOnce.Do(func() {
 		if s.appConfigs == nil {
-			s.appConfigCache = ensureNewsFeed(defaultCfg, s.newsFeed)
+			s.appConfigCache = s.ensureNewsFeed(defaultCfg, s.newsFeed)
 			return
 		}
 		cfg, found, err := s.appConfigs.GetAppConfig(ctx, tdesktopClient)
@@ -356,7 +370,7 @@ func (s *Service) loadAppConfig(ctx context.Context) domain.AppConfig {
 		if err != nil || !found || cfg.Hash < defaultAppConfigHash {
 			cfg = defaultCfg
 		}
-		s.appConfigCache = ensureNewsFeed(cfg, s.newsFeed)
+		s.appConfigCache = s.ensureNewsFeed(cfg, s.newsFeed)
 	})
 	return s.appConfigCache
 }
@@ -365,19 +379,24 @@ func (s *Service) loadAppConfig(ctx context.Context) domain.AppConfig {
 // It is a no-op when the key already matches, so a stable config keeps its hash
 // and byte-for-byte value; when it differs, the hash is recomputed so caching
 // clients refetch. Only the news_feed key is touched — other operator values are
-// preserved.
-func ensureNewsFeed(cfg domain.AppConfig, mode domain.NewsFeedMode) domain.AppConfig {
+// preserved, except that a non-object body cannot be preserved and is logged
+// before it is replaced by a minimal object.
+func (s *Service) ensureNewsFeed(cfg domain.AppConfig, mode domain.NewsFeedMode) domain.AppConfig {
 	desired := domain.ResolveNewsFeedMode(string(mode))
 	var values map[string]json.RawMessage
 	if err := json.Unmarshal(cfg.JSON, &values); err != nil {
 		// A body that is not a JSON object (empty, [], malformed) cannot carry the
 		// key; rebuild it as a minimal object so the published news_feed mode still
 		// matches the server-side gate instead of being absent (which turns News off
-		// client-side).
+		// client-side). Log it so the dropped operator content is observable.
+		s.log.Warn("stored app config body is not a JSON object; rebuilding it with only news_feed",
+			zap.Int("hash", cfg.Hash), zap.Error(err))
 		values = map[string]json.RawMessage{}
 	}
 	if values == nil {
 		// A JSON `null` body unmarshals to a nil map; treat it as an empty object.
+		s.log.Warn("stored app config body is JSON null; rebuilding it with only news_feed",
+			zap.Int("hash", cfg.Hash))
 		values = map[string]json.RawMessage{}
 	}
 	current := ""

@@ -238,6 +238,46 @@ func TestLayer237FeedHiddenChannelsSkipsUnresolvable(t *testing.T) {
 	}
 }
 
+// getHiddenChannels paginates with a stable cursor over the stored rows, so paging
+// through yields every hidden channel exactly once.
+func TestLayer237GetHiddenChannelsPaginatesStably(t *testing.T) {
+	f := newFeedFixture(t)
+	titles := []string{"Hidden Page A", "Hidden Page B", "Hidden Page C"}
+	for i, title := range titles {
+		channel := f.broadcast(f.viewer.ID, "", title)
+		if err := f.feed.SetFeedHiddenChannel(f.ctx, f.viewer.ID, domain.Peer{Type: domain.PeerTypeChannel, ID: channel.ID}, 10+i); err != nil {
+			t.Fatalf("SetFeedHiddenChannel: %v", err)
+		}
+	}
+	seen := make(map[int64]struct{})
+	offset := ""
+	for page := 0; page < 5; page++ {
+		req := &tg.FeedGetHiddenChannelsRequest{Limit: 2}
+		if offset != "" {
+			req.Offset = offset
+		}
+		res, err := f.router.onFeedGetHiddenChannels(f.viewerCtx(), req)
+		if err != nil {
+			t.Fatalf("getHiddenChannels: %v", err)
+		}
+		if res.Count != 3 {
+			t.Fatalf("count = %d, want 3", res.Count)
+		}
+		for _, item := range res.Items {
+			if peer, ok := item.Peer.(*tg.PeerChannel); ok {
+				seen[peer.ChannelID] = struct{}{}
+			}
+		}
+		offset = res.NextOffset
+		if offset == "" {
+			break
+		}
+	}
+	if len(seen) != 3 {
+		t.Fatalf("paged hidden channels = %d distinct, want 3", len(seen))
+	}
+}
+
 // setChannelHidden rejects a channel the caller cannot read, so a crafted or
 // guessed id cannot be stored in the hidden set.
 func TestLayer237SetChannelHiddenRejectsUnreadable(t *testing.T) {

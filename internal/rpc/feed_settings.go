@@ -210,13 +210,16 @@ func (r *Router) onFeedGetHiddenChannels(ctx context.Context, req *tg.FeedGetHid
 	if limit > domain.MaxFeedChannels {
 		limit = domain.MaxFeedChannels
 	}
-	offset := 0
+	// The offset is an opaque cursor over the stored rows (not an index into the
+	// readability-filtered set), so a channel that becomes unreadable between page
+	// requests cannot shift the position and skip an entry.
+	var cursor *feedHiddenCursor
 	if req.Offset != "" {
-		parsed, err := strconv.Atoi(req.Offset)
-		if err != nil || parsed < 0 {
+		parsed, ok := parseFeedHiddenCursor(req.Offset)
+		if !ok {
 			return nil, inputRequestInvalidErr()
 		}
-		offset = parsed
+		cursor = &parsed
 	}
 
 	entries := []store.FeedHiddenChannel{}
@@ -237,51 +240,54 @@ func (r *Router) onFeedGetHiddenChannels(ctx context.Context, req *tg.FeedGetHid
 	}
 
 	// Resolve the whole set (one batched GetChannels call) so the readable set
-	// drives Count, pagination and Items consistently; the full projection is
-	// needed even without a query, since stale rows (a channel that became
-	// unreadable without cleanup) must not inflate the count or paginate past
-	// real entries.
+	// drives Count; the full projection is needed even without a query, since stale
+	// rows (a channel that became unreadable without cleanup) must not inflate the
+	// count.
 	allByID, err := r.resolveFeedHiddenChannels(ctx, userID, entries)
 	if err != nil {
 		return nil, internalErr()
 	}
-	matched := make([]store.FeedHiddenChannel, 0, len(entries))
-	for _, entry := range entries {
+	visible := func(entry store.FeedHiddenChannel) (domain.Channel, bool) {
 		channel, ok := allByID[entry.Peer.ID]
 		if !ok {
-			continue
+			return domain.Channel{}, false
 		}
 		if query != "" && !strings.Contains(strings.ToLower(channel.Title), query) {
-			continue
+			return domain.Channel{}, false
 		}
-		matched = append(matched, entry)
+		return channel, true
 	}
-	total := len(matched)
-	if offset > total {
-		offset = total
-	}
-	end := offset + limit
-	if end > total {
-		end = total
-	}
-	page := matched[offset:end]
-	channelByID := map[int64]domain.Channel{}
-	for _, entry := range page {
-		if channel, ok := allByID[entry.Peer.ID]; ok {
-			channelByID[entry.Peer.ID] = channel
+	total := 0
+	for _, entry := range entries {
+		if _, ok := visible(entry); ok {
+			total++
 		}
 	}
 
-	items := make([]tg.FeedHiddenChannel, 0, len(page))
-	pageChannels := make([]domain.Channel, 0, len(page))
-	seen := make(map[int64]struct{}, len(page))
-	for _, entry := range page {
+	// Walk the stored rows from after the cursor, collecting up to limit visible
+	// items; the cursor advances past every raw row scanned, so an unreadable row
+	// is skipped once and never re-scanned.
+	start := 0
+	if cursor != nil {
+		for start < len(entries) && feedHiddenOrderedAtOrBefore(entries[start], *cursor) {
+			start++
+		}
+	}
+	items := make([]tg.FeedHiddenChannel, 0, limit)
+	pageChannels := make([]domain.Channel, 0, limit)
+	seen := make(map[int64]struct{}, limit)
+	next := start
+	for next < len(entries) && len(items) < limit {
+		entry := entries[next]
+		next++
+		channel, ok := visible(entry)
+		if !ok {
+			continue
+		}
 		items = append(items, tg.FeedHiddenChannel{Peer: tgPeer(entry.Peer), HiddenAt: entry.HiddenAt})
-		if channel, ok := channelByID[entry.Peer.ID]; ok {
-			if _, dup := seen[entry.Peer.ID]; !dup {
-				seen[entry.Peer.ID] = struct{}{}
-				pageChannels = append(pageChannels, channel)
-			}
+		if _, dup := seen[entry.Peer.ID]; !dup {
+			seen[entry.Peer.ID] = struct{}{}
+			pageChannels = append(pageChannels, channel)
 		}
 	}
 	out := &tg.FeedHiddenChannels{
@@ -290,10 +296,50 @@ func (r *Router) onFeedGetHiddenChannels(ctx context.Context, req *tg.FeedGetHid
 		Chats: tgChannels(userID, pageChannels),
 		Users: []tg.UserClass{},
 	}
-	if end < total {
-		out.NextOffset = strconv.Itoa(end)
+	if next < len(entries) {
+		out.NextOffset = encodeFeedHiddenCursor(entries[next-1])
 	}
 	return out, nil
+}
+
+// feedHiddenCursor identifies a hidden-channel row in the store's
+// (hidden_at desc, peer type asc, peer id asc) order.
+type feedHiddenCursor struct {
+	hiddenAt int
+	peerType domain.PeerType
+	peerID   int64
+}
+
+func encodeFeedHiddenCursor(entry store.FeedHiddenChannel) string {
+	return strconv.Itoa(entry.HiddenAt) + ":" + string(entry.Peer.Type) + ":" + strconv.FormatInt(entry.Peer.ID, 10)
+}
+
+func parseFeedHiddenCursor(value string) (feedHiddenCursor, bool) {
+	parts := strings.SplitN(value, ":", 3)
+	if len(parts) != 3 {
+		return feedHiddenCursor{}, false
+	}
+	hiddenAt, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return feedHiddenCursor{}, false
+	}
+	peerID, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil {
+		return feedHiddenCursor{}, false
+	}
+	return feedHiddenCursor{hiddenAt: hiddenAt, peerType: domain.PeerType(parts[1]), peerID: peerID}, true
+}
+
+// feedHiddenOrderedAtOrBefore reports whether entry sorts at or before cursor in
+// the store order, i.e. has already been served.
+func feedHiddenOrderedAtOrBefore(entry store.FeedHiddenChannel, cursor feedHiddenCursor) bool {
+	if entry.HiddenAt != cursor.hiddenAt {
+		return entry.HiddenAt > cursor.hiddenAt
+	}
+	if entry.Peer.Type != cursor.peerType {
+		return entry.Peer.Type < cursor.peerType
+	}
+	return entry.Peer.ID <= cursor.peerID
 }
 
 // resolveFeedHiddenChannels resolves the readable channel projections for the

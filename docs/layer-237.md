@@ -919,3 +919,19 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   pre-write snapshot was bound: both stores' `MarkSIMBindWeak` is a no-op on an
   unbound account, so the response can no longer claim a weakening the store did
   not apply (`TestReportStateReadFailureUnboundStaysUnweakened`).
+
+### Sixtieth review follow-ups
+
+- `help.ensureNewsFeed` logs at Warn when a stored app-config body is not a JSON
+  object (or is `null`) before it is rebuilt as a minimal `news_feed` object, so a
+  broken operator row is observable; `help.Service` gained a `WithLogger` option
+  (default no-op), wired from `cmd/telesrv` as `logger.Named("help")`.
+- `feed.getHiddenChannels` paginates with a stable opaque cursor over the stored
+  rows (`hidden_at:peerType:peerID`) instead of an index into the
+  readability-filtered set, so an entry that becomes unreadable between pages can
+  no longer shift the offset and skip or duplicate an entry
+  (`TestLayer237GetHiddenChannelsPaginatesStably`).
+- `feed.readFeed`'s Added-tab comment now states that the read position is surfaced
+  by `feed.getFeed`'s `read_max_position` (from the same tab-aware marker), so the
+  client clears the News unread badge on the next `getFeed`; no `updateReadFeed` is
+  emitted for the tab-internal key.
