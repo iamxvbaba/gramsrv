@@ -105,6 +105,69 @@ func TestPaymentCheckoutRendersQRPayload(t *testing.T) {
 	}
 }
 
+const checkoutTestNanoAccount = "nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3"
+
+// The Nano provider binds a payment to its exact raw amount, which only the
+// nano: payment string carries. The checkout usually opens inside Telegram on
+// the payer's phone, where the QR code on the same screen cannot be scanned, so
+// the page must also offer that string as a link a wallet on the device opens.
+func TestPaymentCheckoutLinksNanoPaymentString(t *testing.T) {
+	const payload = "nano:" + checkoutTestNanoAccount + "?amount=4123000000000000001234567891"
+	handler := &fakePaymentHandler{
+		found: true,
+		intent: domain.PaymentIntent{
+			Token: "tok-xno", FormID: 9, Status: domain.PaymentIntentPending,
+			QRPayload: payload, DisplayCurrency: "USD", DisplayAmount: 500,
+		},
+	}
+	h := newPaymentTestHandler(t, handler)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/payments/checkout?token=tok-xno", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("checkout status = %d", rr.Code)
+	}
+	body := rr.Body.String()
+	if !strings.Contains(body, "data:image/png;base64,") {
+		t.Fatalf("checkout did not render the QR code: %s", body)
+	}
+	if !strings.Contains(body, `id="wallet" href="`+payload+`"`) {
+		t.Fatalf("checkout did not link the nano: payment string: %s", body)
+	}
+	if strings.Contains(body, `id="pay"`) {
+		t.Fatalf("a wallet link is not the gateway pay link: %s", body)
+	}
+}
+
+// Only the exact payment string the Nano provider builds becomes a link; any
+// other payload, or a nano: string of another shape, stays QR-only.
+func TestCheckoutWalletURLOnlyLinksTheNanoPaymentString(t *testing.T) {
+	const account = checkoutTestNanoAccount
+	for _, tc := range []struct {
+		payload string
+		link    bool
+	}{
+		{"nano:" + account + "?amount=1000000000000000000000000", true},
+		{"  nano:" + account + "?amount=1  ", true},
+		{"weixin://wxpay/bizpayurl?pr=abc", false},
+		{"https://qr.alipay.com/abc", false},
+		{"javascript:alert(1)", false},
+		{"nano:" + account, false},
+		{"nano:" + account + "?amount=0", false},
+		{"nano:" + account + "?amount=01", false},
+		{"nano:" + account + "?amount=1&label=x", false},
+		{"nano:" + account + "?amount=" + strings.Repeat("9", 40), false},
+		{"nano:xrb_" + account[5:] + "?amount=1", false},
+		{"nano:nano_4" + account[6:] + "?amount=1", false},
+		{"nano:" + account + "\"onclick=x?amount=1", false},
+		{"", false},
+	} {
+		got := checkoutWalletURL(tc.payload)
+		if (got != "") != tc.link {
+			t.Fatalf("checkoutWalletURL(%q) = %q, want link=%v", tc.payload, got, tc.link)
+		}
+	}
+}
+
 func TestPaymentWebhookAcceptsAndRejects(t *testing.T) {
 	handler := &fakePaymentHandler{}
 	h := newPaymentTestHandler(t, handler)

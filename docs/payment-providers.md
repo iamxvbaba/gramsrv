@@ -218,7 +218,8 @@ Per-gateway fields (see `.env.example` for the full list):
   `(provider, provider_payment_id)` index binds one on-chain amount to one
   intent, and a block that already paid an intent only ever resolves to that
   paid row again. The checkout page renders `nano:<account>?amount=<raw>` as a
-  QR code. Point the node's HTTP callback (or any notifier that posts the same
+  QR code and as an "Open in wallet" link, so a payer on the phone that shows
+  the checkout can pay that exact amount without scanning it. Point the node's HTTP callback (or any notifier that posts the same
   JSON) at `/payments/webhook/nano`; the callback is only a trigger, and `Check`
   marks the intent paid only when `NODE_URL` shows a confirmed send of exactly
   that raw amount to `ACCOUNT` (receivable, or among the last `HISTORY` = 200

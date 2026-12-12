@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"go.uber.org/zap"
@@ -58,6 +59,7 @@ func (h *handler) paymentCheckout(w http.ResponseWriter, r *http.Request) {
 		// The value is a locally generated data: URI, so it is marked trusted;
 		// html/template would otherwise blank a data: URL in src.
 		QRDataURI: template.URL(qrDataURI(intent.QRPayload)),
+		WalletURL: checkoutWalletURL(intent.QRPayload),
 		Currency:  intent.DisplayCurrency,
 		Amount:    formatMinorAmount(intent.DisplayAmount),
 	}
@@ -143,6 +145,24 @@ func qrDataURI(payload string) string {
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(code.PNG())
 }
 
+// nanoPaymentString is the exact payment string the Nano provider builds: a
+// nano_ account and a canonical raw amount, nothing else.
+var nanoPaymentString = regexp.MustCompile(`^nano:nano_[13][13456789abcdefghijkmnopqrstuwxyz]{59}\?amount=[1-9][0-9]{0,38}$`)
+
+// checkoutWalletURL returns the payment string as a link a wallet on the same
+// device can open, for the Nano payment string only. That payment is matched on
+// its exact raw amount, which only this string carries, and the checkout is
+// usually opened on the phone that would have to scan the QR code. Any other
+// payload stays QR-only; html/template would blank a nano: href unless it is
+// marked trusted, so only this fixed shape is.
+func checkoutWalletURL(payload string) template.URL {
+	payload = strings.TrimSpace(payload)
+	if !nanoPaymentString.MatchString(payload) {
+		return ""
+	}
+	return template.URL(payload)
+}
+
 func formatMinorAmount(minor int64) string {
 	if minor < 0 {
 		minor = -minor
@@ -158,6 +178,7 @@ type providerCheckoutPage struct {
 	Status    string
 	PayURL    string
 	QRDataURI template.URL
+	WalletURL template.URL
 	Currency  string
 	Amount    string
 }
@@ -171,6 +192,7 @@ body{font:16px/1.5 system-ui,sans-serif;background:#f4f6f8;color:#17212b;margin:
 <p class="note">Amount: {{.Amount}} {{.Currency}}</p>
 {{if .PayURL}}<p><a class="pay" id="pay" href="{{.PayURL}}" target="_blank" rel="noopener noreferrer">Open payment page</a></p>{{end}}
 {{if .QRDataURI}}<div class="qr"><img src="{{.QRDataURI}}" alt="Scan to pay" width="240" height="240"></div><p class="note">Scan this QR code with the payment app to complete the purchase.</p>{{end}}
+{{if .WalletURL}}<p><a class="pay" id="wallet" href="{{.WalletURL}}">Open in wallet</a></p><p class="note">Pay the exact amount the wallet shows; a different amount is not matched to this order.</p>{{end}}
 <p id="status" class="status" role="status">Waiting for payment confirmation…</p>
 <button id="continue" type="button" disabled>Continue</button>
 </main><script>
