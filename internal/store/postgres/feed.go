@@ -27,6 +27,39 @@ func feedFilterIDsToInt32(ids []int) ([]int32, error) {
 	return out, nil
 }
 
+// execFeedCapInsert runs a cap-guarded insert serialized per user: a per-user
+// advisory transaction lock makes the `count(*) < cap` guard atomic under READ
+// COMMITTED, so two concurrent inserts cannot both pass it and exceed
+// MaxFeedChannels. It returns the affected row count.
+func (s *FeedStore) execFeedCapInsert(ctx context.Context, userID int64, query string, args ...any) (int64, error) {
+	beginner, ok := s.db.(txBeginner)
+	if !ok {
+		return 0, fmt.Errorf("feed cap insert: db does not support transactions")
+	}
+	tx, err := beginner.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin feed cap insert: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback(ctx)
+		}
+	}()
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, userID); err != nil {
+		return 0, fmt.Errorf("lock feed cap insert: %w", err)
+	}
+	tag, err := tx.Exec(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit feed cap insert: %w", err)
+	}
+	committed = true
+	return tag.RowsAffected(), nil
+}
+
 // FeedStore implements store.FeedStore on PostgreSQL.
 type FeedStore struct {
 	db sqlcgen.DBTX
@@ -243,13 +276,12 @@ func (s *FeedStore) SetFeedHiddenChannel(ctx context.Context, userID int64, peer
 	if s == nil || s.db == nil || userID == 0 {
 		return domain.ErrFeedInvalid
 	}
-	// Best-effort cap: a new peer is only inserted while the set is below
-	// MaxFeedChannels (an existing peer is always upserted). A concurrent insert of
-	// a different peer can still pass the guard under READ COMMITTED, but the RPC
-	// pre-check makes that rare. When the guard rejects, the store returns
-	// ErrFeedCapExceeded so the RPC surfaces LIMIT_INVALID instead of a false
-	// success.
-	tag, err := s.db.Exec(ctx, `INSERT INTO feed_hidden_channels (user_id,peer_type,peer_id,hidden_at,updated_at)
+	// A new peer is only inserted while the set is below MaxFeedChannels (an
+	// existing peer is always upserted). The count guard runs under a per-user
+	// advisory transaction lock, so concurrent inserts cannot both pass it and
+	// exceed the cap. When the guard rejects, the store returns ErrFeedCapExceeded
+	// so the RPC surfaces LIMIT_INVALID instead of a false success.
+	rows, err := s.execFeedCapInsert(ctx, userID, `INSERT INTO feed_hidden_channels (user_id,peer_type,peer_id,hidden_at,updated_at)
 SELECT $1,$2::text,$3::bigint,$4,now()
 WHERE EXISTS (SELECT 1 FROM feed_hidden_channels WHERE user_id=$1 AND peer_type=$2::text AND peer_id=$3::bigint)
    OR (SELECT count(*) FROM feed_hidden_channels WHERE user_id=$1) < $5::bigint
@@ -258,7 +290,7 @@ ON CONFLICT (user_id,peer_type,peer_id) DO UPDATE SET hidden_at=EXCLUDED.hidden_
 	if err != nil {
 		return fmt.Errorf("set feed hidden channel: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	if rows == 0 {
 		return store.ErrFeedCapExceeded
 	}
 	return nil
@@ -322,9 +354,12 @@ func (s *FeedStore) AddFeedNewsChannel(ctx context.Context, userID, channelID in
 	if s == nil || s.db == nil || userID == 0 || channelID == 0 {
 		return domain.ErrFeedInvalid
 	}
-	// Best-effort cap (see SetFeedHiddenChannel); the guard rejects a new channel
-	// over the cap with an explicit error rather than a silent no-op.
-	tag, err := s.db.Exec(ctx, `INSERT INTO feed_news_channels (user_id,channel_id,added_at,updated_at)
+	// A new channel is only inserted while the set is below MaxFeedChannels (an
+	// existing channel is always upserted). The count guard runs under a per-user
+	// advisory transaction lock, so concurrent joins cannot both pass it and exceed
+	// the cap. When the guard rejects, the store returns ErrFeedCapExceeded so the
+	// RPC surfaces LIMIT_INVALID instead of a false success.
+	rows, err := s.execFeedCapInsert(ctx, userID, `INSERT INTO feed_news_channels (user_id,channel_id,added_at,updated_at)
 SELECT $1,$2::bigint,$3,now()
 WHERE EXISTS (SELECT 1 FROM feed_news_channels WHERE user_id=$1 AND channel_id=$2::bigint)
    OR (SELECT count(*) FROM feed_news_channels WHERE user_id=$1) < $4::bigint
@@ -333,7 +368,7 @@ ON CONFLICT (user_id,channel_id) DO UPDATE SET added_at=EXCLUDED.added_at,update
 	if err != nil {
 		return fmt.Errorf("add feed news channel: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	if rows == 0 {
 		return store.ErrFeedCapExceeded
 	}
 	return nil

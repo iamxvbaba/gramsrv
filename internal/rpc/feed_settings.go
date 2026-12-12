@@ -54,6 +54,7 @@ func (r *Router) feedSettings(ctx context.Context, userID int64) (store.FeedSett
 	}
 	settings, found, err := r.deps.Feed.GetFeedSettings(ctx, userID)
 	if err != nil {
+		r.log.Warn("load feed settings failed", zap.Int64("user_id", userID), zap.Error(err))
 		return store.FeedSettings{}, internalErr()
 	}
 	if !found {

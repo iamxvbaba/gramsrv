@@ -883,6 +883,7 @@ func (r *Router) feedServedAdded(ctx context.Context, userID int64, openAdded bo
 	}
 	entries, err := r.deps.Feed.ListFeedNewsChannels(ctx, userID, 1)
 	if err != nil {
+		r.log.Warn("load feed news channels failed", zap.Int64("user_id", userID), zap.Error(err))
 		return false, err
 	}
 	return len(entries) > 0, nil
@@ -1341,6 +1342,7 @@ func (r *Router) feedHiddenChannelIDs(ctx context.Context, userID int64) (map[in
 	}
 	entries, err := r.deps.Feed.ListFeedHiddenChannels(ctx, userID, domain.MaxFeedChannels)
 	if err != nil {
+		r.log.Warn("load feed hidden channels failed", zap.Int64("user_id", userID), zap.Error(err))
 		return nil, err
 	}
 	if len(entries) == 0 {

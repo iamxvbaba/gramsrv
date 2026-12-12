@@ -645,7 +645,8 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - The hidden-from-feed and News-list caps are enforced in the store (a
   single-statement guard in Postgres, the store lock in memory) and the store
   returns `ErrFeedCapExceeded` when it refuses, surfaced as `LIMIT_INVALID` (the
-  guard is best-effort under concurrency).
+  guard is best-effort under concurrency). *(The Postgres guard was made atomic per
+  user in the sixty-fifth follow-ups.)*
 
 ### Thirty-sixth review follow-ups
 
@@ -981,3 +982,15 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   for a malformed/`null` stored body, so the fallback keeps feature injections the
   synthesized helper does not apply (e.g. the internal-wallet-transfer keys), not
   just `news_feed` (`TestCorruptOperatorConfigKeepsInternalTransferKeys`).
+
+### Sixty-fifth review follow-ups
+
+- The Postgres `feed_news_channels`/`feed_hidden_channels` cap guards are now
+  atomic per user: `execFeedCapInsert` takes a `pg_advisory_xact_lock` around the
+  count-guarded insert, so two concurrent inserts cannot both pass the guard and
+  exceed `MaxFeedChannels` (the memory store was already serialized by its lock).
+  This supersedes the earlier "best-effort under READ COMMITTED" notes.
+- New feed read paths log the underlying store error before mapping it to
+  `INTERNAL`: `feedSettings` (`load feed settings failed`), `feedServedAdded`
+  (`load feed news channels failed`) and `feedHiddenChannelIDs`
+  (`load feed hidden channels failed`).
