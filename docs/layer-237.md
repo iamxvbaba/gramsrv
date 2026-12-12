@@ -673,3 +673,12 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   unbounded state writes/reads with them.
 - `feed.translatePosts` validates `to_lang` as UTF-8, matching
   `feed.setForYouSettings`.
+
+### Fortieth review follow-ups
+
+- `auth.acceptLoginToken` now passes `simBindPrimaryAuthKey` to the returned
+  authorization, so its `sim_bind_primary` projection matches
+  `account.getAuthorizations` for the same session.
+- `messages.reportFeedEvents` is no longer wrapped by the News-feed gate (it is a
+  Layer 235 `messages.*` telemetry call, not a `feed.*` method), so the gate stays
+  scoped to `feed.*` and `channels.joinChannel for_news`.

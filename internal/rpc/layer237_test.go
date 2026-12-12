@@ -389,6 +389,23 @@ func TestLayer237NewsFeedDisabledGate(t *testing.T) {
 	}
 }
 
+// messages.reportFeedEvents is not a feed.* method, so the News-feed gate does not
+// apply to it (an empty request reaches the handler's own validation).
+func TestLayer237ReportFeedEventsNotGated(t *testing.T) {
+	r := New(Config{}, Deps{NewsFeed: domain.NewsFeedDisabled, Feed: memory.NewFeedStore()}, zaptest.NewLogger(t), clock.System)
+	key := [8]byte{3}
+	ctx := WithAuthKeyID(WithUserID(context.Background(), 7), key)
+	body := encodeExactLayerRPC(t, tlprofile.ProfileCanonical, &tg.MessagesReportFeedEventsRequest{})
+	admitted, err := r.AdmitLayer(tlprofile.ProfileCanonical, &body, tlprofile.Limits{})
+	if err != nil {
+		t.Fatalf("admit canonical reportFeedEvents: %v", err)
+	}
+	_, _, err = r.DispatchAdmitted(ctx, key, 1, 0, 1, admitted)
+	if tgerr.Is(err, "ACCESS_DENIED") || tgerr.Is(err, "PREMIUM_ACCOUNT_REQUIRED") {
+		t.Fatalf("reportFeedEvents gated with News disabled: %v", err)
+	}
+}
+
 // A premium-only News feed requires an active subscription.
 func TestLayer237NewsFeedPremiumGate(t *testing.T) {
 	ctx := context.Background()

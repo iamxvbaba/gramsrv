@@ -50,7 +50,10 @@ func (r *Router) registerFeed(d *tlprofile.Dispatcher) {
 	gateFeedHandler(r, d, tlprofile.SemanticMethodFeedDislikePost, func(ctx context.Context, req *tg.FeedDislikePostRequest) (any, error) {
 		return r.onFeedDislikePost(ctx, req)
 	})
-	gateFeedHandler(r, d, tlprofile.SemanticMethodMessagesReportFeedEvents, func(ctx context.Context, req *tg.MessagesReportFeedEventsRequest) (any, error) {
+	// messages.reportFeedEvents is a Layer 235 feed telemetry call, not a feed.*
+	// method; the News-feed mode gates feed.* and channels.joinChannel for_news, so
+	// this stays ungated (gating it would change a pre-existing method's behavior).
+	registerRPC[*tg.MessagesReportFeedEventsRequest](d, tlprofile.SemanticMethodMessagesReportFeedEvents, func(ctx context.Context, req *tg.MessagesReportFeedEventsRequest) (any, error) {
 		return r.onMessagesReportFeedEvents(ctx, req)
 	})
 }
