@@ -3,10 +3,13 @@ package paymentproviders
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -40,6 +43,8 @@ type fakeNanoNode struct {
 	confirmed  map[string]bool
 	actions    []string
 	fail       string
+	// noOffset makes receivable ignore offset, as a node without it would.
+	noOffset bool
 }
 
 func (n *fakeNanoNode) handler(t *testing.T) http.Handler {
@@ -61,9 +66,24 @@ func (n *fakeNanoNode) handler(t *testing.T) http.Handler {
 			if req["include_only_confirmed"] != "true" || req["source"] != "true" {
 				t.Errorf("receivable without confirmed/source: %v", req)
 			}
+			// Like the node: send-hash order, offset skipped, cut at count.
+			hashes := make([]string, 0, len(n.receivable))
+			for hash := range n.receivable {
+				hashes = append(hashes, hash)
+			}
+			sort.Strings(hashes)
+			offset, _ := strconv.Atoi(req["offset"])
+			if n.noOffset || offset < 0 {
+				offset = 0
+			}
+			offset = min(offset, len(hashes))
+			hashes = hashes[offset:]
+			if count, err := strconv.Atoi(req["count"]); err == nil && count < len(hashes) {
+				hashes = hashes[:count]
+			}
 			blocks := map[string]any{}
-			for hash, amount := range n.receivable {
-				blocks[hash] = map[string]string{"amount": amount, "source": nanoTestAccount(9)}
+			for _, hash := range hashes {
+				blocks[hash] = map[string]string{"amount": n.receivable[hash], "source": nanoTestAccount(9)}
 			}
 			if len(blocks) == 0 {
 				_ = json.NewEncoder(w).Encode(map[string]string{"blocks": ""})
@@ -268,6 +288,40 @@ func TestNanoCheckReadsConfirmedReceivable(t *testing.T) {
 		if cb, err := p.Check(context.Background(), other); err != nil || cb.Paid {
 			t.Fatalf("%s: cb=%+v err=%v", other, cb, err)
 		}
+	}
+}
+
+// An account the operator does not receive from collects sends; once more
+// than one node page of them is at or above the invoiced amount, a payment
+// that sorts past the first page must still be found.
+func TestNanoCheckReadsEveryReceivablePage(t *testing.T) {
+	const want = "5000000000000000000000000000007"
+	node := &fakeNanoNode{receivable: map[string]string{}}
+	for i := 0; i < 2500; i++ {
+		node.receivable[fmt.Sprintf("A%05d", i)] = "9000000000000000000000000000000"
+	}
+	node.receivable["Z"] = want // sorts after every A hash: third page
+	p := newTestNano(t, node, 1)
+	cb, err := p.Check(context.Background(), want)
+	if err != nil || !cb.Paid {
+		t.Fatalf("payment on the third receivable page: cb=%+v err=%v", cb, err)
+	}
+	node.actions = nil
+	if cb, err := p.Check(context.Background(), "5000000000000000000000000000008"); err != nil || cb.Paid {
+		t.Fatalf("absent amount: cb=%+v err=%v", cb, err)
+	}
+	if got := strings.Join(node.actions, ","); got != "receivable,receivable,receivable,account_history" {
+		t.Fatalf("node calls = %s", got)
+	}
+	// A node that ignores offset returns the first page again; the walk stops
+	// there instead of looping.
+	node.noOffset = true
+	node.actions = nil
+	if cb, err := p.Check(context.Background(), want); err != nil || cb.Paid {
+		t.Fatalf("no-offset node: cb=%+v err=%v", cb, err)
+	}
+	if got := strings.Join(node.actions, ","); got != "receivable,receivable,account_history" {
+		t.Fatalf("no-offset node calls = %s", got)
 	}
 }
 

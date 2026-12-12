@@ -256,28 +256,12 @@ func (p *Nano) Check(ctx context.Context, providerPaymentID string) (Callback, e
 	if !ok {
 		return Callback{}, fmt.Errorf("nano: invalid payment id")
 	}
-	var receivable struct {
-		Blocks json.RawMessage `json:"blocks"`
-	}
-	if err := p.rpc(ctx, map[string]string{
-		"action": "receivable", "account": p.account, "count": "1000", "threshold": want,
-		"source": "true", "include_only_confirmed": "true",
-	}, &receivable); err != nil {
+	found, err := p.receivableHas(ctx, want)
+	if err != nil {
 		return Callback{}, err
 	}
-	pending := map[string]struct {
-		Amount string `json:"amount"`
-	}{}
-	// An empty result is "" rather than {} on some node versions.
-	if b := bytes.TrimSpace(receivable.Blocks); len(b) > 0 && b[0] == '{' {
-		if err := json.Unmarshal(b, &pending); err != nil {
-			return Callback{}, fmt.Errorf("nano: decode receivable: %w", err)
-		}
-	}
-	for _, entry := range pending {
-		if entry.Amount == want {
-			return p.paid(want), nil
-		}
+	if found {
+		return p.paid(want), nil
 	}
 	var history struct {
 		History json.RawMessage `json:"history"`
@@ -317,6 +301,53 @@ func (p *Nano) Check(ctx context.Context, providerPaymentID string) (Callback, e
 		}
 	}
 	return Callback{ProviderPaymentID: want, Status: "unpaid"}, nil
+}
+
+// nanoReceivablePage is how many receivable blocks one node call returns.
+const nanoReceivablePage = 1000
+
+// receivableHas reports whether a confirmed, not yet received send of exactly
+// want raw is waiting on the account. The node returns receivable blocks in
+// send-hash order and stops at count, so an account the operator does not
+// receive from can hold more than one page of sends at or above want; every
+// page is read, and a node that ignores offset (the same page again) ends the
+// walk instead of looping.
+func (p *Nano) receivableHas(ctx context.Context, want string) (bool, error) {
+	seen := map[string]bool{}
+	for offset := 0; ; offset += nanoReceivablePage {
+		var receivable struct {
+			Blocks json.RawMessage `json:"blocks"`
+		}
+		if err := p.rpc(ctx, map[string]string{
+			"action": "receivable", "account": p.account, "threshold": want,
+			"count": fmt.Sprint(nanoReceivablePage), "offset": fmt.Sprint(offset),
+			"source": "true", "include_only_confirmed": "true",
+		}, &receivable); err != nil {
+			return false, err
+		}
+		page := map[string]struct {
+			Amount string `json:"amount"`
+		}{}
+		// An empty result is "" rather than {} on some node versions.
+		if b := bytes.TrimSpace(receivable.Blocks); len(b) > 0 && b[0] == '{' {
+			if err := json.Unmarshal(b, &page); err != nil {
+				return false, fmt.Errorf("nano: decode receivable: %w", err)
+			}
+		}
+		fresh := 0
+		for hash, entry := range page {
+			if entry.Amount == want {
+				return true, nil
+			}
+			if !seen[hash] {
+				seen[hash] = true
+				fresh++
+			}
+		}
+		if len(page) < nanoReceivablePage || fresh == 0 {
+			return false, nil
+		}
+	}
 }
 
 func (p *Nano) paid(raw string) Callback {
