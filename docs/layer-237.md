@@ -760,3 +760,16 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   resolves the channel by id (a bogus id fails with `CHANNEL_INVALID`), while the
   access hash is only enforced for the `InputChannel` form that carries one —
   the same as the plain `channels.joinChannel`, which this path shares.
+
+### Forty-ninth review follow-ups
+
+- `feedResponseHash` now length-prefixes every variable-length vector
+  (`settings.FilterIDs`, the source filter set, positions, chats) and every
+  string instead of separating groups with in-band `0x5eed`/`0x5eef`/`0x5ef0`
+  sentinels, so a client-supplied filter id equal to a sentinel can no longer
+  make two different selections hash identically.
+- `for_news` treats an over-cap News write as deterministic: it is not retried,
+  and on a fresh join (where the membership is already committed) the join result
+  is returned rather than failing the RPC; only the already-member caller gets
+  `LIMIT_INVALID`. The capacity pre-check uses `ref.ID`, which is the id the
+  store commits (it resolves the channel by id).

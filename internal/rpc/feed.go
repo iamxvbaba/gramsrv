@@ -1149,51 +1149,60 @@ func feedResponseHash(filterID int, positions []feedPos, read feedPos, readSet b
 		binary.LittleEndian.PutUint64(buf[:], uint64(value))
 		_, _ = h.Write(buf[:])
 	}
+	// Strings and vectors are length-prefixed so the framing is unambiguous for
+	// arbitrary values: a terminator sentinel would collide with an id or a peer
+	// type that happens to equal it.
+	writeString := func(value string) {
+		writeInt(int64(len(value)))
+		_, _ = h.Write([]byte(value))
+	}
+	writeInts := func(values []int) {
+		writeInt(int64(len(values)))
+		for _, value := range values {
+			writeInt(int64(value))
+		}
+	}
+	writeInt64s := func(values []int64) {
+		writeInt(int64(len(values)))
+		for _, value := range values {
+			writeInt(value)
+		}
+	}
 	writeInt(int64(filterID))
 	// The required settings field is part of the returned page, so a settings
 	// change must invalidate a cached (hash-matching) response.
 	writeInt(boolInt(settings.ExcludeArchive))
 	writeInt(boolInt(settings.OpenAdded))
 	writeInt(boolInt(settings.ExpandedView))
-	for _, id := range settings.FilterIDs {
-		writeInt(int64(id))
-	}
+	writeInts(settings.FilterIDs)
 	// The For-You translation preferences are returned in settings too, so they are
-	// hashed (length-prefixed) to invalidate a cached page when another session
-	// changes them.
-	writeInt(int64(len(settings.ForYouTranslateToLang)))
-	_, _ = h.Write([]byte(settings.ForYouTranslateToLang))
+	// hashed to invalidate a cached page when another session changes them.
+	writeString(settings.ForYouTranslateToLang)
+	writeInt(int64(len(settings.ForYouDoNotTranslateLangs)))
 	for _, lang := range settings.ForYouDoNotTranslateLangs {
-		writeInt(int64(len(lang)))
-		_, _ = h.Write([]byte(lang))
+		writeString(lang)
 	}
-	writeInt(0x5eed) // settings terminator, separating them from the positions
 	// The effective source set (from FeedSourcesSettings.filter_ids, or the
 	// legacy filter_id) also selects the content, so hash it too.
-	for _, id := range sourceFilterIDs {
-		writeInt(int64(id))
-	}
-	writeInt(0x5eef) // source terminator
+	writeInts(sourceFilterIDs)
 	if readSet {
 		writeInt(1)
 		writeInt(int64(read.date))
-		_, _ = h.Write([]byte(read.peerType))
+		writeString(string(read.peerType))
 		writeInt(read.peerID)
 		writeInt(int64(read.id))
 	} else {
 		writeInt(0)
 	}
+	writeInt(int64(len(positions)))
 	for _, position := range positions {
 		writeInt(int64(position.date))
-		_, _ = h.Write([]byte(position.peerType))
+		writeString(string(position.peerType))
 		writeInt(position.peerID)
 		writeInt(int64(position.id))
 	}
-	writeInt(0x5ef0) // chats terminator
 	// The chats vector is part of the page, so its channel ids are hashed too.
-	for _, id := range chatChannelIDs {
-		writeInt(id)
-	}
+	writeInt64s(chatChannelIDs)
 	return int64(h.Sum64())
 }
 

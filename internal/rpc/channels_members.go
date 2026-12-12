@@ -440,16 +440,18 @@ func (r *Router) onChannelsJoinChannelForNews(ctx context.Context, input tg.Inpu
 	// Resolve the target id the same way the join does, without the member-scoped
 	// access check: the caller is not a member yet, so ResolveChannel would reject
 	// a private channel with CHANNEL_PRIVATE before the join that would have
-	// succeeded. The join resolves the channel by id (a bogus id fails with
-	// CHANNEL_INVALID before the News entry is written); the access hash itself is
-	// only checked for the forms that carry one (`InputChannelWithAccessHash`),
-	// matching the plain join. The News write below keys on the id the join
-	// actually committed, not the client-supplied wire id.
+	// succeeded. The join itself resolves the channel by this id (the store looks
+	// it up by id and a bogus id fails with CHANNEL_INVALID), so ref.ID is the id
+	// the join commits; the access hash is only checked for the forms that carry
+	// one (`InputChannelWithAccessHash`), matching the plain join.
 	ref, ok := inputChannelRef(input)
 	if !ok {
 		return nil, channelInvalidErr(domain.ErrChannelInvalid)
 	}
 	channelID := ref.ID
+	// Best-effort early rejection so the membership side effect is skipped when
+	// the News list is already full; the store's own cap check on the write below
+	// is the authoritative one.
 	if err := r.ensureFeedNewsCapacity(ctx, userID, channelID); err != nil {
 		return nil, err
 	}
@@ -477,15 +479,23 @@ func (r *Router) onChannelsJoinChannelForNews(ctx context.Context, input tg.Inpu
 		channelID = resolved.Channel.ID
 	}
 	// The News write is the last step. The add is an idempotent upsert, so retry
-	// it once for a transient store failure; if it still fails, surface the error
-	// rather than returning success. The caller re-issues joinChannel, which is
+	// a transient store failure once; if it still fails, surface the error rather
+	// than returning success. The caller re-issues joinChannel, which is
 	// idempotent (already-member path) and retries the News write, so the channel
 	// cannot silently end up joined but missing from the "Added" feed.
 	if err := r.addFeedNewsChannel(ctx, userID, channelID, now); err != nil {
 		r.log.Warn("record news channel after join failed",
 			zap.Int64("user_id", userID), zap.Int64("channel_id", channelID), zap.Error(err))
 		if errors.Is(err, store.ErrFeedCapExceeded) {
-			return nil, limitInvalidErr()
+			// The News list is full and the join already committed (or the caller
+			// is already a member): a retry cannot clear a cap. Surface the limit
+			// only for the already-member caller, whose sole requested effect is
+			// the News add; for a fresh join return its result rather than failing
+			// an operation that already succeeded.
+			if alreadyMember {
+				return nil, limitInvalidErr()
+			}
+			return result, nil
 		}
 		return nil, internalErr()
 	}
@@ -516,10 +526,11 @@ func (r *Router) ensureFeedNewsCapacity(ctx context.Context, userID, channelID i
 
 // addFeedNewsChannel records the News "Added" entry, retrying once so a single
 // transient store failure does not leave a joined channel out of the list. The
-// add is an idempotent upsert, so a retry cannot duplicate the entry.
+// add is an idempotent upsert, so a retry cannot duplicate the entry; an
+// over-cap result is deterministic and is not retried.
 func (r *Router) addFeedNewsChannel(ctx context.Context, userID, channelID int64, addedAt int) error {
 	err := r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, addedAt)
-	if err != nil {
+	if err != nil && !errors.Is(err, store.ErrFeedCapExceeded) {
 		err = r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, addedAt)
 	}
 	return err
