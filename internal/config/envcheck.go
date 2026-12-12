@@ -43,6 +43,16 @@ var deploymentHelperEnv = map[string]bool{
 	"TELESRV_STICKER_SEED_HOST_DIR":  true,
 }
 
+// testHelperEnv are TELESRV_* names used only by this repository's test
+// infrastructure (the opt-in Postgres integration DSN and the compose-stack
+// opt-in). They are never application settings, so an operator's production
+// environment does not carry them; exempting them keeps `go test ./internal/config`
+// hermetic even when the harness exports them.
+var testHelperEnv = map[string]bool{
+	"TELESRV_RUN_COMPOSE_INTEGRATION": true,
+	"TELESRV_TEST_POSTGRES_DSN":       true,
+}
+
 // IsDynamicKeyFamily reports whether key names a documented dynamic family
 // (per-gateway payment settings, per-provider AI settings) that is resolved at
 // runtime from a provider list rather than registered individually.
@@ -72,7 +82,7 @@ func unknownEnvKeys() []string {
 			continue
 		}
 		seen[key] = true
-		if key == "TELESRV_CONFIG" || deploymentHelperEnv[key] || IsDynamicKeyFamily(key) {
+		if key == "TELESRV_CONFIG" || deploymentHelperEnv[key] || testHelperEnv[key] || IsDynamicKeyFamily(key) {
 			continue
 		}
 		if _, ok := registered[key]; ok {

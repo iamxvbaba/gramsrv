@@ -80,6 +80,7 @@ reports it in a non-invoice currency) rely on the gateway's own invoice amount.
 | CoinGate | crypto | USD | callback `token` (HMAC-SHA256 of the order id); re-read via API |
 | NOWPayments | crypto | USD | `x-nowpayments-sig`: HMAC-SHA512 hex over the keys-sorted body |
 | OpenNode | crypto (BTC/Lightning) | USD | body `hashed_order`: HMAC-SHA256 hex over the charge id |
+| Nano | crypto (XNO, direct to the operator account) | USD | unsigned node callback is a trigger only; the paid state is re-read from the operator's node |
 | Alipay | fiat (QR) | CNY | form `sign`: RSA2 (SHA256withRSA) over the sorted params minus `sign`/`sign_type` |
 | WeChat Pay | fiat (QR) | CNY | `Wechatpay-Signature`: RSA-SHA256 over `<timestamp>\n<nonce>\n<body>` + AES-256-GCM resource decrypt |
 
@@ -154,6 +155,7 @@ Per-gateway fields (see `.env.example` for the full list):
 - **coingate**: `API_TOKEN`, `WEBHOOK_SECRET`, `BASE_URL`, `CURRENCY`
 - **nowpayments**: `API_KEY`, `IPN_SECRET`, `BASE_URL`, `CURRENCY`
 - **opennode**: `API_KEY`, `BASE_URL`, `CURRENCY`
+- **nano**: `ACCOUNT`, `NODE_URL`, `PRICE`, `CURRENCY`, `HISTORY` (see below)
 - **alipay**: `APP_ID`, `SELLER_ID`, `PRIVATE_KEY` (PEM), `ALIPAY_PUBLIC_KEY` (PEM), `GATEWAY_URL`, `CURRENCY`, `SUBJECT`
 - **wechatpay**: `MCH_ID`, `APP_ID`, `SERIAL_NO`, `PRIVATE_KEY` (PEM), `API_V3_KEY` (32 bytes), `PLATFORM_CERT` (PEM), `BASE_URL`, `CURRENCY`
 
@@ -207,9 +209,44 @@ Per-gateway fields (see `.env.example` for the full list):
   points at the shared test endpoint).
 - **Square** signs `notificationURL + body`, so `SQUARE_WEBHOOK_URL` must exactly
   match the webhook URL registered in the Square developer dashboard.
-- The webhook answers `429` when rate-limited (gateways retry) and `404` for an
-  unknown provider, so a burst or a misconfigured endpoint is not mistaken for a
-  bad signature.
+- **Nano** is paid straight to the operator's own `ACCOUNT` (checksum-checked at
+  startup); there is no gateway, key or seed on the server. `PRICE` is the price
+  of one XNO in `CURRENCY` (USD by default), a fixed rate like the USD->RUB/EUR/CNY
+  ones. Each intent is invoiced a distinct raw amount: the converted price,
+  rounded up to 0.000001 XNO, plus a random tag below 0.00000000001 XNO. That raw
+  amount is the intent's `provider_payment_id`, so the unique
+  `(provider, provider_payment_id)` index binds one on-chain amount to one
+  intent, and a block that already paid an intent only ever resolves to that
+  paid row again. The checkout page renders `nano:<account>?amount=<raw>` as a
+  QR code. Point the node's HTTP callback (or any notifier that posts the same
+  JSON) at `/payments/webhook/nano`; the callback is only a trigger, and `Check`
+  marks the intent paid only when `NODE_URL` shows a confirmed send of exactly
+  that raw amount to `ACCOUNT` (receivable, or among the last `HISTORY` = 200
+  history entries). A send of any other amount (short or over) settles nothing
+  and stays in the account for the operator to refund. `NODE_URL` is called
+  only for callbacks that match a known intent, and redirects are not followed.
+  **The node callback is required, not optional:** `Check` runs only from
+  `/payments/webhook/nano`, and the reconciler settles only intents that are
+  already paid, so a payment whose callback never arrives (callback not set,
+  node down, request dropped) is not recognised on its own. Once more than
+  `HISTORY` later transactions have reached the account, an already received
+  payment also falls out of the window `Check` reads; raise `HISTORY` on a
+  busy account. `Check` reads the receivable list in pages of 1000 blocks
+  (`count`/`offset`, no `threshold`, since released nodes count `offset`
+  before they apply `threshold`) and matches the amount itself. It reads at
+  most 20 pages (up to 20,001 receivable blocks) within 8 seconds, so the walk
+  ends well inside the 15 s webhook timeout. If the payment is not found and the
+  list could not be read to its end (page cap, deadline, or a node that ignores
+  `offset`), `Check` returns an error instead of "unpaid": the intent stays
+  pending and the webhook answers `503`, so nothing is ever marked paid by guess.
+  Receive (pocket) incoming dust and unrelated sends so the receivable list
+  stays short. An invoice whose raw amount would not fit in one Nano block
+  (at or above 2^128 raw, e.g. a very small `PRICE` with a large basket) is
+  refused at checkout rather than stored.
+- The webhook answers `429` when rate-limited (gateways retry), `503` when a
+  gateway or the Nano node could not be read (retry), and `404` for an unknown
+  provider, so a burst or a misconfigured endpoint is not mistaken for a bad
+  signature.
 - Overpay expects mTLS; terminate the client certificate at the operator's
   reverse proxy and point `TELESRV_PAYMENT_OVERPAY_BASE_URL` at it.
 

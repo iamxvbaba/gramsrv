@@ -136,4 +136,12 @@ func TestPaymentWebhookAcceptsAndRejects(t *testing.T) {
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("unknown-provider webhook status = %d, want 404", rr.Code)
 	}
+
+	// A gateway/node that could not be read is retryable, not a bad request.
+	handler.webhookErr = domain.ErrPaymentUnavailable
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/payments/webhook/cryptobot", strings.NewReader(`{}`)))
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unavailable webhook status = %d, want 503", rr.Code)
+	}
 }

@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -76,6 +77,8 @@ func newFeedFixture(t *testing.T) *feedFixture {
 		Dialogs:         appdialogs.NewService(memory.NewDialogStore(), channelStore),
 		Feed:            feedStore,
 		ClientTelemetry: telemetry,
+		// The News gate fails closed on an unset mode.
+		NewsFeed: domain.NewsFeedEnabled,
 	}, zaptest.NewLogger(t), clock.System)
 	return &feedFixture{
 		t: t, ctx: ctx, router: router, store: channelStore, feed: feedStore,
@@ -213,7 +216,17 @@ func TestFeedGetFeedNotModified(t *testing.T) {
 			id:       msg.ID,
 		})
 	}
-	hash := feedResponseHash(0, positions, feedPos{}, false)
+	// The response settings echo the effective source selection (the legacy
+	// filter_id) with no archive exclusion. The chats channel ids come from the
+	// first page's Chats vector.
+	chatIDs := make([]int64, 0, len(page.Chats))
+	for _, chat := range page.Chats {
+		if channel, ok := chat.(*tg.Channel); ok {
+			chatIDs = append(chatIDs, channel.ID)
+		}
+	}
+	sort.Slice(chatIDs, func(i, j int) bool { return chatIDs[i] < chatIDs[j] })
+	hash := feedResponseHash(0, positions, feedPos{}, false, store.FeedSettings{FilterIDs: []int{0}}, []int{0}, chatIDs)
 	result, err := f.router.onFeedGetFeed(f.viewerCtx(), &tg.FeedGetFeedRequest{Limit: 10, Hash: hash})
 	if err != nil {
 		t.Fatalf("getFeed with hash: %v", err)
@@ -321,6 +334,9 @@ func TestFeedGetForYouBounded(t *testing.T) {
 	if result == nil || len(result.Items) == 0 || len(result.Items) > 2 {
 		t.Fatalf("getForYou items = %d, want 1..2", len(result.Items))
 	}
+	if _, ok := result.Items[0].(*tg.FeedItemInterestCategories); !ok {
+		t.Fatalf("getForYou first item = %T, want the feedItemInterestCategories prompt", result.Items[0])
+	}
 	if len(result.Chats) != 1 {
 		t.Fatalf("getForYou chats = %d, want 1", len(result.Chats))
 	}
@@ -377,7 +393,7 @@ func TestFeedReportFeedEventsBounded(t *testing.T) {
 }
 
 func TestFeedGetFeedRegisteredAtCanonicalLayer(t *testing.T) {
-	r := New(Config{}, Deps{}, zaptest.NewLogger(t), clock.System)
+	r := New(Config{}, Deps{NewsFeed: domain.NewsFeedEnabled}, zaptest.NewLogger(t), clock.System)
 	ctx := WithUserID(context.Background(), 1000000001)
 	result, method := dispatchExactLayerRPCTest(t, r, ctx, tlprofile.ProfileCanonical, &tg.FeedGetFeedRequest{Limit: 20})
 	if method != "feed.getFeed" {

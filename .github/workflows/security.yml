@@ -1,0 +1,104 @@
+name: Vulnerability scan
+
+# govulncheck consults a live database, so a commit that passed CI can start
+# failing when a new advisory is published, with no code change -- exactly how
+# a green PR can go red on the merge to main. CI runs the scan on every pull
+# request, so drift in a PR is caught; but a PR that was green can still merge
+# after the database changes, because a personal-account repository cannot use
+# a merge queue to re-validate at merge time. This scheduled run is the safety
+# net: it detects the drift on main within a day, records it as a tracked
+# issue, and fails, so the red is not a surprise on the next unrelated push.
+#
+# Fix for a finding here: bump the flagged module (or the go directive) in
+# go.mod, not the scan.
+
+on:
+  schedule:
+    # Daily at 06:17 UTC.
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vuln-scan-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Run govulncheck
+        id: scan
+        continue-on-error: true
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./... > govulncheck.txt 2>&1
+
+      - name: Show results
+        run: cat govulncheck.txt
+
+      - name: Classify the failure
+        id: classify
+        if: steps.scan.outcome == 'failure'
+        run: |
+          # Tell a real advisory apart from a transient or compile failure, so a
+          # network error does not masquerade as a "dependency vulnerability".
+          if grep -q '^Vulnerability #' govulncheck.txt; then
+            echo "kind=vulnerability" >> "$GITHUB_OUTPUT"
+          else
+            echo "kind=error" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open or update the tracking issue
+        if: steps.classify.outputs.kind == 'vulnerability'
+        uses: actions/github-script@v7
+        env:
+          REPORT_PATH: govulncheck.txt
+        with:
+          script: |
+            const fs = require('fs');
+            const title = 'Dependency vulnerability scan failed';
+            const report = fs.readFileSync(process.env.REPORT_PATH, 'utf8').slice(0, 60000);
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const header = [
+              `\`govulncheck\` on \`${context.ref}\` (\`${context.sha.slice(0, 12)}\`) failed at ${new Date().toISOString()}.`,
+              '',
+              `Run: ${runUrl}`,
+              '',
+            ].join('\n');
+            const body = `${header}\`\`\`\n${report}\n\`\`\`\n`;
+            const q = `repo:${context.repo.owner}/${context.repo.repo} is:issue is:open in:title "${title}"`;
+            const found = await github.rest.search.issuesAndPullRequests({ q, per_page: 1 });
+            if (found.data.total_count > 0) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: found.data.items[0].number,
+                body,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+              });
+            }
+
+      - name: Fail the run
+        if: steps.scan.outcome == 'failure'
+        run: exit 1
