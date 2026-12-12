@@ -3,7 +3,8 @@ package stargifts
 import "testing"
 
 func TestStarterGiftAssets(t *testing.T) {
-	for _, name := range []string{"heart", "bear", "box"} {
+	for _, gift := range starterGifts {
+		name := gift.asset
 		t.Run(name, func(t *testing.T) {
 			filename := name + ".json"
 			data, err := starterAssets.ReadFile("starter/" + filename)

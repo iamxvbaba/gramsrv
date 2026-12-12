@@ -1,7 +1,8 @@
 # giftfetch: snapshotting the official Star-gift catalog
 
-On startup, telesrv fills an empty Star Gift catalog with three built-in
-regular gifts: Heart, Teddy Bear, and Gift Box. These gifts use local animated
+On startup, telesrv fills an empty Star Gift catalog with ten built-in
+regular gifts: Heart, Teddy Bear, Gift Box, Birthday Cake, Ring, Trophy,
+Rose, Bouquet, Diamond, and Rocket. These gifts use local animated
 stickers and can be sent for Stars. If the catalog already contains any gift,
 including a disabled gift, startup leaves it alone.
 
