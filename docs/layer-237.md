@@ -655,3 +655,13 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - `feed.setForYouSettings` validates UTF-8 on `translate_to_lang`, matching the
   `do_not_translate_langs` list, so invalid bytes are rejected with `LIMIT_INVALID`
   instead of reaching the store.
+
+### Thirty-eighth review follow-ups
+
+- When `FeedSourcesSettings` is absent, a pre-237 session (below
+  `feedAddedMinLayer`) has its legacy `filter_id` honoured and adopted as the
+  stored selection, so folder switching keeps working; a 237+ session without
+  settings keeps its stored multi-folder selection.
+- `ensureNewsFeed` rebuilds a non-object app-config body (empty/`[]`/malformed) as
+  a minimal object carrying `news_feed`, so the published mode is never absent and
+  cannot diverge from the server-side gate.

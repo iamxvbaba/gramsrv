@@ -210,6 +210,14 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 		// absence is false, so the exclusion can be turned off.
 		excludeArchive = sourceSettings.Flags.Has(0)
 		persistSources = valid || excludeArchive != storedExclude
+	} else if !servedAdded && LayerFrom(ctx) < feedAddedMinLayer {
+		// No FeedSourcesSettings from a pre-237 session: the legacy filter_id is its
+		// only way to pick a folder, so honour it and adopt it as the stored
+		// selection (so feed.getSettings stays consistent). A 237+ session without
+		// settings keeps its stored multi-folder selection.
+		selection = []int{req.FilterID}
+		persistSelection = append([]int{}, selection...)
+		persistSources = true
 	}
 	// Effective source set for collection: strip the archive folder when excluded;
 	// if nothing is left the exclusion cannot be honored, so serve the legacy source

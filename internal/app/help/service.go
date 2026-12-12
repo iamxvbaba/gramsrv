@@ -369,7 +369,11 @@ func ensureNewsFeed(cfg domain.AppConfig, mode domain.NewsFeedMode) domain.AppCo
 	desired := domain.ResolveNewsFeedMode(string(mode))
 	var values map[string]json.RawMessage
 	if err := json.Unmarshal(cfg.JSON, &values); err != nil {
-		return cfg
+		// A body that is not a JSON object (empty, [], malformed) cannot carry the
+		// key; rebuild it as a minimal object so the published news_feed mode still
+		// matches the server-side gate instead of being absent (which turns News off
+		// client-side).
+		values = map[string]json.RawMessage{}
 	}
 	if values == nil {
 		// A JSON `null` body unmarshals to a nil map; treat it as an empty object.

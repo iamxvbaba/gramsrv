@@ -71,3 +71,13 @@ func TestNewsFeedModeUnrecognisedFailsClosed(t *testing.T) {
 		t.Fatalf("news_feed = %v, want disabled for an unrecognised mode", values["news_feed"])
 	}
 }
+
+// A stored body that is not a JSON object (here []) still gets the news_feed key,
+// so the published mode matches the server-side gate.
+func TestNewsFeedUnmarshalableBodyGetsKey(t *testing.T) {
+	custom := walletOperatorConfig{domain.AppConfig{Client: "tdesktop", Hash: defaultAppConfigHash + 100, JSON: []byte(`[]`)}}
+	values := walletConfigValues(t, NewService(custom, nil, WithNewsFeed(domain.NewsFeedDisabled)))
+	if values["news_feed"] != "disabled" {
+		t.Fatalf("news_feed = %v, want disabled for a non-object body", values["news_feed"])
+	}
+}

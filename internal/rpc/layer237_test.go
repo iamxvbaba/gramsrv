@@ -523,6 +523,44 @@ func TestLayer237FeedFirstReadPersistsLegacySelection(t *testing.T) {
 	}
 }
 
+// A pre-237 session expresses its folder through the legacy filter_id, which is
+// honoured (and adopted) even when a multi-folder selection is stored.
+func TestLayer237FeedLegacyFilterIDHonouredForPre237(t *testing.T) {
+	f := newFeedFixture(t)
+	if err := f.feed.SetFeedSources(f.ctx, f.viewer.ID, []int{domain.DialogMainFolderID, 2}, false); err != nil {
+		t.Fatalf("SetFeedSources: %v", err)
+	}
+	page, err := f.router.onFeedGetFeed(WithLayer(f.viewerCtx(), 236), &tg.FeedGetFeedRequest{Limit: 10, FilterID: domain.DialogMainFolderID})
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	if ids := page.(*tg.FeedFeedMessages).Settings.GetFilterIDs(); len(ids) != 1 || ids[0] != domain.DialogMainFolderID {
+		t.Fatalf("pre-237 echoed filter_ids = %v, want [%d]", ids, domain.DialogMainFolderID)
+	}
+	stored, found, err := f.feed.GetFeedSettings(f.ctx, f.viewer.ID)
+	if err != nil || !found {
+		t.Fatalf("GetFeedSettings found=%v err=%v", found, err)
+	}
+	if len(stored.FilterIDs) != 1 || stored.FilterIDs[0] != domain.DialogMainFolderID {
+		t.Fatalf("pre-237 filter_id not adopted: %v", stored.FilterIDs)
+	}
+}
+
+// A 237+ session without FeedSourcesSettings keeps its stored selection.
+func TestLayer237Feed237WithoutSettingsKeepsStored(t *testing.T) {
+	f := newFeedFixture(t)
+	if err := f.feed.SetFeedSources(f.ctx, f.viewer.ID, []int{domain.DialogMainFolderID, 2}, false); err != nil {
+		t.Fatalf("SetFeedSources: %v", err)
+	}
+	page, err := f.router.onFeedGetFeed(WithLayer(f.viewerCtx(), 237), &tg.FeedGetFeedRequest{Limit: 10, FilterID: domain.DialogMainFolderID})
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	if ids := page.(*tg.FeedFeedMessages).Settings.GetFilterIDs(); len(ids) != 2 || ids[1] != 2 {
+		t.Fatalf("237 no-settings filter_ids = %v, want the stored [%d 2]", ids, domain.DialogMainFolderID)
+	}
+}
+
 // An invalid-UTF-8 translate_to_lang is rejected like the do-not-translate list.
 func TestLayer237SetForYouRejectsInvalidLang(t *testing.T) {
 	r := New(Config{}, Deps{Feed: memory.NewFeedStore()}, zaptest.NewLogger(t), clock.System)
@@ -1247,14 +1285,14 @@ func TestLayer237FeedExcludeArchiveEmptyFallsBack(t *testing.T) {
 	}
 }
 
-// A getFeed without FeedSourcesSettings serves and echoes the viewer's stored
-// selection, so feed.getFeed and feed.getSettings agree.
+// A 237+ getFeed without FeedSourcesSettings serves and echoes the viewer's
+// stored selection, so feed.getFeed and feed.getSettings agree.
 func TestLayer237FeedNoSettingsServesStoredSelection(t *testing.T) {
 	f := newFeedFixture(t)
 	if err := f.feed.SetFeedSources(f.ctx, f.viewer.ID, []int{domain.DialogMainFolderID, 2}, true); err != nil {
 		t.Fatalf("SetFeedSources: %v", err)
 	}
-	page, err := f.router.onFeedGetFeed(f.viewerCtx(), &tg.FeedGetFeedRequest{Limit: 10})
+	page, err := f.router.onFeedGetFeed(WithLayer(f.viewerCtx(), 237), &tg.FeedGetFeedRequest{Limit: 10})
 	if err != nil {
 		t.Fatalf("getFeed: %v", err)
 	}
@@ -1267,7 +1305,7 @@ func TestLayer237FeedNoSettingsServesStoredSelection(t *testing.T) {
 	}
 	// A viewer with no stored selection still falls back to the legacy filter_id.
 	empty := newFeedFixture(t)
-	page2, err := empty.router.onFeedGetFeed(empty.viewerCtx(), &tg.FeedGetFeedRequest{Limit: 10, FilterID: 0})
+	page2, err := empty.router.onFeedGetFeed(WithLayer(empty.viewerCtx(), 237), &tg.FeedGetFeedRequest{Limit: 10, FilterID: 0})
 	if err != nil {
 		t.Fatalf("getFeed(no stored): %v", err)
 	}
