@@ -748,7 +748,7 @@ type SIMBindService interface {
 	Confirm(ctx context.Context, userID int64, phoneCodeHash, phoneCode string, authKeyID [8]byte) (domain.SIMBindState, error)
 	RequestOutbound(ctx context.Context, userID int64) (domain.SIMBindChallenge, error)
 	ConfirmOutbound(ctx context.Context, userID int64, token string, authKeyID [8]byte) (domain.SIMBindState, error)
-	ReportState(ctx context.Context, userID int64, simPresent, simPresentReported, simChanged bool) (domain.SIMBindState, error)
+	ReportState(ctx context.Context, userID int64, simChanged bool) (domain.SIMBindState, error)
 	ReportDiagnostics(ctx context.Context, userID int64, events int) (domain.SIMBindState, error)
 	// ProjectPrimary reports whether the deployment opts into projecting
 	// authorization.sim_bind_primary (TELESRV_SIM_BIND_PROJECT_PRIMARY).

@@ -206,7 +206,7 @@ func (r *Router) onAccountReportSimState(ctx context.Context, req *tg.AccountRep
 	if err := r.checkSIMBindRateLimit(ctx, simBindReportRatePrefix, 60, time.Hour); err != nil {
 		return nil, err
 	}
-	state, err := service.ReportState(ctx, userID, req.GetSimPresent(), req.Flags.Has(0), req.GetSimChanged())
+	state, err := service.ReportState(ctx, userID, req.GetSimChanged())
 	if err != nil {
 		return nil, r.simBindRPCError(ctx, userID, err)
 	}

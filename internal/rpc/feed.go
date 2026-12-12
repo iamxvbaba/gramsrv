@@ -154,7 +154,7 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	if limit <= 0 {
 		limit = 20
 	}
-	if limit > domain.MaxFeedLimit || req.AddOffset < 0 || req.FilterID < 0 {
+	if limit > domain.MaxFeedLimit || req.AddOffset < 0 || req.AddOffset > domain.MaxFeedLimit || req.FilterID < 0 {
 		return nil, limitInvalidErr()
 	}
 

@@ -715,9 +715,18 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 
 ### Forty-fourth review follow-ups
 
-- `account.reportSimState` only weakens a bind when the client reports a change or
-  explicitly reports the SIM absent (`sim_present` present and false); an omitted
-  `sim_present` flag no longer weakens a healthy primary bind.
+- `account.reportSimState` weakens a bound state only on an explicit `sim_changed`;
+  the optional `sim_present` flag is informational (`sim_present:flags.0?true`
+  cannot express "absent" distinctly from "unreported"), so omitting it never
+  weakens a healthy primary bind.
 - Unknown SIM-bind store failures are logged (`account_simbind` `simBindRPCError`)
   before returning INTERNAL, so a backend failure is distinguishable from a client
   error.
+
+### Forty-fifth review follow-ups
+
+- Removed the unreachable `sim_present`-absent weaken branch from
+  `simbind.ReportState` (the `sim_present` value and its "reported" bit were the
+  same expression); the service/handler now take only `simChanged`.
+- `feed.getFeed` rejects an `add_offset` above `MaxFeedLimit`, preventing the
+  `limit + add_offset + 1` capacity computation from overflowing.
