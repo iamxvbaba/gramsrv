@@ -11,6 +11,11 @@ on:
     tags-ignore:
       - "**"
   pull_request:
+  # A merge queue re-runs this workflow on the would-be merge commit against
+  # the latest main, so a check that drifted while the PR sat open -- a new
+  # govulncheck advisory, a moved base -- blocks the merge instead of failing
+  # main after it. Requires the merge queue and required checks on main.
+  merge_group:
   workflow_dispatch:
   workflow_call:
 
