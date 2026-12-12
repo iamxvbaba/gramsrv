@@ -904,3 +904,11 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   channel, so it carries no metadata for content it did not return.
 - Corrected the stale "Thirty-fifth review follow-ups" note about
   `feed.getHiddenChannels` projecting only the requested page.
+
+### Fifty-eighth review follow-ups
+
+- The nil-receiver `defaultAppConfig` fallback now publishes
+  `news_feed:"disabled"` (fail closed) instead of `enabled`, so a typed-nil
+  `*help.Service` cannot advertise a News mode the RPC gate denies. The unused
+  `defaultAppConfigHashFor` helper (which hardcoded `NewsFeedEnabled`) was
+  removed; `TestAppConfigPremiumKeys` asserts the nil-service config is disabled.

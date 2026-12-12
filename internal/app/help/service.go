@@ -194,8 +194,12 @@ func NewService(appConfigs store.AppConfigStore, countries store.CountryStore, o
 	return s
 }
 
+// defaultAppConfig is the nil-receiver fallback. It fails closed like the rest of
+// the News wiring: with no configured service the published news_feed mode is
+// disabled, so a typed-nil *Service can never advertise `enabled` while the RPC
+// gate denies feed.*.
 func defaultAppConfig(mapboxToken string) domain.AppConfig {
-	return defaultAppConfigWithPremiumBot(mapboxToken, domain.PremiumBotUser().Username, false, domain.NewsFeedEnabled)
+	return defaultAppConfigWithPremiumBot(mapboxToken, domain.PremiumBotUser().Username, false, domain.NewsFeedDisabled)
 }
 
 func defaultAppConfigWithPremiumBot(mapboxToken, premiumBotUsername string, walletAvailable bool, newsFeed domain.NewsFeedMode) domain.AppConfig {
@@ -234,10 +238,6 @@ func defaultAppConfigJSONWithPremiumBot(mapboxToken, premiumBotUsername string, 
 	}
 	tokenJSON := string(token)
 	return []byte(tdesktopDefaultAppConfigBase + tdesktopNoForwardsAppConfig + premiumFragment + androidInvoiceBilling + wallet + resale + news + `,"tdesktop_config_map":{"maps":` + tokenJSON + `,"geo":` + tokenJSON + `,"bmaps":` + tokenJSON + `,"bgeo":` + tokenJSON + `}}`)
-}
-
-func defaultAppConfigHashFor(mapboxToken string) int {
-	return defaultAppConfigHashForPremiumBot(mapboxToken, domain.PremiumBotUser().Username, false, domain.NewsFeedEnabled)
 }
 
 func defaultAppConfigHashForPremiumBot(mapboxToken, premiumBotUsername string, walletAvailable bool, newsFeed domain.NewsFeedMode) int {
