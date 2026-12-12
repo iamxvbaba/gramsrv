@@ -2,11 +2,12 @@ name: Vulnerability scan
 
 # govulncheck consults a live database, so a commit that passed CI can start
 # failing when a new advisory is published, with no code change -- exactly how
-# a green PR can go red on the merge to main. CI runs the same scan on every
-# pull request and merge group, which catches it before the merge. This
-# scheduled run is the safety net for the case where nothing is merging: it
-# detects the drift on main within a day, records it as a tracked issue, and
-# fails so the red is not a surprise on the next unrelated push.
+# a green PR can go red on the merge to main. CI runs the scan on every pull
+# request, so drift in a PR is caught; but a PR that was green can still merge
+# after the database changes, because a personal-account repository cannot use
+# a merge queue to re-validate at merge time. This scheduled run is the safety
+# net: it detects the drift on main within a day, records it as a tracked
+# issue, and fails, so the red is not a surprise on the next unrelated push.
 #
 # Fix for a finding here: bump the flagged module (or the go directive) in
 # go.mod, not the scan.

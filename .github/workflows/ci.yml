@@ -11,10 +11,12 @@ on:
     tags-ignore:
       - "**"
   pull_request:
-  # A merge queue re-runs this workflow on the would-be merge commit against
-  # the latest main, so a check that drifted while the PR sat open -- a new
-  # govulncheck advisory, a moved base -- blocks the merge instead of failing
-  # main after it. Requires the merge queue and required checks on main.
+  # GitHub's merge queue is unavailable for personal-account repositories, so
+  # this trigger fires nothing here today. It is kept because it is correct and
+  # free for the day the repository moves under an organization: the queue then
+  # re-runs this workflow on the would-be merge commit against the latest main.
+  # Until then the practical guarantee is required checks plus "up to date
+  # before merging" on main, backed by the scheduled scan in security.yml.
   merge_group:
   workflow_dispatch:
   workflow_call:
