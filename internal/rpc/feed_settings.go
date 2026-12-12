@@ -227,31 +227,6 @@ func (r *Router) onFeedGetHiddenChannels(ctx context.Context, req *tg.FeedGetHid
 		entries = stored
 	}
 
-	// Resolve the channel projections once: they back both the query filter and
-	// the chats vector.
-	channelIDs := make([]int64, 0, len(entries))
-	for _, entry := range entries {
-		if entry.Peer.Type == domain.PeerTypeChannel {
-			channelIDs = append(channelIDs, entry.Peer.ID)
-		}
-	}
-	channelByID := map[int64]domain.Channel{}
-	if len(channelIDs) > 0 && r.deps.Channels != nil {
-		views, err := r.deps.Channels.GetChannels(ctx, userID, channelIDs)
-		if err != nil {
-			// A channel-store failure must not look like "no hidden channels".
-			return nil, internalErr()
-		}
-		for _, view := range views {
-			// Skip channels the viewer can no longer read (deleted/forbidden), so a
-			// guessed or stale id cannot surface channel metadata.
-			if view.Channel.ID == 0 || view.Channel.Deleted || view.Forbidden {
-				continue
-			}
-			channelByID[view.Channel.ID] = view.Channel
-		}
-	}
-
 	query := ""
 	if value, ok := req.GetQuery(); ok {
 		query = strings.ToLower(strings.TrimSpace(value))
@@ -260,30 +235,65 @@ func (r *Router) onFeedGetHiddenChannels(ctx context.Context, req *tg.FeedGetHid
 		}
 	}
 
-	matched := make([]store.FeedHiddenChannel, 0, len(entries))
-	for _, entry := range entries {
-		// Only emit entries whose channel still resolves to a readable channel:
-		// otherwise Count/Items advertise a peer whose chat is absent from the
-		// response and the client cannot resolve it.
-		channel, ok := channelByID[entry.Peer.ID]
-		if !ok {
-			continue
+	// Without a title query only the requested page's channels need projecting;
+	// with a query the whole set must be resolved to filter by title.
+	var page []store.FeedHiddenChannel
+	channelByID := map[int64]domain.Channel{}
+	total := len(entries)
+	end := 0
+	if query == "" {
+		if offset > total {
+			offset = total
 		}
-		if query != "" && !strings.Contains(strings.ToLower(channel.Title), query) {
-			continue
+		end = offset + limit
+		if end > total {
+			end = total
 		}
-		matched = append(matched, entry)
+		page = entries[offset:end]
+		resolved, err := r.resolveFeedHiddenChannels(ctx, userID, page)
+		if err != nil {
+			return nil, internalErr()
+		}
+		channelByID = resolved
+		// Drop entries whose channel no longer resolves so Items and Chats agree.
+		kept := page[:0]
+		for _, entry := range page {
+			if _, ok := channelByID[entry.Peer.ID]; ok {
+				kept = append(kept, entry)
+			}
+		}
+		page = kept
+	} else {
+		allByID, err := r.resolveFeedHiddenChannels(ctx, userID, entries)
+		if err != nil {
+			return nil, internalErr()
+		}
+		matched := make([]store.FeedHiddenChannel, 0, len(entries))
+		for _, entry := range entries {
+			channel, ok := allByID[entry.Peer.ID]
+			if !ok {
+				continue
+			}
+			if !strings.Contains(strings.ToLower(channel.Title), query) {
+				continue
+			}
+			matched = append(matched, entry)
+		}
+		total = len(matched)
+		if offset > total {
+			offset = total
+		}
+		end = offset + limit
+		if end > total {
+			end = total
+		}
+		page = matched[offset:end]
+		for _, entry := range page {
+			if channel, ok := allByID[entry.Peer.ID]; ok {
+				channelByID[entry.Peer.ID] = channel
+			}
+		}
 	}
-	total := len(matched)
-
-	if offset > total {
-		offset = total
-	}
-	end := offset + limit
-	if end > total {
-		end = total
-	}
-	page := matched[offset:end]
 
 	items := make([]tg.FeedHiddenChannel, 0, len(page))
 	pageChannels := make([]domain.Channel, 0, len(page))
@@ -307,6 +317,40 @@ func (r *Router) onFeedGetHiddenChannels(ctx context.Context, req *tg.FeedGetHid
 		out.NextOffset = strconv.Itoa(end)
 	}
 	return out, nil
+}
+
+// resolveFeedHiddenChannels resolves the readable channel projections for the
+// given hidden entries, skipping deleted/forbidden views (so a guessed or stale
+// id cannot surface channel metadata).
+func (r *Router) resolveFeedHiddenChannels(ctx context.Context, userID int64, entries []store.FeedHiddenChannel) (map[int64]domain.Channel, error) {
+	channelIDs := make([]int64, 0, len(entries))
+	seen := make(map[int64]struct{}, len(entries))
+	for _, entry := range entries {
+		if entry.Peer.Type != domain.PeerTypeChannel || entry.Peer.ID == 0 {
+			continue
+		}
+		if _, dup := seen[entry.Peer.ID]; dup {
+			continue
+		}
+		seen[entry.Peer.ID] = struct{}{}
+		channelIDs = append(channelIDs, entry.Peer.ID)
+	}
+	channelByID := map[int64]domain.Channel{}
+	if len(channelIDs) == 0 || r.deps.Channels == nil {
+		return channelByID, nil
+	}
+	views, err := r.deps.Channels.GetChannels(ctx, userID, channelIDs)
+	if err != nil {
+		// A channel-store failure must not look like "no hidden channels".
+		return nil, err
+	}
+	for _, view := range views {
+		if view.Channel.ID == 0 || view.Channel.Deleted || view.Forbidden {
+			continue
+		}
+		channelByID[view.Channel.ID] = view.Channel
+	}
+	return channelByID, nil
 }
 
 func (r *Router) onFeedSetChannelHidden(ctx context.Context, req *tg.FeedSetChannelHiddenRequest) (bool, error) {

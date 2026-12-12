@@ -620,3 +620,15 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - `feedResponseHash` now hashes the For-You translation settings
   (`ForYouTranslateToLang`, `ForYouDoNotTranslateLangs`) that the returned
   `settings` carry, so a change from another session invalidates a cached page.
+
+### Thirty-fifth review follow-ups
+
+- `feed.getFeed` hashes the effective source set only when the regular feed is
+  served, so changing the regular source selection does not invalidate a cached
+  Added-tab page.
+- `feed.getHiddenChannels` projects only the requested page's channels when there
+  is no title query (the full set is resolved only for the title-search path).
+- The hidden-from-feed and News-list caps are enforced in the store (a
+  single-statement guard in Postgres, the store lock in memory), so concurrent
+  requests cannot push a set over `MaxFeedChannels` and no row is silently
+  truncated by reads.

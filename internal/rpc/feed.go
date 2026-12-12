@@ -357,7 +357,14 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	if readFound {
 		readFeedPos = feedReadStatePosition(readState)
 	}
-	hash := feedResponseHash(watermarkFilterID, positions, readFeedPos, readFound, settings, filterIDs)
+	// The effective source set only selects the regular feed's content, so it is
+	// hashed only when the regular feed is served; on the Added tab the source
+	// selection is neither used nor persisted.
+	hashSource := filterIDs
+	if servedAdded {
+		hashSource = nil
+	}
+	hash := feedResponseHash(watermarkFilterID, positions, readFeedPos, readFound, settings, hashSource)
 	tgSettings := *tgFeedSettingsFromStore(settings)
 	if req.Hash != 0 && req.Hash == hash {
 		return &tg.FeedFeedMessagesNotModified{Settings: tgSettings}, nil
