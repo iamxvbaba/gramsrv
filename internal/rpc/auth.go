@@ -330,7 +330,7 @@ func (r *Router) onAuthAcceptLoginToken(ctx context.Context, token []byte) (*tg.
 	// display, and it goes through the same geo-attribution resolution as account.getAuthorizations;
 	// there is only this one record, so a single-element batch suffices.
 	boundLocations := r.resolveAuthorizationLocations(ctx, []domain.Authorization{bound})
-	out := r.tgAuthorization(boundLocations[bound.IP], bound, scannerAuthKeyID, int(now.Unix()))
+	out := r.tgAuthorization(boundLocations[bound.IP], bound, scannerAuthKeyID, int(now.Unix()), r.simBindPrimaryAuthKey(ctx, userID))
 	return &out, nil
 }
 

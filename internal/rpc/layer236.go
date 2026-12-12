@@ -17,7 +17,7 @@ import (
 // an unimplemented method).
 func (r *Router) registerLayer236(d *tlprofile.Dispatcher) {
 	r.registerWalletStaking(d)
-	registerRPC[*tg.FeedGetSponsoredMessagesRequest](d, tlprofile.SemanticMethodFeedGetSponsoredMessages, func(ctx context.Context, req *tg.FeedGetSponsoredMessagesRequest) (any, error) {
+	gateFeedHandler(r, d, tlprofile.SemanticMethodFeedGetSponsoredMessages, func(ctx context.Context, req *tg.FeedGetSponsoredMessagesRequest) (any, error) {
 		return r.onFeedGetSponsoredMessages(ctx, req)
 	})
 }

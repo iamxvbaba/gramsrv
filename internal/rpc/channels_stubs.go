@@ -130,6 +130,28 @@ func (r *Router) onChannelsDeleteChannel(ctx context.Context, input tg.InputChan
 	if err != nil {
 		return nil, channelAdminErr(err)
 	}
+	// A deleted channel disappears from every viewer's News "Added" list and
+	// hidden-from-feed set.
+	if r.deps.Feed != nil {
+		if err := r.deps.Feed.RemoveFeedNewsChannelForChannel(ctx, res.Channel.ID); err != nil {
+			r.log.Warn("remove deleted channel from news lists failed",
+				zap.Int64("channel_id", res.Channel.ID), zap.Error(err))
+		}
+		if err := r.deps.Feed.RemoveFeedHiddenChannelForChannel(ctx, res.Channel.ID); err != nil {
+			r.log.Warn("remove deleted channel from hidden lists failed",
+				zap.Int64("channel_id", res.Channel.ID), zap.Error(err))
+		}
+		if mono := res.LinkedMonoforum; mono != nil {
+			if err := r.deps.Feed.RemoveFeedNewsChannelForChannel(ctx, mono.ID); err != nil {
+				r.log.Warn("remove deleted monoforum from news lists failed",
+					zap.Int64("channel_id", mono.ID), zap.Error(err))
+			}
+			if err := r.deps.Feed.RemoveFeedHiddenChannelForChannel(ctx, mono.ID); err != nil {
+				r.log.Warn("remove deleted monoforum from hidden lists failed",
+					zap.Int64("channel_id", mono.ID), zap.Error(err))
+			}
+		}
+	}
 	r.invalidateChannelFullBotInfoCacheForChannel(res.Channel.ID)
 	updates := r.channelStateUpdates(userID, res.Channel)
 	// The monoforum deleted together with the parent must also be sent as a

@@ -11,25 +11,14 @@ import (
 	"go.uber.org/zap/zaptest"
 )
 
-// Layer 236 is the canonical profile of the published schema. The server must
-// admit it, keep it as the session default and never clamp it to an older
-// profile.
-func TestLayer236IsSupportedCanonicalProfile(t *testing.T) {
+// Layer 236 stays a supported exact profile once the canonical schema advances.
+func TestLayer236IsSupportedProfile(t *testing.T) {
 	profile, ok := tlprofile.ResolveProfile(236)
 	if !ok || profile != tlprofile.Profile236 {
 		t.Fatalf("ResolveProfile(236) = %d, %v, want Profile236", profile, ok)
 	}
 	if !isSupportedLayer(236) {
 		t.Fatal("isSupportedLayer(236) = false, want true")
-	}
-	if isSupportedLayer(237) {
-		t.Fatal("isSupportedLayer(237) = true, want false for an ungenerated future layer")
-	}
-	if int(tlprofile.ProfileCanonical) != 236 {
-		t.Fatalf("canonical profile = %d, want 236", tlprofile.ProfileCanonical)
-	}
-	if currentClientLayer != 236 {
-		t.Fatalf("currentClientLayer = %d, want 236", currentClientLayer)
 	}
 }
 

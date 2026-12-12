@@ -415,6 +415,7 @@ func New(cfg Config, deps Deps, log *zap.Logger, clk clock.Clock) *Router {
 	r.registerLayer234(d)
 	r.registerLayer235(d)
 	r.registerLayer236(d)
+	r.registerLayer237(d)
 
 	r.dispatcher = d
 	return r

@@ -9,6 +9,9 @@ import (
 	"github.com/iamxvbaba/td/tgerr"
 	"github.com/iamxvbaba/td/tlprofile"
 	"go.uber.org/zap/zaptest"
+
+	"telesrv/internal/domain"
+	"telesrv/internal/store/memory"
 )
 
 // Layer 235 stays a supported exact profile once the canonical schema advances.
@@ -142,10 +145,12 @@ func TestLayer235EditChannelNewsRejectsMegagroup(t *testing.T) {
 	}
 }
 
-// channels.joinChannel with the Layer 235 for_news flag is rejected: this server
-// has no per-subscriber News list, and channel.in_news is channel-wide.
-func TestLayer235JoinChannelForNewsRejected(t *testing.T) {
+// channels.joinChannel with the Layer 235 for_news flag joins the channel and
+// records it in the caller's per-user News "Added" list (feed.getFeed). The
+// caller here already owns the channel, which exercises the already-member path.
+func TestLayer235JoinChannelForNewsAddsToNewsFeed(t *testing.T) {
 	f := newRPCChannelFixture(t)
+	f.router.deps.Feed = memory.NewFeedStore()
 	owner := f.user(23504, "15550023504", "Owner")
 	created, err := f.router.onChannelsCreateChannel(f.userCtx(owner), &tg.ChannelsCreateChannelRequest{
 		Title:     "News Source",
@@ -155,7 +160,44 @@ func TestLayer235JoinChannelForNewsRejected(t *testing.T) {
 		t.Fatalf("create broadcast channel: %v", err)
 	}
 	channel := created.(*tg.Updates).Chats[0].(*tg.Channel)
+	result, err := f.router.onChannelsJoinChannelForNews(f.userCtx(owner), inputChannel(channel))
+	if err != nil {
+		t.Fatalf("for_news join: %v", err)
+	}
+	if _, ok := result.(*tg.MessagesChatInviteJoinResultOk); !ok {
+		t.Fatalf("for_news join result = %T, want chatInviteJoinResultOk", result)
+	}
+	added, err := f.router.deps.Feed.IsFeedNewsChannel(f.ctx, owner.ID, channel.ID)
+	if err != nil || !added {
+		t.Fatalf("news channel recorded = %v, err = %v, want true", added, err)
+	}
+}
+
+// Without a Feed store the for_news join cannot record the News list and fails
+// closed rather than silently performing a plain join.
+func TestLayer235JoinChannelForNewsWithoutFeedRejected(t *testing.T) {
+	f := newRPCChannelFixture(t)
+	owner := f.user(23505, "15550023505", "Owner")
+	created, err := f.router.onChannelsCreateChannel(f.userCtx(owner), &tg.ChannelsCreateChannelRequest{
+		Title:     "News Source",
+		Broadcast: true,
+	})
+	if err != nil {
+		t.Fatalf("create broadcast channel: %v", err)
+	}
+	channel := created.(*tg.Updates).Chats[0].(*tg.Channel)
 	if _, err := f.router.onChannelsJoinChannelForNews(f.userCtx(owner), inputChannel(channel)); !tgerr.Is(err, "NOT_IMPLEMENTED") {
-		t.Fatalf("for_news join err = %v, want NOT_IMPLEMENTED", err)
+		t.Fatalf("for_news join without feed err = %v, want NOT_IMPLEMENTED", err)
+	}
+}
+
+// The News-feed policy gate runs before the optional-dependency check: a disabled
+// deployment answers ACCESS_DENIED even when the feed store is not wired, instead
+// of masking the policy error with NOT_IMPLEMENTED.
+func TestLayer235ForNewsGatePrecedesMissingFeed(t *testing.T) {
+	r := New(Config{}, Deps{NewsFeed: domain.NewsFeedDisabled}, zaptest.NewLogger(t), clock.System)
+	ctx := WithUserID(context.Background(), 42)
+	if _, err := r.onChannelsJoinChannelForNews(ctx, &tg.InputChannel{ChannelID: 1, AccessHash: 2}); !tgerr.Is(err, "ACCESS_DENIED") {
+		t.Fatalf("for_news on a disabled feed with no store err = %v, want ACCESS_DENIED", err)
 	}
 }
