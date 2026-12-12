@@ -665,3 +665,11 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - `ensureNewsFeed` rebuilds a non-object app-config body (empty/`[]`/malformed) as
   a minimal object carrying `news_feed`, so the published mode is never absent and
   cannot diverge from the server-side gate.
+
+### Thirty-ninth review follow-ups
+
+- `account.reportSimState` and `account.reportSimBindDiagnostics` now apply the
+  SIM-bind rate limit (`simbind:report:`), so an authenticated session cannot drive
+  unbounded state writes/reads with them.
+- `feed.translatePosts` validates `to_lang` as UTF-8, matching
+  `feed.setForYouSettings`.

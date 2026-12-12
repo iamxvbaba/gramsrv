@@ -283,6 +283,20 @@ func TestLayer237FeedTranslatePostsText(t *testing.T) {
 	}
 }
 
+// feed.translatePosts rejects invalid-UTF-8 to_lang like setForYouSettings.
+func TestLayer237FeedTranslatePostsInvalidLang(t *testing.T) {
+	svc := &captureTranslationService{}
+	r := New(Config{}, Deps{Translation: svc}, zaptest.NewLogger(t), clock.System)
+	ctx := WithUserID(context.Background(), 42)
+	req := &tg.FeedTranslatePostsRequest{
+		ToLang: "\xff\xfe",
+		Posts:  []tg.InputFeedPostClass{&tg.InputFeedPostText{Text: tg.TextWithEntities{Text: "hola"}}},
+	}
+	if _, err := r.onFeedTranslatePosts(ctx, req); err == nil {
+		t.Fatal("translatePosts accepted an invalid-UTF-8 to_lang")
+	}
+}
+
 // feed.getFeed serves the News "Added" feed only when the Added tab is selected
 // (feed.setSelectedTab(open_added)); it is restricted to the added channels.
 func TestLayer237FeedUsesAddedNewsChannels(t *testing.T) {

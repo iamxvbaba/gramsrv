@@ -49,6 +49,7 @@ func simBindUnavailableErr() error {
 const (
 	simBindRequestRatePrefix = "simbind:request:"
 	simBindConfirmRatePrefix = "simbind:confirm:"
+	simBindReportRatePrefix  = "simbind:report:"
 )
 
 // checkSIMBindRateLimit bounds challenge issuance and guesses per caller. Without
@@ -201,6 +202,9 @@ func (r *Router) onAccountReportSimState(ctx context.Context, req *tg.AccountRep
 	if err != nil {
 		return nil, err
 	}
+	if err := r.checkSIMBindRateLimit(ctx, simBindReportRatePrefix, 60, time.Hour); err != nil {
+		return nil, err
+	}
 	state, err := service.ReportState(ctx, userID, req.GetSimPresent(), req.GetSimChanged())
 	if err != nil {
 		return nil, simBindRPCError(err)
@@ -218,6 +222,9 @@ func (r *Router) onAccountReportSimBindDiagnostics(ctx context.Context, req *tg.
 	}
 	service, err := r.simBindService()
 	if err != nil {
+		return nil, err
+	}
+	if err := r.checkSIMBindRateLimit(ctx, simBindReportRatePrefix, 60, time.Hour); err != nil {
 		return nil, err
 	}
 	state, err := service.ReportDiagnostics(ctx, userID, len(req.Events))

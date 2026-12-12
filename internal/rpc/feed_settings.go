@@ -407,7 +407,7 @@ func (r *Router) onFeedTranslatePosts(ctx context.Context, req *tg.FeedTranslate
 	if err := r.requireTranslationUser(ctx, userID); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(req.ToLang) == "" || len(req.ToLang) > domain.MaxTranslationLanguageBytes {
+	if strings.TrimSpace(req.ToLang) == "" || len(req.ToLang) > domain.MaxTranslationLanguageBytes || !utf8.ValidString(req.ToLang) {
 		return nil, toLangInvalidErr()
 	}
 
