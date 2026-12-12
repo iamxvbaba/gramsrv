@@ -154,7 +154,7 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	if limit <= 0 {
 		limit = 20
 	}
-	if limit > domain.MaxFeedLimit || req.AddOffset < 0 || req.AddOffset > domain.MaxFeedLimit || req.FilterID < 0 || req.FilterID > math.MaxInt32 {
+	if limit > domain.MaxFeedLimit || req.AddOffset < 0 || req.FilterID < 0 || req.FilterID > math.MaxInt32 {
 		return nil, limitInvalidErr()
 	}
 
@@ -289,8 +289,11 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 
 	// Fetch newest-first pages per channel. The per-channel page must cover the
 	// request plus any cursor skip; it is bounded so a viewer following hundreds
-	// of channels cannot make one getFeed unbounded.
-	perChannel := min(limit+req.AddOffset+1, domain.MaxFeedLimit)
+	// of channels cannot make one getFeed unbounded. add_offset is only a skip
+	// count, so clamp it for this computation rather than rejecting a large value
+	// (the result is capped at MaxFeedLimit anyway), which keeps it overflow-safe.
+	addOffset := min(req.AddOffset, domain.MaxFeedLimit)
+	perChannel := min(limit+addOffset+1, domain.MaxFeedLimit)
 	// The News "Added" feed is served only when the viewer has selected the Added
 	// tab (feed.setSelectedTab(open_added)) *and* has News channels. The tab is
 	// decided by the same cheap check readFeed uses for the read-watermark key, so
@@ -968,12 +971,20 @@ func (r *Router) feedCollectChannelPosts(ctx context.Context, userID int64, chan
 			continue
 		}
 		if history.Channel.ID != 0 {
-			channelByID[history.Channel.ID] = history.Channel
+			if _, hidden := hiddenIDs[history.Channel.ID]; !hidden {
+				channelByID[history.Channel.ID] = history.Channel
+			}
 		}
 		for _, extra := range history.Channels {
-			if extra.ID != 0 {
-				channelByID[extra.ID] = extra
+			if extra.ID == 0 {
+				continue
 			}
+			// A referenced/linked channel the viewer hid must not have its metadata
+			// surfaced (and hashed) either.
+			if _, hidden := hiddenIDs[extra.ID]; hidden {
+				continue
+			}
+			channelByID[extra.ID] = extra
 		}
 		for _, post := range history.Messages {
 			// The feed surface lists posts, not the channel's service log
@@ -1139,7 +1150,9 @@ func (r *Router) feedForYouPosts(ctx context.Context, userID int64, limit int, q
 			continue
 		}
 		if history.Channel.ID != 0 {
-			channelByID[history.Channel.ID] = history.Channel
+			if _, hidden := hiddenIDs[history.Channel.ID]; !hidden {
+				channelByID[history.Channel.ID] = history.Channel
+			}
 		}
 		for _, post := range history.Messages {
 			if post.Deleted || post.Action != nil || strings.TrimSpace(post.Body) == "" {

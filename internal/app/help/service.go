@@ -386,18 +386,19 @@ func (s *Service) ensureNewsFeed(cfg domain.AppConfig, mode domain.NewsFeedMode)
 	var values map[string]json.RawMessage
 	if err := json.Unmarshal(cfg.JSON, &values); err != nil {
 		// A body that is not a JSON object (empty, [], malformed) cannot carry the
-		// key; rebuild it as a minimal object so the published news_feed mode still
-		// matches the server-side gate instead of being absent (which turns News off
-		// client-side). Log it so the dropped operator content is observable.
-		s.log.Warn("stored app config body is not a JSON object; rebuilding it with only news_feed",
+		// key. Replacing it with a minimal object would drop every default/operator
+		// key the client expects, so fall back to the known-good synthesized default,
+		// which already carries the correct news_feed value. Log the corrupt row so
+		// it is observable.
+		s.log.Warn("stored app config body is not a JSON object; falling back to the default config",
 			zap.Int("hash", cfg.Hash), zap.Error(err))
-		values = map[string]json.RawMessage{}
+		return defaultAppConfigWithPremiumBot(s.mapboxToken, s.premiumBot, s.walletEnabled, mode)
 	}
 	if values == nil {
-		// A JSON `null` body unmarshals to a nil map; treat it as an empty object.
-		s.log.Warn("stored app config body is JSON null; rebuilding it with only news_feed",
+		// A JSON `null` body unmarshals to a nil map; fall back to the default too.
+		s.log.Warn("stored app config body is JSON null; falling back to the default config",
 			zap.Int("hash", cfg.Hash))
-		values = map[string]json.RawMessage{}
+		return defaultAppConfigWithPremiumBot(s.mapboxToken, s.premiumBot, s.walletEnabled, mode)
 	}
 	current := ""
 	if raw, exists := values["news_feed"]; exists {

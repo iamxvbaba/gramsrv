@@ -1186,6 +1186,56 @@ func TestLayer237FeedHiddenChannelsNotRead(t *testing.T) {
 	}
 }
 
+// linkedHiddenChannels injects a hidden channel as a referenced
+// (history.Channels) projection, so the hidden filter on that path can be
+// exercised.
+type linkedHiddenChannels struct {
+	*appchannels.Service
+	hidden domain.Channel
+}
+
+func (c *linkedHiddenChannels) GetHistory(ctx context.Context, userID int64, filter domain.ChannelHistoryFilter) (domain.ChannelHistory, error) {
+	history, err := c.Service.GetHistory(ctx, userID, filter)
+	if err != nil {
+		return history, err
+	}
+	history.Channels = append(history.Channels, c.hidden)
+	return history, nil
+}
+
+// A hidden channel surfaced as a referenced channel by GetHistory is not returned
+// in the chats vector.
+func TestLayer237FeedHiddenLinkedChannelNotSurfaced(t *testing.T) {
+	f := newFeedFixture(t)
+	visible := f.broadcast(f.viewer.ID, "", "Visible Linked")
+	f.post(visible.ID, f.viewer.ID, 1, "one", 1700000100)
+	hidden := f.broadcast(f.viewer.ID, "", "Hidden Linked")
+	if err := f.feed.SetFeedHiddenChannel(f.ctx, f.viewer.ID, domain.Peer{Type: domain.PeerTypeChannel, ID: hidden.ID}, 10); err != nil {
+		t.Fatalf("SetFeedHiddenChannel: %v", err)
+	}
+	f.router.deps.Channels = &linkedHiddenChannels{Service: f.channels(), hidden: hidden}
+	page, err := f.router.onFeedGetFeed(f.viewerCtx(), &tg.FeedGetFeedRequest{Limit: 10})
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	for _, chat := range page.(*tg.FeedFeedMessages).Chats {
+		if channel, ok := chat.(*tg.Channel); ok && channel.ID == hidden.ID {
+			t.Fatal("hidden linked channel surfaced in the chats vector")
+		}
+	}
+}
+
+// A large add_offset is a skip count, not a rejection: it is clamped for the
+// page-size computation and simply yields an empty page past the end.
+func TestLayer237FeedLargeAddOffsetNotRejected(t *testing.T) {
+	f := newFeedFixture(t)
+	channel := f.broadcast(f.viewer.ID, "", "AddOffset")
+	f.post(channel.ID, f.viewer.ID, 1, "one", 1700000100)
+	if _, err := f.router.onFeedGetFeed(f.viewerCtx(), &tg.FeedGetFeedRequest{Limit: 10, AddOffset: domain.MaxFeedLimit + 1}); err != nil {
+		t.Fatalf("getFeed with a large add_offset: %v", err)
+	}
+}
+
 // exclude_archive is applied to the effective source set for collection/echo,
 // while the raw selection (including the archive folder) is what gets stored, so
 // toggling exclude_archive off can restore it.

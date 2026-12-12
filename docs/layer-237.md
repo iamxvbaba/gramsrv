@@ -958,3 +958,19 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - Corrected the `rpc.newsFeedMode` comment: the unset/zero value resolves to
   disabled (only `config.Load` applies the enabled default), matching
   `rpc.Deps.NewsFeed`.
+
+### Sixty-third review follow-ups
+
+- `help.ensureNewsFeed` falls back to the full synthesized default config
+  (`defaultAppConfigWithPremiumBot`, which already carries the correct
+  `news_feed`) when a stored body is not a JSON object or is `null`, instead of
+  serving a minimal object that dropped every default/operator key; the corrupt
+  row hash is still logged (`TestNewsFeedUnmarshalableBodyGetsKey` now also asserts
+  a default key survives).
+- `feed.getFeed` no longer rejects an `add_offset` above `MaxFeedLimit` (a
+  compatibility regression for paging clients); it clamps the value used for the
+  per-channel page size, which is overflow-safe and yields the same bounded page.
+- `feedCollectChannelPosts`/`feedForYouPosts` skip hidden ids when adding the
+  `history.Channel`/`history.Channels` referenced-channel projections, so a hidden
+  channel cannot surface (or enter the response hash) via a linked channel
+  (`TestLayer237FeedHiddenLinkedChannelNotSurfaced`).

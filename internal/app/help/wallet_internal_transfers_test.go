@@ -72,12 +72,16 @@ func TestNewsFeedModeUnrecognisedFailsClosed(t *testing.T) {
 	}
 }
 
-// A stored body that is not a JSON object (here []) still gets the news_feed key,
-// so the published mode matches the server-side gate.
+// A stored body that is not a JSON object (here []) falls back to the full default
+// config (not a minimal object), so the client still receives every default key and
+// the published news_feed matches the server-side gate.
 func TestNewsFeedUnmarshalableBodyGetsKey(t *testing.T) {
 	custom := walletOperatorConfig{domain.AppConfig{Client: "tdesktop", Hash: defaultAppConfigHash + 100, JSON: []byte(`[]`)}}
 	values := walletConfigValues(t, NewService(custom, nil, WithNewsFeed(domain.NewsFeedDisabled)))
 	if values["news_feed"] != "disabled" {
 		t.Fatalf("news_feed = %v, want disabled for a non-object body", values["news_feed"])
+	}
+	if _, ok := values["premium_bot_username"]; !ok {
+		t.Fatalf("non-object body did not fall back to the full default config: %v", values)
 	}
 }
