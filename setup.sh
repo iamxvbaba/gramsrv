@@ -34,7 +34,7 @@ PGHOST="127.0.0.1"
 PGPORT="5432"
 REDIS_ADDR="127.0.0.1:6399"
 LISTEN_PORT="2398"
-GO_MIN_MAJOR=1           # GOTOOLCHAIN=auto fetches go1.26.11 (go.mod) on demand
+GO_MIN_MAJOR=1           # GOTOOLCHAIN=auto fetches the go.mod toolchain on demand
 GO_MIN_MINOR=21
 MIGRATE_WAIT=600         # seconds to wait for the server to finish 247 migrations
 
@@ -168,7 +168,7 @@ go_minor=${go_nums#*.}                           # 27.4
 go_minor=${go_minor%%.*}                         # 27
 [[ $go_major =~ ^[0-9]+$ && $go_minor =~ ^[0-9]+$ ]] || die "cannot parse Go version from: $go_ver"
 ((go_major > GO_MIN_MAJOR || (go_major == GO_MIN_MAJOR && go_minor >= GO_MIN_MINOR))) \
-  || die "Go $go_ver is too old; need >= go1.$GO_MIN_MINOR (go.mod wants toolchain go1.26.11, fetched automatically)"
+  || die "Go $go_ver is too old; need >= go1.$GO_MIN_MINOR (GOTOOLCHAIN=auto fetches the go.mod toolchain)"
 export GOTOOLCHAIN=auto
 log "using Go: $go_bin ($go_ver)"
 
