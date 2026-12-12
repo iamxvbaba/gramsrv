@@ -363,6 +363,7 @@ func init() {
 			APIKey: key, IPNSecret: secret, BaseURL: s.get("base_url"), Currency: s.get("currency"),
 		}), true
 	})
+	registerFactory("nano", nanoFromSettings)
 	registerFactory("opennode", func(s Settings) (Provider, bool) {
 		key := s.first("api_key", "key")
 		if key == "" {
