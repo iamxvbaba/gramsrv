@@ -872,3 +872,17 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   `ACCESS_DENIED`/`PREMIUM_ACCOUNT_REQUIRED` even when the feed store is not wired
   instead of masking it with `NOT_IMPLEMENTED`
   (`TestLayer235ForNewsGatePrecedesMissingFeed`).
+
+### Fifty-sixth review follow-ups
+
+- `feed.readFeed` no longer emits an `updateReadFeed` while the Added tab is
+  served: its read marker is stored under a server-internal negative key that is
+  not representable as a client `filter_id`, and echoing `req.FilterID` would
+  advance the client's regular-feed read state to a position the server never
+  recorded for the regular feed (so a later regular `offset_to_max_read` could
+  replay a page). The stored marker still backs an Added-tab
+  `offset_to_max_read` (`TestLayer237ReadFeedAddedSuppressesUpdate`).
+- The stored source selection is re-canonicalized and truncated to
+  `MaxFeedSourceFolders` on read before it drives collection, so a malformed or
+  directly-written `feed_settings` row cannot turn one `getFeed` into an unbounded
+  fan-out of dialog queries (`TestLayer237FeedStoredSourcesBounded`).

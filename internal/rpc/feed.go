@@ -188,7 +188,20 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	excludeArchive := storedExclude
 	persistSources := false
 	if len(storedFilterIDs) > 0 {
-		selection = append([]int{}, storedFilterIDs...)
+		// Re-canonicalize and bound the stored ids before they drive collection:
+		// the request write path caps at MaxFeedSourceFolders, but the store has no
+		// cap, so a malformed or directly-written row could otherwise turn one
+		// getFeed into an unbounded fan-out of dialog queries (and shrink each
+		// folder's channel budget to one).
+		selection = canonicalSourceFilterIDs(storedFilterIDs)
+		if len(selection) > domain.MaxFeedSourceFolders {
+			selection = selection[:domain.MaxFeedSourceFolders]
+		}
+		if len(selection) == 0 {
+			// A stored row with no usable ids serves the legacy fallback rather
+			// than an empty feed.
+			selection = []int{req.FilterID}
+		}
 	}
 	persistSelection := append([]int{}, selection...)
 	if sourceSettings, ok := req.GetSettings(); ok && !servedAdded {
@@ -446,6 +459,7 @@ func (r *Router) onFeedReadFeed(ctx context.Context, req *tg.FeedReadFeedRequest
 	if req.FilterID < 0 || req.FilterID > math.MaxInt32 {
 		return nil, limitInvalidErr()
 	}
+	servedAdded := false
 	if r.deps.Feed != nil {
 		// Write under the tab actually served so the Added tab and the regular
 		// feed keep independent read markers, and a getFeed that fell back to the
@@ -456,7 +470,7 @@ func (r *Router) onFeedReadFeed(ctx context.Context, req *tg.FeedReadFeedRequest
 		if err != nil {
 			return nil, err
 		}
-		servedAdded, err := r.feedServedAdded(ctx, userID, settings.OpenAdded)
+		servedAdded, err = r.feedServedAdded(ctx, userID, settings.OpenAdded)
 		if err != nil {
 			return nil, internalErr()
 		}
@@ -470,6 +484,14 @@ func (r *Router) onFeedReadFeed(ctx context.Context, req *tg.FeedReadFeedRequest
 		}); err != nil {
 			return nil, internalErr()
 		}
+	}
+	if servedAdded {
+		// The Added tab's read marker is server-internal (a negative filter_id key)
+		// and is not representable as a client filter_id. Emitting updateReadFeed
+		// with req.FilterID would advance the client's regular-feed read state to a
+		// position the server never recorded for the regular feed, so suppress it;
+		// the stored marker still backs a later Added-tab offset_to_max_read.
+		return &tg.Updates{Date: int(r.clock.Now().Unix())}, nil
 	}
 	return &tg.Updates{
 		Updates: []tg.UpdateClass{&tg.UpdateReadFeed{

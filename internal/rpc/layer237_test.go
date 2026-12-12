@@ -970,6 +970,57 @@ func TestLayer237ReadFeedRejectsNegativeFilterID(t *testing.T) {
 	}
 }
 
+// The Added tab's read marker is server-internal, so readFeed there does not emit
+// an updateReadFeed that would advance the client's regular-feed read state.
+func TestLayer237ReadFeedAddedSuppressesUpdate(t *testing.T) {
+	f := newFeedFixture(t)
+	news := f.broadcast(f.viewer.ID, "", "Suppress News")
+	if err := f.feed.AddFeedNewsChannel(f.ctx, f.viewer.ID, news.ID, 1700000000); err != nil {
+		t.Fatalf("AddFeedNewsChannel: %v", err)
+	}
+	ctx := WithLayer(f.viewerCtx(), 237)
+	if _, err := f.router.onFeedSetSelectedTab(ctx, &tg.FeedSetSelectedTabRequest{OpenAdded: true}); err != nil {
+		t.Fatalf("setSelectedTab: %v", err)
+	}
+	position := tg.FeedPosition{Date: 1700000900, Peer: &tg.PeerChannel{ChannelID: 556}, ID: 9}
+	result, err := f.router.onFeedReadFeed(ctx, &tg.FeedReadFeedRequest{FilterID: 0, MaxPosition: position})
+	if err != nil {
+		t.Fatalf("readFeed added: %v", err)
+	}
+	updates, ok := result.(*tg.Updates)
+	if !ok || len(updates.Updates) != 0 {
+		t.Fatalf("readFeed on Added = %T %+v, want no updateReadFeed", result, result)
+	}
+	// The server still recorded the tab-internal marker for offset_to_max_read.
+	if state, found, err := f.feed.GetFeedReadState(f.ctx, f.viewer.ID, feedWatermarkFilterID(0, true)); err != nil || !found || state.MsgID != 9 {
+		t.Fatalf("added watermark = %+v found=%v err=%v, want msg 9", state, found, err)
+	}
+	// The regular feed's client-visible marker is untouched.
+	if _, found, err := f.feed.GetFeedReadState(f.ctx, f.viewer.ID, 0); err != nil || found {
+		t.Fatalf("regular watermark found=%v err=%v, want unset", found, err)
+	}
+}
+
+// A stored source selection with more ids than the request path allows is
+// re-canonicalized and truncated on read, so it cannot fan out unboundedly.
+func TestLayer237FeedStoredSourcesBounded(t *testing.T) {
+	f := newFeedFixture(t)
+	ids := make([]int, 0, domain.MaxFeedSourceFolders+40)
+	for i := 1; i <= domain.MaxFeedSourceFolders+40; i++ {
+		ids = append(ids, i)
+	}
+	if err := f.feed.SetFeedSources(f.ctx, f.viewer.ID, ids, false); err != nil {
+		t.Fatalf("SetFeedSources: %v", err)
+	}
+	page, err := f.router.onFeedGetFeed(f.viewerCtx(), &tg.FeedGetFeedRequest{Limit: 10})
+	if err != nil {
+		t.Fatalf("getFeed: %v", err)
+	}
+	if got := page.(*tg.FeedFeedMessages).Settings.GetFilterIDs(); len(got) > domain.MaxFeedSourceFolders {
+		t.Fatalf("echoed filter_ids = %d ids, want at most %d", len(got), domain.MaxFeedSourceFolders)
+	}
+}
+
 // A FeedSourcesSettings selection is persisted and echoed, so feed.getSettings
 // reports the source folders the viewer selected instead of always the defaults.
 func TestLayer237FeedPersistsSources(t *testing.T) {
