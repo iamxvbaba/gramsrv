@@ -116,7 +116,11 @@ var errTranslationPeerInvalid = errors.New("translation peer invalid")
 func (r *Router) checkedTranslationPeer(ctx context.Context, userID int64, input tg.InputPeerClass) (domain.Peer, error) {
 	peer, err := r.checkedDomainPeerFromInputPeer(ctx, userID, input)
 	if err != nil {
-		if tgerr.Is(err, "PEER_ID_INVALID") || tgerr.Is(err, "CHANNEL_INVALID") || tgerr.Is(err, "CHANNEL_PRIVATE") {
+		// A peer that cannot be resolved must answer PEER_ID_INVALID, not INTERNAL.
+		// The resolver returns tgerr codes (channelInvalidErr wraps the domain
+		// errors), but a plain domain error is also accepted here defensively.
+		if errors.Is(err, domain.ErrChannelPrivate) || errors.Is(err, domain.ErrChannelInvalid) ||
+			tgerr.Is(err, "PEER_ID_INVALID") || tgerr.Is(err, "CHANNEL_INVALID") || tgerr.Is(err, "CHANNEL_PRIVATE") {
 			return domain.Peer{}, errTranslationPeerInvalid
 		}
 		return domain.Peer{}, err

@@ -835,6 +835,57 @@ func TestLayer237NewsCapEnforcedByStore(t *testing.T) {
 	}
 }
 
+// For-You falls back to the viewer's own channels when every recommended channel
+// was hidden, instead of serving an empty page.
+func TestLayer237ForYouFallsBackWhenAllRecommendedHidden(t *testing.T) {
+	f := newFeedFixture(t)
+	rec := f.broadcast(f.owner.ID, "foryou_allhidden_public", "ForYou Hidden")
+	f.post(rec.ID, f.owner.ID, 1, "hidden rec", 1700000100)
+	if err := f.feed.SetFeedHiddenChannel(f.ctx, f.viewer.ID, domain.Peer{Type: domain.PeerTypeChannel, ID: rec.ID}, 10); err != nil {
+		t.Fatalf("SetFeedHiddenChannel: %v", err)
+	}
+	own := f.broadcast(f.viewer.ID, "", "Viewer Own")
+	f.post(own.ID, f.viewer.ID, 2, "own post", 1700000200)
+	result, err := f.router.onFeedGetForYou(f.viewerCtx(), &tg.FeedGetForYouRequest{Limit: 5})
+	if err != nil {
+		t.Fatalf("getForYou: %v", err)
+	}
+	found := false
+	for _, item := range result.Items {
+		if m, ok := item.(*tg.FeedItemMessage); ok {
+			if msg, ok := m.Message.(*tg.Message); ok && msg.Message == "own post" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("For-You did not fall back to the viewer's own channels: %#v", result.Items)
+	}
+	for _, chat := range result.Chats {
+		if channel, ok := chat.(*tg.Channel); ok && channel.ID == rec.ID {
+			t.Fatal("hidden recommended channel surfaced in For-You")
+		}
+	}
+}
+
+// A translation of a message in a private channel the viewer cannot access answers
+// PEER_ID_INVALID, not INTERNAL.
+func TestLayer237TranslatePostsPrivateChannel(t *testing.T) {
+	f := newFeedFixture(t)
+	f.router.deps.Translation = &captureTranslationService{}
+	priv := f.broadcast(f.owner.ID, "", "Private Translate")
+	req := &tg.FeedTranslatePostsRequest{
+		ToLang: "en",
+		Posts: []tg.InputFeedPostClass{&tg.InputFeedPost{
+			Peer:  &tg.InputPeerChannel{ChannelID: priv.ID, AccessHash: priv.AccessHash},
+			MsgID: 1,
+		}},
+	}
+	if _, err := f.router.onFeedTranslatePosts(f.viewerCtx(), req); !tgerr.Is(err, "PEER_ID_INVALID") {
+		t.Fatalf("private channel translate err = %v, want PEER_ID_INVALID", err)
+	}
+}
+
 // The News "Added" tab and the regular feed keep independent read watermarks.
 func TestLayer237ReadWatermarkIsTabAware(t *testing.T) {
 	f := newFeedFixture(t)

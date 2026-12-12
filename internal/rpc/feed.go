@@ -506,12 +506,6 @@ func (r *Router) onFeedGetForYou(ctx context.Context, req *tg.FeedGetForYouReque
 		// The prompt alone fills the page; skip the per-channel history reads.
 		channelByID = map[int64]domain.Channel{}
 	}
-	channelIDs := make([]int64, 0, len(channelByID))
-	for id := range channelByID {
-		channelIDs = append(channelIDs, id)
-	}
-	sort.Slice(channelIDs, func(i, j int) bool { return channelIDs[i] < channelIDs[j] })
-
 	// Group same-channel posts into one item even when other channels interleave
 	// them: the posts are date-sorted, so same-channel items are not necessarily
 	// adjacent.
@@ -591,8 +585,16 @@ func (r *Router) onFeedGetForYou(ctx context.Context, req *tg.FeedGetForYouReque
 		Chats: tgChannels(userID, sortedChannels(retainedByID)),
 		Users: r.feedUsers(ctx, userID, keysSorted(retainedSenders)),
 	}
-	if len(posts) > 0 {
-		out.SetRecommendationID(feedRecommendationID(userID, channelIDs, posts[0].ID))
+	if len(posts) > 0 && len(itemChannels) > 0 {
+		// Attribute the recommendation to the channels actually returned.
+		firstRetainedID := 0
+		for _, post := range posts {
+			if _, ok := retainedIDs[post.ChannelID]; ok {
+				firstRetainedID = post.ID
+				break
+			}
+		}
+		out.SetRecommendationID(feedRecommendationID(userID, itemChannels, firstRetainedID))
 	}
 	return out, nil
 }
@@ -1014,6 +1016,7 @@ func (r *Router) feedForYouPosts(ctx context.Context, userID int64, limit int, q
 		return nil, map[int64]domain.Channel{}, nil
 	}
 	channels := make([]domain.Channel, 0, domain.MaxForYouChannels)
+	usedRecommendations := false
 	if recommendations, err := r.deps.Channels.ChannelRecommendations(ctx, userID, domain.ChannelRecommendationsRequest{
 		UserID: userID,
 		Limit:  domain.MaxForYouChannels,
@@ -1025,20 +1028,31 @@ func (r *Router) feedForYouPosts(ctx context.Context, userID int64, limit int, q
 			channels = append(channels, channel)
 		}
 	}
-	if len(channels) == 0 {
+	if len(channels) > 0 {
+		usedRecommendations = true
+	} else {
 		channels = r.feedCandidateChannels(ctx, userID, domain.DialogMainFolderID)
 	}
 	// Drop channels the viewer hid from the feed, before their history is read and
 	// before they enter the chats vector, so For-You honors setChannelHidden.
-	if len(hiddenIDs) > 0 {
-		visible := channels[:0]
-		for _, channel := range channels {
+	dropHidden := func(list []domain.Channel) []domain.Channel {
+		if len(hiddenIDs) == 0 {
+			return list
+		}
+		visible := list[:0]
+		for _, channel := range list {
 			if _, hidden := hiddenIDs[channel.ID]; hidden {
 				continue
 			}
 			visible = append(visible, channel)
 		}
-		channels = visible
+		return visible
+	}
+	channels = dropHidden(channels)
+	// If every recommendation was hidden, fall back to the viewer's own channels so
+	// the surface stays useful instead of serving an empty page.
+	if len(channels) == 0 && usedRecommendations {
+		channels = dropHidden(r.feedCandidateChannels(ctx, userID, domain.DialogMainFolderID))
 	}
 
 	posts := make([]domain.ChannelMessage, 0, len(channels)*3)

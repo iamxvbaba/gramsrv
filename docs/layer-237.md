@@ -689,3 +689,14 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   channels/senders the retained items reference, so the response no longer carries
   metadata for truncated content.
 - `TestFeedGetForYouBounded` asserts the per-request item cap (`<= 2`) again.
+
+### Forty-second review follow-ups
+
+- `checkedTranslationPeer` also maps a plain `domain.ErrChannelPrivate`/
+  `domain.ErrChannelInvalid` to `PEER_ID_INVALID` (defensive; the resolver already
+  returns the `CHANNEL_PRIVATE`/`CHANNEL_INVALID` tgerr codes), so a forbidden
+  channel answers `PEER_ID_INVALID` from `feed.translatePosts` too.
+- `feedForYouPosts` falls back to the viewer's own channels after the hidden
+  filter, so hiding every recommended channel no longer serves an empty For-You.
+- The For-You recommendation id is derived from the retained item channels rather
+  than every fetched channel.
