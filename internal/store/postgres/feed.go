@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/jackc/pgx/v5"
 
@@ -11,6 +12,20 @@ import (
 	"telesrv/internal/store"
 	"telesrv/internal/store/postgres/sqlcgen"
 )
+
+// feedFilterIDsToInt32 validates and converts source folder ids to the int32 the
+// storage column holds, so an out-of-range id is rejected instead of silently
+// wrapped to a different (possibly negative) stored value.
+func feedFilterIDsToInt32(ids []int) ([]int32, error) {
+	out := make([]int32, len(ids))
+	for i, id := range ids {
+		if id > math.MaxInt32 || id < math.MinInt32 {
+			return nil, domain.ErrFeedInvalid
+		}
+		out[i] = int32(id)
+	}
+	return out, nil
+}
 
 // FeedStore implements store.FeedStore on PostgreSQL.
 type FeedStore struct {
@@ -161,9 +176,9 @@ func (s *FeedStore) SetFeedSettings(ctx context.Context, settings store.FeedSett
 	if s == nil || s.db == nil || settings.UserID == 0 {
 		return domain.ErrFeedInvalid
 	}
-	filterIDs := make([]int32, len(settings.FilterIDs))
-	for i, id := range settings.FilterIDs {
-		filterIDs[i] = int32(id)
+	filterIDs, err := feedFilterIDsToInt32(settings.FilterIDs)
+	if err != nil {
+		return err
 	}
 	// for_you_do_not_translate_langs is text[] NOT NULL: pgx encodes a nil slice
 	// as SQL NULL, which a NOT NULL column rejects, so normalize it to an empty
@@ -172,7 +187,7 @@ func (s *FeedStore) SetFeedSettings(ctx context.Context, settings store.FeedSett
 	if langs == nil {
 		langs = []string{}
 	}
-	_, err := s.db.Exec(ctx, `INSERT INTO feed_settings
+	_, err = s.db.Exec(ctx, `INSERT INTO feed_settings
 (user_id,exclude_archive,open_added,expanded_view,filter_ids,for_you_translate_to_lang,for_you_do_not_translate_langs,updated_at)
 VALUES($1,$2,$3,$4,$5,$6,$7,now())
 ON CONFLICT (user_id) DO UPDATE SET
@@ -410,14 +425,14 @@ func (s *FeedStore) SetFeedSources(ctx context.Context, userID int64, filterIDs 
 	}
 	// filter_ids is int[] NOT NULL: pgx encodes a nil slice as SQL NULL, which the
 	// column rejects, so normalize it to an empty array.
-	ids := make([]int32, len(filterIDs))
-	for i, id := range filterIDs {
-		ids[i] = int32(id)
+	ids, err := feedFilterIDsToInt32(filterIDs)
+	if err != nil {
+		return err
 	}
 	if ids == nil {
 		ids = []int32{}
 	}
-	_, err := s.db.Exec(ctx, `INSERT INTO feed_settings (user_id,exclude_archive,filter_ids,for_you_do_not_translate_langs,updated_at)
+	_, err = s.db.Exec(ctx, `INSERT INTO feed_settings (user_id,exclude_archive,filter_ids,for_you_do_not_translate_langs,updated_at)
 VALUES($1,$2,$3,'{}',now())
 ON CONFLICT (user_id) DO UPDATE SET
 exclude_archive=EXCLUDED.exclude_archive,

@@ -278,6 +278,33 @@ func TestLayer237GetHiddenChannelsPaginatesStably(t *testing.T) {
 	}
 }
 
+// A stale hidden row (kept across a leave/ban) must not consume the cap or block a
+// new hide it cannot be listed to remove.
+func TestLayer237SetChannelHiddenPrunesStaleAtCap(t *testing.T) {
+	f := newFeedFixture(t)
+	for i := 0; i < domain.MaxFeedChannels; i++ {
+		peer := domain.Peer{Type: domain.PeerTypeChannel, ID: int64(900000 + i)}
+		if err := f.feed.SetFeedHiddenChannel(f.ctx, f.viewer.ID, peer, 1); err != nil {
+			t.Fatalf("seed hidden %d: %v", i, err)
+		}
+	}
+	channel := f.broadcast(f.viewer.ID, "", "Hide At Cap")
+	input := &tg.InputChannel{ChannelID: channel.ID, AccessHash: channel.AccessHash}
+	if _, err := f.router.onFeedSetChannelHidden(f.viewerCtx(), &tg.FeedSetChannelHiddenRequest{Channel: input, Hidden: true}); err != nil {
+		t.Fatalf("hide at cap with stale rows: %v", err)
+	}
+	entries, _ := f.feed.ListFeedHiddenChannels(f.ctx, f.viewer.ID, domain.MaxFeedChannels+1)
+	found := false
+	for _, entry := range entries {
+		if entry.Peer.ID == channel.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("new channel was not hidden after pruning stale rows")
+	}
+}
+
 // setChannelHidden rejects a channel the caller cannot read, so a crafted or
 // guessed id cannot be stored in the hidden set.
 func TestLayer237SetChannelHiddenRejectsUnreadable(t *testing.T) {

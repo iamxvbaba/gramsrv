@@ -935,3 +935,14 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   by `feed.getFeed`'s `read_max_position` (from the same tab-aware marker), so the
   client clears the News unread badge on the next `getFeed`; no `updateReadFeed` is
   emitted for the tab-internal key.
+
+### Sixty-first review follow-ups
+
+- `feed.setChannelHidden` now counts the cap over the hidden rows that still
+  resolve to a readable channel, and prunes stale rows (kept across a leave/ban)
+  when the raw store is full, so a viewer who left/banned many hidden channels can
+  no longer be blocked from hiding a new one by rows they cannot list or remove
+  (`TestLayer237SetChannelHiddenPrunesStaleAtCap`).
+- The Postgres `SetFeedSettings`/`SetFeedSources` reject a source-folder id outside
+  the int32 range with `domain.ErrFeedInvalid` instead of silently wrapping it
+  (`feedFilterIDsToInt32`, `TestFeedFilterIDsToInt32RejectsOutOfRange`).

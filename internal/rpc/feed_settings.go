@@ -9,6 +9,7 @@ import (
 
 	"github.com/iamxvbaba/td/tg"
 	"github.com/iamxvbaba/td/tlprofile"
+	"go.uber.org/zap"
 
 	"telesrv/internal/domain"
 	"telesrv/internal/store"
@@ -402,7 +403,11 @@ func (r *Router) onFeedSetChannelHidden(ctx context.Context, req *tg.FeedSetChan
 		channelID := view.Channel.ID
 		peer := domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}
 		// Bound the hidden set so getFeed/getHiddenChannels stay bounded; a
-		// re-hide of an already-hidden channel is still allowed.
+		// re-hide of an already-hidden channel is still allowed. The cap counts the
+		// channels the viewer can still read: a stale row (kept across a leave/ban so
+		// the preference survives a rejoin) can neither be listed nor removed by the
+		// client, so it must not consume the cap forever. When the raw store is full
+		// of stale rows, prune them to make room.
 		existing, err := r.deps.Feed.ListFeedHiddenChannels(ctx, userID, domain.MaxFeedChannels+1)
 		if err != nil {
 			return false, internalErr()
@@ -414,8 +419,31 @@ func (r *Router) onFeedSetChannelHidden(ctx context.Context, req *tg.FeedSetChan
 				break
 			}
 		}
-		if !already && len(existing) >= domain.MaxFeedChannels {
-			return false, limitInvalidErr()
+		if !already {
+			allByID, err := r.resolveFeedHiddenChannels(ctx, userID, existing)
+			if err != nil {
+				return false, internalErr()
+			}
+			readable := 0
+			stale := make([]store.FeedHiddenChannel, 0)
+			for _, entry := range existing {
+				if _, ok := allByID[entry.Peer.ID]; ok {
+					readable++
+				} else if entry.Peer.Type == domain.PeerTypeChannel {
+					stale = append(stale, entry)
+				}
+			}
+			if readable >= domain.MaxFeedChannels {
+				return false, limitInvalidErr()
+			}
+			if len(existing) >= domain.MaxFeedChannels {
+				for _, entry := range stale {
+					if err := r.deps.Feed.DeleteFeedHiddenChannel(ctx, userID, entry.Peer); err != nil {
+						r.log.Warn("prune unreadable hidden channel failed",
+							zap.Int64("user_id", userID), zap.Int64("channel_id", entry.Peer.ID), zap.Error(err))
+					}
+				}
+			}
 		}
 		if err := r.deps.Feed.SetFeedHiddenChannel(ctx, userID, peer, int(r.clock.Now().Unix())); err != nil {
 			if errors.Is(err, store.ErrFeedCapExceeded) {
