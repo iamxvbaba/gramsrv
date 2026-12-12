@@ -99,6 +99,6 @@ jobs:
               });
             }
 
-      - name: Fail the run on a finding
+      - name: Fail the run
         if: steps.scan.outcome == 'failure'
         run: exit 1
