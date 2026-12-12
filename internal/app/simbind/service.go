@@ -275,11 +275,15 @@ func (s *Service) deleteChallenge(ctx context.Context, userID int64, match store
 // persistBind writes the bind fields and clears weak via a targeted update (so it
 // cannot clobber a concurrent required/restricted update). It must not read state:
 // a successful write followed by a failed read would otherwise look like a failed
-// bind and cause the caller to resurrect the consumed challenge.
+// bind and cause the caller to resurrect the consumed challenge. A bind with no
+// session (empty authKeyID) is recorded as non-primary, so Primary and
+// PrimaryAuthKey stay consistent and the projection is never half-set.
 func (s *Service) persistBind(ctx context.Context, userID int64, authKeyID [8]byte, primary bool) error {
 	primaryAuthKey := ""
 	if authKeyID != ([8]byte{}) {
 		primaryAuthKey = hex.EncodeToString(authKeyID[:])
+	} else {
+		primary = false
 	}
 	return s.store.MarkSIMBindBound(ctx, userID, primary, primaryAuthKey)
 }
@@ -288,17 +292,16 @@ func (s *Service) persistBind(ctx context.Context, userID int64, authKeyID [8]by
 // is used when the post-commit read fails so a committed bind is not reported as
 // failed while preserving the state fields a bind does not touch (required/
 // restricted/until_date). A verified bind clears weak, matching MarkSIMBindBound.
-// Only the primary bind records the binding session, matching persistBind.
+// Only a primary bind with a session records the binding session, matching
+// persistBind.
 func mergeBoundState(prev domain.SIMBindState, userID int64, authKeyID [8]byte, primary bool) domain.SIMBindState {
 	out := prev
 	out.UserID = userID
 	out.Bound = true
 	out.Weak = false
-	if primary {
+	if primary && authKeyID != ([8]byte{}) {
 		out.Primary = true
-		if authKeyID != ([8]byte{}) {
-			out.PrimaryAuthKey = hex.EncodeToString(authKeyID[:])
-		}
+		out.PrimaryAuthKey = hex.EncodeToString(authKeyID[:])
 	}
 	return out
 }

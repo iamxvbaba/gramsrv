@@ -2,15 +2,16 @@ package domain
 
 import "testing"
 
-// ResolveNewsFeedMode: unset is enabled, valid values are themselves, and a
-// non-empty unrecognised value fails closed to disabled.
+// ResolveNewsFeedMode: unset (zero value) and a non-empty unrecognised value both
+// fail closed to disabled; valid values are themselves. The config loader maps an
+// unset TELESRV_NEWS_FEED to the enabled default before this is consulted.
 func TestResolveNewsFeedMode(t *testing.T) {
 	cases := []struct {
 		in   string
 		want NewsFeedMode
 	}{
-		{"", NewsFeedEnabled},
-		{"  ", NewsFeedEnabled},
+		{"", NewsFeedDisabled},
+		{"  ", NewsFeedDisabled},
 		{"enabled", NewsFeedEnabled},
 		{"PREMIUM", NewsFeedPremium},
 		{"disabled", NewsFeedDisabled},

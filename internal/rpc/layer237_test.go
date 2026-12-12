@@ -89,7 +89,8 @@ func TestLayer237SimBindFailsClosedWithoutBackend(t *testing.T) {
 func TestLayer237SimBindRoundTrip(t *testing.T) {
 	service := simbindapp.New(simbindapp.Config{Store: memory.NewSIMBindStore(), Code: "12345", Clock: clock.System.Now, ProjectPrimary: true})
 	r := New(Config{}, Deps{SIMBind: service}, zaptest.NewLogger(t), clock.System)
-	ctx := WithUserID(context.Background(), 7)
+	// A session auth key so the ProjectPrimary bind records a primary session.
+	ctx := WithAuthKeyID(WithUserID(context.Background(), 7), [8]byte{0x01})
 
 	sent, err := r.onAccountRequestSimBind(ctx, &tg.AccountRequestSimBindRequest{})
 	if err != nil {

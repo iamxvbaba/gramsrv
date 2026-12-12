@@ -523,14 +523,31 @@ func (r *Router) ensureFeedNewsCapacity(ctx context.Context, userID, channelID i
 
 // addFeedNewsChannel records the News "Added" entry, retrying once so a single
 // transient store failure does not leave a joined channel out of the list. The
-// add is an idempotent upsert, so a retry cannot duplicate the entry; an
-// over-cap result is deterministic and is not retried.
+// add is an idempotent upsert, so a retry cannot duplicate the entry. Terminal
+// results are returned immediately: an over-cap result and a cancelled/expired
+// context are not retried (a retry would only burn a doomed call), matching the
+// caller's own idempotent re-issue path.
 func (r *Router) addFeedNewsChannel(ctx context.Context, userID, channelID int64, addedAt int) error {
 	err := r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, addedAt)
-	if err != nil && !errors.Is(err, store.ErrFeedCapExceeded) {
-		err = r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, addedAt)
+	if err == nil || !retryableFeedWrite(err) {
+		return err
 	}
-	return err
+	return r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, addedAt)
+}
+
+// retryableFeedWrite reports whether a News-write error may be transient. A
+// cancelled/expired request, the deterministic cap, and domain validation errors
+// are terminal.
+func retryableFeedWrite(err error) bool {
+	switch {
+	case errors.Is(err, context.Canceled),
+		errors.Is(err, context.DeadlineExceeded),
+		errors.Is(err, store.ErrFeedCapExceeded),
+		errors.Is(err, domain.ErrFeedInvalid):
+		return false
+	default:
+		return true
+	}
 }
 
 func (r *Router) onChannelsLeaveChannel(ctx context.Context, input tg.InputChannelClass) (tg.UpdatesClass, error) {

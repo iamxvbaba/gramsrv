@@ -77,6 +77,8 @@ func newFeedFixture(t *testing.T) *feedFixture {
 		Dialogs:         appdialogs.NewService(memory.NewDialogStore(), channelStore),
 		Feed:            feedStore,
 		ClientTelemetry: telemetry,
+		// The News gate fails closed on an unset mode.
+		NewsFeed: domain.NewsFeedEnabled,
 	}, zaptest.NewLogger(t), clock.System)
 	return &feedFixture{
 		t: t, ctx: ctx, router: router, store: channelStore, feed: feedStore,
@@ -391,7 +393,7 @@ func TestFeedReportFeedEventsBounded(t *testing.T) {
 }
 
 func TestFeedGetFeedRegisteredAtCanonicalLayer(t *testing.T) {
-	r := New(Config{}, Deps{}, zaptest.NewLogger(t), clock.System)
+	r := New(Config{}, Deps{NewsFeed: domain.NewsFeedEnabled}, zaptest.NewLogger(t), clock.System)
 	ctx := WithUserID(context.Background(), 1000000001)
 	result, method := dispatchExactLayerRPCTest(t, r, ctx, tlprofile.ProfileCanonical, &tg.FeedGetFeedRequest{Limit: 20})
 	if method != "feed.getFeed" {

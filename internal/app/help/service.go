@@ -166,8 +166,8 @@ func WithInternalWalletTransfers(enabled bool) Option {
 }
 
 // WithNewsFeed publishes the deployment's News feed availability as the
-// app-config news_feed key. An unset mode keeps the default (enabled); a
-// non-empty unrecognised mode fails closed (disabled).
+// app-config news_feed key. An empty mode fails closed to disabled; a non-empty
+// unrecognised mode also resolves to disabled.
 func WithNewsFeed(mode domain.NewsFeedMode) Option {
 	return func(s *Service) {
 		s.newsFeed = domain.ResolveNewsFeedMode(string(mode))
@@ -395,8 +395,10 @@ func ensureNewsFeed(cfg domain.AppConfig, mode domain.NewsFeedMode) domain.AppCo
 	if err != nil {
 		return cfg
 	}
-	hashInput := append([]byte(strconv.Itoa(cfg.Hash)+"\x00"), body...)
-	hash := int(crc32.ChecksumIEEE(hashInput) & 0x7fffffff)
+	// A content-derived hash, so the published hash is stable across restarts (it
+	// does not depend on the pre-merge hash the merged row was derived from) and
+	// changes exactly when the served body changes.
+	hash := int(crc32.ChecksumIEEE(body) & 0x7fffffff)
 	if hash == 0 || hash == cfg.Hash {
 		hash = cfg.Hash + 1
 	}

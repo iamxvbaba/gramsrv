@@ -35,14 +35,15 @@ func ParseNewsFeedMode(value string) (NewsFeedMode, bool) {
 }
 
 // ResolveNewsFeedMode resolves a configured mode for the serving paths. An unset
-// (empty) value is the enabled default; a valid value is itself; a non-empty
-// unrecognised value is disabled, so a typo fails closed instead of opening the
-// News surface. The config loader additionally rejects an unrecognised
-// TELESRV_NEWS_FEED at startup, so in production this only guards a
-// programmatically-built config.
+// (empty) value is disabled, so a programmatically-built config that never sets
+// the mode fails closed; the config loader resolves an unset TELESRV_NEWS_FEED to
+// the enabled default explicitly, so a normal deployment is unaffected. A valid
+// value is itself; a non-empty unrecognised value is disabled, so a typo fails
+// closed. The config loader additionally rejects an unrecognised
+// TELESRV_NEWS_FEED at startup.
 func ResolveNewsFeedMode(value string) NewsFeedMode {
 	if strings.TrimSpace(value) == "" {
-		return NewsFeedEnabled
+		return NewsFeedDisabled
 	}
 	if mode, ok := ParseNewsFeedMode(value); ok {
 		return mode

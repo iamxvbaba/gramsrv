@@ -125,7 +125,10 @@ missing key turns News off for every account. The mode is an `.env` setting:
 
 An unrecognised value fails startup (`config.Load` rejects it); the serving paths
 additionally resolve a non-empty unrecognised value to `disabled` (fail closed) so
-a typo can never open the News surface, while an unset value is `enabled`. The
+a typo can never open the News surface. An unset `TELESRV_NEWS_FEED` is resolved
+to the `enabled` default by `config.Load`, but the `domain.ResolveNewsFeedMode`
+zero value (a programmatically-built config that never set the mode) is `disabled`,
+so an access-policy key that was never set fails closed. The
 value is parsed in
 `internal/config` (`Config.NewsFeed`, `domain.NewsFeedMode`), published to clients
 by `internal/app/help` (`WithNewsFeed` → the `news_feed` app-config key, with the
@@ -498,9 +501,11 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 
 ### Twenty-second review follow-ups
 
-- `TELESRV_NEWS_FEED` is parsed strictly: an unset value defaults to `enabled`,
-  but an unrecognised value fails `config.Load` instead of fail-opening the News
-  surface (`TestNewsFeedModeStrictParse`).
+- `TELESRV_NEWS_FEED` is parsed strictly: an unset value defaults to `enabled`
+  through `config.Load`, but an unrecognised value fails `config.Load` instead of
+  fail-opening the News surface (`TestNewsFeedModeStrictParse`). *(The
+  `domain.ResolveNewsFeedMode` zero value was later made `disabled` — see the
+  fifty-third follow-ups.)*
 - The premium News gate surfaces a users-store failure as `INTERNAL` (logged)
   rather than `PREMIUM_ACCOUNT_REQUIRED`, via the new error-returning
   `userHasPremium`.
@@ -822,3 +827,23 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - `feed.readFeed` validates the upper bound of `filter_id` (`> math.MaxInt32`)
   like `feed.getFeed`, so a non-wire caller cannot send a value that fails the
   store's `integer` encoding as INTERNAL.
+
+### Fifty-third review follow-ups
+
+- `domain.ResolveNewsFeedMode` now resolves the empty (zero) value to `disabled`,
+  so a programmatically-built `Config`/`Deps` that never set the mode fails closed
+  instead of silently enabling the News surface. `config.Load` still resolves an
+  unset `TELESRV_NEWS_FEED` to `enabled` explicitly, so a normal deployment is
+  unaffected; the rpc fixtures now opt into the mode.
+- `addFeedNewsChannel` only retries a possibly-transient failure: a
+  cancelled/expired context, the deterministic cap, and `ErrFeedInvalid` are
+  terminal and returned immediately (the caller's idempotent re-issue is the
+  recovery path).
+- `ensureNewsFeed` hashes the merged body (content-derived) instead of
+  `cfg.Hash + body`, so the published app-config hash is stable across restarts
+  and changes exactly when the served body changes.
+- A SIM-bind confirm with no session auth key is recorded as non-primary
+  (`persistBind`/`mergeBoundState`), so `Primary` and `PrimaryAuthKey` stay
+  consistent and the `sim_bind_primary` projection is never half-set.
+- `sim_bind_state.primary_auth_key` gained `CHECK (length(...) <= 16)` so the
+  column cannot hold a value the hex encoding never produces.
