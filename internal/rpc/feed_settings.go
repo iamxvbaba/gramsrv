@@ -105,6 +105,12 @@ func (r *Router) onFeedSetSelectedTab(ctx context.Context, req *tg.FeedSetSelect
 	if r.deps.Feed == nil {
 		return nil, internalErr()
 	}
+	// Capture the current settings first, so a post-write read failure can report
+	// the committed change instead of a failed mutation.
+	prev, err := r.feedSettings(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	// Targeted update: only open_added changes, so a concurrent settings update is
 	// not overwritten by a stale full-row write.
 	if err := r.deps.Feed.SetFeedOpenAdded(ctx, userID, req.OpenAdded); err != nil {
@@ -112,7 +118,8 @@ func (r *Router) onFeedSetSelectedTab(ctx context.Context, req *tg.FeedSetSelect
 	}
 	settings, err := r.feedSettings(ctx, userID)
 	if err != nil {
-		return nil, err
+		prev.OpenAdded = req.OpenAdded
+		return tgFeedSettingsFromStore(prev), nil
 	}
 	return tgFeedSettingsFromStore(settings), nil
 }
@@ -128,12 +135,17 @@ func (r *Router) onFeedSetExpandedView(ctx context.Context, req *tg.FeedSetExpan
 	if r.deps.Feed == nil {
 		return nil, internalErr()
 	}
+	prev, err := r.feedSettings(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	if err := r.deps.Feed.SetFeedExpandedView(ctx, userID, req.ExpandedView); err != nil {
 		return nil, internalErr()
 	}
 	settings, err := r.feedSettings(ctx, userID)
 	if err != nil {
-		return nil, err
+		prev.ExpandedView = req.ExpandedView
+		return tgFeedSettingsFromStore(prev), nil
 	}
 	return tgFeedSettingsFromStore(settings), nil
 }
@@ -180,12 +192,24 @@ func (r *Router) onFeedSetForYouSettings(ctx context.Context, req *tg.FeedSetFor
 	if r.deps.Feed == nil {
 		return nil, internalErr()
 	}
+	// Capture the current settings first, so a post-write read failure still reports
+	// the committed change and notifies the other sessions.
+	prev, err := r.feedSettings(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
 	if err := r.deps.Feed.SetFeedForYouSettings(ctx, userID, translateToLang, langs); err != nil {
 		return nil, internalErr()
 	}
 	settings, err := r.feedSettings(ctx, userID)
 	if err != nil {
-		return nil, err
+		settings = prev
+		if translateToLang != nil {
+			settings.ForYouTranslateToLang = *translateToLang
+		}
+		if langsSet {
+			settings.ForYouDoNotTranslateLangs = append([]string(nil), langs...)
+		}
 	}
 	// updateForYouSettings notifies the account's other sessions that the For-You
 	// translation preferences changed; the caller already gets the new settings.

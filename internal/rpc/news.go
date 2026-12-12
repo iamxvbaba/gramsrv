@@ -11,9 +11,10 @@ import (
 	"telesrv/internal/domain"
 )
 
-// newsFeedMode resolves the deployment's News feed availability. An unset value
-// is enabled; a non-empty unrecognised value fails closed (disabled), matching
-// the strict config loader.
+// newsFeedMode resolves the deployment's News feed availability. The unset/zero
+// value resolves to disabled (fail closed), as does a non-empty unrecognised value;
+// only config.Load maps an unset TELESRV_NEWS_FEED to the enabled default before
+// it reaches Deps.NewsFeed, so a Deps built without the field denies feed.*.
 func (r *Router) newsFeedMode() domain.NewsFeedMode {
 	return domain.ResolveNewsFeedMode(string(r.deps.NewsFeed))
 }

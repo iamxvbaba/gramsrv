@@ -946,3 +946,15 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - The Postgres `SetFeedSettings`/`SetFeedSources` reject a source-folder id outside
   the int32 range with `domain.ErrFeedInvalid` instead of silently wrapping it
   (`feedFilterIDsToInt32`, `TestFeedFilterIDsToInt32RejectsOutOfRange`).
+
+### Sixty-second review follow-ups
+
+- The `feed` settings setters (`setSelectedTab`/`setExpandedView`/`setForYouSettings`)
+  capture a pre-write settings snapshot and, if the post-write read fails, report
+  the committed change (merged onto the snapshot) instead of `INTERNAL` for a write
+  that succeeded; `setForYouSettings` still pushes `updateForYouSettings`
+  (`TestLayer237SetSelectedTabReportsCommittedOnReadFailure`,
+  `TestLayer237SetForYouReportsCommittedOnReadFailure`).
+- Corrected the `rpc.newsFeedMode` comment: the unset/zero value resolves to
+  disabled (only `config.Load` applies the enabled default), matching
+  `rpc.Deps.NewsFeed`.

@@ -1389,6 +1389,49 @@ func (failInterestFeed) GetFeedInterestCategories(context.Context, int64) ([]int
 
 var errInterestStore = errors.New("interest store unavailable")
 
+// failSecondGetFeedSettings fails the second GetFeedSettings (a settings setter's
+// post-write read), so the committed-write fallback can be exercised.
+type failSecondGetFeedSettings struct {
+	*memory.FeedStore
+	calls int
+}
+
+func (s *failSecondGetFeedSettings) GetFeedSettings(ctx context.Context, userID int64) (store.FeedSettings, bool, error) {
+	s.calls++
+	if s.calls >= 2 {
+		return store.FeedSettings{}, false, errors.New("feed settings read failed")
+	}
+	return s.FeedStore.GetFeedSettings(ctx, userID)
+}
+
+// A committed settings write whose post-write read fails is reported as committed,
+// not as a failed mutation.
+func TestLayer237SetSelectedTabReportsCommittedOnReadFailure(t *testing.T) {
+	feed := &failSecondGetFeedSettings{FeedStore: memory.NewFeedStore()}
+	r := New(Config{}, Deps{Feed: feed, NewsFeed: domain.NewsFeedEnabled}, zaptest.NewLogger(t), clock.System)
+	settings, err := r.onFeedSetSelectedTab(WithUserID(context.Background(), 42), &tg.FeedSetSelectedTabRequest{OpenAdded: true})
+	if err != nil {
+		t.Fatalf("setSelectedTab: %v", err)
+	}
+	if !settings.GetOpenAdded() {
+		t.Fatalf("settings = %#v, want open_added reflected despite the read failure", settings)
+	}
+}
+
+func TestLayer237SetForYouReportsCommittedOnReadFailure(t *testing.T) {
+	feed := &failSecondGetFeedSettings{FeedStore: memory.NewFeedStore()}
+	r := New(Config{}, Deps{Feed: feed, NewsFeed: domain.NewsFeedEnabled}, zaptest.NewLogger(t), clock.System)
+	req := &tg.FeedSetForYouSettingsRequest{}
+	req.SetTranslateToLang("en")
+	settings, err := r.onFeedSetForYouSettings(WithUserID(context.Background(), 42), req)
+	if err != nil {
+		t.Fatalf("setForYouSettings: %v", err)
+	}
+	if value, ok := settings.GetForYouTranslateToLang(); !ok || value != "en" {
+		t.Fatalf("settings = %#v, want translate_to_lang reflected despite the read failure", settings)
+	}
+}
+
 // A SetFeedSources failure on the read path is best-effort: the feed page is
 // still returned.
 func TestLayer237FeedSourcePersistFailureServesPage(t *testing.T) {
