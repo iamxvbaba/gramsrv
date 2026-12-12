@@ -743,3 +743,10 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   page) in the required `settings`, leaving the stored selection untouched;
   previously the all-negative and pre-237 fallbacks echoed a stored selection the
   page was not built from.
+
+### Forty-seventh review follow-ups
+
+- A fresh `for_news` join no longer returns success when the News write fails:
+  the idempotent add is retried once, then the error is surfaced, so the client
+  re-issues `joinChannel`, lands in the already-member path and retries the News
+  write instead of silently leaving the channel out of the "Added" feed.

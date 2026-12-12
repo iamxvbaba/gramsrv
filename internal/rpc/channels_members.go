@@ -459,20 +459,18 @@ func (r *Router) onChannelsJoinChannelForNews(ctx context.Context, input tg.Inpu
 			Updates: r.channelOperationUpdates(ctx, userID, domain.CreateChannelResult{Channel: view.Channel}),
 		}
 	}
-	// The News write is the last step. For a fresh join the membership is already
-	// committed (the join is idempotent), so a News-write failure is at worst a
-	// missing News row: log it and return the join result rather than failing an
-	// operation that already succeeded. For an already-member caller the News add
-	// is the only requested side effect, so its failure is surfaced.
-	if err := r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, now); err != nil {
-		if alreadyMember {
-			if errors.Is(err, store.ErrFeedCapExceeded) {
-				return nil, limitInvalidErr()
-			}
-			return nil, internalErr()
-		}
+	// The News write is the last step. The add is an idempotent upsert, so retry
+	// it once for a transient store failure; if it still fails, surface the error
+	// rather than returning success. The caller re-issues joinChannel, which is
+	// idempotent (already-member path) and retries the News write, so the channel
+	// cannot silently end up joined but missing from the "Added" feed.
+	if err := r.addFeedNewsChannel(ctx, userID, channelID, now); err != nil {
 		r.log.Warn("record news channel after join failed",
 			zap.Int64("user_id", userID), zap.Int64("channel_id", channelID), zap.Error(err))
+		if errors.Is(err, store.ErrFeedCapExceeded) {
+			return nil, limitInvalidErr()
+		}
+		return nil, internalErr()
 	}
 	if alreadyMember {
 		return memberResult, nil
@@ -497,6 +495,17 @@ func (r *Router) ensureFeedNewsCapacity(ctx context.Context, userID, channelID i
 		}
 	}
 	return limitInvalidErr()
+}
+
+// addFeedNewsChannel records the News "Added" entry, retrying once so a single
+// transient store failure does not leave a joined channel out of the list. The
+// add is an idempotent upsert, so a retry cannot duplicate the entry.
+func (r *Router) addFeedNewsChannel(ctx context.Context, userID, channelID int64, addedAt int) error {
+	err := r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, addedAt)
+	if err != nil {
+		err = r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, addedAt)
+	}
+	return err
 }
 
 func (r *Router) onChannelsLeaveChannel(ctx context.Context, input tg.InputChannelClass) (tg.UpdatesClass, error) {
