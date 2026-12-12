@@ -113,6 +113,10 @@ func (h *handler) paymentWebhook(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, domain.ErrPaymentRateLimited):
 			// Gateways retry on 429 instead of treating it as final.
 			http.Error(w, "rate limited", http.StatusTooManyRequests)
+		case errors.Is(err, domain.ErrPaymentUnavailable):
+			// The gateway/node could not be re-read, so the callback is not
+			// malformed: ask the sender to retry rather than rejecting it.
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		case errors.Is(err, domain.ErrPaymentUnknownProvider):
 			http.Error(w, "unknown provider", http.StatusNotFound)
 		default:

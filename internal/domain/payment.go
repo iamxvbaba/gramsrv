@@ -9,6 +9,10 @@ var (
 	ErrPaymentUnknownProvider = errors.New("payment: unknown provider")
 	// ErrPaymentRateLimited marks a webhook rejected by the rate limiter.
 	ErrPaymentRateLimited = errors.New("payment: webhook rate limited")
+	// ErrPaymentUnavailable marks a webhook the server could not verify because
+	// a provider gateway (or the operator's Nano node) could not be read. The
+	// callback is not malformed; the caller may retry.
+	ErrPaymentUnavailable = errors.New("payment: gateway unavailable")
 )
 
 // Payment providers: a server-hosted checkout that fronts an external payment

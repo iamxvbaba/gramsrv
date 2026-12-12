@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"strings"
 	"testing"
 
+	"telesrv/internal/domain"
 	"telesrv/internal/store/memory"
 )
 
@@ -53,6 +55,28 @@ func TestNanoServiceConfirmWebhookSettlesOnlyOnChain(t *testing.T) {
 	}
 	if after, _, _ := svc.PaymentIntentByToken(ctx, intent.Token); !after.Paid() {
 		t.Fatalf("paid intent not settled: %+v", after)
+	}
+}
+
+// A node that cannot be read makes the webhook fail retryably (the web layer
+// maps ErrPaymentUnavailable to 503), not as a malformed callback, and settles
+// nothing.
+func TestNanoServiceUnreadableNodeIsUnavailable(t *testing.T) {
+	ctx := context.Background()
+	node := &fakeNanoNode{}
+	p := newTestNano(t, node, 7)
+	svc := newSvc(memory.NewPaymentIntentStore(), p, noopSettler{})
+	intent := openIntent(t, svc)
+	callback := nodeCallback(t, nanoTestAccount(1), intent.ProviderPaymentID, false)
+	node.mu.Lock()
+	node.fail = "node down"
+	node.mu.Unlock()
+	err := svc.ConfirmWebhook(ctx, "nano", nil, callback)
+	if !errors.Is(err, domain.ErrPaymentUnavailable) {
+		t.Fatalf("unreadable node error = %v, want ErrPaymentUnavailable", err)
+	}
+	if after, _, _ := svc.PaymentIntentByToken(ctx, intent.Token); after.Paid() {
+		t.Fatalf("unreadable node settled the intent: %+v", after)
 	}
 }
 

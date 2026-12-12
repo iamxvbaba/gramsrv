@@ -234,18 +234,19 @@ Per-gateway fields (see `.env.example` for the full list):
   busy account. `Check` reads the receivable list in pages of 1000 blocks
   (`count`/`offset`, no `threshold`, since released nodes count `offset`
   before they apply `threshold`) and matches the amount itself. It reads at
-  most 20 pages (20,000 receivable blocks) within 8 seconds, so the walk ends
-  well inside the 15 s webhook timeout. If the payment is not found and the list
-  could not be read to its end (page cap, deadline, or a node that ignores
+  most 20 pages (up to 20,001 receivable blocks) within 8 seconds, so the walk
+  ends well inside the 15 s webhook timeout. If the payment is not found and the
+  list could not be read to its end (page cap, deadline, or a node that ignores
   `offset`), `Check` returns an error instead of "unpaid": the intent stays
-  pending and the webhook fails, so nothing is ever marked paid by guess.
+  pending and the webhook answers `503`, so nothing is ever marked paid by guess.
   Receive (pocket) incoming dust and unrelated sends so the receivable list
   stays short. An invoice whose raw amount would not fit in one Nano block
   (at or above 2^128 raw, e.g. a very small `PRICE` with a large basket) is
   refused at checkout rather than stored.
-- The webhook answers `429` when rate-limited (gateways retry) and `404` for an
-  unknown provider, so a burst or a misconfigured endpoint is not mistaken for a
-  bad signature.
+- The webhook answers `429` when rate-limited (gateways retry), `503` when a
+  gateway or the Nano node could not be read (retry), and `404` for an unknown
+  provider, so a burst or a misconfigured endpoint is not mistaken for a bad
+  signature.
 - Overpay expects mTLS; terminate the client certificate at the operator's
   reverse proxy and point `TELESRV_PAYMENT_OVERPAY_BASE_URL` at it.
 

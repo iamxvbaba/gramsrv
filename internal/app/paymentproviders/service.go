@@ -284,7 +284,12 @@ func (s *Service) ConfirmWebhook(ctx context.Context, providerID string, header 
 	if checker, ok := p.(StatusChecker); ok {
 		verified, err := checker.Check(ctx, cb.ProviderPaymentID)
 		if err != nil {
-			return fmt.Errorf("paymentproviders: verify callback: %w", err)
+			// Re-reading the gateway is a server-side step: a failure here means
+			// the gateway (or the operator's Nano node) could not be read, not
+			// that the callback is malformed. Mark it retryable so the web layer
+			// answers 503, not 400, and a sender that retries can still settle it.
+			return fmt.Errorf("paymentproviders: verify callback: %w",
+				errors.Join(err, domain.ErrPaymentUnavailable))
 		}
 		if !verified.Paid {
 			return nil
