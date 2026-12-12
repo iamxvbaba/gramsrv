@@ -3,13 +3,18 @@ package paymentproviders
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func mustRat(t *testing.T, s string) *big.Rat {
@@ -40,6 +45,12 @@ type fakeNanoNode struct {
 	confirmed  map[string]bool
 	actions    []string
 	fail       string
+	// noOffset makes receivable ignore offset, as a node without it would.
+	noOffset bool
+	// requireNoThreshold fails the test if receivable is sent a threshold.
+	requireNoThreshold bool
+	// receivableDelay makes each receivable reply wait, as a slow node would.
+	receivableDelay time.Duration
 }
 
 func (n *fakeNanoNode) handler(t *testing.T) http.Handler {
@@ -58,12 +69,59 @@ func (n *fakeNanoNode) handler(t *testing.T) http.Handler {
 		}
 		switch req["action"] {
 		case "receivable":
+			if n.requireNoThreshold && req["threshold"] != "" {
+				t.Errorf("receivable sent a threshold: %v", req)
+			}
+			if n.receivableDelay > 0 {
+				select {
+				case <-time.After(n.receivableDelay):
+				case <-r.Context().Done():
+					return
+				}
+			}
 			if req["include_only_confirmed"] != "true" || req["source"] != "true" {
 				t.Errorf("receivable without confirmed/source: %v", req)
 			}
+			// Like a released node (V2x): send-hash order; every confirmed
+			// receivable consumes offset BEFORE the threshold filter is applied,
+			// and only blocks that pass the filter count towards count.
+			all := make([]string, 0, len(n.receivable))
+			for hash := range n.receivable {
+				all = append(all, hash)
+			}
+			sort.Strings(all)
+			offset, _ := strconv.Atoi(req["offset"])
+			if n.noOffset || offset < 0 {
+				offset = 0
+			}
+			count, err := strconv.Atoi(req["count"])
+			if err != nil || count <= 0 {
+				count = len(all)
+			}
+			var threshold *big.Int
+			if v := req["threshold"]; v != "" {
+				threshold, _ = new(big.Int).SetString(v, 10)
+			}
+			hashes := make([]string, 0, count)
+			for _, hash := range all {
+				if len(hashes) >= count {
+					break
+				}
+				if offset > 0 {
+					offset--
+					continue
+				}
+				if threshold != nil {
+					amount, _ := new(big.Int).SetString(n.receivable[hash], 10)
+					if amount == nil || amount.Cmp(threshold) < 0 {
+						continue
+					}
+				}
+				hashes = append(hashes, hash)
+			}
 			blocks := map[string]any{}
-			for hash, amount := range n.receivable {
-				blocks[hash] = map[string]string{"amount": amount, "source": nanoTestAccount(9)}
+			for _, hash := range hashes {
+				blocks[hash] = map[string]string{"amount": n.receivable[hash], "source": nanoTestAccount(9)}
 			}
 			if len(blocks) == 0 {
 				_ = json.NewEncoder(w).Encode(map[string]string{"blocks": ""})
@@ -268,6 +326,120 @@ func TestNanoCheckReadsConfirmedReceivable(t *testing.T) {
 		if cb, err := p.Check(context.Background(), other); err != nil || cb.Paid {
 			t.Fatalf("%s: cb=%+v err=%v", other, cb, err)
 		}
+	}
+}
+
+// An account the operator does not receive from collects sends; once more
+// than one node page of them is at or above the invoiced amount, a payment
+// that sorts past the first page must still be found.
+func TestNanoCheckReadsEveryReceivablePage(t *testing.T) {
+	const want = "5000000000000000000000000000007"
+	node := &fakeNanoNode{receivable: map[string]string{}}
+	for i := 0; i < 2500; i++ {
+		node.receivable[fmt.Sprintf("A%05d", i)] = "9000000000000000000000000000000"
+	}
+	node.receivable["Z"] = want // sorts after every A hash: third page
+	p := newTestNano(t, node, 1)
+	cb, err := p.Check(context.Background(), want)
+	if err != nil || !cb.Paid {
+		t.Fatalf("payment on the third receivable page: cb=%+v err=%v", cb, err)
+	}
+	node.actions = nil
+	if cb, err := p.Check(context.Background(), "5000000000000000000000000000008"); err != nil || cb.Paid {
+		t.Fatalf("absent amount: cb=%+v err=%v", cb, err)
+	}
+	if got := strings.Join(node.actions, ","); got != "receivable,receivable,receivable,account_history" {
+		t.Fatalf("node calls = %s", got)
+	}
+	// A node that ignores offset returns the first page again; the walk stops
+	// there instead of looping, and an unread list is an error, not "unpaid".
+	node.noOffset = true
+	node.actions = nil
+	if cb, err := p.Check(context.Background(), want); !errors.Is(err, errNanoReceivableIncomplete) || cb.Paid {
+		t.Fatalf("no-offset node: cb=%+v err=%v", cb, err)
+	}
+	if got := strings.Join(node.actions, ","); got != "receivable,receivable,account_history" {
+		t.Fatalf("no-offset node calls = %s", got)
+	}
+}
+
+// The request never carries a threshold, and a list that is an exact multiple
+// of the page size ends without an extra, empty call.
+func TestNanoCheckReceivableExactPageMultiple(t *testing.T) {
+	node := &fakeNanoNode{receivable: map[string]string{}}
+	for i := 0; i < 2*nanoReceivablePage; i++ {
+		node.receivable[fmt.Sprintf("A%05d", i)] = "9000000000000000000000000000000"
+	}
+	node.requireNoThreshold = true
+	p := newTestNano(t, node, 1)
+	if cb, err := p.Check(context.Background(), "5000000000000000000000000000008"); err != nil || cb.Paid {
+		t.Fatalf("absent amount: cb=%+v err=%v", cb, err)
+	}
+	if got := strings.Join(node.actions, ","); got != "receivable,receivable,account_history" {
+		t.Fatalf("node calls = %s", got)
+	}
+}
+
+// The walk stops at the page cap; a payment not found by then is an error, a
+// payment already in history is still found, and nothing reads as paid falsely.
+func TestNanoCheckReceivablePageCap(t *testing.T) {
+	const want = "5000000000000000000000000000007"
+	node := &fakeNanoNode{receivable: map[string]string{}}
+	for i := 0; i < 3*nanoReceivablePage; i++ {
+		node.receivable[fmt.Sprintf("A%05d", i)] = "9000000000000000000000000000000"
+	}
+	node.receivable["Z"] = want // fourth page: past the cap
+	p := newTestNano(t, node, 1)
+	p.pages = 2
+	if cb, err := p.Check(context.Background(), want); !errors.Is(err, errNanoReceivableIncomplete) || cb.Paid {
+		t.Fatalf("past the page cap: cb=%+v err=%v", cb, err)
+	}
+	if got := strings.Join(node.actions, ","); got != "receivable,receivable,account_history" {
+		t.Fatalf("node calls = %s", got)
+	}
+	node.history = []map[string]string{{"type": "receive", "amount": "5000000000000000000000000000009", "hash": "R1"}}
+	node.confirmed = map[string]bool{"R1": true}
+	if cb, err := p.Check(context.Background(), "5000000000000000000000000000009"); err != nil || !cb.Paid {
+		t.Fatalf("received payment past the cap: cb=%+v err=%v", cb, err)
+	}
+}
+
+// The walk has its own deadline; a slow node ends it as incomplete (an error)
+// rather than holding the webhook past its timeout or reporting "unpaid".
+func TestNanoCheckReceivableDeadline(t *testing.T) {
+	node := &fakeNanoNode{receivable: map[string]string{}, receivableDelay: 200 * time.Millisecond}
+	for i := 0; i < 3*nanoReceivablePage; i++ {
+		node.receivable[fmt.Sprintf("A%05d", i)] = "9000000000000000000000000000000"
+	}
+	p := newTestNano(t, node, 1)
+	p.budget = 300 * time.Millisecond
+	start := time.Now()
+	if cb, err := p.Check(context.Background(), "5000000000000000000000000000008"); !errors.Is(err, errNanoReceivableIncomplete) || cb.Paid {
+		t.Fatalf("slow node: cb=%+v err=%v", cb, err)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("walk took %v past its budget", took)
+	}
+}
+
+// On a released node, offset is consumed by every confirmed receivable before
+// the threshold filter runs. With a page of sub-threshold dust ahead of a full
+// page of larger sends, a thresholded second page repeats the first one, and a
+// walk that stops on "nothing new" never reaches the payment behind them.
+func TestNanoCheckReleasedNodeDustDoesNotHidePayment(t *testing.T) {
+	const want = "5000000000000000000000000000007"
+	node := &fakeNanoNode{receivable: map[string]string{}}
+	for i := 0; i < nanoReceivablePage; i++ {
+		node.receivable[fmt.Sprintf("A%05d", i)] = "1" // dust, below want
+	}
+	for i := 0; i < nanoReceivablePage; i++ {
+		node.receivable[fmt.Sprintf("B%05d", i)] = "9000000000000000000000000000000"
+	}
+	node.receivable["C"] = want // after every dust and every larger send
+	p := newTestNano(t, node, 1)
+	cb, err := p.Check(context.Background(), want)
+	if err != nil || !cb.Paid {
+		t.Fatalf("payment behind dust and a full page: cb=%+v err=%v", cb, err)
 	}
 }
 
