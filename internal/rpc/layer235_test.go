@@ -10,6 +10,7 @@ import (
 	"github.com/iamxvbaba/td/tlprofile"
 	"go.uber.org/zap/zaptest"
 
+	"telesrv/internal/domain"
 	"telesrv/internal/store/memory"
 )
 
@@ -187,5 +188,16 @@ func TestLayer235JoinChannelForNewsWithoutFeedRejected(t *testing.T) {
 	channel := created.(*tg.Updates).Chats[0].(*tg.Channel)
 	if _, err := f.router.onChannelsJoinChannelForNews(f.userCtx(owner), inputChannel(channel)); !tgerr.Is(err, "NOT_IMPLEMENTED") {
 		t.Fatalf("for_news join without feed err = %v, want NOT_IMPLEMENTED", err)
+	}
+}
+
+// The News-feed policy gate runs before the optional-dependency check: a disabled
+// deployment answers ACCESS_DENIED even when the feed store is not wired, instead
+// of masking the policy error with NOT_IMPLEMENTED.
+func TestLayer235ForNewsGatePrecedesMissingFeed(t *testing.T) {
+	r := New(Config{}, Deps{NewsFeed: domain.NewsFeedDisabled}, zaptest.NewLogger(t), clock.System)
+	ctx := WithUserID(context.Background(), 42)
+	if _, err := r.onChannelsJoinChannelForNews(ctx, &tg.InputChannel{ChannelID: 1, AccessHash: 2}); !tgerr.Is(err, "ACCESS_DENIED") {
+		t.Fatalf("for_news on a disabled feed with no store err = %v, want ACCESS_DENIED", err)
 	}
 }

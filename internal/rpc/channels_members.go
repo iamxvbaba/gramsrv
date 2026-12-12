@@ -425,15 +425,19 @@ func (r *Router) onChannelsJoinChannelResolved(ctx context.Context, input tg.Inp
 // is a channel-wide flag set by channels.editChannelNews; the per-subscriber list
 // is what for_news adds to.
 func (r *Router) onChannelsJoinChannelForNews(ctx context.Context, input tg.InputChannelClass) (tg.MessagesChatInviteJoinResultClass, error) {
+	// The policy gate runs before the optional-dependency check, so a
+	// disabled/premium deployment answers its policy error (ACCESS_DENIED /
+	// PREMIUM_ACCOUNT_REQUIRED) regardless of whether the feed store is wired,
+	// instead of masking it with NOT_IMPLEMENTED.
+	if err := r.gateNewsFeed(ctx); err != nil {
+		return nil, err
+	}
 	if r.deps.Channels == nil || r.deps.Feed == nil {
 		return nil, notImplementedErr()
 	}
 	userID, _, err := r.currentUserID(ctx)
 	if err != nil {
 		return nil, internalErr()
-	}
-	if err := r.gateNewsFeed(ctx); err != nil {
-		return nil, err
 	}
 	now := int(r.clock.Now().Unix())
 

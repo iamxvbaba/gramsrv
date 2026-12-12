@@ -88,7 +88,7 @@ func TestLoginRegisterFlow(t *testing.T) {
 	deps := rpc.Deps{
 		Auth:     auth.NewService(userStore, authzStore, memory.NewCodeStore(), authKeyStore, memory.NewTempAuthKeyBindingStore(authKeyStore), code),
 		Account:  account.NewService(memory.NewPasswordStore()),
-		Help:     help.NewService(helpStore, helpStore),
+		Help:     help.NewService(helpStore, helpStore, help.WithNewsFeed(domain.NewsFeedEnabled)),
 		Users:    users.NewService(userStore),
 		Updates:  updates.NewService(memory.NewUpdateStateStore(), memory.NewUpdateEventStore()),
 		Contacts: contacts.NewService(memory.NewContactStore()),
@@ -326,7 +326,7 @@ func TestPrivateMessageRoundTripFlow(t *testing.T) {
 	deps := rpc.Deps{
 		Auth:     auth.NewService(userStore, authzStore, memory.NewCodeStore(), authKeyStore, memory.NewTempAuthKeyBindingStore(authKeyStore), code),
 		Account:  account.NewService(memory.NewPasswordStore()),
-		Help:     help.NewService(helpStore, helpStore),
+		Help:     help.NewService(helpStore, helpStore, help.WithNewsFeed(domain.NewsFeedEnabled)),
 		Users:    users.NewService(userStore),
 		Updates:  updates.NewService(memory.NewUpdateStateStore(), memory.NewUpdateEventStore()),
 		Contacts: contacts.NewService(memory.NewContactStore()),

@@ -180,7 +180,11 @@ func NewService(appConfigs store.AppConfigStore, countries store.CountryStore, o
 		appConfigs: appConfigs,
 		countries:  countries,
 		premiumBot: domain.PremiumBotUser().Username,
-		newsFeed:   domain.NewsFeedEnabled,
+		// Fail closed by default: a service built without WithNewsFeed publishes
+		// news_feed "disabled" (matching rpc.Deps.NewsFeed's zero value), so the
+		// published mode and the server-side gate cannot disagree. cmd/telesrv wires
+		// both from Config.NewsFeed, whose unset-env default is enabled.
+		newsFeed: domain.NewsFeedDisabled,
 	}
 	for _, opt := range opts {
 		if opt != nil {

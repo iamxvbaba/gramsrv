@@ -858,3 +858,17 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   fails closed (disabled), so a `Deps` built without it answers `ACCESS_DENIED`
   for `feed.*` and `for_news` rather than silently opening the surface; it is
   wired from `config.Load`, whose unset-env default is `enabled`.
+
+### Fifty-fifth review follow-ups
+
+- `help.NewService` now defaults `newsFeed` to `disabled` (fail closed), matching
+  `rpc.Deps.NewsFeed`'s zero value, so a service built without `WithNewsFeed`
+  cannot publish `news_feed:"enabled"` while the RPC gate denies `feed.*`.
+  `cmd/telesrv` wires both from `Config.NewsFeed` (unset env → `enabled`), so
+  production is unchanged; the login e2e opts into the mode its seeded config
+  carries.
+- `channels.joinChannel` with `for_news` runs the News-feed policy gate before the
+  optional-dependency check, so a disabled/premium deployment answers
+  `ACCESS_DENIED`/`PREMIUM_ACCOUNT_REQUIRED` even when the feed store is not wired
+  instead of masking it with `NOT_IMPLEMENTED`
+  (`TestLayer235ForNewsGatePrecedesMissingFeed`).
