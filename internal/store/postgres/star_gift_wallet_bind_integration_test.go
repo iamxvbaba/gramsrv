@@ -2,12 +2,16 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"telesrv/deploy"
 	"telesrv/internal/domain"
+	"telesrv/internal/ton"
 )
 
 // The panel's "put this gift on a TON wallet" command reaches this store with a
@@ -121,6 +125,116 @@ func TestStarGiftWalletBindByRefPostgres(t *testing.T) {
 		t.Fatalf("bound host = %+v, want user %d", bound.Host, owner.ID)
 	}
 
+	address, err := ton.ParseAddress(wallet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkedAddress := address.String()
+	users.SetLocalWalletLinks(func(_ context.Context, ids []int64) ([]domain.WalletLink, error) {
+		return []domain.WalletLink{{UserID: ids[0], Address: linkedAddress}}, nil
+	})
+	collectible, ok := domain.CollectibleEmojiStatus(bound)
+	if !ok {
+		t.Fatal("wallet gift has no collectible status")
+	}
+	status := domain.UserEmojiStatus{DocumentID: collectible.DocumentID, Collectible: collectible}
+	if _, err := users.UpdateEmojiStatus(ctx, sender.ID, status); !errors.Is(err, domain.ErrStarGiftCollectibleInvalid) {
+		t.Fatalf("status for a different user = %v", err)
+	}
+	event := domain.UpdateEvent{Type: domain.UpdateEventUserEmojiStatus, Peer: ownerPeer, EmojiStatus: status, Date: 1700001103}
+	updated, _, err := users.UpdateEmojiStatusWithEvent(ctx, owner.ID, status, event, [8]byte{}, 0)
+	if err != nil || updated.EmojiStatus() != status {
+		t.Fatalf("persist wallet gift status = %+v, %v", updated.EmojiStatus(), err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE unique_star_gifts SET owner_address=owner_address WHERE id=$1", bound.ID); err != nil {
+		t.Fatal(err)
+	}
+	updated, _, err = users.ByID(ctx, owner.ID)
+	if err != nil || updated.EmojiStatus() != status {
+		t.Fatalf("retain wallet gift status = %+v, %v", updated.EmojiStatus(), err)
+	}
+	t.Run("rollback clears wallet status", func(t *testing.T) {
+		down, err := deploy.Migrations.ReadFile("migrations/20261203040008_local_wallet_emoji_status.down.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, string(down)); err != nil {
+			t.Fatal(err)
+		}
+		cleared, _, err := NewUserStore(tx).ByID(ctx, owner.ID)
+		if err != nil || cleared.EmojiStatus() != (domain.UserEmojiStatus{}) {
+			t.Fatalf("rollback status = %+v, %v", cleared.EmojiStatus(), err)
+		}
+		var statusCleared bool
+		if err := tx.QueryRow(ctx, `
+SELECT e.emoji_status_payload = '{}'::jsonb
+  FROM dispatch_outbox o
+  JOIN user_update_events e ON e.user_id=o.target_user_id AND e.pts=o.pts
+ WHERE o.target_user_id=$1 AND o.event_type='user_emoji_status'
+ ORDER BY o.pts DESC LIMIT 1`, owner.ID).Scan(&statusCleared); err != nil || !statusCleared {
+			t.Fatalf("rollback status update dispatched = %v, %v", statusCleared, err)
+		}
+	})
+	t.Run("replacement clears wallet status", func(t *testing.T) {
+		replace := func(next string) {
+			t.Helper()
+			_, err := users.CommitLocalWalletLink(ctx, owner.ID, func() (domain.WalletLink, error) {
+				linkedAddress = next
+				return domain.WalletLink{UserID: owner.ID, Address: next}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		replace(address.Bounce(false).String())
+		same, _, err := users.ByID(ctx, owner.ID)
+		if err != nil || same.EmojiStatus() != status {
+			t.Fatalf("same wallet status = %+v, %v", same.EmojiStatus(), err)
+		}
+		replace("0:" + strings.Repeat("ab", 32))
+		cleared, _, err := users.ByID(ctx, owner.ID)
+		if err != nil || !cleared.EmojiStatus().Empty() {
+			t.Fatalf("replacement status = %+v, %v", cleared.EmojiStatus(), err)
+		}
+		var payload string
+		if err := pool.QueryRow(ctx, `
+SELECT e.emoji_status_payload::text
+  FROM dispatch_outbox o
+  JOIN user_update_events e ON e.user_id=o.target_user_id AND e.pts=o.pts
+ WHERE o.target_user_id=$1 AND o.event_type='user_emoji_status'
+ ORDER BY o.pts DESC LIMIT 1`, owner.ID).Scan(&payload); err != nil {
+			t.Fatal(err)
+		}
+		clearedStatus, err := decodeEventEmojiStatus(payload)
+		if err != nil || !clearedStatus.Empty() {
+			t.Fatalf("replacement status update = %+v, %v", clearedStatus, err)
+		}
+		if _, err := users.UpdateEmojiStatus(ctx, owner.ID, status); !errors.Is(err, domain.ErrStarGiftCollectibleInvalid) {
+			t.Fatalf("wear gift from old wallet = %v", err)
+		}
+		replace(address.String())
+		if _, err := users.UpdateEmojiStatus(ctx, owner.ID, status); err != nil {
+			t.Fatal(err)
+		}
+	})
+	selector := fmt.Sprintf("0:%x", sha256.Sum256([]byte("gramsrv:"+bound.Slug)))
+	for _, selectors := range [][]string{nil, {bound.Slug}, {selector}} {
+		local, err := claims.LocalWalletCardGifts(ctx, owner.ID, address.String(), selectors, bound.ID-1, 1)
+		if err != nil || len(local) != 1 || local[0].ID != bound.ID {
+			t.Fatalf("local inventory for %v = %d items, %v", selectors, len(local), err)
+		}
+	}
+	for _, query := range []struct{ owner, after int64 }{{sender.ID, bound.ID - 1}, {owner.ID, bound.ID}} {
+		local, err := claims.LocalWalletCardGifts(ctx, query.owner, wallet, []string{selector}, query.after, 1)
+		if err != nil || len(local) != 0 {
+			t.Fatalf("unowned or paginated gift returned: %d items, %v", len(local), err)
+		}
+	}
 	var previousOwnerType, previousHostType string
 	var previousOwnerID, previousHostID, actorID int64
 	var action, ledgerWallet string
@@ -158,6 +272,16 @@ FROM wallet_gift_transfers WHERE unique_gift_id=$1 ORDER BY id DESC LIMIT 1`,
 		t.Fatalf("released owner = %+v, want %v", released.Owner, ownerPeer)
 	}
 
+	otherAddress := "0:" + strings.Repeat("ab", 32)
+	if _, err := claims.WalletBindGift(ctx, domain.StarGiftWalletBind{
+		Ref: uniqueGift.Slug, WalletName: "Other", WalletAddress: otherAddress, ActorUserID: sender.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	updated, _, err = users.ByID(ctx, owner.ID)
+	if err != nil || !updated.EmojiStatus().Collectible.Empty() {
+		t.Fatalf("clear status after wallet changes = %+v, %v", updated.EmojiStatus(), err)
+	}
 	defaultHost, err := claims.WalletBindGift(ctx, domain.StarGiftWalletBind{
 		Ref: uniqueGift.Slug, WalletName: "Bob", WalletAddress: wallet, ActorUserID: sender.ID,
 	})

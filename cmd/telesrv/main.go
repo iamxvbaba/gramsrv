@@ -2176,6 +2176,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 	// toncenter.* nor balance queries contact any external TON node.
 	var (
 		walletService       rpc.WalletService
+		localWalletCards    rpc.LocalWalletCardStore
 		tonConnectService   rpc.TonConnectService
 		tonConnectBridge    http.Handler
 		walletStreamHandler http.Handler
@@ -2314,8 +2315,15 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 				walletapp.WithTransactionSource(walletapp.TONChainTransactionSource(chainHistory, walletStore.WalletLinks, chainAccountBalance)))
 		}
 		walletOpts = append([]walletapp.ServiceOption{walletapp.WithBalanceSource(walletBalance)}, walletOpts...)
+		if !cfg.TONEnabled {
+			walletOpts = append(walletOpts, walletapp.WithLinkCommit(userStore.CommitLocalWalletLink))
+		}
 		walletSvc := walletapp.NewService(walletStore, walletProvider, cfg.AdvertiseIP, walletOpts...)
 		walletService = walletSvc
+		if !cfg.TONEnabled {
+			localWalletCards = walletStore
+			userStore.SetLocalWalletLinks(walletStore.WalletLinks)
+		}
 		if cfg.TONEnabled && strings.TrimSpace(cfg.PublicBaseURL) != "" {
 			walletStreamHandler = walletapp.NewStreamHandler(walletSvc, "/wallet/stream")
 		}
@@ -2441,6 +2449,8 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		Gifts:                        giftsService,
 		PaymentProviders:             paymentProviderService,
 		Wallet:                       walletService,
+		LocalWalletCardGifts:         postgres.NewStarGiftClaimStore(pool),
+		LocalWalletCards:             localWalletCards,
 		TonConnect:                   tonConnectService,
 		ChainTransactions:            chainTransactions,
 		GiftMarket:                   giftMarket,

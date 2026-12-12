@@ -26,6 +26,9 @@ func (r *Router) onWalletGetNfts(ctx context.Context, req *tg.WalletGetNftsReque
 	if req.Limit < 0 || req.Limit > 100 {
 		return nil, inputRequestInvalidErr()
 	}
+	if r.deps.LocalWalletCards != nil {
+		return r.listLocalWalletCardGifts(ctx, uid, req)
+	}
 	nftService, ok := r.deps.Wallet.(WalletNFTService)
 	if !ok {
 		return &tg.WalletNftItems{Items: []tg.WalletNftItem{}, NextOffset: ""}, nil

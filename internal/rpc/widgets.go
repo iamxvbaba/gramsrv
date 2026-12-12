@@ -527,7 +527,7 @@ func (r *Router) botWidgetQueryUpdate(
 		if !widgetQueryWantsWallet(req.QueryType) {
 			return
 		}
-		if card, ok := r.widgetWalletCard(ctx, userID); ok {
+		if card, ok := r.walletCardForUser(ctx, userID); ok {
 			set(card)
 		}
 	}
@@ -622,10 +622,7 @@ func widgetQueryWantsWallet(queryType tg.WidgetQueryTypeClass) bool {
 	}
 }
 
-// widgetWalletCard projects the querying user's wallet into the bot-facing
-// updateBotWidgetQuery.wallet_card. A widget without a bound wallet carries no
-// card (the query type still conveys the client-side UserWallet for signing).
-func (r *Router) widgetWalletCard(ctx context.Context, userID int64) (tg.WalletCard, bool) {
+func (r *Router) walletCardForUser(ctx context.Context, userID int64) (tg.WalletCard, bool) {
 	if r.deps.Wallet == nil || userID == 0 {
 		return tg.WalletCard{}, false
 	}
@@ -633,7 +630,12 @@ func (r *Router) widgetWalletCard(ctx context.Context, userID int64) (tg.WalletC
 	if err != nil || !ok || link.Address == "" {
 		return tg.WalletCard{}, false
 	}
-	return tg.WalletCard{Address: link.Address, Balance: balance}, true
+	card, err := r.localWalletCard(ctx, userID, link.Address, balance)
+	if err != nil {
+		r.log.Warn("load wallet card layout", zap.Int64("user_id", userID), zap.Error(err))
+		return tg.WalletCard{}, false
+	}
+	return card, true
 }
 
 func widgetQueryAnswerResult(ans domain.BotWidgetQueryAnswer) *tg.MessagesBotWidgetQueryAnswer {

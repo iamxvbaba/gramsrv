@@ -1918,7 +1918,11 @@ func (r *Router) domainUserEmojiStatus(ctx context.Context, userID int64, input 
 			return domain.UserEmojiStatus{}, internalErr()
 		}
 		owner := domain.Peer{Type: domain.PeerTypeUser, ID: userID}
-		if !found || gift.Owner != owner || gift.Burned || gift.OwnerAddress != "" {
+		localWalletOwned, err := r.ownsLocalWalletStatusGift(ctx, userID, gift)
+		if err != nil {
+			return domain.UserEmojiStatus{}, internalErr()
+		}
+		if !found || gift.Burned || (!localWalletOwned && (gift.Owner != owner || gift.OwnerAddress != "")) {
 			return domain.UserEmojiStatus{}, tgerr400("COLLECTIBLE_INVALID")
 		}
 		collectible, valid := domain.CollectibleEmojiStatus(gift)
