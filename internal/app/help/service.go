@@ -198,10 +198,6 @@ func defaultAppConfig(mapboxToken string) domain.AppConfig {
 	return defaultAppConfigWithPremiumBot(mapboxToken, domain.PremiumBotUser().Username, false, domain.NewsFeedEnabled)
 }
 
-func defaultAppConfigJSON(mapboxToken string) []byte {
-	return defaultAppConfigJSONWithPremiumBot(mapboxToken, domain.PremiumBotUser().Username, false, domain.NewsFeedEnabled)
-}
-
 func defaultAppConfigWithPremiumBot(mapboxToken, premiumBotUsername string, walletAvailable bool, newsFeed domain.NewsFeedMode) domain.AppConfig {
 	jsonBytes := defaultAppConfigJSONWithPremiumBot(mapboxToken, premiumBotUsername, walletAvailable, newsFeed)
 	return domain.AppConfig{
@@ -211,9 +207,10 @@ func defaultAppConfigWithPremiumBot(mapboxToken, premiumBotUsername string, wall
 	}
 }
 
-// newsFeedAppConfigFragment is the app-config news_feed key. An unset mode is
-// published as enabled and a non-empty unrecognised mode as disabled, matching
-// the server-side gate.
+// newsFeedAppConfigFragment is the app-config news_feed key. An unset (empty)
+// mode is published as disabled (fail closed), as is a non-empty unrecognised
+// mode, matching the server-side gate and the strict config loader's unset-env
+// default.
 func newsFeedAppConfigFragment(mode domain.NewsFeedMode) string {
 	return `,"news_feed":"` + string(domain.ResolveNewsFeedMode(string(mode))) + `"`
 }

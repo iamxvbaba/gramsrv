@@ -569,12 +569,26 @@ func (r *Router) onFeedGetForYou(ctx context.Context, req *tg.FeedGetForYouReque
 	}
 	items := make([]tg.FeedItemClass, 0, len(order))
 	itemChannels := make([]int64, 0, len(order))
+	// Senders of messages actually converted into items, per channel, so the users
+	// vector never carries metadata for a post that was dropped (e.g. unsupported
+	// media where tgChannelMessage returns nil).
+	sendersByChannel := make(map[int64]map[int64]struct{})
+	recordSender := func(channelID, sender int64) {
+		if sender == 0 {
+			return
+		}
+		if sendersByChannel[channelID] == nil {
+			sendersByChannel[channelID] = make(map[int64]struct{})
+		}
+		sendersByChannel[channelID][sender] = struct{}{}
+	}
 	for _, channelID := range order {
 		group := grouped[channelID]
 		if len(group) == 1 {
 			if message := tgChannelMessage(userID, group[0]); message != nil {
 				items = append(items, &tg.FeedItemMessage{Message: message})
 				itemChannels = append(itemChannels, channelID)
+				recordSender(channelID, group[0].SenderUserID)
 			}
 			continue
 		}
@@ -582,6 +596,7 @@ func (r *Router) onFeedGetForYou(ctx context.Context, req *tg.FeedGetForYouReque
 		for _, post := range group {
 			if message := tgChannelMessage(userID, post); message != nil {
 				messages = append(messages, message)
+				recordSender(channelID, post.SenderUserID)
 			}
 		}
 		switch {
@@ -618,12 +633,9 @@ func (r *Router) onFeedGetForYou(ctx context.Context, req *tg.FeedGetForYouReque
 		}
 	}
 	retainedSenders := make(map[int64]struct{})
-	for _, post := range posts {
-		if post.SenderUserID == 0 {
-			continue
-		}
-		if _, ok := retainedIDs[post.ChannelID]; ok {
-			retainedSenders[post.SenderUserID] = struct{}{}
+	for id := range retainedIDs {
+		for sender := range sendersByChannel[id] {
+			retainedSenders[sender] = struct{}{}
 		}
 	}
 	if promptInterest {

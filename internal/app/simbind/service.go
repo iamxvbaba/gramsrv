@@ -337,12 +337,27 @@ func (s *Service) recordFailedAttempt(ctx context.Context, userID int64, match s
 // informational and cannot express "absent" under the TL `sim_present:flags.0?true`
 // schema (its absence is indistinguishable from an unreported value).
 func (s *Service) ReportState(ctx context.Context, userID int64, simChanged bool) (domain.SIMBindState, error) {
-	if simChanged {
-		if err := s.store.MarkSIMBindWeak(ctx, userID); err != nil {
-			return domain.SIMBindState{}, err
-		}
+	if !simChanged {
+		return s.GetState(ctx, userID)
 	}
-	return s.GetState(ctx, userID)
+	// Capture the current state first, so a post-write read failure can report the
+	// committed weaken instead of a failed write that actually succeeded (the same
+	// approach Confirm uses).
+	prev, err := s.GetState(ctx, userID)
+	if err != nil {
+		return domain.SIMBindState{}, err
+	}
+	if err := s.store.MarkSIMBindWeak(ctx, userID); err != nil {
+		return domain.SIMBindState{}, err
+	}
+	state, err := s.GetState(ctx, userID)
+	if err != nil {
+		// The weaken is committed; MarkSIMBindWeak only sets weak, so overlay it on
+		// the pre-write snapshot rather than reporting an error.
+		prev.Weak = true
+		return prev, nil
+	}
+	return state, nil
 }
 
 // ReportDiagnostics accepts a bounded batch of client diagnostics and returns the

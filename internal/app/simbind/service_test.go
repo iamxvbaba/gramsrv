@@ -321,6 +321,27 @@ func TestConfirmReadFailurePreservesFlags(t *testing.T) {
 	}
 }
 
+// reportSimState commits the weaken before reading the result; a post-write read
+// failure reports the committed weak state rather than a failed write.
+func TestReportStateReadFailureReportsCommittedWeak(t *testing.T) {
+	ctx := context.Background()
+	store := &countFailGetState{SIMBindStore: memory.NewSIMBindStore()}
+	service := New(Config{Store: store, Code: "12345", Clock: func() time.Time { return time.Unix(1_700_000_000, 0) }, Rand: fixedRand})
+	if err := store.SIMBindStore.SetSIMBindState(ctx, domain.SIMBindState{UserID: 7, Bound: true, Primary: true}); err != nil {
+		t.Fatalf("SetSIMBindState: %v", err)
+	}
+	// ReportState reads GetState twice (pre-write, post-write); fail the post-write
+	// read.
+	store.failOnCall = store.calls + 2
+	state, err := service.ReportState(ctx, 7, true)
+	if err != nil {
+		t.Fatalf("ReportState with failing post-read: %v", err)
+	}
+	if !state.Weak || !state.Bound || !state.Primary {
+		t.Fatalf("state = %#v, want weak bound primary despite the read failure", state)
+	}
+}
+
 // Without the ProjectPrimary opt-in a bind is recorded but primary is not
 // projected (the development code is not a real verification channel).
 func TestConfirmWithoutProjectPrimary(t *testing.T) {

@@ -639,6 +639,9 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   Added-tab page.
 - `feed.getHiddenChannels` projects only the requested page's channels when there
   is no title query (the full set is resolved only for the title-search path).
+  *(Corrected by the fifty-seventh review: the code resolves the whole hidden set
+  for count/pagination and then compacts to the page; it does not slice before
+  projecting.)*
 - The hidden-from-feed and News-list caps are enforced in the store (a
   single-statement guard in Postgres, the store lock in memory) and the store
   returns `ErrFeedCapExceeded` when it refuses, surfaced as `LIMIT_INVALID` (the
@@ -886,3 +889,18 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   `MaxFeedSourceFolders` on read before it drives collection, so a malformed or
   directly-written `feed_settings` row cannot turn one `getFeed` into an unbounded
   fan-out of dialog queries (`TestLayer237FeedStoredSourcesBounded`).
+
+### Fifty-seventh review follow-ups
+
+- Corrected the `newsFeedAppConfigFragment` comment to the fail-closed default
+  (unset → `disabled`) and removed the unused `defaultAppConfigJSON`/
+  `defaultAppConfigHashFor` helpers, which hardcoded `NewsFeedEnabled` and would
+  have published `enabled` for a disabled deployment if reused.
+- `simbind.ReportState` captures the pre-write state, so a post-write read failure
+  after a committed `MarkSIMBindWeak` reports the weakened state instead of
+  `INTERNAL` for a write that succeeded (`TestReportStateReadFailureReportsCommittedWeak`).
+- For-You collects the users vector's sender ids from the messages actually
+  converted into retained items, not from every fetched post of a retained
+  channel, so it carries no metadata for content it did not return.
+- Corrected the stale "Thirty-fifth review follow-ups" note about
+  `feed.getHiddenChannels` projecting only the requested page.
