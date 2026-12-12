@@ -17,7 +17,7 @@ import (
 // values production ships. A USD amount that never renders is otherwise
 // indistinguishable from a rate the client decided to ignore.
 func TestDefaultAppConfigJSONParsesAndCarriesWalletKeys(t *testing.T) {
-	raw := defaultAppConfigJSONWithPremiumBot("", "", true)
+	raw := defaultAppConfigJSONWithPremiumBot("", "", true, domain.NewsFeedEnabled)
 	if !json.Valid(raw) {
 		t.Fatal("served app config is not valid JSON; the client will discard it")
 	}
@@ -40,7 +40,7 @@ func TestDefaultAppConfigJSONParsesAndCarriesWalletKeys(t *testing.T) {
 // all, and the JSON is only valid if the fragment lands before the closing
 // brace. Turning it off must produce the same document minus that one key.
 func TestDefaultAppConfigWithoutWalletStaysValid(t *testing.T) {
-	raw := defaultAppConfigJSONWithPremiumBot("", "", false)
+	raw := defaultAppConfigJSONWithPremiumBot("", "", false, domain.NewsFeedEnabled)
 	var cfg map[string]any
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatalf("app config without wallet keys is not valid JSON: %v", err)

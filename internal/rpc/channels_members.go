@@ -3,13 +3,16 @@ package rpc
 import (
 	"context"
 	"errors"
+	"sort"
+	"strings"
+	"unicode/utf8"
+
 	"github.com/iamxvbaba/td/tg"
 	"github.com/iamxvbaba/td/tgerr"
 	"go.uber.org/zap"
-	"sort"
-	"strings"
+
 	"telesrv/internal/domain"
-	"unicode/utf8"
+	"telesrv/internal/store"
 )
 
 func (r *Router) onChannelsGetAdminedPublicChannels(ctx context.Context, req *tg.ChannelsGetAdminedPublicChannelsRequest) (tg.MessagesChatsClass, error) {
@@ -369,24 +372,33 @@ func (r *Router) onChannelsInviteToChannel(ctx context.Context, req *tg.Channels
 }
 
 func (r *Router) onChannelsJoinChannel(ctx context.Context, input tg.InputChannelClass) (tg.MessagesChatInviteJoinResultClass, error) {
+	result, _, err := r.onChannelsJoinChannelResolved(ctx, input)
+	return result, err
+}
+
+// onChannelsJoinChannelResolved is onChannelsJoinChannel plus the resolved
+// channel/membership the store returned, so a caller (the Layer 235 for_news
+// path) can key follow-on state on the channel the join actually committed
+// instead of the client-supplied wire id.
+func (r *Router) onChannelsJoinChannelResolved(ctx context.Context, input tg.InputChannelClass) (tg.MessagesChatInviteJoinResultClass, domain.CreateChannelResult, error) {
 	if r.deps.Channels == nil {
-		return nil, notImplementedErr()
+		return nil, domain.CreateChannelResult{}, notImplementedErr()
 	}
 	userID, _, err := r.currentUserID(ctx)
 	if err != nil {
-		return nil, internalErr()
+		return nil, domain.CreateChannelResult{}, internalErr()
 	}
 	ref, ok := inputChannelRef(input)
 	if !ok {
-		return nil, channelInvalidErr(domain.ErrChannelInvalid)
+		return nil, domain.CreateChannelResult{}, channelInvalidErr(domain.ErrChannelInvalid)
 	}
 	if ref.CheckAccessHash {
 		channel, err := r.deps.Channels.GetJoinableChannel(ctx, userID, ref.ID)
 		if err != nil {
-			return nil, channelInvalidErr(err)
+			return nil, domain.CreateChannelResult{}, channelInvalidErr(err)
 		}
 		if !inputChannelAccessHashMatches(ref, channel) {
-			return nil, channelInvalidErr(domain.ErrChannelPrivate)
+			return nil, domain.CreateChannelResult{}, channelInvalidErr(domain.ErrChannelPrivate)
 		}
 	}
 	res, err := r.deps.Channels.JoinChannel(ctx, userID, ref.ID, int(r.clock.Now().Unix()))
@@ -394,7 +406,7 @@ func (r *Router) onChannelsJoinChannel(ctx context.Context, input tg.InputChanne
 		if errors.Is(err, domain.ErrInviteRequestSent) && res.Channel.ID != 0 {
 			r.pushPendingJoinRequestsToAdmins(ctx, res.Channel)
 		}
-		return nil, channelInviteErr(err)
+		return nil, res, channelInviteErr(err)
 	}
 	r.invalidateChannelFullBotInfoCacheForChannel(res.Channel.ID)
 	r.addOnlineChannelMemberships(res.Channel.ID, channelMemberUserIDs(res.Members)...)
@@ -404,19 +416,142 @@ func (r *Router) onChannelsJoinChannel(ctx context.Context, input tg.InputChanne
 	})
 	// Layer 227: channels.joinChannel returns messages.ChatInviteJoinResult; a normal join is
 	// chatInviteJoinResultOk wrapping this operation's updates.
-	return &tg.MessagesChatInviteJoinResultOk{Updates: updates}, nil
+	return &tg.MessagesChatInviteJoinResultOk{Updates: updates}, res, nil
 }
 
 // onChannelsJoinChannelForNews handles channels.joinChannel with the Layer 235
-// for_news flag. Telegram's for_news asks to join a channel into the caller's
-// News surface; that is a per-subscriber list this server does not model.
-// channel.in_news is a channel-wide flag set by channels.editChannelNews (which
-// requires channel-info rights, so the caller is already a member), so a join
-// cannot honour for_news without either a subscriber-side list or letting a
-// subscriber flip channel-wide state. Reject it explicitly rather than silently
-// performing a normal join that ignores the flag.
-func (r *Router) onChannelsJoinChannelForNews(context.Context, tg.InputChannelClass) (tg.MessagesChatInviteJoinResultClass, error) {
-	return nil, notImplementedErr()
+// for_news flag: the channel is joined (or already joined) and recorded in the
+// caller's per-user News "Added" list, which feed.getFeed assembles. channel.in_news
+// is a channel-wide flag set by channels.editChannelNews; the per-subscriber list
+// is what for_news adds to.
+func (r *Router) onChannelsJoinChannelForNews(ctx context.Context, input tg.InputChannelClass) (tg.MessagesChatInviteJoinResultClass, error) {
+	// The policy gate runs before the optional-dependency check, so a
+	// disabled/premium deployment answers its policy error (ACCESS_DENIED /
+	// PREMIUM_ACCOUNT_REQUIRED) regardless of whether the feed store is wired,
+	// instead of masking it with NOT_IMPLEMENTED.
+	if err := r.gateNewsFeed(ctx); err != nil {
+		return nil, err
+	}
+	if r.deps.Channels == nil || r.deps.Feed == nil {
+		return nil, notImplementedErr()
+	}
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return nil, internalErr()
+	}
+	now := int(r.clock.Now().Unix())
+
+	// Resolve the target id the same way the join does, without the member-scoped
+	// access check: the caller is not a member yet, so ResolveChannel would reject
+	// a private channel with CHANNEL_PRIVATE before the join that would have
+	// succeeded. The join itself resolves the channel by this id (the store looks
+	// it up by id and a bogus id fails with CHANNEL_INVALID), so ref.ID is the id
+	// the join commits; the access hash is only checked for the forms that carry
+	// one (`InputChannelWithAccessHash`), matching the plain join.
+	ref, ok := inputChannelRef(input)
+	if !ok {
+		return nil, channelInvalidErr(domain.ErrChannelInvalid)
+	}
+	channelID := ref.ID
+	// Best-effort early rejection so the membership side effect is skipped when
+	// the News list is already full; the store's own cap check on the write below
+	// is the authoritative one.
+	if err := r.ensureFeedNewsCapacity(ctx, userID, channelID); err != nil {
+		return nil, err
+	}
+
+	result, resolved, joinErr := r.onChannelsJoinChannelResolved(ctx, input)
+	alreadyMember := tgerr.Is(joinErr, "USER_ALREADY_PARTICIPANT")
+	if joinErr != nil && !alreadyMember {
+		return nil, joinErr
+	}
+	// Resolve the already-member projection *before* the News write, so a
+	// projection failure cannot report an error after the News list was changed.
+	// A fresh join already carries the committed channel, so use it as the
+	// authoritative id (`res.Channel` is the row the store joined).
+	var memberResult tg.MessagesChatInviteJoinResultClass
+	if alreadyMember {
+		view, err := r.deps.Channels.GetChannel(ctx, userID, channelID)
+		if err != nil {
+			return nil, channelInvalidErr(err)
+		}
+		channelID = view.Channel.ID
+		memberResult = &tg.MessagesChatInviteJoinResultOk{
+			Updates: r.channelOperationUpdates(ctx, userID, domain.CreateChannelResult{Channel: view.Channel}),
+		}
+	} else if resolved.Channel.ID != 0 {
+		channelID = resolved.Channel.ID
+	}
+	// The News write is the last step. The add is an idempotent upsert, so retry
+	// a transient store failure once; if it still fails, surface the error rather
+	// than returning success. The caller re-issues joinChannel, which is
+	// idempotent (already-member path) and retries the News write, so the channel
+	// cannot silently end up joined but missing from the "Added" feed.
+	if err := r.addFeedNewsChannel(ctx, userID, channelID, now); err != nil {
+		r.log.Warn("record news channel after join failed",
+			zap.Int64("user_id", userID), zap.Int64("channel_id", channelID), zap.Error(err))
+		if errors.Is(err, store.ErrFeedCapExceeded) {
+			// The News list is full: surface LIMIT_INVALID even for a fresh join,
+			// so the caller knows the only effect it requested with `for_news` did
+			// not happen instead of seeing a success that left the channel out of
+			// the "Added" feed. The membership is committed and the join is
+			// idempotent, so a re-issue is safe.
+			return nil, limitInvalidErr()
+		}
+		return nil, internalErr()
+	}
+	if alreadyMember {
+		return memberResult, nil
+	}
+	return result, nil
+}
+
+// ensureFeedNewsCapacity rejects a for_news join before the membership side
+// effect when the viewer's News list is full and does not already contain the
+// channel.
+func (r *Router) ensureFeedNewsCapacity(ctx context.Context, userID, channelID int64) error {
+	existing, err := r.deps.Feed.ListFeedNewsChannels(ctx, userID, domain.MaxFeedChannels+1)
+	if err != nil {
+		return internalErr()
+	}
+	if len(existing) < domain.MaxFeedChannels {
+		return nil
+	}
+	for _, entry := range existing {
+		if entry.ChannelID == channelID {
+			return nil
+		}
+	}
+	return limitInvalidErr()
+}
+
+// addFeedNewsChannel records the News "Added" entry, retrying once so a single
+// transient store failure does not leave a joined channel out of the list. The
+// add is an idempotent upsert, so a retry cannot duplicate the entry. Terminal
+// results are returned immediately: an over-cap result and a cancelled/expired
+// context are not retried (a retry would only burn a doomed call), matching the
+// caller's own idempotent re-issue path.
+func (r *Router) addFeedNewsChannel(ctx context.Context, userID, channelID int64, addedAt int) error {
+	err := r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, addedAt)
+	if err == nil || !retryableFeedWrite(err) {
+		return err
+	}
+	return r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, addedAt)
+}
+
+// retryableFeedWrite reports whether a News-write error may be transient. A
+// cancelled/expired request, the deterministic cap, and domain validation errors
+// are terminal.
+func retryableFeedWrite(err error) bool {
+	switch {
+	case errors.Is(err, context.Canceled),
+		errors.Is(err, context.DeadlineExceeded),
+		errors.Is(err, store.ErrFeedCapExceeded),
+		errors.Is(err, domain.ErrFeedInvalid):
+		return false
+	default:
+		return true
+	}
 }
 
 func (r *Router) onChannelsLeaveChannel(ctx context.Context, input tg.InputChannelClass) (tg.UpdatesClass, error) {
@@ -434,6 +569,16 @@ func (r *Router) onChannelsLeaveChannel(ctx context.Context, input tg.InputChann
 	res, err := r.deps.Channels.LeaveChannel(ctx, userID, channelID, int(r.clock.Now().Unix()))
 	if err != nil {
 		return nil, channelAdminErr(err)
+	}
+	// Leaving drops the channel from the viewer's News "Added" list (it tracks
+	// membership). The hidden-from-feed preference is kept: a leave/rejoin (or a
+	// temporary ban) must not permanently reset it, and an unreadable hidden entry
+	// is skipped by the read paths and pruned when the channel itself is deleted.
+	if r.deps.Feed != nil {
+		if err := r.deps.Feed.RemoveFeedNewsChannel(ctx, userID, res.Channel.ID); err != nil {
+			r.log.Warn("remove news channel after leave failed",
+				zap.Int64("user_id", userID), zap.Int64("channel_id", res.Channel.ID), zap.Error(err))
+		}
 	}
 	r.invalidateChannelFullBotInfoCacheForChannel(res.Channel.ID)
 	r.removeOnlineChannelMemberships(res.Channel.ID, userID)
@@ -576,6 +721,16 @@ func (r *Router) onChannelsEditBanned(ctx context.Context, req *tg.ChannelsEditB
 		r.addOnlineChannelMemberships(res.Channel.ID, res.Participant.UserID)
 	} else {
 		r.removeOnlineChannelMemberships(res.Channel.ID, res.Participant.UserID)
+		// A kicked/banned member is dropped from their News "Added" list (it tracks
+		// membership). The hidden-from-feed preference is kept: a temporary ban
+		// must not permanently reset it, and an unreadable hidden entry is skipped
+		// by the read paths and pruned when the channel itself is deleted.
+		if r.deps.Feed != nil {
+			if err := r.deps.Feed.RemoveFeedNewsChannel(ctx, res.Participant.UserID, res.Channel.ID); err != nil {
+				r.log.Warn("remove news channel after kick/ban failed",
+					zap.Int64("user_id", res.Participant.UserID), zap.Int64("channel_id", res.Channel.ID), zap.Error(err))
+			}
+		}
 	}
 	if res.Participant.Status == domain.ChannelMemberKicked && res.Previous.Status == domain.ChannelMemberActive {
 		r.recordChannelStateForUser(ctx, res.Participant.UserID, res.Channel.ID, false)

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 
+	"go.uber.org/zap"
+
 	compatandroid "telesrv/internal/compat/android"
 	"telesrv/internal/domain"
 	"telesrv/internal/seed/catalog"
@@ -92,7 +94,7 @@ func starGiftResaleAppConfigFragment() string {
 	return `,"stars_stargift_resale_amount_min":` + strconv.FormatInt(domain.MinStarGiftResaleStars, 10)
 }
 
-const defaultAppConfigHash = 37 // must be incremented when the default app config content changes, otherwise caching clients only receive notModified.
+const defaultAppConfigHash = 38 // must be incremented when the default app config content changes, otherwise caching clients only receive notModified.
 
 // Service provides the client startup config and the country dialing-code catalog.
 //
@@ -111,6 +113,8 @@ type Service struct {
 	premiumBot              string
 	walletEnabled           bool
 	walletInternalTransfers bool
+	newsFeed                domain.NewsFeedMode
+	log                     *zap.Logger
 
 	appConfigOnce  sync.Once
 	appConfigCache domain.AppConfig
@@ -120,6 +124,16 @@ type Service struct {
 
 // Option configures the help service's runtime default catalogs.
 type Option func(*Service)
+
+// WithLogger sets the service logger (defaults to a no-op). It is used to make a
+// broken stored app-config row observable.
+func WithLogger(logger *zap.Logger) Option {
+	return func(s *Service) {
+		if logger != nil {
+			s.log = logger
+		}
+	}
+}
 
 // AccountFreezeProvider supplies account-specific read-only state without
 // exposing protocol types to the help application service.
@@ -164,12 +178,27 @@ func WithInternalWalletTransfers(enabled bool) Option {
 	return func(s *Service) { s.walletInternalTransfers = enabled }
 }
 
+// WithNewsFeed publishes the deployment's News feed availability as the
+// app-config news_feed key. An empty mode fails closed to disabled; a non-empty
+// unrecognised mode also resolves to disabled.
+func WithNewsFeed(mode domain.NewsFeedMode) Option {
+	return func(s *Service) {
+		s.newsFeed = domain.ResolveNewsFeedMode(string(mode))
+	}
+}
+
 // NewService creates the help service.
 func NewService(appConfigs store.AppConfigStore, countries store.CountryStore, opts ...Option) *Service {
 	s := &Service{
 		appConfigs: appConfigs,
 		countries:  countries,
 		premiumBot: domain.PremiumBotUser().Username,
+		// Fail closed by default: a service built without WithNewsFeed publishes
+		// news_feed "disabled" (matching rpc.Deps.NewsFeed's zero value), so the
+		// published mode and the server-side gate cannot disagree. cmd/telesrv wires
+		// both from Config.NewsFeed, whose unset-env default is enabled.
+		newsFeed: domain.NewsFeedDisabled,
+		log:      zap.NewNop(),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -179,24 +208,32 @@ func NewService(appConfigs store.AppConfigStore, countries store.CountryStore, o
 	return s
 }
 
+// defaultAppConfig is the nil-receiver fallback. It fails closed like the rest of
+// the News wiring: with no configured service the published news_feed mode is
+// disabled, so a typed-nil *Service can never advertise `enabled` while the RPC
+// gate denies feed.*.
 func defaultAppConfig(mapboxToken string) domain.AppConfig {
-	return defaultAppConfigWithPremiumBot(mapboxToken, domain.PremiumBotUser().Username, false)
+	return defaultAppConfigWithPremiumBot(mapboxToken, domain.PremiumBotUser().Username, false, domain.NewsFeedDisabled)
 }
 
-func defaultAppConfigJSON(mapboxToken string) []byte {
-	return defaultAppConfigJSONWithPremiumBot(mapboxToken, domain.PremiumBotUser().Username, false)
-}
-
-func defaultAppConfigWithPremiumBot(mapboxToken, premiumBotUsername string, walletAvailable bool) domain.AppConfig {
-	jsonBytes := defaultAppConfigJSONWithPremiumBot(mapboxToken, premiumBotUsername, walletAvailable)
+func defaultAppConfigWithPremiumBot(mapboxToken, premiumBotUsername string, walletAvailable bool, newsFeed domain.NewsFeedMode) domain.AppConfig {
+	jsonBytes := defaultAppConfigJSONWithPremiumBot(mapboxToken, premiumBotUsername, walletAvailable, newsFeed)
 	return domain.AppConfig{
 		Client: tdesktopClient,
-		Hash:   defaultAppConfigHashForPremiumBot(mapboxToken, premiumBotUsername, walletAvailable),
+		Hash:   defaultAppConfigHashForPremiumBot(mapboxToken, premiumBotUsername, walletAvailable, newsFeed),
 		JSON:   jsonBytes,
 	}
 }
 
-func defaultAppConfigJSONWithPremiumBot(mapboxToken, premiumBotUsername string, walletAvailable bool) []byte {
+// newsFeedAppConfigFragment is the app-config news_feed key. An unset (empty)
+// mode is published as disabled (fail closed), as is a non-empty unrecognised
+// mode, matching the server-side gate and the strict config loader's unset-env
+// default.
+func newsFeedAppConfigFragment(mode domain.NewsFeedMode) string {
+	return `,"news_feed":"` + string(domain.ResolveNewsFeedMode(string(mode))) + `"`
+}
+
+func defaultAppConfigJSONWithPremiumBot(mapboxToken, premiumBotUsername string, walletAvailable bool, newsFeed domain.NewsFeedMode) []byte {
 	if !domain.ValidBotUsername(premiumBotUsername) {
 		premiumBotUsername = domain.PremiumBotUser().Username
 	}
@@ -205,22 +242,19 @@ func defaultAppConfigJSONWithPremiumBot(mapboxToken, premiumBotUsername string, 
 	androidInvoiceBilling := `,"premium_playmarket_direct_currency_list":` + compatandroid.DirectInvoiceCurrenciesJSON()
 	wallet := tonAppConfigFragment() + walletAppConfigFragment(walletAvailable)
 	resale := starGiftResaleAppConfigFragment()
+	news := newsFeedAppConfigFragment(newsFeed)
 	if mapboxToken == "" {
-		return []byte(tdesktopDefaultAppConfigBase + tdesktopNoForwardsAppConfig + premiumFragment + androidInvoiceBilling + wallet + resale + `}`)
+		return []byte(tdesktopDefaultAppConfigBase + tdesktopNoForwardsAppConfig + premiumFragment + androidInvoiceBilling + wallet + resale + news + `}`)
 	}
 	token, err := json.Marshal(mapboxToken)
 	if err != nil {
-		return []byte(tdesktopDefaultAppConfigBase + tdesktopNoForwardsAppConfig + premiumFragment + androidInvoiceBilling + wallet + resale + `}`)
+		return []byte(tdesktopDefaultAppConfigBase + tdesktopNoForwardsAppConfig + premiumFragment + androidInvoiceBilling + wallet + resale + news + `}`)
 	}
 	tokenJSON := string(token)
-	return []byte(tdesktopDefaultAppConfigBase + tdesktopNoForwardsAppConfig + premiumFragment + androidInvoiceBilling + wallet + resale + `,"tdesktop_config_map":{"maps":` + tokenJSON + `,"geo":` + tokenJSON + `,"bmaps":` + tokenJSON + `,"bgeo":` + tokenJSON + `}}`)
+	return []byte(tdesktopDefaultAppConfigBase + tdesktopNoForwardsAppConfig + premiumFragment + androidInvoiceBilling + wallet + resale + news + `,"tdesktop_config_map":{"maps":` + tokenJSON + `,"geo":` + tokenJSON + `,"bmaps":` + tokenJSON + `,"bgeo":` + tokenJSON + `}}`)
 }
 
-func defaultAppConfigHashFor(mapboxToken string) int {
-	return defaultAppConfigHashForPremiumBot(mapboxToken, domain.PremiumBotUser().Username, false)
-}
-
-func defaultAppConfigHashForPremiumBot(mapboxToken, premiumBotUsername string, walletAvailable bool) int {
+func defaultAppConfigHashForPremiumBot(mapboxToken, premiumBotUsername string, walletAvailable bool, newsFeed domain.NewsFeedMode) int {
 	if !domain.ValidBotUsername(premiumBotUsername) {
 		premiumBotUsername = domain.PremiumBotUser().Username
 	}
@@ -232,6 +266,12 @@ func defaultAppConfigHashForPremiumBot(mapboxToken, premiumBotUsername string, w
 	// told to refetch instead of receiving appConfigNotModified.
 	if walletAvailable {
 		hash += 3
+	}
+	// The news_feed value is part of the published JSON, so a non-default mode
+	// must move the hash to force a refetch. An unrecognised value resolves to
+	// disabled and also moves the hash.
+	if mode := domain.ResolveNewsFeedMode(string(newsFeed)); mode != domain.NewsFeedEnabled {
+		hash += 5 + int(crc32.ChecksumIEEE([]byte(mode))&0x1fffffff)
 	}
 	if mapboxToken == "" {
 		return hash
@@ -300,7 +340,7 @@ func (s *Service) loadAppConfig(ctx context.Context) domain.AppConfig {
 	if s == nil {
 		return defaultAppConfig("")
 	}
-	defaultCfg := defaultAppConfigWithPremiumBot(s.mapboxToken, s.premiumBot, s.walletEnabled)
+	defaultCfg := defaultAppConfigWithPremiumBot(s.mapboxToken, s.premiumBot, s.walletEnabled, s.newsFeed)
 	if s.walletEnabled && s.walletInternalTransfers {
 		var values map[string]json.RawMessage
 		if json.Unmarshal(defaultCfg.JSON, &values) == nil {
@@ -314,22 +354,77 @@ func (s *Service) loadAppConfig(ctx context.Context) domain.AppConfig {
 	}
 	s.appConfigOnce.Do(func() {
 		if s.appConfigs == nil {
-			s.appConfigCache = defaultCfg
+			s.appConfigCache = s.ensureNewsFeed(defaultCfg, s.newsFeed, defaultCfg)
 			return
 		}
 		cfg, found, err := s.appConfigs.GetAppConfig(ctx, tdesktopClient)
-		// The DB row may be overridden by operators, but a hash behind the code default is
-		// treated as stale (leftover from an old seed) and the default wins — otherwise newly
-		// added config keys are forever shadowed by the old row (this once caused
-		// emojies_send_dice not to be sent). A read failure also falls back to the default
-		// (the default is always valid), so a single transient DB blip never poisons the cache
-		// for the whole process lifetime.
+		// The DB row may be overridden by operators, but a hash behind the code
+		// default is treated as stale (leftover from an old seed) and the default
+		// wins — otherwise newly added config keys are forever shadowed by the old
+		// row (this once caused emojies_send_dice not to be sent). A read failure
+		// also falls back to the default (the default is always valid), so a
+		// single transient DB blip never poisons the cache for the whole process
+		// lifetime. A stored row at or above the default is an operator config and
+		// is kept; the news_feed key is then merged so the published mode always
+		// matches the server-side gate.
 		if err != nil || !found || cfg.Hash < defaultAppConfigHash {
 			cfg = defaultCfg
 		}
-		s.appConfigCache = cfg
+		s.appConfigCache = s.ensureNewsFeed(cfg, s.newsFeed, defaultCfg)
 	})
 	return s.appConfigCache
+}
+
+// ensureNewsFeed merges the deployment's news_feed mode into a served app config.
+// It is a no-op when the key already matches, so a stable config keeps its hash
+// and byte-for-byte value; when it differs, the hash is recomputed so caching
+// clients refetch. Only the news_feed key is touched — other operator values are
+// preserved. A body that is not a JSON object (or is `null`) cannot be merged, so
+// the caller-supplied `fallback` (the fully-synthesized default, including any
+// feature injection such as internal wallet transfers) is served instead and the
+// corrupt row is logged.
+func (s *Service) ensureNewsFeed(cfg domain.AppConfig, mode domain.NewsFeedMode, fallback domain.AppConfig) domain.AppConfig {
+	desired := domain.ResolveNewsFeedMode(string(mode))
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(cfg.JSON, &values); err != nil {
+		// A body that is not a JSON object (empty, [], malformed) cannot carry the
+		// key. Replacing it with a minimal object would drop every default/operator
+		// key the client expects, so serve the known-good fallback instead. Log the
+		// corrupt row so it is observable.
+		s.log.Warn("stored app config body is not a JSON object; serving the default config",
+			zap.Int("hash", cfg.Hash), zap.Error(err))
+		return fallback
+	}
+	if values == nil {
+		// A JSON `null` body unmarshals to a nil map; serve the fallback too.
+		s.log.Warn("stored app config body is JSON null; serving the default config",
+			zap.Int("hash", cfg.Hash))
+		return fallback
+	}
+	current := ""
+	if raw, exists := values["news_feed"]; exists {
+		_ = json.Unmarshal(raw, &current)
+	}
+	if current == string(desired) {
+		return cfg
+	}
+	raw, err := json.Marshal(string(desired))
+	if err != nil {
+		return cfg
+	}
+	values["news_feed"] = raw
+	body, err := json.Marshal(values)
+	if err != nil {
+		return cfg
+	}
+	// A content-derived hash, so the published hash is stable across restarts (it
+	// does not depend on the pre-merge hash the merged row was derived from) and
+	// changes exactly when the served body changes.
+	hash := int(crc32.ChecksumIEEE(body) & 0x7fffffff)
+	if hash == 0 || hash == cfg.Hash {
+		hash = cfg.Hash + 1
+	}
+	return domain.AppConfig{Client: cfg.Client, Hash: hash, JSON: body}
 }
 
 // GetCountries returns the country dialing-code catalog, or notModified on a hash hit. It is loaded once and cached on first call.

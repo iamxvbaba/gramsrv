@@ -67,7 +67,7 @@ func TestLoginRegisterFlow(t *testing.T) {
 	if err := helpStore.UpsertAppConfig(context.Background(), domain.AppConfig{
 		Client: "tdesktop",
 		Hash:   seedAppConfigHash,
-		JSON:   []byte(`{"chat_read_mark_expire_period":604800,"chat_read_mark_size_threshold":50,"pm_read_date_expire_period":604800,"quote_length_max":1024,"telegram_antispam_group_size_min":200,"telegram_antispam_user_id":"5434988373"}`),
+		JSON:   []byte(`{"chat_read_mark_expire_period":604800,"chat_read_mark_size_threshold":50,"pm_read_date_expire_period":604800,"quote_length_max":1024,"telegram_antispam_group_size_min":200,"telegram_antispam_user_id":"5434988373","news_feed":"enabled"}`),
 	}); err != nil {
 		t.Fatalf("seed app config: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestLoginRegisterFlow(t *testing.T) {
 	deps := rpc.Deps{
 		Auth:     auth.NewService(userStore, authzStore, memory.NewCodeStore(), authKeyStore, memory.NewTempAuthKeyBindingStore(authKeyStore), code),
 		Account:  account.NewService(memory.NewPasswordStore()),
-		Help:     help.NewService(helpStore, helpStore),
+		Help:     help.NewService(helpStore, helpStore, help.WithNewsFeed(domain.NewsFeedEnabled)),
 		Users:    users.NewService(userStore),
 		Updates:  updates.NewService(memory.NewUpdateStateStore(), memory.NewUpdateEventStore()),
 		Contacts: contacts.NewService(memory.NewContactStore()),
@@ -326,7 +326,7 @@ func TestPrivateMessageRoundTripFlow(t *testing.T) {
 	deps := rpc.Deps{
 		Auth:     auth.NewService(userStore, authzStore, memory.NewCodeStore(), authKeyStore, memory.NewTempAuthKeyBindingStore(authKeyStore), code),
 		Account:  account.NewService(memory.NewPasswordStore()),
-		Help:     help.NewService(helpStore, helpStore),
+		Help:     help.NewService(helpStore, helpStore, help.WithNewsFeed(domain.NewsFeedEnabled)),
 		Users:    users.NewService(userStore),
 		Updates:  updates.NewService(memory.NewUpdateStateStore(), memory.NewUpdateEventStore()),
 		Contacts: contacts.NewService(memory.NewContactStore()),

@@ -157,14 +157,22 @@ func canSendAsForeignChannel(view domain.ChannelView) bool {
 // userIsPremium reports whether the user is currently an active subscriber (derived from
 // PremiumActiveAt on the fly).
 func (r *Router) userIsPremium(ctx context.Context, userID int64) bool {
+	premium, _ := r.userHasPremium(ctx, userID)
+	return premium
+}
+
+// userHasPremium resolves the subscription with the store error surfaced, so a
+// caller that gates access can distinguish a backend failure from a genuinely
+// non-premium account.
+func (r *Router) userHasPremium(ctx context.Context, userID int64) (bool, error) {
 	if r.deps.Users == nil || userID == 0 {
-		return false
+		return false, nil
 	}
 	u, err := r.deps.Users.Self(ctx, userID)
 	if err != nil {
-		return false
+		return false, err
 	}
-	return u.PremiumActiveAt(r.clock.Now().Unix())
+	return u.PremiumActiveAt(r.clock.Now().Unix()), nil
 }
 
 func (r *Router) resolveSendAsPeer(ctx context.Context, userID int64, to domain.Peer, input tg.InputPeerClass) (*domain.Peer, error) {

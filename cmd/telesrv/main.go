@@ -62,6 +62,7 @@ import (
 	privacyapp "telesrv/internal/app/privacy"
 	ratingapp "telesrv/internal/app/rating"
 	secretchatapp "telesrv/internal/app/secretchat"
+	simbindapp "telesrv/internal/app/simbind"
 	"telesrv/internal/app/stargifts"
 	"telesrv/internal/app/stars"
 	storiesapp "telesrv/internal/app/stories"
@@ -1277,6 +1278,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 	widgetStore := postgres.NewWidgetStore(pool)
 	widgetQueryStore := redisstore.NewWidgetQueryStore(rdb)
 	feedStore := postgres.NewFeedStore(pool)
+	simBindStore := postgres.NewSIMBindStore(pool)
 	// Device push tokens are stored only when push is enabled, so a deployment
 	// that never opts in keeps the registerDevice no-op behaviour.
 	var pushTokenStore storepkg.PushTokenStore
@@ -2392,6 +2394,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		Account:              accountService,
 		Privacy:              privacyService,
 		Help: help.NewService(helpStore, helpStore,
+			help.WithLogger(logger.Named("help")),
 			help.WithMapboxToken(cfg.MapboxToken),
 			help.WithPremiumBotUsername(cfg.PremiumBotUsername),
 			// The wallet requires an explicit state directory; an empty directory is how an
@@ -2399,6 +2402,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 			// the wallet is unavailable rather than shown an entry that cannot work.
 			help.WithWalletAvailable(walletService != nil),
 			help.WithInternalWalletTransfers(cfg.WalletInternalTransfers),
+			help.WithNewsFeed(cfg.NewsFeed),
 			help.WithAccountFreezeProvider(adminService)),
 		AppUpdates:                   appUpdateResolver,
 		AccountFreeze:                userProjectionFacts,
@@ -2460,9 +2464,33 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		Widgets:                      widgetStore,
 		WidgetQueries:                widgetQueryStore,
 		Feed:                         feedStore,
+		NewsFeed:                     cfg.NewsFeed,
 		PeerSpam:                     postgres.NewPeerSpamStore(pool),
-		PushTokens:                   pushTokenStore,
-		Limiter:                      rateLimiter,
+		SIMBind: func() rpc.SIMBindService {
+			// Off unless an operator explicitly opts in (TELESRV_SIM_BIND_ENABLE):
+			// the bind verifies the deployment's fixed development code, which is
+			// only actually delivered in development mode, so in any other mode (or
+			// without the opt-in) the family fails closed with
+			// SIM_BIND_UNAVAILABLE rather than returning an undelivered code.
+			if !cfg.SIMBind || cfg.PhoneCodeDeliveryProvider != "development" {
+				return nil
+			}
+			svc := simbindapp.New(simbindapp.Config{
+				Store: simBindStore,
+				Code:  cfg.DevAuthCode,
+				Clock: time.Now,
+				// authorization.sim_bind_primary is only projected with an explicit
+				// opt-in; the development code is not a real verification channel.
+				ProjectPrimary: cfg.SIMBindProjectPrimary,
+				Logger:         logger.Named("simbind"),
+			})
+			if svc == nil {
+				return nil
+			}
+			return svc
+		}(),
+		PushTokens: pushTokenStore,
+		Limiter:    rateLimiter,
 	}, logger.Named("rpc"), clock.System)
 	readModelListener := postgres.NewReadModelChangeListener(cfg.PostgresDSN, postgres.ReadModelCacheSet{
 		ReadModelVersions:   readModelVersionStore,
