@@ -2,9 +2,15 @@ package store
 
 import (
 	"context"
+	"errors"
 
 	"telesrv/internal/domain"
 )
+
+// ErrFeedCapExceeded is returned by SetFeedHiddenChannel / AddFeedNewsChannel when
+// the viewer's set is already at MaxFeedChannels and the peer is not already a
+// member, so the caller surfaces LIMIT_INVALID instead of a false success.
+var ErrFeedCapExceeded = errors.New("feed cap exceeded")
 
 // FeedPostFeedbackKind identifies the viewer's like/dislike verdict on a feed
 // post. The value is persisted verbatim, so it must stay stable.
@@ -98,7 +104,9 @@ type FeedStore interface {
 	// ListFeedHiddenChannels lists up to limit of the channels the viewer has
 	// hidden from the feed, newest first.
 	ListFeedHiddenChannels(ctx context.Context, userID int64, limit int) ([]FeedHiddenChannel, error)
-	// SetFeedHiddenChannel hides a channel from the feed, upserting hiddenAt.
+	// SetFeedHiddenChannel hides a channel from the feed, upserting hiddenAt. It
+	// returns ErrFeedCapExceeded when the viewer's hidden set is already at
+	// MaxFeedChannels and the peer is not already hidden.
 	SetFeedHiddenChannel(ctx context.Context, userID int64, peer domain.Peer, hiddenAt int) error
 	// DeleteFeedHiddenChannel unhides a channel from the feed (idempotent).
 	DeleteFeedHiddenChannel(ctx context.Context, userID int64, peer domain.Peer) error
@@ -109,7 +117,9 @@ type FeedStore interface {
 	// ListFeedNewsChannels lists up to limit of the channels the viewer added to
 	// News, newest first. The Added feed is assembled from these.
 	ListFeedNewsChannels(ctx context.Context, userID int64, limit int) ([]FeedNewsChannel, error)
-	// AddFeedNewsChannel adds a channel to the viewer's News list (idempotent).
+	// AddFeedNewsChannel adds a channel to the viewer's News list (idempotent). It
+	// returns ErrFeedCapExceeded when the viewer's News list is already at
+	// MaxFeedChannels and the channel is not already present.
 	AddFeedNewsChannel(ctx context.Context, userID, channelID int64, addedAt int) error
 	// RemoveFeedNewsChannel removes a channel from the viewer's News list
 	// (idempotent).

@@ -629,6 +629,17 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - `feed.getHiddenChannels` projects only the requested page's channels when there
   is no title query (the full set is resolved only for the title-search path).
 - The hidden-from-feed and News-list caps are enforced in the store (a
-  single-statement guard in Postgres, the store lock in memory), so concurrent
-  requests cannot push a set over `MaxFeedChannels` and no row is silently
-  truncated by reads.
+  single-statement guard in Postgres, the store lock in memory) and the store
+  returns `ErrFeedCapExceeded` when it refuses, surfaced as `LIMIT_INVALID` (the
+  guard is best-effort under concurrency).
+
+### Thirty-sixth review follow-ups
+
+- `feed.getHiddenChannels` derives `count`/`next_offset`/items from the readable
+  set (one batched channel resolution), so stale unreadable rows no longer inflate
+  the count or paginate past real entries.
+- `SetFeedHiddenChannel`/`AddFeedNewsChannel` return `store.ErrFeedCapExceeded`
+  when the cap guard rejects (Postgres checks `RowsAffected`, memory the lock), and
+  `feed.setChannelHidden`/`for_news` surface it as `LIMIT_INVALID` instead of a
+  false success; the interface doc for `MarkSIMBindBound` now states it clears
+  `weak`.

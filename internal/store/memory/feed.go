@@ -136,10 +136,10 @@ func (s *FeedStore) SetFeedHiddenChannel(_ context.Context, userID int64, peer d
 		s.hidden[userID] = make(map[feedHiddenKey]store.FeedHiddenChannel)
 	}
 	key := feedHiddenKey{peerType: peer.Type, peerID: peer.ID}
-	// Enforce the cap atomically under the store lock: a new hide beyond
-	// MaxFeedChannels is refused (a re-hide of an existing channel is not).
+	// A new hide beyond MaxFeedChannels is refused with an explicit error (a
+	// re-hide of an existing channel is not).
 	if _, exists := s.hidden[userID][key]; !exists && len(s.hidden[userID]) >= domain.MaxFeedChannels {
-		return nil
+		return store.ErrFeedCapExceeded
 	}
 	s.hidden[userID][key] = store.FeedHiddenChannel{
 		UserID:   userID,
@@ -218,10 +218,10 @@ func (s *FeedStore) AddFeedNewsChannel(_ context.Context, userID, channelID int6
 	if s.news[userID] == nil {
 		s.news[userID] = make(map[int64]store.FeedNewsChannel)
 	}
-	// Enforce the cap atomically under the store lock: a new channel beyond
-	// MaxFeedChannels is refused (re-adding an existing one is not).
+	// A new channel beyond MaxFeedChannels is refused with an explicit error
+	// (re-adding an existing one is not).
 	if _, exists := s.news[userID][channelID]; !exists && len(s.news[userID]) >= domain.MaxFeedChannels {
-		return nil
+		return store.ErrFeedCapExceeded
 	}
 	s.news[userID][channelID] = store.FeedNewsChannel{UserID: userID, ChannelID: channelID, AddedAt: addedAt}
 	return nil

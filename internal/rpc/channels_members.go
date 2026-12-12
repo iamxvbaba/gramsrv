@@ -3,13 +3,16 @@ package rpc
 import (
 	"context"
 	"errors"
+	"sort"
+	"strings"
+	"unicode/utf8"
+
 	"github.com/iamxvbaba/td/tg"
 	"github.com/iamxvbaba/td/tgerr"
 	"go.uber.org/zap"
-	"sort"
-	"strings"
+
 	"telesrv/internal/domain"
-	"unicode/utf8"
+	"telesrv/internal/store"
 )
 
 func (r *Router) onChannelsGetAdminedPublicChannels(ctx context.Context, req *tg.ChannelsGetAdminedPublicChannelsRequest) (tg.MessagesChatsClass, error) {
@@ -462,6 +465,9 @@ func (r *Router) onChannelsJoinChannelForNews(ctx context.Context, input tg.Inpu
 	// already-member path and retries the News write); for an already-member
 	// caller the only requested side effect is the News add.
 	if err := r.deps.Feed.AddFeedNewsChannel(ctx, userID, channelID, now); err != nil {
+		if errors.Is(err, store.ErrFeedCapExceeded) {
+			return nil, limitInvalidErr()
+		}
 		return nil, internalErr()
 	}
 	if alreadyMember {

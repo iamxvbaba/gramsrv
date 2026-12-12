@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -235,63 +236,39 @@ func (r *Router) onFeedGetHiddenChannels(ctx context.Context, req *tg.FeedGetHid
 		}
 	}
 
-	// Without a title query only the requested page's channels need projecting;
-	// with a query the whole set must be resolved to filter by title.
-	var page []store.FeedHiddenChannel
+	// Resolve the whole set (one batched GetChannels call) so the readable set
+	// drives Count, pagination and Items consistently; the full projection is
+	// needed even without a query, since stale rows (a channel that became
+	// unreadable without cleanup) must not inflate the count or paginate past
+	// real entries.
+	allByID, err := r.resolveFeedHiddenChannels(ctx, userID, entries)
+	if err != nil {
+		return nil, internalErr()
+	}
+	matched := make([]store.FeedHiddenChannel, 0, len(entries))
+	for _, entry := range entries {
+		channel, ok := allByID[entry.Peer.ID]
+		if !ok {
+			continue
+		}
+		if query != "" && !strings.Contains(strings.ToLower(channel.Title), query) {
+			continue
+		}
+		matched = append(matched, entry)
+	}
+	total := len(matched)
+	if offset > total {
+		offset = total
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	page := matched[offset:end]
 	channelByID := map[int64]domain.Channel{}
-	total := len(entries)
-	end := 0
-	if query == "" {
-		if offset > total {
-			offset = total
-		}
-		end = offset + limit
-		if end > total {
-			end = total
-		}
-		page = entries[offset:end]
-		resolved, err := r.resolveFeedHiddenChannels(ctx, userID, page)
-		if err != nil {
-			return nil, internalErr()
-		}
-		channelByID = resolved
-		// Drop entries whose channel no longer resolves so Items and Chats agree.
-		kept := page[:0]
-		for _, entry := range page {
-			if _, ok := channelByID[entry.Peer.ID]; ok {
-				kept = append(kept, entry)
-			}
-		}
-		page = kept
-	} else {
-		allByID, err := r.resolveFeedHiddenChannels(ctx, userID, entries)
-		if err != nil {
-			return nil, internalErr()
-		}
-		matched := make([]store.FeedHiddenChannel, 0, len(entries))
-		for _, entry := range entries {
-			channel, ok := allByID[entry.Peer.ID]
-			if !ok {
-				continue
-			}
-			if !strings.Contains(strings.ToLower(channel.Title), query) {
-				continue
-			}
-			matched = append(matched, entry)
-		}
-		total = len(matched)
-		if offset > total {
-			offset = total
-		}
-		end = offset + limit
-		if end > total {
-			end = total
-		}
-		page = matched[offset:end]
-		for _, entry := range page {
-			if channel, ok := allByID[entry.Peer.ID]; ok {
-				channelByID[entry.Peer.ID] = channel
-			}
+	for _, entry := range page {
+		if channel, ok := allByID[entry.Peer.ID]; ok {
+			channelByID[entry.Peer.ID] = channel
 		}
 	}
 
@@ -395,6 +372,9 @@ func (r *Router) onFeedSetChannelHidden(ctx context.Context, req *tg.FeedSetChan
 			return false, limitInvalidErr()
 		}
 		if err := r.deps.Feed.SetFeedHiddenChannel(ctx, userID, peer, int(r.clock.Now().Unix())); err != nil {
+			if errors.Is(err, store.ErrFeedCapExceeded) {
+				return false, limitInvalidErr()
+			}
 			return false, internalErr()
 		}
 		return true, nil

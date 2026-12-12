@@ -82,9 +82,10 @@ type SIMBindStore interface {
 	// change cannot clobber a concurrent bind.
 	MarkSIMBindWeak(ctx context.Context, userID int64) error
 
-	// MarkSIMBindBound atomically sets the bind fields without touching
-	// Weak/Required/Restricted/UntilDate. primary_auth_key is only (re)assigned
-	// when primary is true, so a non-primary confirm cannot steal the
+	// MarkSIMBindBound atomically sets the bind fields, clears Weak (a verified
+	// bind re-establishes trust after a reported SIM change), and leaves
+	// Required/Restricted/UntilDate untouched. primary_auth_key is only
+	// (re)assigned when primary is true, so a non-primary confirm cannot steal the
 	// sim_bind_primary projection from the session that performed the primary bind.
 	MarkSIMBindBound(ctx context.Context, userID int64, primary bool, primaryAuthKey string) error
 }

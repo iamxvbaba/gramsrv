@@ -228,10 +228,13 @@ func (s *FeedStore) SetFeedHiddenChannel(ctx context.Context, userID int64, peer
 	if s == nil || s.db == nil || userID == 0 {
 		return domain.ErrFeedInvalid
 	}
-	// The cap is enforced in the same statement as the insert (a new peer is only
-	// inserted while the set is below MaxFeedChannels; an existing peer is always
-	// upserted), so a concurrent request cannot push the set over the cap.
-	_, err := s.db.Exec(ctx, `INSERT INTO feed_hidden_channels (user_id,peer_type,peer_id,hidden_at,updated_at)
+	// Best-effort cap: a new peer is only inserted while the set is below
+	// MaxFeedChannels (an existing peer is always upserted). A concurrent insert of
+	// a different peer can still pass the guard under READ COMMITTED, but the RPC
+	// pre-check makes that rare. When the guard rejects, the store returns
+	// ErrFeedCapExceeded so the RPC surfaces LIMIT_INVALID instead of a false
+	// success.
+	tag, err := s.db.Exec(ctx, `INSERT INTO feed_hidden_channels (user_id,peer_type,peer_id,hidden_at,updated_at)
 SELECT $1,$2::text,$3::bigint,$4,now()
 WHERE EXISTS (SELECT 1 FROM feed_hidden_channels WHERE user_id=$1 AND peer_type=$2::text AND peer_id=$3::bigint)
    OR (SELECT count(*) FROM feed_hidden_channels WHERE user_id=$1) < $5::bigint
@@ -239,6 +242,9 @@ ON CONFLICT (user_id,peer_type,peer_id) DO UPDATE SET hidden_at=EXCLUDED.hidden_
 		userID, string(peer.Type), peer.ID, hiddenAt, domain.MaxFeedChannels)
 	if err != nil {
 		return fmt.Errorf("set feed hidden channel: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return store.ErrFeedCapExceeded
 	}
 	return nil
 }
@@ -301,8 +307,9 @@ func (s *FeedStore) AddFeedNewsChannel(ctx context.Context, userID, channelID in
 	if s == nil || s.db == nil || userID == 0 || channelID == 0 {
 		return domain.ErrFeedInvalid
 	}
-	// The cap is enforced in the same statement as the insert (see SetFeedHiddenChannel).
-	_, err := s.db.Exec(ctx, `INSERT INTO feed_news_channels (user_id,channel_id,added_at,updated_at)
+	// Best-effort cap (see SetFeedHiddenChannel); the guard rejects a new channel
+	// over the cap with an explicit error rather than a silent no-op.
+	tag, err := s.db.Exec(ctx, `INSERT INTO feed_news_channels (user_id,channel_id,added_at,updated_at)
 SELECT $1,$2::bigint,$3,now()
 WHERE EXISTS (SELECT 1 FROM feed_news_channels WHERE user_id=$1 AND channel_id=$2::bigint)
    OR (SELECT count(*) FROM feed_news_channels WHERE user_id=$1) < $4::bigint
@@ -310,6 +317,9 @@ ON CONFLICT (user_id,channel_id) DO UPDATE SET added_at=EXCLUDED.added_at,update
 		userID, channelID, addedAt, domain.MaxFeedChannels)
 	if err != nil {
 		return fmt.Errorf("add feed news channel: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return store.ErrFeedCapExceeded
 	}
 	return nil
 }

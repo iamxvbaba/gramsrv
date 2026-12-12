@@ -230,10 +230,10 @@ func TestLayer237FeedHiddenChannelsSkipsUnresolvable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getHiddenChannels: %v", err)
 	}
-	// Only the page's channels are projected (perf), so an unreadable stale entry is
-	// not served; items and chats stay consistent.
-	if len(result.Items) != 1 || len(result.Chats) != 1 {
-		t.Fatalf("hidden channels = %#v, want only the resolvable one served", result)
+	// The readable set drives count, items and chats, so a stale unreadable entry
+	// is neither counted nor served.
+	if result.Count != 1 || len(result.Items) != 1 || len(result.Chats) != 1 {
+		t.Fatalf("hidden channels = %#v, want only the resolvable one", result)
 	}
 }
 
@@ -641,14 +641,19 @@ func TestLayer237FeedTranslatePostsBatchesText(t *testing.T) {
 	}
 }
 
-// The store enforces the hidden-from-feed cap atomically, so concurrent hides
-// cannot push the set over MaxFeedChannels (and no row is silently truncated).
+// The store enforces the hidden-from-feed cap and signals an explicit over-cap
+// error, so the RPC can surface LIMIT_INVALID and no row is silently truncated.
 func TestLayer237HiddenCapEnforcedByStore(t *testing.T) {
 	feed := memory.NewFeedStore()
 	ctx := context.Background()
 	for i := 0; i < domain.MaxFeedChannels+5; i++ {
-		if err := feed.SetFeedHiddenChannel(ctx, 42, domain.Peer{Type: domain.PeerTypeChannel, ID: int64(i + 1)}, i); err != nil {
-			t.Fatalf("set %d: %v", i, err)
+		err := feed.SetFeedHiddenChannel(ctx, 42, domain.Peer{Type: domain.PeerTypeChannel, ID: int64(i + 1)}, i)
+		if i < domain.MaxFeedChannels {
+			if err != nil {
+				t.Fatalf("set %d: %v", i, err)
+			}
+		} else if !errors.Is(err, store.ErrFeedCapExceeded) {
+			t.Fatalf("set %d err = %v, want ErrFeedCapExceeded", i, err)
 		}
 	}
 	entries, err := feed.ListFeedHiddenChannels(ctx, 42, domain.MaxFeedChannels+10)
@@ -660,13 +665,18 @@ func TestLayer237HiddenCapEnforcedByStore(t *testing.T) {
 	}
 }
 
-// The store enforces the News-list cap atomically too.
+// The store enforces the News-list cap with an explicit over-cap error too.
 func TestLayer237NewsCapEnforcedByStore(t *testing.T) {
 	feed := memory.NewFeedStore()
 	ctx := context.Background()
 	for i := 0; i < domain.MaxFeedChannels+5; i++ {
-		if err := feed.AddFeedNewsChannel(ctx, 42, int64(i+1), i); err != nil {
-			t.Fatalf("add %d: %v", i, err)
+		err := feed.AddFeedNewsChannel(ctx, 42, int64(i+1), i)
+		if i < domain.MaxFeedChannels {
+			if err != nil {
+				t.Fatalf("add %d: %v", i, err)
+			}
+		} else if !errors.Is(err, store.ErrFeedCapExceeded) {
+			t.Fatalf("add %d err = %v, want ErrFeedCapExceeded", i, err)
 		}
 	}
 	entries, err := feed.ListFeedNewsChannels(ctx, 42, domain.MaxFeedChannels+10)
