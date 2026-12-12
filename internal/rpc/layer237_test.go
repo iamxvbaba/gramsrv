@@ -197,6 +197,37 @@ func TestLayer237FeedSettingsRoundTrip(t *testing.T) {
 	}
 }
 
+// feed.getSettings serves the same canonical, bounded filter_ids shape getFeed
+// accepts, even for a row written directly with unsorted/negative/oversized ids.
+func TestLayer237GetSettingsCanonicalizesStoredFilters(t *testing.T) {
+	feed := memory.NewFeedStore()
+	r := New(Config{}, Deps{Feed: feed, NewsFeed: domain.NewsFeedEnabled}, zaptest.NewLogger(t), clock.System)
+	ctx := WithUserID(context.Background(), 42)
+	raw := []int{5, -1, 2, 5}
+	for i := 0; i < domain.MaxFeedSourceFolders; i++ {
+		raw = append(raw, 100+i)
+	}
+	if err := feed.SetFeedSources(ctx, 42, raw, false); err != nil {
+		t.Fatalf("SetFeedSources: %v", err)
+	}
+	settings, err := r.onFeedGetSettings(ctx, &tg.FeedGetSettingsRequest{})
+	if err != nil {
+		t.Fatalf("getSettings: %v", err)
+	}
+	ids := settings.GetFilterIDs()
+	if len(ids) > domain.MaxFeedSourceFolders {
+		t.Fatalf("filter_ids = %v, want at most %d", ids, domain.MaxFeedSourceFolders)
+	}
+	for i, id := range ids {
+		if id < 0 {
+			t.Fatalf("filter_ids = %v, want no negatives", ids)
+		}
+		if i > 0 && ids[i-1] >= id {
+			t.Fatalf("filter_ids = %v, want sorted and de-duplicated", ids)
+		}
+	}
+}
+
 // getHiddenChannels reflects the persisted hidden set and honors limit/offset.
 func TestLayer237FeedHiddenChannels(t *testing.T) {
 	f := newFeedFixture(t)

@@ -123,6 +123,33 @@ func TestConfirmOutboundLocksAfterMaxAttempts(t *testing.T) {
 	}
 }
 
+// A challenge loaded with attempts already at the cap (e.g. the threshold delete
+// failed) is rejected even for the correct secret, so the cap does not depend on
+// the delete succeeding.
+func TestConfirmRejectsLockedChallenge(t *testing.T) {
+	ctx := context.Background()
+	st := memory.NewSIMBindStore()
+	if err := st.SetSIMBindChallenge(ctx, domain.SIMBindChallenge{UserID: 7, PhoneCodeHash: "h", Attempts: domain.MaxSIMBindAttempts}); err != nil {
+		t.Fatalf("SetSIMBindChallenge: %v", err)
+	}
+	service := New(Config{Store: st, Code: "12345", Clock: func() time.Time { return time.Unix(1_700_000_000, 0) }, Rand: fixedRand})
+	if _, err := service.Confirm(ctx, 7, "h", "12345", [8]byte{1}); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
+		t.Fatalf("Confirm locked challenge err = %v, want ErrSIMBindChallengeInvalid", err)
+	}
+}
+
+func TestConfirmOutboundRejectsLockedChallenge(t *testing.T) {
+	ctx := context.Background()
+	st := memory.NewSIMBindStore()
+	if err := st.SetSIMBindChallenge(ctx, domain.SIMBindChallenge{UserID: 7, Token: "t", Attempts: domain.MaxSIMBindAttempts}); err != nil {
+		t.Fatalf("SetSIMBindChallenge: %v", err)
+	}
+	service := New(Config{Store: st, Code: "12345", Clock: func() time.Time { return time.Unix(1_700_000_000, 0) }, Rand: fixedRand})
+	if _, err := service.ConfirmOutbound(ctx, 7, "t", [8]byte{1}); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
+		t.Fatalf("ConfirmOutbound locked challenge err = %v, want ErrSIMBindChallengeInvalid", err)
+	}
+}
+
 // Confirming a stale challenge hash must not consume a challenge that was
 // reissued in the meantime (the consume is identity-matched).
 func TestConfirmDoesNotConsumeReissuedChallenge(t *testing.T) {

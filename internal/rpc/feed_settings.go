@@ -60,6 +60,17 @@ func (r *Router) feedSettings(ctx context.Context, userID int64) (store.FeedSett
 	if !found {
 		return defaults, nil
 	}
+	// Serve the same canonical, bounded shape getFeed accepts, so a row written by
+	// an older/other writer (unsorted, containing negatives, or beyond
+	// MaxFeedSourceFolders) cannot make feed.getSettings/getForYou return a vector
+	// the viewer's own feed.getFeed refuses when sent back.
+	if len(settings.FilterIDs) > 0 {
+		canonical := canonicalSourceFilterIDs(settings.FilterIDs)
+		if len(canonical) > domain.MaxFeedSourceFolders {
+			canonical = canonical[:domain.MaxFeedSourceFolders]
+		}
+		settings.FilterIDs = canonical
+	}
 	if settings.FilterIDs == nil {
 		settings.FilterIDs = []int{}
 	}

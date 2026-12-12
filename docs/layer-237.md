@@ -1004,3 +1004,20 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - `TestPushToUserAuthKeyUsesOneDeadlineAndDropsOnlySlowPFSConnections` was a
   timing-sensitive flake under package load; it passes in isolation and in a full
   `internal/mtprotoedge` run, and no session-manager/push code is in the diff.
+
+### Sixty-seventh review follow-ups
+
+- `Confirm`/`ConfirmOutbound` re-check the loaded challenge's `Attempts` against
+  `MaxSIMBindAttempts` (and delete it) before the code/token comparison, so a
+  locked challenge is unusable even if the threshold delete failed
+  (`TestConfirmRejectsLockedChallenge`, `TestConfirmOutboundRejectsLockedChallenge`).
+- `feedSettings` now canonicalizes and bounds the stored `filter_ids` (sorted,
+  de-duplicated, non-negative, ≤ `MaxFeedSourceFolders`), so `feed.getSettings`/
+  `feed.getForYou` serve the same shape `feed.getFeed` accepts and cannot return a
+  vector the viewer's own getFeed rejects
+  (`TestLayer237GetSettingsCanonicalizesStoredFilters`).
+- Rejected: the `updateForYouSettings` push is layer-aware. `pushUserMessage` →
+  `pushToUser` prepares the update per target connection with
+  `prepareForConn`/`frozen.Encode(profile)` (`internal/mtprotoedge/layer_updates.go`),
+  the same tlprofile per-layer codec the dispatch path uses, so a pre-237 session
+  never receives the 237-only constructor.

@@ -149,6 +149,12 @@ func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phon
 	if !found || challenge.PhoneCodeHash == "" || !constantTimeEqual(challenge.PhoneCodeHash, phoneCodeHash) {
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
+	if challenge.Attempts >= domain.MaxSIMBindAttempts {
+		// The challenge should have been deleted at the threshold; if that delete
+		// failed, a locked challenge must still be unusable.
+		s.deleteChallenge(ctx, userID, store.SIMBindMatchPhoneCodeHash, phoneCodeHash)
+		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
+	}
 	if challenge.Expires != 0 && challenge.Expires < s.now() {
 		// Best-effort cleanup of the expired challenge; the expiry check itself is
 		// authoritative, so a cleanup failure does not change the response.
@@ -223,6 +229,12 @@ func (s *Service) ConfirmOutbound(ctx context.Context, userID int64, token strin
 		return domain.SIMBindState{}, err
 	}
 	if !found || challenge.Token == "" {
+		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
+	}
+	if challenge.Attempts >= domain.MaxSIMBindAttempts {
+		// The challenge should have been deleted at the threshold; if that delete
+		// failed, a locked challenge must still be unusable.
+		s.deleteChallenge(ctx, userID, store.SIMBindMatchToken, challenge.Token)
 		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
 	}
 	if !constantTimeEqual(challenge.Token, token) {
