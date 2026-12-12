@@ -285,10 +285,12 @@ func (s *Service) recordFailedAttempt(ctx context.Context, userID int64, match s
 }
 
 // ReportState records a client-reported SIM presence/change and returns the
-// resulting state. A reported change weakens a bound state atomically, so it
-// cannot clobber a concurrent bind.
-func (s *Service) ReportState(ctx context.Context, userID int64, simPresent, simChanged bool) (domain.SIMBindState, error) {
-	if simChanged || !simPresent {
+// resulting state. It weakens a bound state when the client reports a change or
+// explicitly reports the SIM absent (sim_present present and false); an omitted
+// sim_present flag is "not reported" and does not weaken. The change is applied
+// atomically, so it cannot clobber a concurrent bind.
+func (s *Service) ReportState(ctx context.Context, userID int64, simPresent, simPresentReported, simChanged bool) (domain.SIMBindState, error) {
+	if simChanged || (simPresentReported && !simPresent) {
 		if err := s.store.MarkSIMBindWeak(ctx, userID); err != nil {
 			return domain.SIMBindState{}, err
 		}

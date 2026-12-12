@@ -8,6 +8,7 @@ import (
 	"github.com/iamxvbaba/td/tg"
 	"github.com/iamxvbaba/td/tgerr"
 	"github.com/iamxvbaba/td/tlprofile"
+	"go.uber.org/zap"
 
 	"telesrv/internal/domain"
 )
@@ -97,7 +98,7 @@ func (r *Router) onAccountRequestSimBind(ctx context.Context, _ *tg.AccountReque
 	}
 	sent, err := service.Request(ctx, userID)
 	if err != nil {
-		return nil, simBindRPCError(err)
+		return nil, r.simBindRPCError(ctx, userID, err)
 	}
 	return &tg.AuthSentCode{
 		Type:          &tg.AuthSentCodeTypeApp{Length: sent.Length},
@@ -123,7 +124,7 @@ func (r *Router) onAccountConfirmSimBind(ctx context.Context, req *tg.AccountCon
 	authKeyID, _ := AuthKeyIDFrom(ctx)
 	state, err := service.Confirm(ctx, userID, req.PhoneCodeHash, req.PhoneCode, authKeyID)
 	if err != nil {
-		return nil, simBindRPCError(err)
+		return nil, r.simBindRPCError(ctx, userID, err)
 	}
 	return r.simBindUpdates(state), nil
 }
@@ -142,7 +143,7 @@ func (r *Router) onAccountRequestSimBindOutbound(ctx context.Context, _ *tg.Acco
 	}
 	challenge, err := service.RequestOutbound(ctx, userID)
 	if err != nil {
-		return nil, simBindRPCError(err)
+		return nil, r.simBindRPCError(ctx, userID, err)
 	}
 	return &tg.AccountSimBindChallenge{
 		Token:   challenge.Token,
@@ -169,7 +170,7 @@ func (r *Router) onAccountConfirmSimBindOutbound(ctx context.Context, req *tg.Ac
 	authKeyID, _ := AuthKeyIDFrom(ctx)
 	state, err := service.ConfirmOutbound(ctx, userID, req.Token, authKeyID)
 	if err != nil {
-		return nil, simBindRPCError(err)
+		return nil, r.simBindRPCError(ctx, userID, err)
 	}
 	return r.simBindUpdates(state), nil
 }
@@ -185,7 +186,7 @@ func (r *Router) onAccountGetSimBindState(ctx context.Context, _ *tg.AccountGetS
 	}
 	state, err := service.GetState(ctx, userID)
 	if err != nil {
-		return nil, simBindRPCError(err)
+		return nil, r.simBindRPCError(ctx, userID, err)
 	}
 	return r.simBindUpdates(state), nil
 }
@@ -205,9 +206,9 @@ func (r *Router) onAccountReportSimState(ctx context.Context, req *tg.AccountRep
 	if err := r.checkSIMBindRateLimit(ctx, simBindReportRatePrefix, 60, time.Hour); err != nil {
 		return nil, err
 	}
-	state, err := service.ReportState(ctx, userID, req.GetSimPresent(), req.GetSimChanged())
+	state, err := service.ReportState(ctx, userID, req.GetSimPresent(), req.Flags.Has(0), req.GetSimChanged())
 	if err != nil {
-		return nil, simBindRPCError(err)
+		return nil, r.simBindRPCError(ctx, userID, err)
 	}
 	return r.simBindUpdates(state), nil
 }
@@ -229,7 +230,7 @@ func (r *Router) onAccountReportSimBindDiagnostics(ctx context.Context, req *tg.
 	}
 	state, err := service.ReportDiagnostics(ctx, userID, len(req.Events))
 	if err != nil {
-		return nil, simBindRPCError(err)
+		return nil, r.simBindRPCError(ctx, userID, err)
 	}
 	return r.simBindUpdates(state), nil
 }
@@ -254,7 +255,7 @@ func simBindStateToTL(state domain.SIMBindState) tg.AccountSimBindState {
 	return out
 }
 
-func simBindRPCError(err error) error {
+func (r *Router) simBindRPCError(ctx context.Context, userID int64, err error) error {
 	switch {
 	case errors.Is(err, domain.ErrSIMBindStateInvalid):
 		return inputRequestInvalidErr()
@@ -263,5 +264,7 @@ func simBindRPCError(err error) error {
 	case errors.Is(err, domain.ErrSIMBindCodeInvalid), errors.Is(err, domain.ErrPhoneCodeInvalid):
 		return phoneCodeInvalidErr()
 	}
+	// A store/backend failure must be observable, not an unexplained INTERNAL.
+	r.log.Warn("sim bind request failed", zap.Int64("user_id", userID), zap.Error(err))
 	return internalErr()
 }

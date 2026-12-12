@@ -170,7 +170,7 @@ func TestReportStateWeakensBound(t *testing.T) {
 	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345", [8]byte{1}); err != nil {
 		t.Fatalf("Confirm: %v", err)
 	}
-	state, err := service.ReportState(ctx, 7, true, true)
+	state, err := service.ReportState(ctx, 7, true, true, true)
 	if err != nil {
 		t.Fatalf("ReportState: %v", err)
 	}
@@ -188,7 +188,7 @@ func TestRebindClearsWeak(t *testing.T) {
 	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345", [8]byte{1}); err != nil {
 		t.Fatalf("Confirm: %v", err)
 	}
-	if _, err := service.ReportState(ctx, 7, true, true); err != nil {
+	if _, err := service.ReportState(ctx, 7, true, true, true); err != nil {
 		t.Fatalf("ReportState: %v", err)
 	}
 	sent2, _ := service.Request(ctx, 7)
@@ -319,5 +319,24 @@ func TestOutboundProjectPrimary(t *testing.T) {
 	}
 	if !state.Bound || !state.Primary || state.PrimaryAuthKey == "" {
 		t.Fatalf("state = %#v, want bound primary with the recorded auth key", state)
+	}
+}
+
+// reportSimState only weakens a bind when the client explicitly reports the SIM
+// absent or reports a change; an omitted sim_present flag does not weaken.
+func TestReportStateOmittingPresentDoesNotWeaken(t *testing.T) {
+	ctx := context.Background()
+	service, _ := newTestService(t)
+	sent, _ := service.Request(ctx, 7)
+	if _, err := service.Confirm(ctx, 7, sent.PhoneCodeHash, "12345", [8]byte{1}); err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+	// sim_present omitted (simPresentReported=false), no change: no weaken.
+	if state, err := service.ReportState(ctx, 7, false, false, false); err != nil || state.Weak {
+		t.Fatalf("omitted sim_present weakened the bind: state=%#v err=%v", state, err)
+	}
+	// explicitly absent sim_present: weaken.
+	if state, err := service.ReportState(ctx, 7, false, true, false); err != nil || !state.Weak {
+		t.Fatalf("explicit absent sim_present did not weaken: state=%#v err=%v", state, err)
 	}
 }

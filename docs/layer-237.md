@@ -712,3 +712,12 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - `feedResponseHash` folds in the chats-determining channel ids (the candidate
   channels after the hidden filter, or the Added channels), so hiding/unhiding a
   channel with no page posts invalidates a cached page.
+
+### Forty-fourth review follow-ups
+
+- `account.reportSimState` only weakens a bind when the client reports a change or
+  explicitly reports the SIM absent (`sim_present` present and false); an omitted
+  `sim_present` flag no longer weakens a healthy primary bind.
+- Unknown SIM-bind store failures are logged (`account_simbind` `simBindRPCError`)
+  before returning INTERNAL, so a backend failure is distinguishable from a client
+  error.
