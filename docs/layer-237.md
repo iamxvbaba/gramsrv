@@ -994,3 +994,13 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   `INTERNAL`: `feedSettings` (`load feed settings failed`), `feedServedAdded`
   (`load feed news channels failed`) and `feedHiddenChannelIDs`
   (`load feed hidden channels failed`).
+
+### Sixty-sixth review follow-ups
+
+- The feed cap advisory lock key is namespaced
+  (`pg_advisory_xact_lock(hashtextextended('feed-cap:' || user_id, 0))`) so it no
+  longer shares the raw-user-id keyspace used by the message-send/bot-profile
+  locks, avoiding coupling and deadlock potential between unrelated paths.
+- `TestPushToUserAuthKeyUsesOneDeadlineAndDropsOnlySlowPFSConnections` was a
+  timing-sensitive flake under package load; it passes in isolation and in a full
+  `internal/mtprotoedge` run, and no session-manager/push code is in the diff.

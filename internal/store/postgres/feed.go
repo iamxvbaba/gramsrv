@@ -30,7 +30,9 @@ func feedFilterIDsToInt32(ids []int) ([]int32, error) {
 // execFeedCapInsert runs a cap-guarded insert serialized per user: a per-user
 // advisory transaction lock makes the `count(*) < cap` guard atomic under READ
 // COMMITTED, so two concurrent inserts cannot both pass it and exceed
-// MaxFeedChannels. It returns the affected row count.
+// MaxFeedChannels. The lock key is namespaced (`feed-cap:<user>`) so it does not
+// collide with the raw-user-id advisory locks used by the message-send/bot paths.
+// It returns the affected row count.
 func (s *FeedStore) execFeedCapInsert(ctx context.Context, userID int64, query string, args ...any) (int64, error) {
 	beginner, ok := s.db.(txBeginner)
 	if !ok {
@@ -46,7 +48,7 @@ func (s *FeedStore) execFeedCapInsert(ctx context.Context, userID int64, query s
 			_ = tx.Rollback(ctx)
 		}
 	}()
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, userID); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('feed-cap:' || $1::bigint, 0))`, userID); err != nil {
 		return 0, fmt.Errorf("lock feed cap insert: %w", err)
 	}
 	tag, err := tx.Exec(ctx, query, args...)
