@@ -1933,6 +1933,12 @@ func Load() (Config, error) {
 	if cfg.PresenceLastSeenDrainTimeout <= 0 || cfg.PresenceLastSeenDrainTimeout > time.Minute {
 		return Config{}, fmt.Errorf("TELESRV_PRESENCE_LAST_SEEN_DRAIN_TIMEOUT must be greater than zero and at most 1m")
 	}
+	// The SIM-bind family verifies the fixed development code, which is only
+	// delivered in development mode; enabling it with another provider would
+	// silently degrade to SIM_BIND_UNAVAILABLE, so reject the combination.
+	if cfg.SIMBind && cfg.PhoneCodeDeliveryProvider != "development" {
+		return Config{}, fmt.Errorf("TELESRV_SIM_BIND_ENABLE requires TELESRV_PHONE_CODE_DELIVERY_PROVIDER=development")
+	}
 	return cfg, nil
 }
 

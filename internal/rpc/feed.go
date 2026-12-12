@@ -214,13 +214,14 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 		excludeArchive = sourceSettings.Flags.Has(0)
 		persistSources = valid || excludeArchive != storedExclude
 	} else if !servedAdded && LayerFrom(ctx) < feedAddedMinLayer {
-		// No FeedSourcesSettings from a pre-237 session: the legacy filter_id is its
-		// only way to pick a folder, so honour it and adopt it as the stored
-		// selection (so feed.getSettings stays consistent). A 237+ session without
-		// settings keeps its stored multi-folder selection.
+		// A pre-237 session picks its folder with the legacy filter_id; serve that
+		// folder but do not overwrite a 237 session's stored multi-folder selection
+		// (adopt it only when nothing is stored yet, so getSettings has a value).
 		selection = []int{req.FilterID}
-		persistSelection = append([]int{}, selection...)
-		persistSources = true
+		if len(storedFilterIDs) == 0 {
+			persistSelection = append([]int{}, selection...)
+			persistSources = true
+		}
 	}
 	// Effective source set for collection: strip the archive folder when excluded;
 	// if nothing is left the exclusion cannot be honored, so serve the legacy source
@@ -380,7 +381,15 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	if servedAdded {
 		hashSource = nil
 	}
-	hash := feedResponseHash(watermarkFilterID, positions, readFeedPos, readFound, settings, hashSource)
+	// The chats vector is built from channelByID (candidate channels after the
+	// hidden filter / the Added channels), so hash its sorted ids: hiding a channel
+	// with no posts in the page still changes chats without changing positions.
+	hashChats := make([]int64, 0, len(channelByID))
+	for id := range channelByID {
+		hashChats = append(hashChats, id)
+	}
+	sort.Slice(hashChats, func(i, j int) bool { return hashChats[i] < hashChats[j] })
+	hash := feedResponseHash(watermarkFilterID, positions, readFeedPos, readFound, settings, hashSource, hashChats)
 	tgSettings := *tgFeedSettingsFromStore(settings)
 	if req.Hash != 0 && req.Hash == hash {
 		return &tg.FeedFeedMessagesNotModified{Settings: tgSettings}, nil
@@ -1132,7 +1141,7 @@ func keysSorted(values map[int64]struct{}) []int64 {
 // settings and the effective source filter set, so a client that already holds
 // this exact page is not re-sent it and two requests over different sources
 // cannot answer notModified for each other.
-func feedResponseHash(filterID int, positions []feedPos, read feedPos, readSet bool, settings store.FeedSettings, sourceFilterIDs []int) int64 {
+func feedResponseHash(filterID int, positions []feedPos, read feedPos, readSet bool, settings store.FeedSettings, sourceFilterIDs []int, chatChannelIDs []int64) int64 {
 	h := fnv.New64a()
 	var buf [8]byte
 	writeInt := func(value int64) {
@@ -1178,6 +1187,11 @@ func feedResponseHash(filterID int, positions []feedPos, read feedPos, readSet b
 		_, _ = h.Write([]byte(position.peerType))
 		writeInt(position.peerID)
 		writeInt(int64(position.id))
+	}
+	writeInt(0x5ef0) // chats terminator
+	// The chats vector is part of the page, so its channel ids are hashed too.
+	for _, id := range chatChannelIDs {
+		writeInt(id)
 	}
 	return int64(h.Sum64())
 }

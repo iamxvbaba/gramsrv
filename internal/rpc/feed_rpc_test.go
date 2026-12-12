@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -214,8 +215,16 @@ func TestFeedGetFeedNotModified(t *testing.T) {
 		})
 	}
 	// The response settings echo the effective source selection (the legacy
-	// filter_id) with no archive exclusion.
-	hash := feedResponseHash(0, positions, feedPos{}, false, store.FeedSettings{FilterIDs: []int{0}}, []int{0})
+	// filter_id) with no archive exclusion. The chats channel ids come from the
+	// first page's Chats vector.
+	chatIDs := make([]int64, 0, len(page.Chats))
+	for _, chat := range page.Chats {
+		if channel, ok := chat.(*tg.Channel); ok {
+			chatIDs = append(chatIDs, channel.ID)
+		}
+	}
+	sort.Slice(chatIDs, func(i, j int) bool { return chatIDs[i] < chatIDs[j] })
+	hash := feedResponseHash(0, positions, feedPos{}, false, store.FeedSettings{FilterIDs: []int{0}}, []int{0}, chatIDs)
 	result, err := f.router.onFeedGetFeed(f.viewerCtx(), &tg.FeedGetFeedRequest{Limit: 10, Hash: hash})
 	if err != nil {
 		t.Fatalf("getFeed with hash: %v", err)

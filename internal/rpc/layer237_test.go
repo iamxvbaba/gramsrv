@@ -554,9 +554,10 @@ func TestLayer237FeedFirstReadPersistsLegacySelection(t *testing.T) {
 	}
 }
 
-// A pre-237 session expresses its folder through the legacy filter_id, which is
-// honoured (and adopted) even when a multi-folder selection is stored.
-func TestLayer237FeedLegacyFilterIDHonouredForPre237(t *testing.T) {
+// A pre-237 session expresses its folder through the legacy filter_id; it is
+// served that folder but does not overwrite a 237 session's stored multi-folder
+// selection.
+func TestLayer237FeedLegacyFilterIDNotPersistedForPre237(t *testing.T) {
 	f := newFeedFixture(t)
 	if err := f.feed.SetFeedSources(f.ctx, f.viewer.ID, []int{domain.DialogMainFolderID, 2}, false); err != nil {
 		t.Fatalf("SetFeedSources: %v", err)
@@ -565,15 +566,16 @@ func TestLayer237FeedLegacyFilterIDHonouredForPre237(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getFeed: %v", err)
 	}
-	if ids := page.(*tg.FeedFeedMessages).Settings.GetFilterIDs(); len(ids) != 1 || ids[0] != domain.DialogMainFolderID {
-		t.Fatalf("pre-237 echoed filter_ids = %v, want [%d]", ids, domain.DialogMainFolderID)
-	}
 	stored, found, err := f.feed.GetFeedSettings(f.ctx, f.viewer.ID)
 	if err != nil || !found {
 		t.Fatalf("GetFeedSettings found=%v err=%v", found, err)
 	}
-	if len(stored.FilterIDs) != 1 || stored.FilterIDs[0] != domain.DialogMainFolderID {
-		t.Fatalf("pre-237 filter_id not adopted: %v", stored.FilterIDs)
+	if len(stored.FilterIDs) != 2 || stored.FilterIDs[1] != 2 {
+		t.Fatalf("pre-237 refresh overwrote the stored selection: %v", stored.FilterIDs)
+	}
+	// The response echoes the stored selection, so feed.getSettings agrees.
+	if ids := page.(*tg.FeedFeedMessages).Settings.GetFilterIDs(); len(ids) != 2 || ids[1] != 2 {
+		t.Fatalf("pre-237 echoed filter_ids = %v, want the stored [%d 2]", ids, domain.DialogMainFolderID)
 	}
 }
 
@@ -883,6 +885,15 @@ func TestLayer237TranslatePostsPrivateChannel(t *testing.T) {
 	}
 	if _, err := f.router.onFeedTranslatePosts(f.viewerCtx(), req); !tgerr.Is(err, "PEER_ID_INVALID") {
 		t.Fatalf("private channel translate err = %v, want PEER_ID_INVALID", err)
+	}
+}
+
+// The response hash covers the chat channel ids.
+func TestFeedResponseHashCoversChats(t *testing.T) {
+	a := feedResponseHash(0, nil, feedPos{}, false, store.FeedSettings{}, nil, []int64{1, 2})
+	b := feedResponseHash(0, nil, feedPos{}, false, store.FeedSettings{}, nil, []int64{1})
+	if a == b {
+		t.Fatal("feedResponseHash does not cover the chat channel ids")
 	}
 }
 
@@ -1454,9 +1465,9 @@ func TestLayer237FeedEmptySettingsKeepsStoredSources(t *testing.T) {
 // The response hash covers the For-You translation settings that the returned
 // settings carry, so a change invalidates a cached page.
 func TestFeedResponseHashCoversForYouSettings(t *testing.T) {
-	base := feedResponseHash(0, nil, feedPos{}, false, store.FeedSettings{FilterIDs: []int{0}}, []int{0})
-	lang := feedResponseHash(0, nil, feedPos{}, false, store.FeedSettings{FilterIDs: []int{0}, ForYouTranslateToLang: "en"}, []int{0})
-	langs := feedResponseHash(0, nil, feedPos{}, false, store.FeedSettings{FilterIDs: []int{0}, ForYouDoNotTranslateLangs: []string{"de"}}, []int{0})
+	base := feedResponseHash(0, nil, feedPos{}, false, store.FeedSettings{FilterIDs: []int{0}}, []int{0}, nil)
+	lang := feedResponseHash(0, nil, feedPos{}, false, store.FeedSettings{FilterIDs: []int{0}, ForYouTranslateToLang: "en"}, []int{0}, nil)
+	langs := feedResponseHash(0, nil, feedPos{}, false, store.FeedSettings{FilterIDs: []int{0}, ForYouDoNotTranslateLangs: []string{"de"}}, []int{0}, nil)
 	if base == lang || base == langs || lang == langs {
 		t.Fatal("feedResponseHash does not cover the For-You translation settings")
 	}

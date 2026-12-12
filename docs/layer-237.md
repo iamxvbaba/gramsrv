@@ -700,3 +700,15 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   filter, so hiding every recommended channel no longer serves an empty For-You.
 - The For-You recommendation id is derived from the retained item channels rather
   than every fetched channel.
+
+### Forty-third review follow-ups
+
+- A pre-237 `getFeed` serves its legacy `filter_id` but no longer persists it when a
+  stored multi-folder selection exists (it is adopted only when nothing is stored),
+  so an old session refreshing the feed cannot overwrite a 237 session's selection.
+- `config.Load` rejects `TELESRV_SIM_BIND_ENABLE=true` unless
+  `TELESRV_PHONE_CODE_DELIVERY_PROVIDER=development`, instead of silently degrading
+  to `SIM_BIND_UNAVAILABLE`.
+- `feedResponseHash` folds in the chats-determining channel ids (the candidate
+  channels after the hidden filter, or the Added channels), so hiding/unhiding a
+  channel with no page posts invalidates a cached page.
