@@ -733,8 +733,10 @@ func TestLayer237ForYouChatsNarrowedToItems(t *testing.T) {
 	}
 }
 
-// Leaving a channel also removes it from the viewer's hidden-from-feed set.
-func TestLayer237LeaveChannelRemovesFromHidden(t *testing.T) {
+// Leaving a channel keeps the viewer's hidden-from-feed preference: a
+// leave/rejoin must not permanently reset it (read paths skip unreadable hidden
+// channels, and the row is pruned when the channel itself is deleted).
+func TestLayer237LeaveChannelKeepsHidden(t *testing.T) {
 	f := newFeedFixture(t)
 	channel := f.broadcast(f.owner.ID, "hidden_leave_public", "Hidden Leave")
 	input := &tg.InputChannel{ChannelID: channel.ID, AccessHash: channel.AccessHash}
@@ -747,8 +749,12 @@ func TestLayer237LeaveChannelRemovesFromHidden(t *testing.T) {
 	if _, err := f.router.onChannelsLeaveChannel(f.viewerCtx(), input); err != nil {
 		t.Fatalf("leave: %v", err)
 	}
-	if entries, _ := f.feed.ListFeedHiddenChannels(f.ctx, f.viewer.ID, 10); len(entries) != 0 {
-		t.Fatalf("hidden entry survived leave: %+v", entries)
+	if entries, _ := f.feed.ListFeedHiddenChannels(f.ctx, f.viewer.ID, 10); len(entries) != 1 {
+		t.Fatalf("hidden entry was lost on leave: %+v", entries)
+	}
+	// The News "Added" entry is still dropped (it tracks membership).
+	if added, _ := f.feed.IsFeedNewsChannel(f.ctx, f.viewer.ID, channel.ID); added {
+		t.Fatal("news entry survived leave")
 	}
 }
 

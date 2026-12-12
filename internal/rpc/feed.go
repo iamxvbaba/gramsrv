@@ -154,7 +154,7 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	if limit <= 0 {
 		limit = 20
 	}
-	if limit > domain.MaxFeedLimit || req.AddOffset < 0 || req.AddOffset > domain.MaxFeedLimit || req.FilterID < 0 {
+	if limit > domain.MaxFeedLimit || req.AddOffset < 0 || req.AddOffset > domain.MaxFeedLimit || req.FilterID < 0 || req.FilterID > math.MaxInt32 {
 		return nil, limitInvalidErr()
 	}
 
@@ -196,6 +196,15 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 		if ids, ok := sourceSettings.GetFilterIDs(); ok {
 			if len(ids) > domain.MaxFeedSourceFolders {
 				return nil, limitInvalidErr()
+			}
+			// filter_ids is a 32-bit wire vector, so the store's `integer` column
+			// cannot hold a value that does not fit; reject an out-of-range id
+			// rather than silently truncating it on persistence. Negative ids are
+			// still dropped as invalid by the canonicalizer.
+			for _, id := range ids {
+				if id > math.MaxInt32 {
+					return nil, limitInvalidErr()
+				}
 			}
 			canonical := canonicalSourceFilterIDs(ids)
 			if len(canonical) > domain.MaxFeedSourceFolders {

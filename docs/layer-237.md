@@ -566,7 +566,9 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
   interest prompt, so the prompt can never push the page over the limit.
 - Leaving a channel (and being kicked/banned) now also removes the hidden-from-feed
   row, so an unreadable hidden entry cannot linger and count against
-  `MaxFeedChannels`.
+  `MaxFeedChannels`. *(Reversed by the fifty-first review: the preference is kept;
+  read paths skip unreadable hidden channels and the row is pruned on channel
+  deletion.)*
 
 ### Twenty-ninth review follow-ups
 
@@ -786,3 +788,18 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - Corrected the stale "Thirty-second review follow-ups" note: the response echo is
   the effective archive-stripped selection (changed in the forty-sixth
   follow-ups), not the stored folder selection.
+
+### Fifty-first review follow-ups
+
+- A fresh `for_news` join now surfaces `LIMIT_INVALID` when the News write is
+  refused by the cap, instead of logging and returning the success result: the
+  caller knows the only effect it requested did not happen (the membership is
+  committed and the join is idempotent, so a re-issue is safe).
+- Leaving a channel or being kicked/banned no longer deletes the viewer's
+  hidden-from-feed preference (reversing the twenty-eighth follow-up): a
+  leave/rejoin or temporary ban must not permanently reset it. Read paths already
+  skip unreadable hidden channels and `RemoveFeedHiddenChannelForChannel` prunes
+  the row on channel deletion.
+- `feed.getFeed` rejects a `filter_id` or a `FeedSourcesSettings.filter_ids` entry
+  above `math.MaxInt32` with `LIMIT_INVALID` (defense in depth — the wire vector is
+  32-bit — so the store's `integer` cast can never silently truncate a value).
