@@ -496,13 +496,12 @@ func (r *Router) onFeedGetForYou(ctx context.Context, req *tg.FeedGetForYouReque
 
 	var posts []domain.ChannelMessage
 	var channelByID map[int64]domain.Channel
-	var senderIDs []int64
 	if fetchLimit > 0 {
 		hiddenIDs, err := r.feedHiddenChannelIDs(ctx, userID)
 		if err != nil {
 			return nil, internalErr()
 		}
-		posts, channelByID, senderIDs = r.feedForYouPosts(ctx, userID, fetchLimit, query, hiddenIDs)
+		posts, channelByID, _ = r.feedForYouPosts(ctx, userID, fetchLimit, query, hiddenIDs)
 	} else {
 		// The prompt alone fills the page; skip the per-channel history reads.
 		channelByID = map[int64]domain.Channel{}
@@ -525,11 +524,13 @@ func (r *Router) onFeedGetForYou(ctx context.Context, req *tg.FeedGetForYouReque
 		grouped[post.ChannelID] = append(grouped[post.ChannelID], post)
 	}
 	items := make([]tg.FeedItemClass, 0, len(order))
+	itemChannels := make([]int64, 0, len(order))
 	for _, channelID := range order {
 		group := grouped[channelID]
 		if len(group) == 1 {
 			if message := tgChannelMessage(userID, group[0]); message != nil {
 				items = append(items, &tg.FeedItemMessage{Message: message})
+				itemChannels = append(itemChannels, channelID)
 			}
 			continue
 		}
@@ -542,26 +543,53 @@ func (r *Router) onFeedGetForYou(ctx context.Context, req *tg.FeedGetForYouReque
 		switch {
 		case len(messages) == 1:
 			items = append(items, &tg.FeedItemMessage{Message: messages[0]})
+			itemChannels = append(itemChannels, channelID)
 		case len(messages) > 1:
 			items = append(items, &tg.FeedItemMessageGroup{Messages: messages})
+			itemChannels = append(itemChannels, channelID)
 		}
 	}
 
-	// Layer 235 feedItemInterestCategories: prompt the viewer to pick interest
-	// categories at the top of For-You until they have selected any. The prompt is
-	// prepended, then the list is capped to the caller's limit so the response
-	// never exceeds it.
+	// Layer 235 feedItemInterestCategories: the prompt is prepended, and the item
+	// list is capped to the caller's limit. The chats/users are then narrowed to
+	// the channels/senders the retained items actually reference, so the response
+	// does not carry metadata for content it did not return.
+	itemLimit := limit
+	if promptInterest {
+		itemLimit = limit - 1
+	}
+	if itemLimit < 0 {
+		itemLimit = 0
+	}
+	if len(items) > itemLimit {
+		items = items[:itemLimit]
+		itemChannels = itemChannels[:itemLimit]
+	}
+	retainedIDs := make(map[int64]struct{}, len(itemChannels))
+	retainedByID := make(map[int64]domain.Channel, len(itemChannels))
+	for _, id := range itemChannels {
+		retainedIDs[id] = struct{}{}
+		if channel, ok := channelByID[id]; ok {
+			retainedByID[id] = channel
+		}
+	}
+	retainedSenders := make(map[int64]struct{})
+	for _, post := range posts {
+		if post.SenderUserID == 0 {
+			continue
+		}
+		if _, ok := retainedIDs[post.ChannelID]; ok {
+			retainedSenders[post.SenderUserID] = struct{}{}
+		}
+	}
 	if promptInterest {
 		items = append([]tg.FeedItemClass{&tg.FeedItemInterestCategories{}}, items...)
-	}
-	if limit > 0 && len(items) > limit {
-		items = items[:limit]
 	}
 
 	out := &tg.FeedForYouFeed{
 		Items: items,
-		Chats: tgChannels(userID, sortedChannels(channelByID)),
-		Users: r.feedUsers(ctx, userID, senderIDs),
+		Chats: tgChannels(userID, sortedChannels(retainedByID)),
+		Users: r.feedUsers(ctx, userID, keysSorted(retainedSenders)),
 	}
 	if len(posts) > 0 {
 		out.SetRecommendationID(feedRecommendationID(userID, channelIDs, posts[0].ID))

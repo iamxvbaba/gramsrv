@@ -684,6 +684,28 @@ func TestLayer237ForYouCappedToLimit(t *testing.T) {
 	}
 }
 
+// For-You narrows chats/users to the channels/senders the retained items
+// reference, so the response never carries metadata for truncated content.
+func TestLayer237ForYouChatsNarrowedToItems(t *testing.T) {
+	f := newFeedFixture(t)
+	usernames := []string{"foryou_narrow_a", "foryou_narrow_b", "foryou_narrow_c", "foryou_narrow_d", "foryou_narrow_e"}
+	for i, username := range usernames {
+		channel := f.broadcast(f.owner.ID, username, "ForYou Narrow")
+		f.post(channel.ID, f.owner.ID, int64(i+1), "post", 1700000100+i)
+	}
+	result, err := f.router.onFeedGetForYou(f.viewerCtx(), &tg.FeedGetForYouRequest{Limit: 3})
+	if err != nil {
+		t.Fatalf("getForYou: %v", err)
+	}
+	if len(result.Items) > 3 {
+		t.Fatalf("items = %d, want <= 3", len(result.Items))
+	}
+	// The prompt reserves a slot, so at most 2 channels are referenced.
+	if len(result.Chats) > 2 {
+		t.Fatalf("chats = %d, want <= the retained items' channels", len(result.Chats))
+	}
+}
+
 // Leaving a channel also removes it from the viewer's hidden-from-feed set.
 func TestLayer237LeaveChannelRemovesFromHidden(t *testing.T) {
 	f := newFeedFixture(t)

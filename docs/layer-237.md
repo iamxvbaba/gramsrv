@@ -682,3 +682,10 @@ against the `td` layer `.tl` files and `LAYER235/236/237_REVIEW.md`.
 - `messages.reportFeedEvents` is no longer wrapped by the News-feed gate (it is a
   Layer 235 `messages.*` telemetry call, not a `feed.*` method), so the gate stays
   scoped to `feed.*` and `channels.joinChannel for_news`.
+
+### Forty-first review follow-ups
+
+- `feed.getForYou` caps the item list first and then narrows `chats`/`users` to the
+  channels/senders the retained items reference, so the response no longer carries
+  metadata for truncated content.
+- `TestFeedGetForYouBounded` asserts the per-request item cap (`<= 2`) again.
