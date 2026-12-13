@@ -96,6 +96,38 @@ func TestOnrampCreateSessionEnforcesCurrencyAndLimits(t *testing.T) {
 	}
 }
 
+// A declared minimum of zero bounds nothing: it must not reject every amount.
+// The zero amount itself is still refused.
+func TestOnrampCreateSessionAcceptsZeroMinimum(t *testing.T) {
+	for _, min := range []string{"0", "0.00", ".0"} {
+		r := New(Config{}, Deps{
+			Wallet: onrampTestWallet{},
+			Onramp: onrampapp.New([]onrampapp.Provider{{
+				ID: "cryptobot", Name: "CryptoBot", Currency: "USD", Crypto: []string{"TON"},
+				Base: []string{"USD"}, MinAmount: min, MaxAmount: "5000", NanotonPerUnit: 250_000_000,
+			}}),
+			PaymentProviders: &paymentProvidersRecorder{},
+		}, zaptest.NewLogger(t), clock.System)
+		ctx := WithAuthKeyID(WithUserID(context.Background(), 42), [8]byte{1})
+		send := func(amount string) error {
+			req := &tg.PaymentsCreateOnrampSessionRequest{Provider: "cryptobot", CryptoCurrency: "TON", Address: "EQabc"}
+			req.SetBaseCurrency("USD")
+			req.SetBaseAmount(amount)
+			_, err := r.onPaymentsCreateOnrampSession(ctx, req)
+			return err
+		}
+		if err := send("20"); err != nil {
+			t.Fatalf("min %q: in-range err = %v", min, err)
+		}
+		if err := send("6000"); !tgerr.Is(err, "INPUT_REQUEST_INVALID") {
+			t.Fatalf("min %q: above-maximum err = %v, want INPUT_REQUEST_INVALID", min, err)
+		}
+		if err := send("0"); !tgerr.Is(err, "INPUT_REQUEST_INVALID") {
+			t.Fatalf("min %q: zero amount err = %v, want INPUT_REQUEST_INVALID", min, err)
+		}
+	}
+}
+
 // A client cannot route a top-up to an address it does not control.
 func TestOnrampCreateSessionRejectsForeignAddress(t *testing.T) {
 	r, _ := onrampTopupRouter(t)
