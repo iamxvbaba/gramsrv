@@ -75,7 +75,17 @@ func TestWalletCustodyKeyRestartAndImportReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	imported := domain.WalletLink{UserID: 42, Address: "imported", PublicKey: bytes.Repeat([]byte{9}, 32)}
-	if err = store.CommitWalletLink(ctx, c, imported, [32]byte{1}, true, time.Now()); err != nil {
+	rejected := errors.New("status cleanup failed")
+	if err := store.CommitWalletLink(ctx, c, imported, [32]byte{1}, true, time.Now(), func(domain.WalletLink) error {
+		return rejected
+	}); !errors.Is(err, rejected) {
+		t.Fatalf("commit with failed status cleanup = %v", err)
+	}
+	links, err := store.WalletLinks(ctx, []int64{42})
+	if err != nil || len(links) != 1 || links[0].Address == imported.Address {
+		t.Fatalf("failed cleanup changed wallet link: %v, %v", links, err)
+	}
+	if err = store.CommitWalletLink(ctx, c, imported, [32]byte{1}, true, time.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 	record, err := store.read(42)

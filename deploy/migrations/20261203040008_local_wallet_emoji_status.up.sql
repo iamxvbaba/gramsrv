@@ -1,3 +1,7 @@
+UPDATE public.unique_star_gifts
+   SET owner_address = lower(owner_address)
+ WHERE gift_address = '' AND owner_peer_type IS NULL AND owner_peer_id IS NULL
+   AND owner_address ~ '^0:[0-9A-Fa-f]{64}$' AND owner_address <> lower(owner_address);
 CREATE OR REPLACE FUNCTION public.telesrv_clear_invalid_collectible_emoji_status()
 RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
@@ -18,7 +22,14 @@ BEGIN
          NEW.burned
          OR NOT (
            (NEW.owner_address = '' AND NEW.owner_peer_type IS NOT DISTINCT FROM 'user' AND NEW.owner_peer_id IS NOT DISTINCT FROM u.id)
-           OR (NEW.owner_address <> '' AND NEW.owner_address = OLD.owner_address AND NEW.gift_address = ''
+           OR (NEW.owner_address <> '' AND NEW.gift_address = ''
+               AND (
+                 NEW.owner_address = OLD.owner_address OR (
+                   OLD.owner_address = '' AND OLD.owner_peer_type IS NOT DISTINCT FROM 'user' AND OLD.owner_peer_id IS NOT DISTINCT FROM u.id
+                   AND COALESCE(current_setting('telesrv.local_wallet_status_bind', true), '') =
+                       NEW.id::text || ':' || u.id::text || ':' || NEW.owner_address
+                 )
+               )
                AND NEW.owner_peer_type IS NULL AND NEW.owner_peer_id IS NULL
                AND EXISTS (
                  SELECT 1 FROM public.peer_star_gifts sg

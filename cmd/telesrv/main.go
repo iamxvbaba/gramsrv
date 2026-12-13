@@ -1784,6 +1784,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 			zap.String("collection", cfg.CustomFragmentGiftCollection),
 			zap.String("signing_public_key", customFragmentService.PublicKeyHex()))
 	}
+	starGiftClaimStore := postgres.NewStarGiftClaimStore(pool)
 	var giftClaimService *giftclaim.Service
 	var giftClaimTestService *giftclaim.Service
 	claimAPIRateLimit, claimAPIRateWindow := cfg.ClaimAPIRateLimit, cfg.ClaimAPIRateWindow
@@ -1820,7 +1821,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 			Limiter:      rateLimiter,
 			APIRateLimit: claimAPIRateLimit, APIRateWindow: claimAPIRateWindow,
 			WithdrawRateLimit: claimWithdrawRateLimit, WithdrawRateWindow: claimWithdrawRateWindow,
-		}, postgres.NewStarGiftClaimStore(pool), claimVerifier, logger.Named("gift-claim"))
+		}, starGiftClaimStore, claimVerifier, logger.Named("gift-claim"))
 		if err != nil {
 			claimVerifier.Close()
 			return nil, fmt.Errorf("init %s gift claim Mini App: %w", cfg.BotHandle, err)
@@ -2325,6 +2326,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		if !cfg.TONEnabled {
 			localWalletCards = walletStore
 			userStore.SetLocalWalletLinks(walletStore.WalletLinks)
+			starGiftClaimStore.SetLocalWalletLinks(walletStore.WalletLinks)
 		}
 		if cfg.TONEnabled && strings.TrimSpace(cfg.PublicBaseURL) != "" {
 			walletStreamHandler = walletapp.NewStreamHandler(walletSvc, "/wallet/stream")
@@ -2612,7 +2614,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		Verification:            verificationService,
 		BotVerification:         botVerificationService,
 		ItemPrices:              postgres.NewItemPriceStore(pool),
-		UniqueGifts:             postgres.NewStarGiftClaimStore(pool),
+		UniqueGifts:             starGiftClaimStore,
 		TonDNS:                  tondns.New(cfg.CustomFragmentLiteserverConfigURL),
 		UsernameWallets:         postgres.NewStarGiftClaimStore(pool),
 	})

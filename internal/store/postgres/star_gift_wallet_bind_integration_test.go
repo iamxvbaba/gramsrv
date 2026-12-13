@@ -108,9 +108,27 @@ func TestStarGiftWalletBindByRefPostgres(t *testing.T) {
 
 	claims := NewStarGiftClaimStore(pool)
 	wallet := "0:" + strings.Repeat("cd", 32)
+	address, err := ton.ParseAddress(wallet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkedAddress := address.String()
+	walletLinks := func(_ context.Context, ids []int64) ([]domain.WalletLink, error) {
+		return []domain.WalletLink{{UserID: ids[0], Address: linkedAddress}}, nil
+	}
+	users.SetLocalWalletLinks(walletLinks)
+	claims.SetLocalWalletLinks(walletLinks)
+	collectible, ok := domain.CollectibleEmojiStatus(uniqueGift)
+	if !ok {
+		t.Fatal("wallet gift has no collectible status")
+	}
+	status := domain.UserEmojiStatus{DocumentID: collectible.DocumentID, Collectible: collectible}
+	if _, err := users.UpdateEmojiStatus(ctx, owner.ID, status); err != nil {
+		t.Fatal(err)
+	}
 	bound, err := claims.WalletBindGift(ctx, domain.StarGiftWalletBind{
-		Ref: uniqueGift.Slug, WalletName: "Alice", WalletAddress: wallet,
-		ActorUserID: sender.ID, HostPeerType: "user", HostPeerID: owner.ID,
+		Ref: uniqueGift.Slug, WalletName: "Alice", WalletAddress: address.Bounce(false).String(),
+		ActorUserID: owner.ID, HostPeerType: "user", HostPeerID: owner.ID,
 	})
 	if err != nil {
 		t.Fatalf("bind by ref: %v", err)
@@ -125,19 +143,10 @@ func TestStarGiftWalletBindByRefPostgres(t *testing.T) {
 		t.Fatalf("bound host = %+v, want user %d", bound.Host, owner.ID)
 	}
 
-	address, err := ton.ParseAddress(wallet)
-	if err != nil {
-		t.Fatal(err)
+	wearing, _, err := users.ByID(ctx, owner.ID)
+	if err != nil || wearing.EmojiStatus() != status {
+		t.Fatalf("status after export to linked wallet = %+v, %v", wearing.EmojiStatus(), err)
 	}
-	linkedAddress := address.String()
-	users.SetLocalWalletLinks(func(_ context.Context, ids []int64) ([]domain.WalletLink, error) {
-		return []domain.WalletLink{{UserID: ids[0], Address: linkedAddress}}, nil
-	})
-	collectible, ok := domain.CollectibleEmojiStatus(bound)
-	if !ok {
-		t.Fatal("wallet gift has no collectible status")
-	}
-	status := domain.UserEmojiStatus{DocumentID: collectible.DocumentID, Collectible: collectible}
 	if _, err := users.UpdateEmojiStatus(ctx, sender.ID, status); !errors.Is(err, domain.ErrStarGiftCollectibleInvalid) {
 		t.Fatalf("status for a different user = %v", err)
 	}
@@ -183,9 +192,13 @@ SELECT e.emoji_status_payload = '{}'::jsonb
 	t.Run("replacement clears wallet status", func(t *testing.T) {
 		replace := func(next string) {
 			t.Helper()
-			_, err := users.CommitLocalWalletLink(ctx, owner.ID, func() (domain.WalletLink, error) {
+			_, err := users.CommitLocalWalletLink(ctx, owner.ID, func(prepare func(domain.WalletLink) error) (domain.WalletLink, error) {
+				link := domain.WalletLink{UserID: owner.ID, Address: next}
+				if err := prepare(link); err != nil {
+					return domain.WalletLink{}, err
+				}
 				linkedAddress = next
-				return domain.WalletLink{UserID: owner.ID, Address: next}, nil
+				return link, nil
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -248,7 +261,7 @@ FROM wallet_gift_transfers WHERE unique_gift_id=$1 ORDER BY id DESC LIMIT 1`,
 		t.Fatalf("read bind ledger row: %v", err)
 	}
 	if action != "bind" || ledgerWallet != wallet || previousOwnerType != "user" ||
-		previousOwnerID != owner.ID || actorID != sender.ID {
+		previousOwnerID != owner.ID || actorID != owner.ID {
 		t.Fatalf("ledger row = action %q wallet %q owner %s/%d actor %d",
 			action, ledgerWallet, previousOwnerType, previousOwnerID, actorID)
 	}
@@ -274,7 +287,7 @@ FROM wallet_gift_transfers WHERE unique_gift_id=$1 ORDER BY id DESC LIMIT 1`,
 
 	otherAddress := "0:" + strings.Repeat("ab", 32)
 	if _, err := claims.WalletBindGift(ctx, domain.StarGiftWalletBind{
-		Ref: uniqueGift.Slug, WalletName: "Other", WalletAddress: otherAddress, ActorUserID: sender.ID,
+		Ref: uniqueGift.Slug, WalletName: "Other", WalletAddress: otherAddress, ActorUserID: owner.ID,
 	}); err != nil {
 		t.Fatal(err)
 	}

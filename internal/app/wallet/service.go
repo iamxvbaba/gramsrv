@@ -23,11 +23,11 @@ type Store interface {
 	WalletChallenge(context.Context, int64, [8]byte) (domain.WalletChallenge, bool, error)
 	// CommitWalletLink atomically consumes the exact challenge, compares the
 	// existing wallet, and commits a link. Only an identical request may replay.
-	CommitWalletLink(context.Context, domain.WalletChallenge, domain.WalletLink, [32]byte, bool, time.Time) error
+	CommitWalletLink(context.Context, domain.WalletChallenge, domain.WalletLink, [32]byte, bool, time.Time, func(domain.WalletLink) error) error
 	// CommitWalletCreated atomically binds a telesrv-generated wallet and its
 	// sealed private key. When the challenge was already consumed it returns
 	// the stored link with reused=true so a retry cannot mint a second wallet.
-	CommitWalletCreated(context.Context, domain.WalletChallenge, domain.WalletLink, *StoredWalletKey, bool, time.Time) (domain.WalletLink, bool, error)
+	CommitWalletCreated(context.Context, domain.WalletChallenge, domain.WalletLink, *StoredWalletKey, bool, time.Time, func(domain.WalletLink) error) (domain.WalletLink, bool, error)
 	WalletLinks(context.Context, []int64) ([]domain.WalletLink, error)
 	// WalletUserByAddress is the reverse of WalletLinks: it maps a verified TON
 	// address back to the account bound to it, so the server can address an
@@ -107,7 +107,7 @@ func TONLedgerBalanceSource(balance func(context.Context, int64) (int64, error))
 // ServiceOption configures optional capabilities.
 type ServiceOption func(*Service)
 
-func WithLinkCommit(commit func(context.Context, int64, func() (domain.WalletLink, error)) (domain.WalletLink, error)) ServiceOption {
+func WithLinkCommit(commit func(context.Context, int64, func(func(domain.WalletLink) error) (domain.WalletLink, error)) (domain.WalletLink, error)) ServiceOption {
 	return func(s *Service) {
 		s.linkCommit = commit
 	}
@@ -307,7 +307,7 @@ func (s *Service) TransferOnChain(ctx context.Context, req ChainTransferRequest)
 
 type Service struct {
 	store         Store
-	linkCommit    func(context.Context, int64, func() (domain.WalletLink, error)) (domain.WalletLink, error)
+	linkCommit    func(context.Context, int64, func(func(domain.WalletLink) error) (domain.WalletLink, error)) (domain.WalletLink, error)
 	provider      Provider
 	balances      BalanceSource
 	transactions  TransactionSource
@@ -454,8 +454,8 @@ func (s *Service) Create(ctx context.Context, userID int64, key [8]byte, allowRe
 	}
 	// A retry returns the wallet that won the first commit; the candidate key
 	// generated above is discarded unwritten.
-	committed, err := s.commitLink(ctx, userID, func() (domain.WalletLink, error) {
-		committed, _, err := s.store.CommitWalletCreated(ctx, c, link, stored, allowReplacement, now)
+	committed, err := s.commitLink(ctx, userID, func(prepare func(domain.WalletLink) error) (domain.WalletLink, error) {
+		committed, _, err := s.store.CommitWalletCreated(ctx, c, link, stored, allowReplacement, now, prepare)
 		return committed, err
 	})
 	if err != nil {
@@ -492,8 +492,8 @@ func (s *Service) ReplaceImported(ctx context.Context, userID int64, key [8]byte
 	link := domain.WalletLink{UserID: userID, Address: addr.String(), PublicKey: bytes.Clone(publicKey)}
 	request := append(bytes.Clone(publicKey), binary.LittleEndian.AppendUint32(nil, uint32(timestamp))...)
 	request = append(request, signature...)
-	committed, err := s.commitLink(ctx, userID, func() (domain.WalletLink, error) {
-		err := s.store.CommitWalletLink(ctx, c, link, sha256.Sum256(request), allowReplacement, now)
+	committed, err := s.commitLink(ctx, userID, func(prepare func(domain.WalletLink) error) (domain.WalletLink, error) {
+		err := s.store.CommitWalletLink(ctx, c, link, sha256.Sum256(request), allowReplacement, now, prepare)
 		return link, err
 	})
 	if err != nil {
@@ -501,11 +501,11 @@ func (s *Service) ReplaceImported(ctx context.Context, userID int64, key [8]byte
 	}
 	return committed, balance, nil
 }
-func (s *Service) commitLink(ctx context.Context, userID int64, commit func() (domain.WalletLink, error)) (domain.WalletLink, error) {
+func (s *Service) commitLink(ctx context.Context, userID int64, commit func(func(domain.WalletLink) error) (domain.WalletLink, error)) (domain.WalletLink, error) {
 	if s.linkCommit != nil {
 		return s.linkCommit(ctx, userID, commit)
 	}
-	return commit()
+	return commit(nil)
 }
 
 func (s *Service) Balance(ctx context.Context, address string) (int64, error) {

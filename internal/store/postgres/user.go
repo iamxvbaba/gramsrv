@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"telesrv/internal/domain"
 	"telesrv/internal/store"
@@ -932,26 +933,45 @@ SELECT EXISTS (
 	return nil
 }
 
+const localWalletStatusLockKey = `hashtextextended('local-wallet-emoji-status:' || $1::bigint::text, 0)`
+
 func lockLocalWalletStatus(ctx context.Context, db sqlcgen.DBTX, userID int64) error {
-	_, err := db.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('local-wallet-emoji-status:' || $1::bigint::text, 0))`, userID)
+	_, err := db.Exec(ctx, `SELECT pg_advisory_xact_lock(`+localWalletStatusLockKey+`)`, userID)
 	return err
 }
-func (s *UserStore) CommitLocalWalletLink(ctx context.Context, userID int64, commit func() (domain.WalletLink, error)) (domain.WalletLink, error) {
+func (s *UserStore) CommitLocalWalletLink(ctx context.Context, userID int64, commit func(func(domain.WalletLink) error) (domain.WalletLink, error)) (domain.WalletLink, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	var link domain.WalletLink
-	err := withTx(ctx, s.db, "commit local wallet link", func(tx pgx.Tx) error {
-		if err := lockLocalWalletStatus(ctx, tx, userID); err != nil {
-			return err
+	pool, ok := s.db.(*pgxpool.Pool)
+	if !ok {
+		return domain.WalletLink{}, errors.New("wallet link commit requires a postgres pool")
+	}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return domain.WalletLink{}, err
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(`+localWalletStatusLockKey+`)`, userID); err != nil {
+		_ = conn.Hijack().Close(context.Background())
+		return domain.WalletLink{}, err
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(`+localWalletStatusLockKey+`)`, userID); err != nil {
+			_ = conn.Hijack().Close(unlockCtx)
 		}
-		var err error
-		link, err = commit()
-		if err != nil {
-			return err
-		}
-		addresses := domain.WalletAddressForms(link.Address)
-		var cleared int64
-		err = tx.QueryRow(ctx, `
+	}()
+	return commit(func(link domain.WalletLink) error {
+		return withTx(ctx, conn, "clear old wallet status", func(tx pgx.Tx) error {
+			return clearLocalWalletStatus(ctx, tx, userID, link)
+		})
+	})
+}
+func clearLocalWalletStatus(ctx context.Context, tx pgx.Tx, userID int64, link domain.WalletLink) error {
+	addresses := domain.WalletAddressForms(link.Address)
+	var cleared int64
+	err := tx.QueryRow(ctx, `
 UPDATE public.users u
    SET emoji_status_document_id=0, emoji_status_until=0, emoji_status_collectible_id=NULL,
        emoji_status_collectible='{}'::jsonb, updated_at=now()
@@ -959,23 +979,18 @@ UPDATE public.users u
  WHERE u.id=$1 AND u.emoji_status_collectible_id=g.id AND g.owner_address<>''
    AND NOT COALESCE(g.owner_address=ANY($2::text[]),false)
 RETURNING u.id`, userID, addresses).Scan(&cleared)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		_, err = NewUpdateEventStore(tx).AppendAllocatedWithDispatch(ctx, cleared, domain.UpdateEvent{
-			Type: domain.UpdateEventUserEmojiStatus,
-			Peer: domain.Peer{Type: domain.PeerTypeUser, ID: cleared},
-			Date: int(time.Now().Unix()),
-		}, [8]byte{}, 0)
-		return err
-	})
-	if err != nil {
-		return domain.WalletLink{}, err
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
 	}
-	return link, nil
+	if err != nil {
+		return err
+	}
+	_, err = NewUpdateEventStore(tx).AppendAllocatedWithDispatch(ctx, cleared, domain.UpdateEvent{
+		Type: domain.UpdateEventUserEmojiStatus,
+		Peer: domain.Peer{Type: domain.PeerTypeUser, ID: cleared},
+		Date: int(time.Now().Unix()),
+	}, [8]byte{}, 0)
+	return err
 }
 
 // UpdateBirthday updates the user's birthday (a zero-value Birthday clears it).
