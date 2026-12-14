@@ -291,7 +291,10 @@ func (p *Nano) Check(ctx context.Context, providerPaymentID string) (Callback, e
 		if kind == "" {
 			kind = entry.Type
 		}
-		if kind != "receive" || entry.Amount != want {
+		// With raw=true the account's first block is reported as "open"
+		// (subtype of a state block, or type of a legacy one); it receives
+		// funds exactly like a later "receive".
+		if (kind != "receive" && kind != "open") || entry.Amount != want {
 			continue
 		}
 		var info struct {

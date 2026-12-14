@@ -467,6 +467,39 @@ func TestNanoCheckReadsConfirmedHistory(t *testing.T) {
 	}
 }
 
+// With raw=true the node reports the first block of an account as subtype
+// "open" (a legacy open block as type "open"), even though it receives the
+// funds like any receive. A payment that opened the operator's account and
+// has already been received is no longer receivable, so history is the only
+// place it shows.
+func TestNanoCheckReadsConfirmedOpenBlock(t *testing.T) {
+	node := &fakeNanoNode{
+		history: []map[string]string{
+			{"type": "state", "subtype": "send", "amount": "5", "hash": "S1"},
+			{"type": "state", "subtype": "open", "amount": "42", "hash": "O1"},
+		},
+		confirmed: map[string]bool{"O1": true},
+	}
+	p := newTestNano(t, node, 1)
+	if cb, err := p.Check(context.Background(), "42"); err != nil || !cb.Paid {
+		t.Fatalf("confirmed open block: cb=%+v err=%v", cb, err)
+	}
+	// A confirmed open block of a different amount is not this intent.
+	if cb, err := p.Check(context.Background(), "41"); err != nil || cb.Paid {
+		t.Fatalf("confirmed open block of another amount: cb=%+v err=%v", cb, err)
+	}
+	node.history = []map[string]string{{"type": "open", "amount": "43", "hash": "O2"}}
+	node.confirmed = map[string]bool{"O2": true}
+	if cb, err := p.Check(context.Background(), "43"); err != nil || !cb.Paid {
+		t.Fatalf("confirmed legacy open block: cb=%+v err=%v", cb, err)
+	}
+	// An open block that is not confirmed is not a payment yet.
+	node.confirmed = map[string]bool{}
+	if cb, err := p.Check(context.Background(), "43"); err != nil || cb.Paid {
+		t.Fatalf("unconfirmed open block: cb=%+v err=%v", cb, err)
+	}
+}
+
 func TestNanoCheckSurfacesNodeErrorsAndBadIDs(t *testing.T) {
 	node := &fakeNanoNode{fail: "Account not found"}
 	p := newTestNano(t, node, 1)
