@@ -145,6 +145,103 @@ func channelMessageFeedPos(m domain.ChannelMessage) feedPos {
 	return feedPos{date: m.Date, peerType: domain.PeerTypeChannel, peerID: m.ChannelID, id: m.ID}
 }
 
+// feedPageWindow slices a newest-first candidate list into the page selected by
+// (anchor, add_offset), mirroring the message-history paging modes. A
+// non-negative add_offset pages strictly older than the anchor, skipping
+// add_offset of them (entries strictly newer than the anchor are dropped). A
+// negative add_offset reaches about the anchor: while add_offset+limit > 0 it
+// returns a window of `limit` items centered on the anchor — the |add_offset|
+// entries at/above it (the anchor itself counts on this newer side) plus the
+// rest at/below — otherwise the whole page sits at/above the anchor, offset by
+// the surplus (-add_offset-limit) entries closest to it. The newer side includes
+// the anchor itself, exactly as history's forward mode does (message >= offset),
+// so a page can overlap the previous one by that single anchor entry; clients
+// merge the overlap by id. Without an anchor only the older-than-newest skip
+// applies and the page is served from the top. add_offset is expected already
+// bounded.
+func feedPageWindow(candidates []domain.ChannelMessage, anchor feedPos, hasAnchor bool, addOffset, limit int) []domain.ChannelMessage {
+	if limit <= 0 {
+		return nil
+	}
+	if !hasAnchor {
+		start := addOffset
+		if start < 0 {
+			start = 0
+		}
+		if start >= len(candidates) {
+			return nil
+		}
+		candidates = candidates[start:]
+		if len(candidates) > limit {
+			candidates = candidates[:limit]
+		}
+		return candidates
+	}
+	// below is the first index strictly older than the anchor, so candidates[:below]
+	// holds the newer-or-equal items and candidates[below:] the strictly older ones,
+	// both newest-first.
+	below := 0
+	for below < len(candidates) && compareFeedPos(channelMessageFeedPos(candidates[below]), anchor) >= 0 {
+		below++
+	}
+	newer := candidates[:below]
+	older := candidates[below:]
+	if addOffset >= 0 {
+		if addOffset >= len(older) {
+			return nil
+		}
+		older = older[addOffset:]
+		if len(older) > limit {
+			older = older[:limit]
+		}
+		return older
+	}
+	if addOffset+limit > 0 {
+		// Window around the anchor: forwardLimit items just above it and
+		// backwardLimit just below.
+		forwardLimit := -addOffset
+		if forwardLimit > limit {
+			forwardLimit = limit
+		}
+		backwardLimit := limit + addOffset
+		page := make([]domain.ChannelMessage, 0, limit)
+		if from := len(newer) - forwardLimit; from < len(newer) {
+			if from < 0 {
+				from = 0
+			}
+			page = append(page, newer[from:]...)
+		}
+		if backwardLimit > len(older) {
+			backwardLimit = len(older)
+		}
+		if backwardLimit > 0 {
+			page = append(page, older[:backwardLimit]...)
+		}
+		sort.SliceStable(page, func(i, j int) bool {
+			return compareFeedPos(channelMessageFeedPos(page[i]), channelMessageFeedPos(page[j])) > 0
+		})
+		return page
+	}
+	// The whole page is newer than the anchor, offset by the surplus items closest
+	// to it (the history forward mode with skip = -add_offset-limit).
+	skip := -addOffset - limit
+	end := len(newer) - skip
+	if end > len(newer) {
+		end = len(newer)
+	}
+	if end < 0 {
+		end = 0
+	}
+	start := end - limit
+	if start < 0 {
+		start = 0
+	}
+	if start >= end {
+		return nil
+	}
+	return newer[start:end]
+}
+
 func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) (tg.FeedFeedMessagesClass, error) {
 	userID, _, err := r.currentUserID(ctx)
 	if err != nil {
@@ -154,7 +251,7 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	if limit <= 0 {
 		limit = 20
 	}
-	if limit > domain.MaxFeedLimit || req.AddOffset < 0 || req.FilterID < 0 || req.FilterID > math.MaxInt32 {
+	if limit > domain.MaxFeedLimit || req.FilterID < 0 || req.FilterID > math.MaxInt32 {
 		return nil, limitInvalidErr()
 	}
 
@@ -295,12 +392,18 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 	}
 
 	// Fetch newest-first pages per channel. The per-channel page must cover the
-	// request plus any cursor skip; it is bounded so a viewer following hundreds
-	// of channels cannot make one getFeed unbounded. add_offset is only a skip
-	// count, so clamp it for this computation rather than rejecting a large value
-	// (the result is capped at MaxFeedLimit anyway), which keeps it overflow-safe.
-	addOffset := min(req.AddOffset, domain.MaxFeedLimit)
-	perChannel := min(limit+addOffset+1, domain.MaxFeedLimit)
+	// request plus any cursor offset; it is bounded so a viewer following hundreds
+	// of channels cannot make one getFeed unbounded. add_offset is a bounded
+	// cursor offset (non-negative skips older, negative reaches newer), so clamp
+	// its magnitude for this computation rather than rejecting a large value (the
+	// result is capped at MaxFeedLimit anyway), which keeps it overflow-safe.
+	addOffset := domain.ClampMessageHistoryAddOffset(req.AddOffset)
+	fetchDepth := limit + addOffset
+	if addOffset < 0 {
+		// A window around the anchor also reads the newer side above the cursor.
+		fetchDepth = limit - addOffset
+	}
+	perChannel := min(fetchDepth+1, domain.MaxFeedLimit)
 	// The News "Added" feed is served only when the viewer has selected the Added
 	// tab (feed.setSelectedTab(open_added)) *and* has News channels. The tab is
 	// decided by the same cheap check readFeed uses for the read-watermark key, so
@@ -367,24 +470,11 @@ func (r *Router) onFeedGetFeed(ctx context.Context, req *tg.FeedGetFeedRequest) 
 		}
 		candidates = append(candidates, post)
 	}
+	pageAnchor := feedPos{}
 	if hasOffset {
-		anchor := feedPosFromTL(offsetPosition)
-		start := 0
-		for start < len(candidates) && compareFeedPos(channelMessageFeedPos(candidates[start]), anchor) >= 0 {
-			start++
-		}
-		candidates = candidates[start:]
+		pageAnchor = feedPosFromTL(offsetPosition)
 	}
-	if req.AddOffset > 0 {
-		if req.AddOffset >= len(candidates) {
-			candidates = nil
-		} else {
-			candidates = candidates[req.AddOffset:]
-		}
-	}
-	if len(candidates) > limit {
-		candidates = candidates[:limit]
-	}
+	candidates = feedPageWindow(candidates, pageAnchor, hasOffset, addOffset, limit)
 
 	// Persist the requested source selection now that every fallible read has
 	// succeeded, so a getFeed that failed earlier did not mutate stored state;
