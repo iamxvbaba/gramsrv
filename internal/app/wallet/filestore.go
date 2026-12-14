@@ -45,11 +45,13 @@ type storedChallenge struct {
 }
 
 type walletRecord struct {
-	Version    int                        `json:"version"`
-	Link       *domain.WalletLink         `json:"link,omitempty"`
-	Key        *StoredWalletKey           `json:"key,omitempty"`
-	Backup     *domain.WalletBackup       `json:"backup,omitempty"`
-	Challenges map[string]storedChallenge `json:"challenges"`
+	CardAddress string                     `json:"card_address,omitempty"`
+	CardLayout  json.RawMessage            `json:"card_layout,omitempty"`
+	Version     int                        `json:"version"`
+	Link        *domain.WalletLink         `json:"link,omitempty"`
+	Key         *StoredWalletKey           `json:"key,omitempty"`
+	Backup      *domain.WalletBackup       `json:"backup,omitempty"`
+	Challenges  map[string]storedChallenge `json:"challenges"`
 }
 
 // StoredWalletKey is telesrv's custody of a wallet it generated itself. Only
@@ -149,6 +151,9 @@ func (s *FileStore) read(userID int64) (walletRecord, error) {
 }
 
 func (s *FileStore) write(userID int64, record walletRecord) error {
+	return s.writePrepared(userID, record, nil)
+}
+func (s *FileStore) writePrepared(userID int64, record walletRecord, prepare func(domain.WalletLink) error) error {
 	data, err := json.Marshal(record)
 	if err != nil {
 		return err
@@ -172,6 +177,11 @@ func (s *FileStore) write(userID int64, record walletRecord) error {
 	}
 	if err = f.Close(); err != nil {
 		return err
+	}
+	if prepare != nil {
+		if err := prepare(*record.Link); err != nil {
+			return err
+		}
 	}
 	if err = os.Rename(name, filepath.Join(s.dir, strconv.FormatInt(userID, 10)+".json")); err != nil {
 		return err
@@ -221,7 +231,7 @@ func (s *FileStore) WalletChallenge(ctx context.Context, userID int64, key [8]by
 	return c.Challenge, ok, nil
 }
 
-func (s *FileStore) CommitWalletLink(ctx context.Context, c domain.WalletChallenge, link domain.WalletLink, hash [32]byte, allowReplacement bool, now time.Time) error {
+func (s *FileStore) CommitWalletLink(ctx context.Context, c domain.WalletChallenge, link domain.WalletLink, hash [32]byte, allowReplacement bool, now time.Time, prepare func(domain.WalletLink) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -255,7 +265,7 @@ func (s *FileStore) CommitWalletLink(ctx context.Context, c domain.WalletChallen
 	link.PublicKey = bytes.Clone(link.PublicKey)
 	record.Link = &link
 	record.Key = nil
-	return s.write(c.UserID, record)
+	return s.writePrepared(c.UserID, record, prepare)
 }
 
 // CommitWalletCreated persists a telesrv-generated wallet together with its
@@ -274,6 +284,7 @@ func (s *FileStore) CommitWalletCreated(
 	key *StoredWalletKey,
 	allowReplacement bool,
 	now time.Time,
+	prepare func(domain.WalletLink) error,
 ) (domain.WalletLink, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -310,7 +321,7 @@ func (s *FileStore) CommitWalletCreated(
 	link.PublicKey = bytes.Clone(link.PublicKey)
 	record.Link = &link
 	record.Key = key
-	return link, false, s.write(c.UserID, record)
+	return link, false, s.writePrepared(c.UserID, record, prepare)
 }
 
 func (s *FileStore) WalletLinks(ctx context.Context, ids []int64) ([]domain.WalletLink, error) {
@@ -529,4 +540,27 @@ func (s *FileStore) ValidateKeyCipher(keys *KeyCipher) error {
 			return nil
 		}
 	}
+}
+
+func (s *FileStore) CardLayout(userID int64, address string) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record, err := s.read(userID)
+	if err != nil || record.Link == nil || record.Link.Address != address || record.CardAddress != address {
+		return nil, err
+	}
+	return record.CardLayout, nil
+}
+func (s *FileStore) SetCardLayout(userID int64, address string, layout []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record, err := s.read(userID)
+	if err != nil {
+		return err
+	}
+	if record.Link == nil || record.Link.Address != address {
+		return ErrWalletStore
+	}
+	record.CardAddress, record.CardLayout = address, layout
+	return s.write(userID, record)
 }

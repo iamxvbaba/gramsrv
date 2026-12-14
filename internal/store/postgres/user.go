@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"telesrv/internal/domain"
 	"telesrv/internal/store"
@@ -19,8 +20,9 @@ import (
 
 // UserStore implements store.UserStore with PostgreSQL.
 type UserStore struct {
-	db sqlcgen.DBTX
-	q  *sqlcgen.Queries
+	db          sqlcgen.DBTX
+	q           *sqlcgen.Queries
+	walletLinks func(context.Context, []int64) ([]domain.WalletLink, error)
 }
 
 const officialUsernameClaimAttempts = 3
@@ -42,6 +44,9 @@ func NewUserStore(db sqlcgen.DBTX) *UserStore {
 	return &UserStore{db: db, q: sqlcgen.New(db)}
 }
 
+func (s *UserStore) SetLocalWalletLinks(links func(context.Context, []int64) ([]domain.WalletLink, error)) {
+	s.walletLinks = links
+}
 func (s *UserStore) ByID(ctx context.Context, id int64) (domain.User, bool, error) {
 	row, err := s.q.GetUserByID(ctx, id)
 	if err != nil {
@@ -800,14 +805,14 @@ func (s *UserStore) UpdateEmojiStatus(ctx context.Context, userID int64, status 
 	}
 	var row sqlcgen.User
 	if status.Collectible.Empty() {
-		row, err = updateEmojiStatusRow(ctx, s.db, s.q, userID, status, params)
+		row, err = s.updateEmojiStatusRow(ctx, s.db, s.q, userID, status, params)
 	} else {
 		// Serialize selection against transfer/export/burn. RPC-level ownership
 		// checks are advisory; this lock is the write-boundary invariant that
 		// prevents a concurrent lifecycle commit from leaving a non-owned gift
 		// installed after its invalidation trigger already ran.
 		err = withTx(ctx, s.db, "update collectible emoji status", func(tx pgx.Tx) error {
-			row, err = updateEmojiStatusRow(ctx, tx, sqlcgen.New(tx), userID, status, params)
+			row, err = s.updateEmojiStatusRow(ctx, tx, sqlcgen.New(tx), userID, status, params)
 			return err
 		})
 	}
@@ -845,7 +850,7 @@ func (s *UserStore) UpdateEmojiStatusWithEvent(ctx context.Context, userID int64
 	}
 	var row sqlcgen.User
 	err = withTx(ctx, s.db, "update emoji status with event", func(tx pgx.Tx) error {
-		row, err = updateEmojiStatusRow(ctx, tx, sqlcgen.New(tx), userID, status, params)
+		row, err = s.updateEmojiStatusRow(ctx, tx, sqlcgen.New(tx), userID, status, params)
 		if err != nil {
 			return err
 		}
@@ -866,8 +871,13 @@ func (s *UserStore) UpdateEmojiStatusWithEvent(ctx context.Context, userID int64
 	return userFromModel(row), event, nil
 }
 
-func updateEmojiStatusRow(ctx context.Context, db sqlcgen.DBTX, q *sqlcgen.Queries, userID int64, status domain.UserEmojiStatus, params sqlcgen.UpdateUserEmojiStatusParams) (sqlcgen.User, error) {
+func (s *UserStore) updateEmojiStatusRow(ctx context.Context, db sqlcgen.DBTX, q *sqlcgen.Queries, userID int64, status domain.UserEmojiStatus, params sqlcgen.UpdateUserEmojiStatusParams) (sqlcgen.User, error) {
 	if !status.Collectible.Empty() {
+		if s.walletLinks != nil {
+			if err := lockLocalWalletStatus(ctx, db, userID); err != nil {
+				return sqlcgen.User{}, err
+			}
+		}
 		var lockedID int64
 		if err := db.QueryRow(ctx, `
 SELECT id FROM unique_star_gifts WHERE id=$1 FOR UPDATE`, status.Collectible.CollectibleID).Scan(&lockedID); err != nil {
@@ -881,12 +891,106 @@ SELECT id FROM unique_star_gifts WHERE id=$1 FOR UPDATE`, status.Collectible.Col
 			return sqlcgen.User{}, err
 		}
 		expected, valid := domain.CollectibleEmojiStatus(gift)
-		if !found || !valid || gift.Owner != (domain.Peer{Type: domain.PeerTypeUser, ID: userID}) ||
-			gift.Burned || gift.OwnerAddress != "" || expected != status.Collectible {
+		if !found || !valid || gift.Burned || expected != status.Collectible {
 			return sqlcgen.User{}, domain.ErrStarGiftCollectibleInvalid
+		}
+		if gift.Owner != (domain.Peer{Type: domain.PeerTypeUser, ID: userID}) || gift.OwnerAddress != "" {
+			if err := s.validateLocalWalletEmojiStatus(ctx, db, userID, gift); err != nil {
+				return sqlcgen.User{}, err
+			}
 		}
 	}
 	return q.UpdateUserEmojiStatus(ctx, params)
+}
+
+func (s *UserStore) validateLocalWalletEmojiStatus(ctx context.Context, db sqlcgen.DBTX, userID int64, gift domain.UniqueStarGift) error {
+	if s.walletLinks == nil || gift.Owner != (domain.Peer{}) || gift.GiftAddress != "" || gift.OwnerAddress == "" {
+		return domain.ErrStarGiftCollectibleInvalid
+	}
+	links, err := s.walletLinks(ctx, []int64{userID})
+	if err != nil {
+		return err
+	}
+	if len(links) != 1 || links[0].UserID != userID {
+		return domain.ErrStarGiftCollectibleInvalid
+	}
+	addresses := domain.WalletAddressForms(links[0].Address)
+	if len(addresses) == 0 {
+		return domain.ErrStarGiftCollectibleInvalid
+	}
+	var owned bool
+	err = db.QueryRow(ctx, `
+SELECT EXISTS (
+  SELECT 1 FROM peer_star_gifts
+  WHERE id=$1 AND owner_peer_type='user' AND owner_peer_id=$2 AND lifecycle_status='exported'
+) AND $3=ANY($4::text[])`, gift.SourceSavedGiftID, userID, gift.OwnerAddress, addresses).Scan(&owned)
+	if err != nil {
+		return err
+	}
+	if !owned {
+		return domain.ErrStarGiftCollectibleInvalid
+	}
+	return nil
+}
+
+const localWalletStatusLockKey = `hashtextextended('local-wallet-emoji-status:' || $1::bigint::text, 0)`
+
+func lockLocalWalletStatus(ctx context.Context, db sqlcgen.DBTX, userID int64) error {
+	_, err := db.Exec(ctx, `SELECT pg_advisory_xact_lock(`+localWalletStatusLockKey+`)`, userID)
+	return err
+}
+func (s *UserStore) CommitLocalWalletLink(ctx context.Context, userID int64, commit func(func(domain.WalletLink) error) (domain.WalletLink, error)) (domain.WalletLink, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	pool, ok := s.db.(*pgxpool.Pool)
+	if !ok {
+		return domain.WalletLink{}, errors.New("wallet link commit requires a postgres pool")
+	}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return domain.WalletLink{}, err
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(`+localWalletStatusLockKey+`)`, userID); err != nil {
+		_ = conn.Hijack().Close(context.Background())
+		return domain.WalletLink{}, err
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(`+localWalletStatusLockKey+`)`, userID); err != nil {
+			_ = conn.Hijack().Close(unlockCtx)
+		}
+	}()
+	return commit(func(link domain.WalletLink) error {
+		return withTx(ctx, conn, "clear old wallet status", func(tx pgx.Tx) error {
+			return clearLocalWalletStatus(ctx, tx, userID, link)
+		})
+	})
+}
+func clearLocalWalletStatus(ctx context.Context, tx pgx.Tx, userID int64, link domain.WalletLink) error {
+	addresses := domain.WalletAddressForms(link.Address)
+	var cleared int64
+	err := tx.QueryRow(ctx, `
+UPDATE public.users u
+   SET emoji_status_document_id=0, emoji_status_until=0, emoji_status_collectible_id=NULL,
+       emoji_status_collectible='{}'::jsonb, updated_at=now()
+  FROM public.unique_star_gifts g
+ WHERE u.id=$1 AND u.emoji_status_collectible_id=g.id AND g.owner_address<>''
+   AND NOT COALESCE(g.owner_address=ANY($2::text[]),false)
+RETURNING u.id`, userID, addresses).Scan(&cleared)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = NewUpdateEventStore(tx).AppendAllocatedWithDispatch(ctx, cleared, domain.UpdateEvent{
+		Type: domain.UpdateEventUserEmojiStatus,
+		Peer: domain.Peer{Type: domain.PeerTypeUser, ID: cleared},
+		Date: int(time.Now().Unix()),
+	}, [8]byte{}, 0)
+	return err
 }
 
 // UpdateBirthday updates the user's birthday (a zero-value Birthday clears it).

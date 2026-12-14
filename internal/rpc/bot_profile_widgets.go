@@ -202,7 +202,7 @@ func (r *Router) onBotsGetProfileWidgetQueryAnswer(ctx context.Context, req *tg.
 		Data: append([]byte(nil), req.Data...),
 	}
 	if widgetQueryWantsWallet(req.QueryType) {
-		if card, ok := r.widgetWalletCard(ctx, userID); ok {
+		if card, ok := r.walletCardForUser(ctx, userID); ok {
 			update.SetWalletCard(card)
 		}
 	}
