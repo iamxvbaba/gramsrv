@@ -136,7 +136,7 @@ Markers the gateway can return directly:
 
 ## Method summary
 
-Implemented (40 methods + 1 file route):
+Implemented (43 methods + 1 file route):
 
 | Group | Methods |
 |---|---|
@@ -153,7 +153,7 @@ Implemented (40 methods + 1 file route):
 | Webhooks | `setWebhook`, `deleteWebhook`, `getWebhookInfo` |
 | Menus & status | `setChatMenuButton`, `getChatMenuButton`, `setUserEmojiStatus` |
 | Web apps & inline | `answerWebAppQuery`, `savePreparedInlineMessage` |
-| Payments | `giftPremiumSubscription` |
+| Payments | `giftPremiumSubscription`, `sendInvoice`, `refundStarPayment`, `getMyStarBalance` |
 | Blocked by design | `answerShippingQuery` (HTTP 501) |
 
 ## Updates
@@ -549,6 +549,12 @@ answer produced one.
 
 ## Methods: payments
 
+### `getMyStarBalance`
+
+This method takes no parameters and returns the Stars balance of the bot
+authenticated by the request token, for example `{ "amount": 125 }`.
+The ledger stores whole Stars, so the response omits `nanostar_amount`.
+
 ### `giftPremiumSubscription`
 
 Pays for a Premium gift out of the bot's Stars balance, through the same
@@ -666,8 +672,7 @@ commonly reached ones:
   `editMessageCaption` / `editMessageReplyMarkup`;
 - media groups and the rest of the `send*` surface: `sendMediaGroup`,
   `sendPoll`, `sendDice`, `sendGame`;
-- payments: `createInvoiceLink`, `sendInvoice`, `answerPreCheckoutQuery`,
-  `answerShippingQuery`, `getMyStarBalance`, `getStarTransactions`, `refundStarPayment`;
+- payments: `createInvoiceLink`, `answerPreCheckoutQuery`, `answerShippingQuery`, `getStarTransactions`;
 - chat administration: `banChatMember`, `unbanChatMember`,
   `restrictChatMember`, `promoteChatMember`, `setChatPermissions`,
   `setChatPhoto`, `deleteChatPhoto`, `pinChatMessage`, `unpinChatMessage`,
