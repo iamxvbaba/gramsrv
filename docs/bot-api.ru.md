@@ -135,7 +135,7 @@ credential, ровно как на официальном шлюзе.
 
 ## Сводка методов
 
-Реализовано (43 методов + 1 файловый маршрут):
+Реализовано (44 методов + 1 файловый маршрут):
 
 | Группа | Методы |
 |---|---|
@@ -152,7 +152,7 @@ credential, ровно как на официальном шлюзе.
 | Webhooks | `setWebhook`, `deleteWebhook`, `getWebhookInfo` |
 | Меню и статус | `setChatMenuButton`, `getChatMenuButton`, `setUserEmojiStatus` |
 | Web apps и inline | `answerWebAppQuery`, `savePreparedInlineMessage` |
-| Платежи | `giftPremiumSubscription`, `sendInvoice`, `refundStarPayment`, `getMyStarBalance` |
+| Платежи | `giftPremiumSubscription`, `sendInvoice`, `answerPreCheckoutQuery`, `refundStarPayment`, `getMyStarBalance` |
 | Заблокировано по design | `answerShippingQuery` (HTTP 501) |
 
 ## Обновления
@@ -670,7 +670,7 @@ Message entities (для `entities` / `caption_entities`, а также entity
   `editMessageCaption` / `editMessageReplyMarkup`;
 - медиагруппы и остальной `send*`-набор: `sendMediaGroup`, `sendPoll`,
   `sendDice`, `sendGame`;
-- платежи: `createInvoiceLink`, `answerPreCheckoutQuery`, `answerShippingQuery`, `getStarTransactions`;
+- платежи: `createInvoiceLink`, `answerShippingQuery`, `getStarTransactions`;
 - администрирование чатов: `banChatMember`, `unbanChatMember`,
   `restrictChatMember`, `promoteChatMember`, `setChatPermissions`,
   `setChatPhoto`, `deleteChatPhoto`, `pinChatMessage`, `unpinChatMessage`,

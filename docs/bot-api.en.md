@@ -136,7 +136,7 @@ Markers the gateway can return directly:
 
 ## Method summary
 
-Implemented (43 methods + 1 file route):
+Implemented (44 methods + 1 file route):
 
 | Group | Methods |
 |---|---|
@@ -153,7 +153,7 @@ Implemented (43 methods + 1 file route):
 | Webhooks | `setWebhook`, `deleteWebhook`, `getWebhookInfo` |
 | Menus & status | `setChatMenuButton`, `getChatMenuButton`, `setUserEmojiStatus` |
 | Web apps & inline | `answerWebAppQuery`, `savePreparedInlineMessage` |
-| Payments | `giftPremiumSubscription`, `sendInvoice`, `refundStarPayment`, `getMyStarBalance` |
+| Payments | `giftPremiumSubscription`, `sendInvoice`, `answerPreCheckoutQuery`, `refundStarPayment`, `getMyStarBalance` |
 | Blocked by design | `answerShippingQuery` (HTTP 501) |
 
 ## Updates
@@ -672,7 +672,7 @@ commonly reached ones:
   `editMessageCaption` / `editMessageReplyMarkup`;
 - media groups and the rest of the `send*` surface: `sendMediaGroup`,
   `sendPoll`, `sendDice`, `sendGame`;
-- payments: `createInvoiceLink`, `answerPreCheckoutQuery`, `answerShippingQuery`, `getStarTransactions`;
+- payments: `createInvoiceLink`, `answerShippingQuery`, `getStarTransactions`;
 - chat administration: `banChatMember`, `unbanChatMember`,
   `restrictChatMember`, `promoteChatMember`, `setChatPermissions`,
   `setChatPhoto`, `deleteChatPhoto`, `pinChatMessage`, `unpinChatMessage`,
