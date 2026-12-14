@@ -268,26 +268,37 @@ func onrampSameAddress(a, b string) bool {
 }
 
 // onrampAmountWithinLimits reports whether amountMinor (hundredths) is within the
-// provider's declared decimal min/max, treating an empty bound as open.
+// provider's declared decimal min/max, treating an empty bound as open. A bound
+// may be zero ("0" bounds nothing), unlike an amount, which must be positive.
 func onrampAmountWithinLimits(amountMinor int64, limits domain.OnrampLimits) bool {
 	if min := strings.TrimSpace(limits.BaseMinAmount); min != "" {
-		if minMinor, ok := onrampBaseMinorUnits(min); !ok || amountMinor < minMinor {
+		if minMinor, ok := onrampDecimalMinorUnits(min); !ok || amountMinor < minMinor {
 			return false
 		}
 	}
 	if max := strings.TrimSpace(limits.BaseMaxAmount); max != "" {
-		if maxMinor, ok := onrampBaseMinorUnits(max); !ok || amountMinor > maxMinor {
+		if maxMinor, ok := onrampDecimalMinorUnits(max); !ok || amountMinor > maxMinor {
 			return false
 		}
 	}
 	return true
 }
 
-// onrampBaseMinorUnits parses a non-negative decimal fiat amount into minor
-// units (hundredths), the form paymentproviders.CreateCheckout expects. It is
-// integer parsing, not float, and rejects more than two fractional digits rather
-// than silently rounding money.
+// onrampBaseMinorUnits parses a positive decimal fiat amount into minor units
+// (hundredths), the form paymentproviders.CreateCheckout expects. A zero amount
+// is rejected.
 func onrampBaseMinorUnits(amount string) (int64, bool) {
+	minor, ok := onrampDecimalMinorUnits(amount)
+	if !ok || minor <= 0 {
+		return 0, false
+	}
+	return minor, true
+}
+
+// onrampDecimalMinorUnits parses a non-negative decimal fiat amount into minor
+// units (hundredths). It is integer parsing, not float, and rejects more than
+// two fractional digits rather than silently rounding money.
+func onrampDecimalMinorUnits(amount string) (int64, bool) {
 	amount = strings.TrimSpace(amount)
 	if amount == "" {
 		return 0, false
@@ -319,11 +330,7 @@ func onrampBaseMinorUnits(amount string) (int64, bool) {
 	if whole > (1<<62)/100 {
 		return 0, false
 	}
-	minor := whole*100 + frac
-	if minor <= 0 {
-		return 0, false
-	}
-	return minor, true
+	return whole*100 + frac, true
 }
 
 func allDigits(value string) bool {
