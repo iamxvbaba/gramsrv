@@ -135,7 +135,7 @@ credential, ровно как на официальном шлюзе.
 
 ## Сводка методов
 
-Реализовано (40 методов + 1 файловый маршрут):
+Реализовано (44 методов + 1 файловый маршрут):
 
 | Группа | Методы |
 |---|---|
@@ -152,7 +152,7 @@ credential, ровно как на официальном шлюзе.
 | Webhooks | `setWebhook`, `deleteWebhook`, `getWebhookInfo` |
 | Меню и статус | `setChatMenuButton`, `getChatMenuButton`, `setUserEmojiStatus` |
 | Web apps и inline | `answerWebAppQuery`, `savePreparedInlineMessage` |
-| Платежи | `giftPremiumSubscription` |
+| Платежи | `giftPremiumSubscription`, `sendInvoice`, `answerPreCheckoutQuery`, `refundStarPayment`, `getMyStarBalance` |
 | Заблокировано по design | `answerShippingQuery` (HTTP 501) |
 
 ## Обновления
@@ -549,6 +549,12 @@ inline). Другие типы результатов — `RESULT_TYPE_INVALID`.
 
 ## Методы: платежи
 
+### `getMyStarBalance`
+
+Метод не принимает параметров. Возвращает баланс бота, авторизованного токеном запроса,
+в виде объекта с целым числом Stars, например `{ "amount": 125 }`.
+Поле `nanostar_amount` отсутствует, поскольку баланс хранится в целых Stars.
+
 ### `giftPremiumSubscription`
 
 Оплачивает подарок Premium из Stars-баланса бота через тот же надёжный
@@ -664,8 +670,7 @@ Message entities (для `entities` / `caption_entities`, а также entity
   `editMessageCaption` / `editMessageReplyMarkup`;
 - медиагруппы и остальной `send*`-набор: `sendMediaGroup`, `sendPoll`,
   `sendDice`, `sendGame`;
-- платежи: `createInvoiceLink`, `sendInvoice`, `answerPreCheckoutQuery`,
-  `answerShippingQuery`, `getStarTransactions`, `refundStarPayment`;
+- платежи: `createInvoiceLink`, `answerShippingQuery`, `getStarTransactions`;
 - администрирование чатов: `banChatMember`, `unbanChatMember`,
   `restrictChatMember`, `promoteChatMember`, `setChatPermissions`,
   `setChatPhoto`, `deleteChatPhoto`, `pinChatMessage`, `unpinChatMessage`,
