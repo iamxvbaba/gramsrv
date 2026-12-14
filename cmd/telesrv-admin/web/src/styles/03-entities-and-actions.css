@@ -356,6 +356,7 @@ td.evidence-message-cell {
 .gift-import-modal { width: min(860px, 100%); }
 .gift-import-modal-body { gap: 14px; }
 .gift-source-tabs { display: flex; gap: 8px; }
+.gift-animation-presets { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* Auction / scheduled-drop authoring block inside the import modal. */
 .gift-lifecycle {

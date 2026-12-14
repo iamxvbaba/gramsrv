@@ -12,6 +12,29 @@ import type { CommandResult, OfficialStarGiftRow, StarGiftRow } from "../types";
 import { GiftCollectiblesModal } from "./GiftCollectiblesModal";
 import { GiftAttributesModal } from "./GiftAttributesModal";
 import { GiftPackModal } from "./GiftPackModal";
+import heartAnimation from "../assets/gift-animations/heart.json?raw";
+import bearAnimation from "../assets/gift-animations/bear.json?raw";
+import boxAnimation from "../assets/gift-animations/box.json?raw";
+import cakeAnimation from "../assets/gift-animations/cake.json?raw";
+import ringAnimation from "../assets/gift-animations/ring.json?raw";
+import trophyAnimation from "../assets/gift-animations/trophy.json?raw";
+import roseAnimation from "../assets/gift-animations/rose.json?raw";
+import bouquetAnimation from "../assets/gift-animations/bouquet.json?raw";
+import diamondAnimation from "../assets/gift-animations/diamond.json?raw";
+import rocketAnimation from "../assets/gift-animations/rocket.json?raw";
+
+const giftAnimationPresets = [
+  { id: "heart", label: "gifts.preset.heart", animation: heartAnimation },
+  { id: "bear", label: "gifts.preset.bear", animation: bearAnimation },
+  { id: "box", label: "gifts.preset.box", animation: boxAnimation },
+  { id: "cake", label: "gifts.preset.cake", animation: cakeAnimation },
+  { id: "ring", label: "gifts.preset.ring", animation: ringAnimation },
+  { id: "trophy", label: "gifts.preset.trophy", animation: trophyAnimation },
+  { id: "rose", label: "gifts.preset.rose", animation: roseAnimation },
+  { id: "bouquet", label: "gifts.preset.bouquet", animation: bouquetAnimation },
+  { id: "diamond", label: "gifts.preset.diamond", animation: diamondAnimation },
+  { id: "rocket", label: "gifts.preset.rocket", animation: rocketAnimation },
+] as const;
 
 type OfficialGiftCategory = "all" | "upgrade" | "craft" | "basic";
 
@@ -439,9 +462,22 @@ return {
                 </>}
               </section> : <>
                 <div className="gift-import-note"><span>{t("gifts.importHint")}</span><div className="gift-format-chips" aria-label={t("gifts.formats")}><span>TGS</span><span>Lottie JSON</span></div></div>
+                <div>
+                  <span className="gift-field-label">{t("gifts.preset.choose")}</span>
+                  <div className="gift-animation-presets" role="group" aria-label={t("gifts.preset.choose")}>
+                    {giftAnimationPresets.map(({ id, label, animation }) => (
+                      <button key={id} type="button" className="btn" onClick={() => {
+                        setFile(new File([animation], `${id}.json`, { type: "application/json" }));
+                        setPreview(null);
+                        if (!title) setTitle(t(label));
+                      }}>{t(label)}</button>
+                    ))}
+                  </div>
+                </div>
                 <label className={`gift-file-picker ${file ? "has-file" : ""}`}>
                   <input type="file" accept=".tgs,.json,.lottie,application/json,application/x-tgsticker" onChange={(e) => {
                     const next = e.target.files?.[0] ?? null;
+                    e.target.value = "";
                     setFile(next);
                     setPreview(null);
                     if (next && !title) setTitle(titleFromFilename(next.name));
