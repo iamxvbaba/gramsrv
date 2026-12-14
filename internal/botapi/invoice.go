@@ -1,6 +1,7 @@
 package botapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -8,6 +9,26 @@ import (
 
 	"telesrv/internal/domain"
 )
+
+type starBalanceGateway interface {
+	BotAPIStarBalance(ctx context.Context, botID int64) (int64, error)
+}
+
+func (h *handler) getMyStarBalance(w http.ResponseWriter, r *http.Request, botID int64) {
+	gateway, ok := h.gateway.(starBalanceGateway)
+	if !ok {
+		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
+		return
+	}
+	balance, err := gateway.BotAPIStarBalance(r.Context(), botID)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR")
+		return
+	}
+	writeAPIOK(w, struct {
+		Amount int64 `json:"amount"`
+	}{Amount: balance})
+}
 
 // sendInvoice implements the Bot API sendInvoice method for a Stars invoice.
 //

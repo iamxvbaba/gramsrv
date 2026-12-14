@@ -667,7 +667,7 @@ commonly reached ones:
 - media groups and the rest of the `send*` surface: `sendMediaGroup`,
   `sendPoll`, `sendDice`, `sendGame`;
 - payments: `createInvoiceLink`, `sendInvoice`, `answerPreCheckoutQuery`,
-  `answerShippingQuery`, `getStarTransactions`, `refundStarPayment`;
+  `answerShippingQuery`, `getMyStarBalance`, `getStarTransactions`, `refundStarPayment`;
 - chat administration: `banChatMember`, `unbanChatMember`,
   `restrictChatMember`, `promoteChatMember`, `setChatPermissions`,
   `setChatPhoto`, `deleteChatPhoto`, `pinChatMessage`, `unpinChatMessage`,

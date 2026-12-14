@@ -393,6 +393,8 @@ func (h *handler) handle(w http.ResponseWriter, r *http.Request) {
 		h.sendInvoice(w, r, botID)
 	case "refundstarpayment":
 		h.refundStarPayment(w, r, botID)
+	case "getmystarbalance":
+		h.getMyStarBalance(w, r, botID)
 	case "answerprecheckoutquery":
 		h.answerPreCheckoutQuery(w, r, botID)
 	case "answershippingquery":

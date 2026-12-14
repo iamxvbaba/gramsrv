@@ -508,6 +508,15 @@ type botStarsWalletReader interface {
 	BotStarsTransactions(ctx context.Context, botUserID int64, query domain.StarsTransactionQuery) (domain.StarsTransactionPage, error)
 }
 
+// BotAPIStarBalance reads the wallet of the bot authenticated by the HTTP gateway.
+func (r *Router) BotAPIStarBalance(ctx context.Context, botID int64) (int64, error) {
+	ledger, ok := r.deps.Gifts.(botStarsWalletReader)
+	if !ok {
+		return 0, internalErr()
+	}
+	return ledger.BotStarsBalance(ctx, botID)
+}
+
 // botStarsWalletTransactions serves payments.getStarsTransactions for a bot
 // wallet peer. handled=false means the peer is not a bot wallet and the caller
 // must fall through to the personal/channel path.
