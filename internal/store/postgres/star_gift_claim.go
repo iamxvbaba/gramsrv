@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,13 +17,17 @@ import (
 )
 
 type StarGiftClaimStore struct {
-	db *pgxpool.Pool
+	db          *pgxpool.Pool
+	walletLinks func(context.Context, []int64) ([]domain.WalletLink, error)
 }
 
 func NewStarGiftClaimStore(db *pgxpool.Pool) *StarGiftClaimStore {
 	return &StarGiftClaimStore{db: db}
 }
 
+func (s *StarGiftClaimStore) SetLocalWalletLinks(links func(context.Context, []int64) ([]domain.WalletLink, error)) {
+	s.walletLinks = links
+}
 func (s *StarGiftClaimStore) ProfileUsername(ctx context.Context, userID int64) (string, error) {
 	var username string
 	if s == nil || s.db == nil || userID <= 0 {
@@ -312,13 +317,21 @@ func (s *StarGiftClaimStore) WalletBindGift(ctx context.Context, req domain.Star
 		return domain.UniqueStarGift{}, domain.ErrStarGiftInvalid
 	}
 	name := strings.TrimSpace(req.WalletName)
-	address := strings.TrimSpace(req.WalletAddress)
+	address, err := domain.CanonicalTONAddress(req.WalletAddress)
+	if err != nil {
+		return domain.UniqueStarGift{}, domain.ErrStarGiftInvalid
+	}
 	hostType, hostID := strings.TrimSpace(req.HostPeerType), req.HostPeerID
 	if hostType == "" || hostID <= 0 {
 		hostType, hostID = "user", domain.GiftRelayerUserID
 	}
 	var boundID int64
-	err := withTx(ctx, s.db, "bind star gift to wallet", func(tx pgx.Tx) error {
+	err = withTx(ctx, s.db, "bind star gift to wallet", func(tx pgx.Tx) error {
+		if s.walletLinks != nil {
+			if err := lockLocalWalletStatus(ctx, tx, req.ActorUserID); err != nil {
+				return err
+			}
+		}
 		giftID := req.UniqueGiftID
 		if giftID <= 0 {
 			if err := tx.QueryRow(ctx, `SELECT id FROM unique_star_gifts
@@ -371,13 +384,24 @@ ORDER BY id DESC LIMIT 1`, giftID).
 				return err
 			}
 		}
+		if s.walletLinks != nil && boundWallet == "" && ownerType == "user" && ownerID == req.ActorUserID {
+			links, err := s.walletLinks(ctx, []int64{ownerID})
+			if err != nil {
+				return err
+			}
+			if len(links) == 1 && links[0].UserID == ownerID && slices.Contains(domain.WalletAddressForms(links[0].Address), address) {
+				if _, err := tx.Exec(ctx, `SELECT set_config('telesrv.local_wallet_status_bind', $1::bigint::text || ':' || $2::bigint::text || ':' || $3::text, true)`, giftID, ownerID, address); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE peer_star_gifts SET lifecycle_status='exported' WHERE unique_gift_id=$1`, giftID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE unique_star_gifts
 SET owner_name=$2,owner_address=$3,owner_peer_type=NULL,owner_peer_id=NULL,
     host_peer_type=$4,host_peer_id=$5,updated_at=now()
 WHERE id=$1`, giftID, name, address, hostType, hostID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `UPDATE peer_star_gifts SET lifecycle_status='exported' WHERE unique_gift_id=$1`, giftID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO wallet_gift_transfers(
@@ -466,4 +490,27 @@ VALUES($1,'release',$2,'',$3,$4,$5,$6,$7,$8)`,
 		return domain.UniqueStarGift{}, domain.ErrStarGiftNotFound
 	}
 	return gift, nil
+}
+
+func (s *StarGiftClaimStore) LocalWalletCardGifts(ctx context.Context, userID int64, address string, selectors []string, after int64, limit int) ([]domain.UniqueStarGift, error) {
+	rows, err := s.db.Query(ctx, uniqueStarGiftQuery(`
+u.id>$4 AND u.owner_address=ANY($2::text[]) AND u.gift_address='' AND NOT u.burned
+AND u.owner_peer_type IS NULL AND u.owner_peer_id IS NULL
+AND sg.owner_peer_type='user' AND sg.owner_peer_id=$1 AND sg.lifecycle_status='exported'
+AND ($3::text[] IS NULL OR u.slug=ANY($3) OR
+    '0:'||encode(sha256(convert_to('gramsrv:'||u.slug,'UTF8')),'hex')=ANY($3))`)+`
+ORDER BY u.id LIMIT $5`, userID, domain.WalletAddressForms(address), selectors, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	gifts := make([]domain.UniqueStarGift, 0, limit)
+	for rows.Next() {
+		gift, err := scanUniqueStarGift(rows)
+		if err != nil {
+			return nil, err
+		}
+		gifts = append(gifts, gift)
+	}
+	return gifts, rows.Err()
 }

@@ -25,6 +25,18 @@ func CanonicalTONAddress(raw string) (string, error) {
 	return a.StringRaw(), nil
 }
 
+func WalletAddressForms(value string) []string {
+	raw, err := CanonicalTONAddress(value)
+	if err != nil {
+		return nil
+	}
+	addr, err := address.ParseRawAddr(raw)
+	if err != nil {
+		return nil
+	}
+	return []string{raw, addr.Bounce(true).String(), addr.Bounce(false).String()}
+}
+
 // TelegramWalletInput recognizes what an operator typed as a Telegram identity
 // instead of an address: rayo, @rayo, rayo.t.me, t.me/rayo. It returns the bare
 // username; the wallet itself always comes from a verified record, never from
