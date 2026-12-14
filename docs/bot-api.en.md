@@ -136,11 +136,11 @@ Markers the gateway can return directly:
 
 ## Method summary
 
-Implemented (40 methods + 1 file route):
+Implemented (44 methods + 1 file route):
 
 | Group | Methods |
 |---|---|
-| Bot & commands | `getMe`, `setMyCommands`, `deleteMyCommands`, `getMyCommands` |
+| Bot & commands | `getMe`, `getMyName`, `setMyName`, `getMyDescription`, `setMyDescription`, `setMyCommands`, `deleteMyCommands`, `getMyCommands` |
 | Updates | `getUpdates` |
 | Text | `sendMessage`, `sendRichMessage` |
 | Media | `sendPhoto`, `sendAnimation`, `sendAudio`, `sendDocument`, `sendLivePhoto`, `sendSticker`, `sendVideo`, `sendVideoNote`, `sendVoice` |
@@ -185,6 +185,19 @@ Queue retention is controlled by `TELESRV_BOT_API_UPDATE_RETENTION`
 ### `getMe`
 
 No parameters. Returns the bot's own `User` object.
+
+### `getMyName` / `setMyName`
+
+`getMyName` returns `BotName` (`{"name": ...}`) — the same name as
+`getMe.first_name`. `setMyName` takes `name` (1–64 characters) and returns
+`true`. An optional `language_code` must be empty: only the default profile
+is stored.
+
+### `getMyDescription` / `setMyDescription`
+
+`getMyDescription` returns `BotDescription` (`{"description": ...}`).
+`setMyDescription` takes `description` (up to 512 characters; empty clears
+it) and returns `true`. An optional `language_code` must be empty.
 
 ### `setMyCommands`
 
@@ -677,7 +690,7 @@ commonly reached ones:
   `getChatMemberCount`, `getForumTopic*`, `getUserChatBoosts`;
 - messages: `forwardMessage`, `forwardMessages`, `copyMessage`,
   `copyMessages`, `sendPoll`, `getFile`-adjacent helpers;
-- bot administration: `setMyName`, `setMyDescription`, `setMyShortDescription`,
+- bot administration: `setMyShortDescription`,
   `setMyDefaultAdministratorRights`, `deleteWebhook` for other bots,
   `close`, `logOut`;
 - reactions, games, and business-account methods.

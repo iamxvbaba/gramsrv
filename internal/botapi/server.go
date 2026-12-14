@@ -27,6 +27,8 @@ type BotsService interface {
 	GetBotCommands(ctx context.Context, botUserID int64) ([]domain.BotCommand, error)
 	SetBotMenuButton(ctx context.Context, botUserID int64, button domain.BotMenuButton) (int, error)
 	GetBotMenuButton(ctx context.Context, botUserID int64) (domain.BotMenuButton, error)
+	GetBotInfo(ctx context.Context, botUserID int64) (name, about, description string, err error)
+	SetBotInfo(ctx context.Context, botUserID int64, upd domain.BotInfoUpdate) (int, error)
 	BotEmojiStatusPermission(ctx context.Context, botUserID, userID int64) (bool, error)
 }
 
@@ -305,6 +307,14 @@ func (h *handler) handle(w http.ResponseWriter, r *http.Request) {
 	switch strings.ToLower(method) {
 	case "getme":
 		h.getMe(w, r, botID)
+	case "getmyname":
+		h.getMyName(w, r, botID)
+	case "setmyname":
+		h.setMyName(w, r, botID)
+	case "getmydescription":
+		h.getMyDescription(w, r, botID)
+	case "setmydescription":
+		h.setMyDescription(w, r, botID)
 	case "setmycommands":
 		h.setMyCommands(w, r, botID)
 	case "deletemycommands":
