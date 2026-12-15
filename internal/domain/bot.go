@@ -385,6 +385,39 @@ const BotInvoiceMaxPayload = 64
 // WithGramsrvAdmin. Zero means the bot is not provisioned on this server.
 const GramsrvBotUserID = int64(0)
 
+// BotInvoiceLink is a message-less XTR invoice created by the Bot API
+// createInvoiceLink. The slug is the settlement key: unlike BotInvoice it has no
+// (chat, message) anchor, and payments.getPaymentForm / sendStarsForm resolve it
+// by slug alone.
+type BotInvoiceLink struct {
+	ID          int64
+	Slug        string
+	BotUserID   int64
+	Title       string
+	Description string
+	Amount      int64
+	Currency    string
+	Payload     string
+	ChargeID    string
+	PayerID     int64
+	Paid        bool
+	PaidAt      int
+	Date        int
+	Refunded    bool
+}
+
+// Settled reports whether the link has already been paid.
+func (l BotInvoiceLink) Settled() bool { return l.Paid && l.ChargeID != "" }
+
+// Valid reports whether the link describes a well-formed XTR sale.
+func (l BotInvoiceLink) Valid() bool {
+	return l.Slug != "" && l.BotUserID > 0 && l.Amount > 0 &&
+		l.Currency == PremiumCurrencyStars &&
+		utf8.RuneCountInString(l.Title) <= BotInvoiceMaxTitle &&
+		utf8.RuneCountInString(l.Description) <= BotInvoiceMaxDescription &&
+		len(l.Payload) <= BotInvoiceMaxPayload
+}
+
 // Valid reports whether the invoice describes a well-formed XTR sale.
 func (i BotInvoice) Valid() bool {
 	return i.BotUserID > 0 && i.ChatID != 0 && i.MessageID > 0 && i.Amount > 0 &&

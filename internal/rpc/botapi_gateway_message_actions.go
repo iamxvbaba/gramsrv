@@ -107,7 +107,10 @@ func (r *Router) botAPIEditSentMessage(ctx context.Context, botID, chatID int64,
 	}
 	stored, err := r.botAPISentMessage(ctx, botID, peer, messageID)
 	if err != nil {
-		return domain.Message{}, err
+		return domain.Message{}, botAPIMessageError(err)
+	}
+	if !stored.out {
+		return domain.Message{}, errors.New("MESSAGE_AUTHOR_REQUIRED")
 	}
 	if preserveText {
 		caption, entities = stored.body, stored.entities
@@ -131,7 +134,7 @@ func (r *Router) botAPIEditSentMessage(ctx context.Context, botID, chatID int64,
 			SetReplyMarkup: setReplyMarkup, ReplyMarkup: replyMarkup, EditDate: editDate,
 		})
 		if err != nil {
-			return domain.Message{}, channelEditErr(err)
+			return domain.Message{}, botAPIMessageError(err)
 		}
 		r.enqueueChannelEditMessageFanout(ctx, botID, res)
 		return botAPIMessageFromChannel(botID, res.Message), nil
@@ -145,7 +148,7 @@ func (r *Router) botAPIEditSentMessage(ctx context.Context, botID, chatID int64,
 		SetReplyMarkup: setReplyMarkup, ReplyMarkup: replyMarkup, EditDate: editDate,
 	})
 	if err != nil {
-		return domain.Message{}, messageEditErr(err)
+		return domain.Message{}, botAPIMessageError(err)
 	}
 	r.enqueueBotAPIPrivateEditUpdatesAsync(ctx, res)
 	self := res.Self()
@@ -160,6 +163,8 @@ type botAPIStoredMessage struct {
 	body     string
 	entities []domain.MessageEntity
 	media    *domain.MessageMedia
+	date     int
+	out      bool
 }
 
 // captionable reports photo or document media, the only kinds with a caption.
@@ -175,28 +180,28 @@ func (r *Router) botAPISentMessage(ctx context.Context, botID int64, peer domain
 		}
 		history, err := r.deps.Channels.GetMessages(ctx, botID, peer.ID, []int{messageID})
 		if err != nil {
-			return botAPIStoredMessage{}, channelEditErr(err)
+			return botAPIStoredMessage{}, err
 		}
 		for _, msg := range history.Messages {
 			if msg.ID == messageID {
-				return botAPIStoredMessage{body: msg.Body, entities: append([]domain.MessageEntity(nil), msg.Entities...), media: msg.Media}, nil
+				return botAPIStoredMessage{body: msg.Body, entities: append([]domain.MessageEntity(nil), msg.Entities...), media: msg.Media, date: msg.Date, out: msg.SenderUserID == botID}, nil
 			}
 		}
-		return botAPIStoredMessage{}, errors.New("MESSAGE_ID_INVALID")
+		return botAPIStoredMessage{}, domain.ErrMessageIDInvalid
 	}
 	if r.deps.Messages == nil {
 		return botAPIStoredMessage{}, errors.New("BOT_INVALID")
 	}
 	list, err := r.deps.Messages.GetMessages(ctx, botID, []int{messageID})
 	if err != nil {
-		return botAPIStoredMessage{}, messageEditErr(err)
+		return botAPIStoredMessage{}, err
 	}
 	for _, msg := range list.Messages {
 		if msg.ID == messageID && msg.Peer == peer {
-			return botAPIStoredMessage{body: msg.Body, entities: append([]domain.MessageEntity(nil), msg.Entities...), media: msg.Media}, nil
+			return botAPIStoredMessage{body: msg.Body, entities: append([]domain.MessageEntity(nil), msg.Entities...), media: msg.Media, date: msg.Date, out: msg.Out}, nil
 		}
 	}
-	return botAPIStoredMessage{}, errors.New("MESSAGE_ID_INVALID")
+	return botAPIStoredMessage{}, domain.ErrMessageIDInvalid
 }
 
 func tgBotAPIChatAction(action domain.BotAPIChatAction) (tg.SendMessageActionClass, bool) {

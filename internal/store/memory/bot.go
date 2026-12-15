@@ -31,6 +31,9 @@ type BotStore struct {
 	emojiPerms     map[[2]int64]bool
 	customMethod   map[string]domain.BotWebViewCustomMethodQuery
 	invoices       *botInvoiceLedger
+	defaultAdmin   map[[2]int64]domain.ChannelAdminRights
+	invoiceLinks   map[string]domain.BotInvoiceLink
+	invoiceLinkSeq int64
 }
 
 type botAppShortKey struct {
@@ -61,6 +64,8 @@ func NewBotStore(users *UserStore) *BotStore {
 		emojiPerms:     make(map[[2]int64]bool),
 		customMethod:   make(map[string]domain.BotWebViewCustomMethodQuery),
 		invoices:       newBotInvoiceLedger(),
+		defaultAdmin:   make(map[[2]int64]domain.ChannelAdminRights),
+		invoiceLinks:   make(map[string]domain.BotInvoiceLink),
 	}
 	s.byID[domain.BotFatherUserID] = botFatherSeedProfile()
 	s.byID[domain.StickersBotUserID] = stickersSeedProfile()
@@ -347,6 +352,78 @@ func (s *BotStore) UpdateBotSettings(_ context.Context, botUserID int64, upd dom
 			p.CallbackMode = upd.CallbackMode
 		}
 	})
+}
+
+// SetBotDefaultAdminRights stores the bot's default administrator rights for the
+// group/channel scope.
+func (s *BotStore) SetBotDefaultAdminRights(_ context.Context, botUserID int64, forChannels bool, rights domain.ChannelAdminRights) error {
+	if botUserID == 0 {
+		return domain.ErrBotNotFound
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.defaultAdmin[[2]int64{botUserID, boolToInt64(forChannels)}] = rights
+	return nil
+}
+
+// GetBotDefaultAdminRights returns the stored set; found is false when unset.
+func (s *BotStore) GetBotDefaultAdminRights(_ context.Context, botUserID int64, forChannels bool) (domain.ChannelAdminRights, bool, error) {
+	if botUserID == 0 {
+		return domain.ChannelAdminRights{}, false, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rights, ok := s.defaultAdmin[[2]int64{botUserID, boolToInt64(forChannels)}]
+	return rights, ok, nil
+}
+
+func boolToInt64(v bool) int64 {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+// CreateBotInvoiceLink stores a message-less invoice link.
+func (s *BotStore) CreateBotInvoiceLink(_ context.Context, link domain.BotInvoiceLink) (domain.BotInvoiceLink, error) {
+	if !link.Valid() {
+		return domain.BotInvoiceLink{}, domain.ErrBotInvoiceInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.invoiceLinks[link.Slug]; exists {
+		return domain.BotInvoiceLink{}, domain.ErrBotInvoiceInvalid
+	}
+	s.invoiceLinkSeq++
+	link.ID = s.invoiceLinkSeq
+	s.invoiceLinks[link.Slug] = link
+	return link, nil
+}
+
+// BotInvoiceLinkBySlug resolves a message-less invoice link by its slug.
+func (s *BotStore) BotInvoiceLinkBySlug(_ context.Context, slug string) (domain.BotInvoiceLink, bool, error) {
+	if slug == "" {
+		return domain.BotInvoiceLink{}, false, domain.ErrBotInvoiceInvalid
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	link, ok := s.invoiceLinks[slug]
+	return link, ok, nil
+}
+
+// BotInvoiceLinkByCharge resolves a message-less invoice link by its charge id.
+func (s *BotStore) BotInvoiceLinkByCharge(_ context.Context, chargeID string) (domain.BotInvoiceLink, bool, error) {
+	if chargeID == "" {
+		return domain.BotInvoiceLink{}, false, domain.ErrBotInvoiceInvalid
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, link := range s.invoiceLinks {
+		if link.ChargeID == chargeID {
+			return link, true, nil
+		}
+	}
+	return domain.BotInvoiceLink{}, false, nil
 }
 
 func (s *BotStore) CanBotSendMessage(_ context.Context, botUserID, userID int64) (bool, error) {

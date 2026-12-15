@@ -94,16 +94,43 @@ func (r *Router) BotAPIRefundStarPayment(ctx context.Context, botID, requestedPa
 	if chargeID == "" {
 		return false, errors.New("CHARGE_ID_INVALID")
 	}
+	date := int(r.clock.Now().Unix())
 	invoice, found, err := r.deps.Bots.BotInvoiceByCharge(ctx, chargeID)
+	if err != nil && !errors.Is(err, domain.ErrBotInvoiceNotFound) {
+		return false, err
+	}
+	if found {
+		return r.botAPIRefundMessageInvoice(ctx, botID, requestedPayerID, chargeID, date, invoice)
+	}
+	// Link invoices (Bot API createInvoiceLink) use their own ledger table and
+	// charge-id prefix; resolve and refund them through the same ownership rules.
+	link, found, err := r.deps.Bots.BotInvoiceLinkByCharge(ctx, chargeID)
 	if err != nil {
-		if errors.Is(err, domain.ErrBotInvoiceNotFound) {
-			return false, errors.New("CHARGE_ID_NOT_FOUND")
+		if errors.Is(err, domain.ErrBotInvoiceInvalid) {
+			return false, errors.New("CHARGE_ID_INVALID")
 		}
 		return false, err
 	}
 	if !found {
 		return false, errors.New("CHARGE_ID_NOT_FOUND")
 	}
+	if link.BotUserID != botID {
+		return false, errors.New("CHARGE_ID_NOT_FOUND")
+	}
+	if link.PayerID <= 0 || requestedPayerID != link.PayerID {
+		return false, errors.New("USER_ID_INVALID")
+	}
+	payments, ok := r.deps.Bots.(store.BotInvoiceLinkPayments)
+	if !ok {
+		return false, notImplementedErr()
+	}
+	if err := payments.RefundBotInvoiceLink(ctx, botID, requestedPayerID, chargeID, date); err != nil {
+		return false, starsErr(err)
+	}
+	return true, nil
+}
+
+func (r *Router) botAPIRefundMessageInvoice(ctx context.Context, botID, requestedPayerID int64, chargeID string, date int, invoice domain.BotInvoice) (bool, error) {
 	// Only the owning bot may refund its own charge.
 	if invoice.BotUserID != botID {
 		return false, errors.New("CHARGE_ID_NOT_FOUND")
@@ -114,12 +141,11 @@ func (r *Router) BotAPIRefundStarPayment(ctx context.Context, botID, requestedPa
 	if invoice.PayerID <= 0 || requestedPayerID != invoice.PayerID {
 		return false, errors.New("USER_ID_INVALID")
 	}
-
 	payments, ok := r.deps.Bots.(store.BotInvoicePayments)
 	if !ok {
 		return false, notImplementedErr()
 	}
-	if err := payments.RefundBotInvoice(ctx, botID, requestedPayerID, chargeID, int(r.clock.Now().Unix())); err != nil {
+	if err := payments.RefundBotInvoice(ctx, botID, requestedPayerID, chargeID, date); err != nil {
 		return false, starsErr(err)
 	}
 	return true, nil

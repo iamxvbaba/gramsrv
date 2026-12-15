@@ -60,22 +60,9 @@ func (r *Router) onChannelsDeleteParticipantHistory(ctx context.Context, req *tg
 	if !ok || peer.Type != domain.PeerTypeUser || peer.ID == 0 {
 		return nil, peerIDInvalidErr()
 	}
-	res, err := r.deps.Channels.DeleteParticipantHistory(ctx, userID, domain.DeleteChannelParticipantHistoryRequest{
-		UserID:            userID,
-		ChannelID:         channelID,
-		ParticipantUserID: peer.ID,
-		Date:              int(r.clock.Now().Unix()),
-	})
+	res, err := r.applyDeleteChannelParticipantHistoryPage(ctx, userID, channelID, peer.ID)
 	if err != nil {
 		return nil, channelDeleteErr(err)
-	}
-	if res.Event.Pts != 0 {
-		// deleteParticipantHistory fan-out is async-ified (design Phase 0), aligned with the
-		// already-async channel branch of messages.deleteMessages. The builder is purely
-		// viewer-independent (only a delete update + ChatMin, no Users), so no prefetch is needed.
-		r.enqueueChannelFanout(ctx, channelFanoutMembers, userID, res.Channel.ID, res.Event.Pts, res.Recipients, func(_ context.Context, viewerUserID int64) *tg.Updates {
-			return r.channelDeleteMessagesUpdates(viewerUserID, res.Channel, res.Event)
-		})
 	}
 	return &tg.MessagesAffectedHistory{Pts: res.Channel.Pts, PtsCount: res.Event.PtsCount, Offset: res.Offset}, nil
 }
@@ -628,27 +615,10 @@ func (r *Router) onChannelsLeaveChannel(ctx context.Context, input tg.InputChann
 	if err != nil {
 		return nil, err
 	}
-	res, err := r.deps.Channels.LeaveChannel(ctx, userID, channelID, int(r.clock.Now().Unix()))
+	_, updates, err := r.applyChannelLeave(ctx, userID, channelID)
 	if err != nil {
 		return nil, channelAdminErr(err)
 	}
-	// Leaving drops the channel from the viewer's News "Added" list (it tracks
-	// membership). The hidden-from-feed preference is kept: a leave/rejoin (or a
-	// temporary ban) must not permanently reset it, and an unreadable hidden entry
-	// is skipped by the read paths and pruned when the channel itself is deleted.
-	if r.deps.Feed != nil {
-		if err := r.deps.Feed.RemoveFeedNewsChannel(ctx, userID, res.Channel.ID); err != nil {
-			r.log.Warn("remove news channel after leave failed",
-				zap.Int64("user_id", userID), zap.Int64("channel_id", res.Channel.ID), zap.Error(err))
-		}
-	}
-	r.invalidateChannelFullBotInfoCacheForChannel(res.Channel.ID)
-	r.removeOnlineChannelMemberships(res.Channel.ID, userID)
-	r.recordChannelStateForUser(ctx, userID, res.Channel.ID, true)
-	updates := r.channelOperationUpdates(ctx, userID, res)
-	r.pushChannelUpdates(ctx, userID, res.Channel.ID, res.Recipients, func(viewerUserID int64) *tg.Updates {
-		return r.channelOperationUpdates(ctx, viewerUserID, res)
-	})
 	return updates, nil
 }
 
@@ -722,29 +692,10 @@ func (r *Router) onChannelsEditAdmin(ctx context.Context, req *tg.ChannelsEditAd
 	if err != nil {
 		return nil, err
 	}
-	res, err := r.deps.Channels.EditAdmin(ctx, userID, domain.EditChannelAdminRequest{
-		UserID:      userID,
-		ChannelID:   channelID,
-		MemberID:    target.ID,
-		AdminRights: domainChannelAdminRights(req.AdminRights),
-		RankSet:     req.Flags.Has(0),
-		Rank:        req.Rank,
-		Date:        int(r.clock.Now().Unix()),
-	})
+	_, updates, err := r.applyChannelEditAdmin(ctx, userID, channelID, target.ID, domainChannelAdminRights(req.AdminRights), req.Flags.Has(0), req.Rank)
 	if err != nil {
 		return nil, channelAdminErr(err)
 	}
-	r.invalidateChannelFullBotInfoCacheForChannel(res.Channel.ID)
-	if res.Participant.Status == domain.ChannelMemberActive {
-		r.addOnlineChannelMemberships(res.Channel.ID, res.Participant.UserID)
-	} else {
-		r.removeOnlineChannelMemberships(res.Channel.ID, res.Participant.UserID)
-	}
-	cache := newViewerPeerCache(r)
-	updates := r.channelParticipantUpdatesWithPeerCache(ctx, userID, userID, res.Channel, res.Previous, res.Participant, res.Date, cache)
-	r.pushChannelUpdates(ctx, userID, res.Channel.ID, res.Recipients, func(viewerUserID int64) *tg.Updates {
-		return r.channelParticipantUpdatesWithPeerCache(ctx, viewerUserID, userID, res.Channel, res.Previous, res.Participant, res.Date, cache)
-	})
 	return updates, nil
 }
 
@@ -764,54 +715,10 @@ func (r *Router) onChannelsEditBanned(ctx context.Context, req *tg.ChannelsEditB
 	if !ok || participant.Type != domain.PeerTypeUser || participant.ID == 0 {
 		return nil, peerIDInvalidErr()
 	}
-	res, err := r.deps.Channels.EditBanned(ctx, userID, domain.EditChannelBannedRequest{
-		UserID:       userID,
-		ChannelID:    channelID,
-		Participant:  participant,
-		BannedRights: domainChannelBannedRights(req.BannedRights),
-		Date:         int(r.clock.Now().Unix()),
-	})
+	_, updates, err := r.applyChannelEditBanned(ctx, userID, channelID, participant, domainChannelBannedRights(req.BannedRights))
 	if err != nil {
 		return nil, channelAdminErr(err)
 	}
-	r.invalidateChannelFullBotInfoCacheForChannel(res.Channel.ID)
-	// Symmetrically with onChannelsEditAdmin, maintain the online-member routing index: remove it
-	// immediately on kick/ban, otherwise the kicked online member keeps a stale byMemberChannel
-	// entry until disconnect (occupying a realtime fan-out cap slot, and paths not re-checked
-	// against PG such as group-call pushes would keep delivering).
-	if res.Participant.Status == domain.ChannelMemberActive {
-		r.addOnlineChannelMemberships(res.Channel.ID, res.Participant.UserID)
-	} else {
-		r.removeOnlineChannelMemberships(res.Channel.ID, res.Participant.UserID)
-		// A kicked/banned member is dropped from their News "Added" list (it tracks
-		// membership). The hidden-from-feed preference is kept: a temporary ban
-		// must not permanently reset it, and an unreadable hidden entry is skipped
-		// by the read paths and pruned when the channel itself is deleted.
-		if r.deps.Feed != nil {
-			if err := r.deps.Feed.RemoveFeedNewsChannel(ctx, res.Participant.UserID, res.Channel.ID); err != nil {
-				r.log.Warn("remove news channel after kick/ban failed",
-					zap.Int64("user_id", res.Participant.UserID), zap.Int64("channel_id", res.Channel.ID), zap.Error(err))
-			}
-		}
-	}
-	if res.Participant.Status == domain.ChannelMemberKicked && res.Previous.Status == domain.ChannelMemberActive {
-		r.recordChannelStateForUser(ctx, res.Participant.UserID, res.Channel.ID, false)
-	}
-	cache := newViewerPeerCache(r)
-	build := func(viewerUserID int64) *tg.Updates {
-		updates := r.channelParticipantUpdatesWithPeerCache(ctx, viewerUserID, userID, res.Channel, res.Previous, res.Participant, res.Date, cache)
-		if updates != nil && res.ServiceEvent.Pts != 0 {
-			// The megagroup kick service message consumes channel pts, so it must be applied before
-			// the participant update, letting the member panel/count converge together with the
-			// message stream.
-			if update := tgChannelUpdate(viewerUserID, res.ServiceEvent); update != nil {
-				updates.Updates = append([]tg.UpdateClass{update}, updates.Updates...)
-			}
-		}
-		return updates
-	}
-	updates := build(userID)
-	r.pushChannelUpdates(ctx, userID, res.Channel.ID, res.Recipients, build)
 	return updates, nil
 }
 

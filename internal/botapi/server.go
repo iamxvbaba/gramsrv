@@ -30,6 +30,10 @@ type BotsService interface {
 	GetBotInfo(ctx context.Context, botUserID int64) (name, about, description string, err error)
 	SetBotInfo(ctx context.Context, botUserID int64, upd domain.BotInfoUpdate) (int, error)
 	BotEmojiStatusPermission(ctx context.Context, botUserID, userID int64) (bool, error)
+	// Default administrator rights a bot requests for itself, per group/channel
+	// scope (Bot API set/getMyDefaultAdministratorRights).
+	SetBotDefaultAdminRights(ctx context.Context, botUserID int64, forChannels bool, rights domain.ChannelAdminRights) error
+	GetBotDefaultAdminRights(ctx context.Context, botUserID int64, forChannels bool) (domain.ChannelAdminRights, bool, error)
 }
 
 type UsersService interface {
@@ -325,6 +329,80 @@ func (h *handler) handle(w http.ResponseWriter, r *http.Request) {
 		h.deleteMyCommands(w, r, botID)
 	case "getmycommands":
 		h.getMyCommands(w, r, botID)
+	case "getchat":
+		h.getChat(w, r, botID)
+	case "getchatmembercount":
+		h.getChatMemberCount(w, r, botID)
+	case "getchatadministrators":
+		h.getChatAdministrators(w, r, botID)
+	case "getchatmember":
+		h.getChatMember(w, r, botID)
+	case "getuserchatboosts":
+		h.getUserChatBoosts(w, r, botID)
+	case "leavechat":
+		h.leaveChat(w, r, botID)
+	case "setchattitle":
+		h.setChatTitle(w, r, botID)
+	case "setchatdescription":
+		h.setChatDescription(w, r, botID)
+	case "setchatphoto":
+		h.setChatPhoto(w, r, botID)
+	case "deletechatphoto":
+		h.deleteChatPhoto(w, r, botID)
+	case "pinchatmessage":
+		h.pinChatMessage(w, r, botID)
+	case "unpinchatmessage":
+		h.unpinChatMessage(w, r, botID)
+	case "unpinallchatmessages":
+		h.unpinAllChatMessages(w, r, botID)
+	case "banchatmember":
+		h.banChatMember(w, r, botID)
+	case "unbanchatmember":
+		h.unbanChatMember(w, r, botID)
+	case "restrictchatmember":
+		h.restrictChatMember(w, r, botID)
+	case "promotechatmember":
+		h.promoteChatMember(w, r, botID)
+	case "setchatpermissions":
+		h.setChatPermissions(w, r, botID)
+	case "getforumtopiciconstickers":
+		h.getForumTopicIconStickers(w, r, botID)
+	case "createforumtopic":
+		h.createForumTopic(w, r, botID)
+	case "editforumtopic":
+		h.editForumTopic(w, r, botID)
+	case "closeforumtopic":
+		h.closeForumTopic(w, r, botID)
+	case "reopenforumtopic":
+		h.reopenForumTopic(w, r, botID)
+	case "deleteforumtopic":
+		h.deleteForumTopic(w, r, botID)
+	case "editgeneralforumtopic":
+		h.editGeneralForumTopic(w, r, botID)
+	case "closegeneralforumtopic":
+		h.closeGeneralForumTopic(w, r, botID)
+	case "reopengeneralforumtopic":
+		h.reopenGeneralForumTopic(w, r, botID)
+	case "hidegeneralforumtopic":
+		h.hideGeneralForumTopic(w, r, botID)
+	case "unhidegeneralforumtopic":
+		h.unhideGeneralForumTopic(w, r, botID)
+	case "getmydefaultadministratorrights":
+		h.getMyDefaultAdministratorRights(w, r, botID)
+	case "setmydefaultadministratorrights":
+		h.setMyDefaultAdministratorRights(w, r, botID)
+	case "close":
+		h.closeBot(w, r, botID)
+	case "logout":
+		h.logOutBot(w, r, botID)
+	case "forwardmessage":
+		h.forwardMessage(w, r, botID)
+	case "forwardmessages":
+		h.forwardMessages(w, r, botID)
+	case "copymessage":
+		h.copyMessage(w, r, botID)
+	case "copymessages":
+		h.copyMessages(w, r, botID)
 	case "getupdates":
 		h.getUpdates(w, r, botID)
 	case "sendmessage":
@@ -349,12 +427,26 @@ func (h *handler) handle(w http.ResponseWriter, r *http.Request) {
 		h.sendMedia(w, r, botID, "video_note")
 	case "sendvoice":
 		h.sendMedia(w, r, botID, "voice")
+	case "sendmediagroup":
+		h.sendMediaGroup(w, r, botID)
+	case "senddice":
+		h.sendDice(w, r, botID)
+	case "sendpoll":
+		h.sendPoll(w, r, botID)
+	case "stoppoll":
+		h.stopPoll(w, r, botID)
 	case "sendcontact":
 		h.sendEphemeralContact(w, r, botID)
 	case "sendlocation":
 		h.sendEphemeralLocation(w, r, botID, false)
 	case "sendvenue":
 		h.sendEphemeralLocation(w, r, botID, true)
+	case "editmessagemedia":
+		h.editMessageMedia(w, r, botID)
+	case "editmessagelivelocation":
+		h.editMessageLiveLocation(w, r, botID)
+	case "stopmessagelivelocation":
+		h.stopMessageLiveLocation(w, r, botID)
 	case "editmessagetext":
 		h.editMessageText(w, r, botID)
 	case "editmessagecaption":
@@ -397,6 +489,10 @@ func (h *handler) handle(w http.ResponseWriter, r *http.Request) {
 		h.answerWebAppQuery(w, r, botID)
 	case "savepreparedinlinemessage":
 		h.savePreparedInlineMessage(w, r, botID)
+	case "getstartransactions":
+		h.getStarTransactions(w, r, botID)
+	case "createinvoicelink":
+		h.createInvoiceLink(w, r, botID)
 	case "getavailablegifts":
 		h.getAvailableGifts(w, r)
 	case "sendgift":
@@ -1880,6 +1976,7 @@ func apiErrorDescription(err error) string {
 		"RICH_MESSAGE_OPTION_UNSUPPORTED",
 		"WEBPAGE_MEDIA_EMPTY",
 		"EFFECT_ID_INVALID",
+		"VALUE_INVALID",
 		"BUTTON_INVALID",
 		"BUTTON_DATA_INVALID",
 		"BUTTON_URL_INVALID",
@@ -1905,6 +2002,21 @@ func apiErrorDescription(err error) string {
 		"EPHEMERAL_ACTION_EXPIRED",
 		"CHAT_WRITE_FORBIDDEN",
 		"CHAT_ADMIN_REQUIRED",
+		"CHAT_TITLE_INVALID",
+		"CHAT_DESCRIPTION_INVALID",
+		"RIGHTS_INVALID",
+		"CHAT_FORWARDS_RESTRICTED",
+		"POLL_INVALID",
+		"POLL_CLOSED",
+		"POLL_NOT_PUBLIC",
+		"OPTION_INVALID",
+		"REVOTE_NOT_ALLOWED",
+		"CHAT_PUBLIC_REQUIRED",
+		"CHAT_DISCUSSION_UNALLOWED",
+		"RIGHT_FORBIDDEN",
+		"PERMISSIONS_INVALID",
+		"USER_NOT_PARTICIPANT",
+		"CHAT_NOT_MODIFIED",
 		"REPLY_MESSAGE_ID_INVALID",
 		"WEBHOOK_NOT_IMPLEMENTED",
 		"MONTH_COUNT_INVALID",
