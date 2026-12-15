@@ -51,6 +51,8 @@ type server struct {
 	vaultErr   string
 	// secretLimit rate-limits secret writes per operator (CFG-036).
 	secretLimit *fixedWindowLimiter
+	// loginLimit throttles failed panel login attempts per IP + username.
+	loginLimit *loginAttemptLimiter
 }
 
 func newServer(cfg uiConfig, read *readStore, hostStats *hoststats.Poller) (*server, error) {
@@ -67,6 +69,7 @@ func newServer(cfg uiConfig, read *readStore, hostStats *hoststats.Poller) (*ser
 		identity:    identity.NewStore(cfg.IdentityDir),
 		envCtl:      procctl.NewManager(cfg.RepoRoot),
 		secretLimit: newFixedWindowLimiter(10, time.Minute),
+		loginLimit:  newLoginAttemptLimiter(5, 10*time.Minute, 15*time.Minute),
 	}, nil
 }
 
@@ -495,13 +498,24 @@ func (s *server) handleAPILogin(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	loginKey := loginAttemptKey(r, req.Username)
+	if s.loginLimit != nil && s.loginLimit.locked(loginKey) {
+		writeAPIError(w, http.StatusTooManyRequests, "too many failed login attempts; try again later")
+		return
+	}
 	identity, ok := s.authenticateLogin(r.Context(), req)
 	if !ok {
+		if s.loginLimit != nil {
+			s.loginLimit.recordFailure(loginKey)
+		}
 		// One message and one status for every failure mode -- unknown account,
 		// wrong password, disabled account. Saying which would let anyone with
 		// the login form enumerate operators.
 		writeAPIError(w, http.StatusUnauthorized, "invalid credential")
 		return
+	}
+	if s.loginLimit != nil {
+		s.loginLimit.recordSuccess(loginKey)
 	}
 	if identity.userID > 0 && s.read != nil {
 		s.read.touchAdminConsoleLogin(r.Context(), identity.userID)
