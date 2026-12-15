@@ -85,29 +85,10 @@ func (r *Router) onMessagesUpdatePinnedMessage(ctx context.Context, req *tg.Mess
 	if peer.Type != domain.PeerTypeChannel || peer.ID == 0 {
 		return nil, peerIDInvalidErr()
 	}
-	res, err := r.deps.Channels.UpdatePinnedMessage(ctx, userID, domain.UpdateChannelPinnedMessageRequest{
-		UserID:    userID,
-		ChannelID: peer.ID,
-		MessageID: req.ID,
-		Pinned:    !req.Unpin,
-		Silent:    req.Silent,
-		Date:      int(r.clock.Now().Unix()),
-	})
+	_, updates, err := r.applyChannelSetPinned(ctx, userID, peer.ID, req.ID, !req.Unpin, req.Silent)
 	if err != nil {
 		return nil, channelAdminErr(err)
 	}
-	r.invalidateRPCProjectionForChannel(res.Channel.ID)
-	updates := r.channelPinnedUpdates(userID, res)
-	// pin fan-out is made asynchronous (design Phase 0), aligned with the
-	// already-asynchronous unpinAll (channels_stubs.go). The builder has no Users
-	// array (only a pinned update + ChatMin), so no owner warm-up is needed. The
-	// real pin change is carried by UpdatePinnedChannelMessages{pts} and can be
-	// recovered via getChannelDifference; the bundled pts-less UpdateChannel is
-	// redundant for pin (the pts payload already contains the change), so dropping
-	// it is harmless -- consistent with the unpinAll trade-off.
-	r.enqueueChannelFanout(ctx, channelFanoutMessageBox, userID, res.Channel.ID, res.Event.Pts, res.Recipients, func(_ context.Context, viewerUserID int64) *tg.Updates {
-		return r.channelPinnedUpdates(viewerUserID, res)
-	})
 	return updates, nil
 }
 

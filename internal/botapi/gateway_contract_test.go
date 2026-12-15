@@ -11,11 +11,19 @@ import (
 // would quietly turn the methods into 501 METHOD_NOT_FOUND answers. Pin the
 // contracts the production gateway must keep satisfying.
 var (
-	_ starBalanceGateway          = (*rpc.Router)(nil)
-	_ StarGiftGatewayService      = (*rpc.Router)(nil)
-	_ PremiumGatewayService       = (*rpc.Router)(nil)
-	_ EphemeralGatewayService     = (*rpc.Router)(nil)
-	_ MessageActionGatewayService = (*rpc.Router)(nil)
+	_ starBalanceGateway           = (*rpc.Router)(nil)
+	_ StarGiftGatewayService       = (*rpc.Router)(nil)
+	_ PremiumGatewayService        = (*rpc.Router)(nil)
+	_ EphemeralGatewayService      = (*rpc.Router)(nil)
+	_ MessageActionGatewayService  = (*rpc.Router)(nil)
+	_ ChatAdminGatewayService      = (*rpc.Router)(nil)
+	_ ForumTopicGatewayService     = (*rpc.Router)(nil)
+	_ MessageForwardGatewayService = (*rpc.Router)(nil)
+	_ MediaExtraGatewayService     = (*rpc.Router)(nil)
+	_ InlineEditGatewayService     = (*rpc.Router)(nil)
+	_ MediaEditGatewayService      = (*rpc.Router)(nil)
+	_ starTransactionsGateway      = (*rpc.Router)(nil)
+	_ InvoiceLinkGatewayService    = (*rpc.Router)(nil)
 )
 
 func TestProductionRouterExposesStarGiftSurface(t *testing.T) {

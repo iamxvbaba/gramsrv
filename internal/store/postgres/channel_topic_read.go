@@ -232,7 +232,7 @@ SELECT COUNT(*)::int FROM (
 ) g`, channelID, gid, water.Inbox, viewerUserID, domain.MaxDialogUnreadCount).Scan(&unread); err != nil {
 		return domain.ChannelForumTopic{}, fmt.Errorf("general unread: %w", err)
 	}
-	return domain.ChannelForumTopic{
+	topic := domain.ChannelForumTopic{
 		ChannelID:            channelID,
 		TopicID:              gid,
 		Title:                "General",
@@ -244,5 +244,20 @@ SELECT COUNT(*)::int FROM (
 		UnreadCount:          unread,
 		UnreadMentionsCount:  s.countChannelUnreadMentionsForTop(ctx, viewerUserID, channelID, gid),
 		UnreadReactionsCount: s.countChannelUnreadReactionsForTop(ctx, viewerUserID, channelID, gid, member.AvailableMinID),
-	}, nil
+	}
+	// A General-topic row exists only once its closed/hidden state (or title) was
+	// changed; overlay that state onto the computed view.
+	var storedClosed, storedHidden bool
+	var storedTitle string
+	if err := s.db.QueryRow(ctx, `
+SELECT closed, hidden, title FROM channel_forum_topics
+WHERE channel_id = $1 AND topic_id = $2 AND NOT deleted`, channelID, gid).Scan(&storedClosed, &storedHidden, &storedTitle); err == nil {
+		topic.Closed, topic.Hidden = storedClosed, storedHidden
+		if storedTitle != "" {
+			topic.Title = storedTitle
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return domain.ChannelForumTopic{}, fmt.Errorf("general topic state: %w", err)
+	}
+	return topic, nil
 }

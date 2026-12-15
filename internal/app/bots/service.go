@@ -6,6 +6,7 @@ package bots
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"net/url"
 	"strings"
@@ -967,6 +968,72 @@ func (s *Service) SetBotSettings(ctx context.Context, botUserID int64, upd domai
 	}
 	s.invalidateBotReadCaches(ctx, botUserID)
 	return version, nil
+}
+
+// SetBotDefaultAdminRights stores the default administrator rights the bot
+// requests when added to a group (forChannels=false) or channel (forChannels=true).
+// It backs the Bot API setMyDefaultAdministratorRights.
+func (s *Service) SetBotDefaultAdminRights(ctx context.Context, botUserID int64, forChannels bool, rights domain.ChannelAdminRights) error {
+	if botUserID == 0 {
+		return domain.ErrBotNotFound
+	}
+	if err := s.bots.SetBotDefaultAdminRights(ctx, botUserID, forChannels, rights); err != nil {
+		return err
+	}
+	s.invalidateBotReadCaches(ctx, botUserID)
+	return nil
+}
+
+// GetBotDefaultAdminRights returns the stored default administrator rights and
+// whether the bot ever set one; it backs getMyDefaultAdministratorRights.
+func (s *Service) GetBotDefaultAdminRights(ctx context.Context, botUserID int64, forChannels bool) (domain.ChannelAdminRights, bool, error) {
+	return s.bots.GetBotDefaultAdminRights(ctx, botUserID, forChannels)
+}
+
+// CreateBotInvoiceLink creates a message-less XTR invoice link (Bot API
+// createInvoiceLink): it validates the sale and mints an opaque slug.
+func (s *Service) CreateBotInvoiceLink(ctx context.Context, botUserID int64, title, description, payload string, amount int64) (domain.BotInvoiceLink, error) {
+	if botUserID <= 0 {
+		return domain.BotInvoiceLink{}, domain.ErrBotInvoiceInvalid
+	}
+	title = strings.TrimSpace(title)
+	if title == "" || utf8.RuneCountInString(title) > domain.BotInvoiceMaxTitle {
+		return domain.BotInvoiceLink{}, domain.ErrBotInvoiceInvalid
+	}
+	if utf8.RuneCountInString(description) > domain.BotInvoiceMaxDescription {
+		return domain.BotInvoiceLink{}, domain.ErrBotInvoiceInvalid
+	}
+	if len(payload) > domain.BotInvoiceMaxPayload || amount <= 0 {
+		return domain.BotInvoiceLink{}, domain.ErrBotInvoiceInvalid
+	}
+	slug, err := newBotInvoiceLinkSlug()
+	if err != nil {
+		return domain.BotInvoiceLink{}, err
+	}
+	link := domain.BotInvoiceLink{
+		Slug: slug, BotUserID: botUserID, Title: title, Description: description,
+		Amount: amount, Currency: domain.PremiumCurrencyStars, Payload: payload,
+		Date: int(time.Now().Unix()),
+	}
+	return s.bots.CreateBotInvoiceLink(ctx, link)
+}
+
+// BotInvoiceLinkBySlug resolves a message-less invoice link.
+func (s *Service) BotInvoiceLinkBySlug(ctx context.Context, slug string) (domain.BotInvoiceLink, bool, error) {
+	return s.bots.BotInvoiceLinkBySlug(ctx, slug)
+}
+
+// BotInvoiceLinkByCharge resolves a message-less invoice link by its charge id.
+func (s *Service) BotInvoiceLinkByCharge(ctx context.Context, chargeID string) (domain.BotInvoiceLink, bool, error) {
+	return s.bots.BotInvoiceLinkByCharge(ctx, chargeID)
+}
+
+func newBotInvoiceLinkSlug() (string, error) {
+	var raw [18]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
 }
 
 // SetInlineGeo sets whether the bot can receive the user's location in inline queries.

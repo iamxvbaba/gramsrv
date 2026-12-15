@@ -391,37 +391,9 @@ func (r *Router) onChannelsEditTitle(ctx context.Context, req *tg.ChannelsEditTi
 	if err != nil {
 		return nil, err
 	}
-	res, err := r.deps.Channels.EditTitle(ctx, userID, domain.EditChannelTitleRequest{
-		UserID:    userID,
-		ChannelID: channelID,
-		Title:     req.Title,
-		Date:      int(r.clock.Now().Unix()),
-	})
+	_, updates, err := r.applyChannelEditTitle(ctx, userID, channelID, req.Title)
 	if err != nil {
 		return nil, channelAdminErr(err)
-	}
-	r.invalidateRPCProjectionForChannel(res.Channel.ID)
-	updates := r.channelTitleUpdates(ctx, userID, res)
-	// Mixed-container split (design fan-out epic): channelTitleUpdates carries both
-	// ① a pts-less UpdateChannel (channel metadata refresh, no channel-difference
-	// recovery surface) and ② a pts-bearing rename service message (both broadcast
-	// and megagroup produce pts, with a difference recovery surface). ① must be sent
-	// synchronously (it cannot enter the droppable queue, or member counts / metadata
-	// refresh would be lost forever), but it has no Users projection and is cheap;
-	// ② goes through asynchronous fan-out (with owner warm-up + >cap nudge, dropped
-	// entries recovered via getChannelDifference), moving the per-viewer service
-	// message projection off the renamer's RPC path. The operator's own device still
-	// gets the full container echoed immediately by the RPC result above.
-	r.pushChannelUpdates(ctx, userID, res.Channel.ID, res.Recipients, func(viewerUserID int64) *tg.Updates {
-		return r.channelStateUpdates(viewerUserID, res.Channel)
-	})
-	if res.Event.Pts != 0 {
-		r.enqueueChannelMessageFanout(ctx, userID, domain.SendChannelMessageResult{
-			Channel:    res.Channel,
-			Message:    res.Message,
-			Event:      res.Event,
-			Recipients: res.Recipients,
-		}, nil)
 	}
 	return updates, nil
 }
@@ -476,22 +448,9 @@ func (r *Router) onChannelsEditPhoto(ctx context.Context, req *tg.ChannelsEditPh
 			return nil, err
 		}
 	}
-	res, err := r.deps.Channels.SetPhoto(ctx, userID, channelID, photo, int(r.clock.Now().Unix()))
+	_, updates, err := r.applyChannelEditPhoto(ctx, userID, channelID, photo)
 	if err != nil {
 		return nil, channelAdminErr(err)
-	}
-	r.invalidateRPCProjectionForChannel(res.Channel.ID)
-	updates := r.channelPhotoUpdates(ctx, userID, res)
-	r.pushChannelUpdates(ctx, userID, res.Channel.ID, res.Recipients, func(viewerUserID int64) *tg.Updates {
-		return r.channelStateUpdates(viewerUserID, res.Channel)
-	})
-	if res.Event.Pts != 0 {
-		r.enqueueChannelMessageFanout(ctx, userID, domain.SendChannelMessageResult{
-			Channel:    res.Channel,
-			Message:    res.Message,
-			Event:      res.Event,
-			Recipients: res.Recipients,
-		}, nil)
 	}
 	return updates, nil
 }

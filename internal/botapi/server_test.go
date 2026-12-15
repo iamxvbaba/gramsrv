@@ -1447,6 +1447,7 @@ type apiResponse struct {
 type fakeBotAPIBots struct {
 	profile     domain.BotProfile
 	commands    []domain.BotCommand
+	adminRights map[bool]domain.ChannelAdminRights
 	name        string
 	about       string
 	description string
@@ -1475,6 +1476,19 @@ func (f *fakeBotAPIBots) GetBotMenuButton(context.Context, int64) (domain.BotMen
 
 func (f *fakeBotAPIBots) BotEmojiStatusPermission(context.Context, int64, int64) (bool, error) {
 	return true, nil
+}
+
+func (f *fakeBotAPIBots) SetBotDefaultAdminRights(_ context.Context, _ int64, forChannels bool, rights domain.ChannelAdminRights) error {
+	if f.adminRights == nil {
+		f.adminRights = map[bool]domain.ChannelAdminRights{}
+	}
+	f.adminRights[forChannels] = rights
+	return nil
+}
+
+func (f *fakeBotAPIBots) GetBotDefaultAdminRights(_ context.Context, _ int64, forChannels bool) (domain.ChannelAdminRights, bool, error) {
+	rights, ok := f.adminRights[forChannels]
+	return rights, ok, nil
 }
 
 func (f *fakeBotAPIBots) GetBotInfo(context.Context, int64) (string, string, string, error) {

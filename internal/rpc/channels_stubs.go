@@ -224,21 +224,13 @@ func (r *Router) onMessagesUnpinAllMessages(ctx context.Context, req *tg.Message
 	if _, ok := req.GetSavedPeerID(); ok {
 		return &tg.MessagesAffectedHistory{Pts: view.Channel.Pts, Offset: 0}, nil
 	}
-	res, err := r.deps.Channels.UnpinAllMessages(ctx, userID, domain.UnpinAllChannelMessagesRequest{
-		UserID:    userID,
-		ChannelID: peer.ID,
-		Date:      int(r.clock.Now().Unix()),
-	})
+	res, err := r.applyChannelUnpinAll(ctx, userID, peer.ID)
 	if err != nil {
 		if errors.Is(err, domain.ErrChannelNotModified) {
 			return &tg.MessagesAffectedHistory{Pts: view.Channel.Pts, Offset: 0}, nil
 		}
 		return nil, channelAdminErr(err)
 	}
-	r.invalidateRPCProjectionForChannel(res.Channel.ID)
-	r.enqueueChannelFanout(ctx, channelFanoutMessageBox, userID, res.Channel.ID, res.Event.Pts, res.Recipients, func(_ context.Context, viewerUserID int64) *tg.Updates {
-		return r.channelPinnedUpdates(viewerUserID, res)
-	})
 	return &tg.MessagesAffectedHistory{
 		Pts:      res.Event.Pts,
 		PtsCount: res.Event.PtsCount,

@@ -36,3 +36,24 @@ func (s *Service) RefundBotInvoice(ctx context.Context, botID, payerID int64, ch
 	}
 	return st.RefundBotInvoice(ctx, botID, payerID, chargeID, date)
 }
+
+func (s *Service) PayBotInvoiceLink(ctx context.Context, linkID, payerID int64, date int) (domain.SendPrivateTextResult, error) {
+	st, ok := s.messages.(store.BotInvoiceLinkPayments)
+	if !ok {
+		return domain.SendPrivateTextResult{}, domain.ErrBotInvoiceInvalid
+	}
+	return st.PayBotInvoiceLink(ctx, linkID, payerID, date)
+}
+
+func (s *Service) RefundBotInvoiceLink(ctx context.Context, botID, payerID int64, chargeID string, date int) error {
+	st, ok := s.messages.(store.BotInvoiceLinkPayments)
+	if !ok {
+		return domain.ErrBotInvoiceInvalid
+	}
+	return st.RefundBotInvoiceLink(ctx, botID, payerID, chargeID, date)
+}
+
+var (
+	_ store.BotInvoicePayments     = (*Service)(nil)
+	_ store.BotInvoiceLinkPayments = (*Service)(nil)
+)

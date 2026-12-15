@@ -51,14 +51,41 @@ func (h *handler) sendChatAction(w http.ResponseWriter, r *http.Request, botID i
 // identified by chat_id + message_id. An omitted caption removes it, as in the
 // official Bot API.
 func (h *handler) editMessageCaption(w http.ResponseWriter, r *http.Request, botID int64) {
-	gateway, ok := h.gateway.(MessageActionGatewayService)
-	if !ok {
-		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
-		return
-	}
 	values, err := requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
+		return
+	}
+	if inline, isInline, ok := inlineEditTarget(w, values); isInline {
+		if !ok {
+			return
+		}
+		caption, entities, err := botAPIFormattedTextRaw(values["caption"], values["parse_mode"], values["caption_entities"], domain.MaxEphemeralCaptionLength, false)
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		markup, setMarkup, err := optionalInlineReplyMarkup(values)
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		inlineGateway, ok := h.gateway.(InlineEditGatewayService)
+		if !ok {
+			writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
+			return
+		}
+		changed, err := inlineGateway.BotAPIEditInlineMessageCaption(r.Context(), botID, inline, caption, entities, setMarkup, markup)
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, apiErrorDescription(err))
+			return
+		}
+		writeAPIOK(w, changed)
+		return
+	}
+	gateway, ok := h.gateway.(MessageActionGatewayService)
+	if !ok {
+		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
 	chatID, messageID, ok := messageActionTarget(w, values)
@@ -87,14 +114,36 @@ func (h *handler) editMessageCaption(w http.ResponseWriter, r *http.Request, bot
 // message identified by chat_id + message_id. An omitted reply_markup removes
 // the inline keyboard, as in the official Bot API.
 func (h *handler) editMessageReplyMarkup(w http.ResponseWriter, r *http.Request, botID int64) {
-	gateway, ok := h.gateway.(MessageActionGatewayService)
-	if !ok {
-		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
-		return
-	}
 	values, err := requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
+		return
+	}
+	if inline, isInline, ok := inlineEditTarget(w, values); isInline {
+		if !ok {
+			return
+		}
+		markup, _, err := optionalInlineReplyMarkup(values)
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		inlineGateway, ok := h.gateway.(InlineEditGatewayService)
+		if !ok {
+			writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
+			return
+		}
+		changed, err := inlineGateway.BotAPIEditInlineMessageReplyMarkup(r.Context(), botID, inline, markup)
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, apiErrorDescription(err))
+			return
+		}
+		writeAPIOK(w, changed)
+		return
+	}
+	gateway, ok := h.gateway.(MessageActionGatewayService)
+	if !ok {
+		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
 	chatID, messageID, ok := messageActionTarget(w, values)
@@ -112,6 +161,22 @@ func (h *handler) editMessageReplyMarkup(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	h.writeEditedMessage(w, r, botID, msg)
+}
+
+// inlineEditTarget reports whether the request addresses an inline message
+// (inline_message_id): isInline is true when the field is present, and ok is
+// false when it is present but malformed (an error has been written).
+func inlineEditTarget(w http.ResponseWriter, values map[string]string) (id domain.BotInlineMessageID, isInline, ok bool) {
+	raw := strings.TrimSpace(values["inline_message_id"])
+	if raw == "" {
+		return domain.BotInlineMessageID{}, false, false
+	}
+	decoded, err := decodeBotAPIInlineMessageID(raw)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "MESSAGE_IDENTIFIER_INVALID")
+		return domain.BotInlineMessageID{}, true, false
+	}
+	return decoded, true, true
 }
 
 // messageActionTarget reads chat_id + message_id. inline_message_id is not

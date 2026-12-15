@@ -412,7 +412,12 @@ func (r *Router) BotAPISendMedia(ctx context.Context, botID, chatID int64, kind,
 	}
 	// The caption is treated the same way as the body text: commands like /buy, @mentions and bare domains all need a server-side entity to render in blue.
 	entities = r.augmentBotAPIAutoEntities(caption, entities)
-	media, err := r.botAPIMedia(ctx, botID, kind, locationKey, remoteURL, fileName, mimeType, fileBytes)
+	if err := r.botAPIPrecheckSendPeer(ctx, botID, peer); err != nil {
+		return domain.Message{}, err
+	}
+	media, err := r.botAPIFileMedia(ctx, botID, kind, domain.BotAPIFileInput{
+		LocationKey: locationKey, RemoteURL: remoteURL, FileName: fileName, MimeType: mimeType, Bytes: fileBytes,
+	})
 	if err != nil {
 		return domain.Message{}, err
 	}
@@ -587,6 +592,16 @@ func ephemeralBotAPIError(err error) error {
 	default:
 		return err
 	}
+}
+
+// botAPIFileMedia routes a Bot API media input to the photo or document
+// builders. botAPIMedia only handles photo/document; video/animation/audio (and
+// the other document-backed kinds) go through botAPIDocumentMedia.
+func (r *Router) botAPIFileMedia(ctx context.Context, botID int64, kind string, file domain.BotAPIFileInput) (*domain.MessageMedia, error) {
+	if kind == "photo" {
+		return r.botAPIMedia(ctx, botID, kind, file.LocationKey, file.RemoteURL, file.FileName, file.MimeType, file.Bytes)
+	}
+	return r.botAPIDocumentMedia(ctx, botID, kind, file)
 }
 
 func (r *Router) botAPIEphemeralMedia(ctx context.Context, botID int64, kind string, file, secondary domain.BotAPIFileInput) (*domain.MessageMedia, error) {

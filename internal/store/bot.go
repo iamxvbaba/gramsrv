@@ -32,6 +32,12 @@ type BotStore interface {
 	// UpdateBotSettings applies a partial bots.setBotSettings update and bumps
 	// bot_info_version in the same transaction.
 	UpdateBotSettings(ctx context.Context, botUserID int64, upd domain.BotSettingsUpdate) (newVersion int, err error)
+	// SetBotDefaultAdminRights stores the default administrator rights a bot
+	// requests when it is added to a group (forChannels=false) or channel
+	// (forChannels=true); GetBotDefaultAdminRights returns the stored set with
+	// found=false when the bot never set one.
+	SetBotDefaultAdminRights(ctx context.Context, botUserID int64, forChannels bool, rights domain.ChannelAdminRights) error
+	GetBotDefaultAdminRights(ctx context.Context, botUserID int64, forChannels bool) (domain.ChannelAdminRights, bool, error)
 	CanBotSendMessage(ctx context.Context, botUserID, userID int64) (bool, error)
 	AllowBotSendMessage(ctx context.Context, botUserID, userID int64, fromRequest bool) (created bool, err error)
 
@@ -58,6 +64,11 @@ type BotStore interface {
 	// BotInvoiceByCharge resolves an invoice by telegram_payment_charge_id without
 	// changing it, so the caller can check ownership before acting.
 	BotInvoiceByCharge(ctx context.Context, chargeID string) (domain.BotInvoice, bool, error)
+
+	// Message-less invoice links (Bot API createInvoiceLink).
+	CreateBotInvoiceLink(ctx context.Context, link domain.BotInvoiceLink) (domain.BotInvoiceLink, error)
+	BotInvoiceLinkBySlug(ctx context.Context, slug string) (domain.BotInvoiceLink, bool, error)
+	BotInvoiceLinkByCharge(ctx context.Context, chargeID string) (domain.BotInvoiceLink, bool, error)
 
 	GetAttachMenuBot(ctx context.Context, botUserID int64) (domain.BotAttachMenuBot, bool, error)
 	ListAttachMenuBots(ctx context.Context) ([]domain.BotAttachMenuBot, error)
