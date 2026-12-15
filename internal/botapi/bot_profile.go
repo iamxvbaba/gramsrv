@@ -84,9 +84,14 @@ func (h *handler) setMyDescription(w http.ResponseWriter, r *http.Request, botID
 		writeAPIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	description, present := values["description"]
+	if !present {
+		writeAPIOK(w, true)
+		return
+	}
 	if _, err := h.bots.SetBotInfo(r.Context(), botID, domain.BotInfoUpdate{
 		SetDescription: true,
-		Description:    values["description"],
+		Description:    description,
 	}); err != nil {
 		writeAPIError(w, http.StatusBadRequest, apiErrorDescription(err))
 		return
@@ -122,9 +127,14 @@ func (h *handler) setMyShortDescription(w http.ResponseWriter, r *http.Request, 
 		writeAPIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	shortDescription, present := values["short_description"]
+	if !present {
+		writeAPIOK(w, true)
+		return
+	}
 	if _, err := h.bots.SetBotInfo(r.Context(), botID, domain.BotInfoUpdate{
 		SetAbout: true,
-		About:    values["short_description"],
+		About:    shortDescription,
 	}); err != nil {
 		writeAPIError(w, http.StatusBadRequest, apiErrorDescription(err))
 		return

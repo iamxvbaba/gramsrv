@@ -190,21 +190,24 @@ No parameters. Returns the bot's own `User` object.
 
 `getMyName` returns `BotName` (`{"name": ...}`) — the same name as
 `getMe.first_name`. `setMyName` takes `name` (1–64 characters) and returns
-`true`. An optional `language_code` must be empty: only the default profile
-is stored.
+`true`; an empty name is rejected, because the default-language name cannot
+be cleared. An optional `language_code` must be empty: only the default
+profile is stored.
 
 ### `getMyDescription` / `setMyDescription`
 
 `getMyDescription` returns `BotDescription` (`{"description": ...}`).
-`setMyDescription` takes `description` (up to 512 characters; empty clears
-it) and returns `true`. An optional `language_code` must be empty.
+`setMyDescription` takes `description` (up to 512 characters; an explicit
+empty value clears it, omitting the parameter leaves it unchanged) and
+returns `true`. An optional `language_code` must be empty.
 
 ### `getMyShortDescription` / `setMyShortDescription`
 
 `getMyShortDescription` returns `BotShortDescription`
 (`{"short_description": ...}`). `setMyShortDescription` takes
-`short_description` (up to 120 characters; empty clears it) and returns
-`true`. An optional `language_code` must be empty.
+`short_description` (up to 120 characters; an explicit empty value clears
+it, omitting the parameter leaves it unchanged) and returns `true`. An
+optional `language_code` must be empty.
 
 ### `setMyCommands`
 
