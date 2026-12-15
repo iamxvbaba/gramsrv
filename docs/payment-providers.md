@@ -226,7 +226,10 @@ Per-gateway fields (see `.env.example` for the full list):
   JSON) at `/payments/webhook/nano`; the callback is only a trigger, and `Check`
   marks the intent paid only when `NODE_URL` shows a confirmed send of exactly
   that raw amount to `ACCOUNT` (receivable, or among the last `HISTORY` = 200
-  history entries as a receive or the account's opening block). A send of any
+  history entries as a receive or the account's opening block; a receive that
+  is not yet confirmed itself counts once the send it receives is confirmed,
+  since a wallet that receives at once takes the send off the receivable list
+  before its receive is confirmed). A send of any
   other amount (short or over) settles nothing and stays in the account for the
   operator to refund. `NODE_URL` is called
   only for callbacks that match a known intent, and redirects are not followed.

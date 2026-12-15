@@ -294,6 +294,8 @@ func (p *Nano) Check(ctx context.Context, providerPaymentID string) (Callback, e
 			Subtype string `json:"subtype"`
 			Amount  string `json:"amount"`
 			Hash    string `json:"hash"`
+			Link    string `json:"link"`   // state block: the send it receives
+			Source  string `json:"source"` // legacy receive/open block
 		}
 		if b := bytes.TrimSpace(history.History); len(b) > 0 && b[0] == '[' {
 			if err := json.Unmarshal(b, &entries); err != nil {
@@ -311,13 +313,27 @@ func (p *Nano) Check(ctx context.Context, providerPaymentID string) (Callback, e
 			if (kind != "receive" && kind != "open") || entry.Amount != want {
 				continue
 			}
-			var info struct {
-				Confirmed string `json:"confirmed"`
-			}
-			if err := p.rpc(ctx, map[string]string{"action": "block_info", "hash": entry.Hash}, &info); err != nil {
+			confirmed, err := p.confirmed(ctx, entry.Hash)
+			if err != nil {
 				return Callback{}, err
 			}
-			if info.Confirmed == "true" {
+			if !confirmed {
+				// A wallet that receives as soon as the send is confirmed takes
+				// it out of the receivable list before this receive is itself
+				// confirmed. The send is what pays (receivableHas reads only
+				// confirmed sends too), so a receive still awaiting confirmation
+				// counts once the send it receives is confirmed.
+				source := strings.TrimSpace(entry.Link)
+				if source == "" {
+					source = strings.TrimSpace(entry.Source)
+				}
+				if len(source) == 64 {
+					if confirmed, err = p.confirmed(ctx, source); err != nil {
+						return Callback{}, err
+					}
+				}
+			}
+			if confirmed {
 				return p.paid(want), nil
 			}
 		}
@@ -424,6 +440,17 @@ func (p *Nano) receivableHas(ctx context.Context, want string) (found, complete 
 		prev = hashes
 	}
 	return false, false, nil
+}
+
+// confirmed reports whether the node shows the block as confirmed.
+func (p *Nano) confirmed(ctx context.Context, hash string) (bool, error) {
+	var info struct {
+		Confirmed string `json:"confirmed"`
+	}
+	if err := p.rpc(ctx, map[string]string{"action": "block_info", "hash": hash}, &info); err != nil {
+		return false, err
+	}
+	return info.Confirmed == "true", nil
 }
 
 func (p *Nano) paid(raw string) Callback {

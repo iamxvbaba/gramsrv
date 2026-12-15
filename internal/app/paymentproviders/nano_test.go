@@ -521,6 +521,36 @@ func TestNanoCheckReadsConfirmedOpenBlock(t *testing.T) {
 	}
 }
 
+// A wallet that receives as soon as a send is confirmed (the node wallet does,
+// with work cached for the next block) takes the send out of the receivable
+// list before its own receive block is confirmed. The send is what pays: once
+// it is confirmed the funds can only go to this account. So a received but not
+// yet confirmed exact-amount receive pays the intent when the send it receives
+// (its link, or source on a legacy block) is confirmed, and not otherwise.
+func TestNanoCheckReceiveAwaitingConfirmationOfConfirmedSend(t *testing.T) {
+	send := strings.Repeat("5", 64)
+	legacySend := strings.Repeat("6", 64)
+	node := &fakeNanoNode{
+		history: []map[string]string{
+			{"type": "state", "subtype": "receive", "amount": "42", "hash": "R1", "link": send},
+			{"type": "receive", "amount": "43", "hash": "R2", "source": legacySend},
+		},
+		confirmed: map[string]bool{send: true, legacySend: true},
+	}
+	p := newTestNano(t, node, 1)
+	if cb, err := p.Check(context.Background(), "42"); err != nil || !cb.Paid {
+		t.Fatalf("receive of a confirmed send, receive not yet confirmed: cb=%+v err=%v", cb, err)
+	}
+	if cb, err := p.Check(context.Background(), "43"); err != nil || !cb.Paid {
+		t.Fatalf("legacy receive of a confirmed send, receive not yet confirmed: cb=%+v err=%v", cb, err)
+	}
+	// Neither the receive nor the send it receives is confirmed: not paid.
+	node.confirmed = map[string]bool{}
+	if cb, err := p.Check(context.Background(), "42"); err != nil || cb.Paid {
+		t.Fatalf("unconfirmed receive of an unconfirmed send: cb=%+v err=%v", cb, err)
+	}
+}
+
 // A raw=true history entry carries the whole block (signature, work,
 // representative, link, ...), so a large HISTORY read in one account_history
 // call can exceed the 4 MiB the provider reads from the node. Check must still
