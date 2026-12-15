@@ -135,7 +135,7 @@ credential, ровно как на официальном шлюзе.
 
 ## Сводка методов
 
-Реализовано (44 методов + 1 файловый маршрут):
+Реализовано (45 методов + 1 файловый маршрут):
 
 | Группа | Методы |
 |---|---|
@@ -152,7 +152,7 @@ credential, ровно как на официальном шлюзе.
 | Webhooks | `setWebhook`, `deleteWebhook`, `getWebhookInfo` |
 | Меню и статус | `setChatMenuButton`, `getChatMenuButton`, `setUserEmojiStatus` |
 | Web apps и inline | `answerWebAppQuery`, `savePreparedInlineMessage` |
-| Платежи | `giftPremiumSubscription`, `sendInvoice`, `answerPreCheckoutQuery`, `refundStarPayment`, `getMyStarBalance` |
+| Платежи | `giftPremiumSubscription`, `sendInvoice`, `answerPreCheckoutQuery`, `refundStarPayment`, `getMyStarBalance`, `getStarTransactions` |
 | Заблокировано по design | `answerShippingQuery` (HTTP 501) |
 
 ## Обновления
@@ -555,6 +555,19 @@ inline). Другие типы результатов — `RESULT_TYPE_INVALID`.
 в виде объекта с целым числом Stars, например `{ "amount": 125 }`.
 Поле `nanostar_amount` отсутствует, поскольку баланс хранится в целых Stars.
 
+### `getStarTransactions`
+
+| Параметр | Тип | Комментарий |
+|---|---|---|
+| `offset` | целое | сколько записей пропустить, сначала новые |
+| `limit` | целое | 1–100, по умолчанию 100 |
+
+Возвращает `StarTransactions` (`{"transactions": [...]}`) из того же
+кошелькового учёта бота, что и `getMyStarBalance`, сначала новые записи.
+Начисления по инвойсам и возвраты имеют источник `invoice_payment`,
+расходы — `purchase`. Поля `invoice_payload` и идентификаторы платежей в
+этой проекции пусты, поскольку локальный учёт их не хранит.
+
 ### `giftPremiumSubscription`
 
 Оплачивает подарок Premium из Stars-баланса бота через тот же надёжный
@@ -670,7 +683,7 @@ Message entities (для `entities` / `caption_entities`, а также entity
   `editMessageCaption` / `editMessageReplyMarkup`;
 - медиагруппы и остальной `send*`-набор: `sendMediaGroup`, `sendPoll`,
   `sendDice`, `sendGame`;
-- платежи: `createInvoiceLink`, `answerShippingQuery`, `getStarTransactions`;
+- платежи: `createInvoiceLink`, `answerShippingQuery`;
 - администрирование чатов: `banChatMember`, `unbanChatMember`,
   `restrictChatMember`, `promoteChatMember`, `setChatPermissions`,
   `setChatPhoto`, `deleteChatPhoto`, `pinChatMessage`, `unpinChatMessage`,

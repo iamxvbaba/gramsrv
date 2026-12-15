@@ -136,7 +136,7 @@ Markers the gateway can return directly:
 
 ## Method summary
 
-Implemented (44 methods + 1 file route):
+Implemented (45 methods + 1 file route):
 
 | Group | Methods |
 |---|---|
@@ -153,7 +153,7 @@ Implemented (44 methods + 1 file route):
 | Webhooks | `setWebhook`, `deleteWebhook`, `getWebhookInfo` |
 | Menus & status | `setChatMenuButton`, `getChatMenuButton`, `setUserEmojiStatus` |
 | Web apps & inline | `answerWebAppQuery`, `savePreparedInlineMessage` |
-| Payments | `giftPremiumSubscription`, `sendInvoice`, `answerPreCheckoutQuery`, `refundStarPayment`, `getMyStarBalance` |
+| Payments | `giftPremiumSubscription`, `sendInvoice`, `answerPreCheckoutQuery`, `refundStarPayment`, `getMyStarBalance`, `getStarTransactions` |
 | Blocked by design | `answerShippingQuery` (HTTP 501) |
 
 ## Updates
@@ -555,6 +555,19 @@ This method takes no parameters and returns the Stars balance of the bot
 authenticated by the request token, for example `{ "amount": 125 }`.
 The ledger stores whole Stars, so the response omits `nanostar_amount`.
 
+### `getStarTransactions`
+
+| Parameter | Type | Notes |
+|---|---|---|
+| `offset` | integer | entries to skip, newest first |
+| `limit` | integer | 1–100, default 100 |
+
+Returns `StarTransactions` (`{"transactions": [...]}`) from the same bot
+wallet ledger as `getMyStarBalance`, newest first. Invoice credits and
+refunds carry the `invoice_payment` source; spends carry `purchase`.
+`invoice_payload` and the charge ids are empty in this self-hosted ledger
+projection.
+
 ### `giftPremiumSubscription`
 
 Pays for a Premium gift out of the bot's Stars balance, through the same
@@ -672,7 +685,7 @@ commonly reached ones:
   `editMessageCaption` / `editMessageReplyMarkup`;
 - media groups and the rest of the `send*` surface: `sendMediaGroup`,
   `sendPoll`, `sendDice`, `sendGame`;
-- payments: `createInvoiceLink`, `answerShippingQuery`, `getStarTransactions`;
+- payments: `createInvoiceLink`, `answerShippingQuery`;
 - chat administration: `banChatMember`, `unbanChatMember`,
   `restrictChatMember`, `promoteChatMember`, `setChatPermissions`,
   `setChatPhoto`, `deleteChatPhoto`, `pinChatMessage`, `unpinChatMessage`,

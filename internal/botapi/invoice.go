@@ -138,3 +138,82 @@ var errInvoiceAmount = invoiceAmountError{}
 type invoiceAmountError struct{}
 
 func (invoiceAmountError) Error() string { return "INVOICE_AMOUNT_INVALID" }
+
+type starTransactionsGateway interface {
+	BotAPIStarTransactions(ctx context.Context, botID int64, offset int64, limit int) ([]domain.StarsTransaction, error)
+}
+
+func (h *handler) getStarTransactions(w http.ResponseWriter, r *http.Request, botID int64) {
+	gateway, ok := h.gateway.(starTransactionsGateway)
+	if !ok {
+		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
+		return
+	}
+	values, err := requestValues(r)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
+		return
+	}
+	offset := int64(apiInt(values["offset"], 0))
+	if offset < 0 {
+		writeAPIError(w, http.StatusBadRequest, "OFFSET_INVALID")
+		return
+	}
+	if offset > 10000 {
+		offset = 10000
+	}
+	limit := apiInt(values["limit"], 100)
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	txns, err := gateway.BotAPIStarTransactions(r.Context(), botID, offset, limit)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR")
+		return
+	}
+	out := make([]map[string]any, 0, len(txns))
+	for _, tx := range txns {
+		out = append(out, apiStarTransaction(tx))
+	}
+	writeAPIOK(w, map[string]any{"transactions": out})
+}
+
+func apiStarTransaction(tx domain.StarsTransaction) map[string]any {
+	return map[string]any{
+		"id":     strconv.FormatInt(tx.ID, 10),
+		"amount": tx.Amount,
+		"date":   tx.Date,
+		"source": apiStarTransactionSource(tx),
+	}
+}
+
+func apiStarTransactionSource(tx domain.StarsTransaction) map[string]any {
+	switch tx.Reason {
+	case domain.StarsReasonBotInvoice, domain.StarsReasonBotRefund:
+		source := map[string]any{
+			"type":                       "invoice_payment",
+			"invoice_payload":            "",
+			"telegram_payment_charge_id": "",
+			"provider_payment_charge_id": "",
+		}
+		if tx.Description != "" {
+			source["description"] = tx.Description
+		}
+		return source
+	case domain.StarsReasonBotSpend:
+		return map[string]any{"type": "purchase", "invoice_payload": ""}
+	default:
+		if tx.Amount < 0 {
+			return map[string]any{"type": "purchase", "invoice_payload": ""}
+		}
+		return map[string]any{
+			"type":                       "invoice_payment",
+			"invoice_payload":            "",
+			"telegram_payment_charge_id": "",
+			"provider_payment_charge_id": "",
+		}
+	}
+}

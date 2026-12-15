@@ -517,6 +517,47 @@ func (r *Router) BotAPIStarBalance(ctx context.Context, botID int64) (int64, err
 	return ledger.BotStarsBalance(ctx, botID)
 }
 
+// BotAPIStarTransactions pages the authenticated bot's wallet ledger for the
+// Bot API getStarTransactions method. The Bot API offset is a row count, so
+// the keyset cursor store is walked until the requested window is filled.
+func (r *Router) BotAPIStarTransactions(ctx context.Context, botID int64, offset int64, limit int) ([]domain.StarsTransaction, error) {
+	ledger, ok := r.deps.Gifts.(botStarsWalletReader)
+	if !ok {
+		return nil, internalErr()
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	out := make([]domain.StarsTransaction, 0, limit)
+	cursor := ""
+	toSkip := offset
+	for len(out) < limit {
+		page, err := ledger.BotStarsTransactions(ctx, botID, domain.StarsTransactionQuery{Offset: cursor, Limit: 100})
+		if err != nil {
+			return nil, internalErr()
+		}
+		batch := page.Transactions
+		if toSkip > 0 {
+			if int64(len(batch)) <= toSkip {
+				toSkip -= int64(len(batch))
+				batch = nil
+			} else {
+				batch = batch[toSkip:]
+				toSkip = 0
+			}
+		}
+		out = append(out, batch...)
+		if page.NextOffset == "" || page.NextOffset == cursor || len(page.Transactions) == 0 {
+			break
+		}
+		cursor = page.NextOffset
+	}
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 // botStarsWalletTransactions serves payments.getStarsTransactions for a bot
 // wallet peer. handled=false means the peer is not a bot wallet and the caller
 // must fall through to the personal/channel path.
