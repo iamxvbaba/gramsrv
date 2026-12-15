@@ -132,7 +132,28 @@ func (n *fakeNanoNode) handler(t *testing.T) http.Handler {
 			if req["raw"] != "true" {
 				t.Errorf("account_history without raw: %v", req)
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"history": n.history})
+			// Like a node: start at head (default: the account's head, here
+			// the first entry), return at most count entries, and name the
+			// next block to read as previous when the account has more.
+			start := 0
+			if head := req["head"]; head != "" {
+				start = len(n.history)
+				for i, entry := range n.history {
+					if entry["hash"] == head {
+						start = i
+						break
+					}
+				}
+			}
+			end := len(n.history)
+			if count, err := strconv.Atoi(req["count"]); err == nil && count > 0 && start+count < end {
+				end = start + count
+			}
+			reply := map[string]any{"history": n.history[start:end]}
+			if end < len(n.history) {
+				reply["previous"] = n.history[end]["hash"]
+			}
+			_ = json.NewEncoder(w).Encode(reply)
 		case "block_info":
 			c := "false"
 			if n.confirmed[req["hash"]] {
@@ -497,6 +518,44 @@ func TestNanoCheckReadsConfirmedOpenBlock(t *testing.T) {
 	node.confirmed = map[string]bool{}
 	if cb, err := p.Check(context.Background(), "43"); err != nil || cb.Paid {
 		t.Fatalf("unconfirmed open block: cb=%+v err=%v", cb, err)
+	}
+}
+
+// A raw=true history entry carries the whole block (signature, work,
+// representative, link, ...), so a large HISTORY read in one account_history
+// call can exceed the 4 MiB the provider reads from the node. Check must still
+// find a payment that is within HISTORY entries.
+func TestNanoCheckReadsLargeHistory(t *testing.T) {
+	const entries = 8000
+	filler := func(i int) map[string]string {
+		hash := fmt.Sprintf("%064X", i)
+		return map[string]string{
+			"type": "state", "subtype": "receive", "account": nanoTestAccount(9),
+			"amount": "1000000000000000000000000", "balance": "123456789012345678901234567890123",
+			"representative": nanoTestAccount(8), "link": strings.Repeat("A", 64),
+			"previous": fmt.Sprintf("%064X", i+1), "signature": strings.Repeat("B", 128),
+			"work": strings.Repeat("C", 16), "local_timestamp": "1765700000",
+			"height": strconv.Itoa(entries - i), "confirmed": "true", "hash": hash,
+		}
+	}
+	history := make([]map[string]string, entries)
+	for i := range history {
+		history[i] = filler(i)
+	}
+	history[entries-10]["amount"] = "5000000000000000000000000000009"
+	paid := history[entries-10]["hash"]
+	node := &fakeNanoNode{history: history, confirmed: map[string]bool{paid: true}}
+	p := newTestNano(t, node, 1)
+	p.history = entries
+	cb, err := p.Check(context.Background(), "5000000000000000000000000000009")
+	if err != nil || !cb.Paid {
+		t.Fatalf("payment %d entries back with HISTORY=%d: cb=%+v err=%v", entries-10, entries, cb, err)
+	}
+	// HISTORY still bounds the read: a payment past it is not found.
+	p.history = entries - 20
+	cb, err = p.Check(context.Background(), "5000000000000000000000000000009")
+	if err != nil || cb.Paid {
+		t.Fatalf("payment beyond HISTORY: cb=%+v err=%v", cb, err)
 	}
 }
 

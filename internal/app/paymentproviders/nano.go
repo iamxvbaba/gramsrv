@@ -267,44 +267,63 @@ func (p *Nano) Check(ctx context.Context, providerPaymentID string) (Callback, e
 	if found {
 		return p.paid(want), nil
 	}
-	var history struct {
-		History json.RawMessage `json:"history"`
-	}
-	if err := p.rpc(ctx, map[string]string{
-		"action": "account_history", "account": p.account, "count": fmt.Sprint(p.history), "raw": "true",
-	}, &history); err != nil {
-		return Callback{}, err
-	}
-	var entries []struct {
-		Type    string `json:"type"`
-		Subtype string `json:"subtype"`
-		Amount  string `json:"amount"`
-		Hash    string `json:"hash"`
-	}
-	if b := bytes.TrimSpace(history.History); len(b) > 0 && b[0] == '[' {
-		if err := json.Unmarshal(b, &entries); err != nil {
-			return Callback{}, fmt.Errorf("nano: decode history: %w", err)
+	// The latest HISTORY entries are read in pages of nanoHistoryPage: a raw
+	// entry carries the whole block, so one call for a large HISTORY would
+	// outgrow the reply limit in rpc. Each page starts at the block the node
+	// named as previous, and the walk ends after HISTORY entries or at the
+	// account's first block.
+	head := ""
+	for remaining := p.history; remaining > 0; {
+		count := min(remaining, nanoHistoryPage)
+		remaining -= count
+		params := map[string]string{
+			"action": "account_history", "account": p.account, "count": fmt.Sprint(count), "raw": "true",
 		}
-	}
-	for _, entry := range entries {
-		kind := entry.Subtype
-		if kind == "" {
-			kind = entry.Type
+		if head != "" {
+			params["head"] = head
 		}
-		// With raw=true the account's first block is reported as "open"
-		// (subtype of a state block, or type of a legacy one); it receives
-		// funds exactly like a later "receive".
-		if (kind != "receive" && kind != "open") || entry.Amount != want {
-			continue
+		var history struct {
+			History  json.RawMessage `json:"history"`
+			Previous string          `json:"previous"`
 		}
-		var info struct {
-			Confirmed string `json:"confirmed"`
-		}
-		if err := p.rpc(ctx, map[string]string{"action": "block_info", "hash": entry.Hash}, &info); err != nil {
+		if err := p.rpc(ctx, params, &history); err != nil {
 			return Callback{}, err
 		}
-		if info.Confirmed == "true" {
-			return p.paid(want), nil
+		var entries []struct {
+			Type    string `json:"type"`
+			Subtype string `json:"subtype"`
+			Amount  string `json:"amount"`
+			Hash    string `json:"hash"`
+		}
+		if b := bytes.TrimSpace(history.History); len(b) > 0 && b[0] == '[' {
+			if err := json.Unmarshal(b, &entries); err != nil {
+				return Callback{}, fmt.Errorf("nano: decode history: %w", err)
+			}
+		}
+		for _, entry := range entries {
+			kind := entry.Subtype
+			if kind == "" {
+				kind = entry.Type
+			}
+			// With raw=true the account's first block is reported as "open"
+			// (subtype of a state block, or type of a legacy one); it receives
+			// funds exactly like a later "receive".
+			if (kind != "receive" && kind != "open") || entry.Amount != want {
+				continue
+			}
+			var info struct {
+				Confirmed string `json:"confirmed"`
+			}
+			if err := p.rpc(ctx, map[string]string{"action": "block_info", "hash": entry.Hash}, &info); err != nil {
+				return Callback{}, err
+			}
+			if info.Confirmed == "true" {
+				return p.paid(want), nil
+			}
+		}
+		head = strings.TrimSpace(history.Previous)
+		if head == "" || len(entries) == 0 {
+			break
 		}
 	}
 	if !complete {
@@ -315,6 +334,11 @@ func (p *Nano) Check(ctx context.Context, providerPaymentID string) (Callback, e
 	}
 	return Callback{ProviderPaymentID: want, Status: "unpaid"}, nil
 }
+
+// nanoHistoryPage is how many history entries Check asks for per node call.
+// A raw=true entry is about 0.7 KB, so a page stays far below the 4 MiB rpc
+// reads, and the default HISTORY of 200 is still a single call.
+const nanoHistoryPage = 500
 
 const (
 	// nanoReceivablePage is how many receivable blocks Check advances per node
