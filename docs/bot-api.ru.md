@@ -135,11 +135,11 @@ credential, ровно как на официальном шлюзе.
 
 ## Сводка методов
 
-Реализовано (44 методов + 1 файловый маршрут):
+Реализовано (50 методов + 1 файловый маршрут):
 
 | Группа | Методы |
 |---|---|
-| Бот и команды | `getMe`, `setMyCommands`, `deleteMyCommands`, `getMyCommands` |
+| Бот и команды | `getMe`, `getMyName`, `setMyName`, `getMyDescription`, `setMyDescription`, `getMyShortDescription`, `setMyShortDescription`, `setMyCommands`, `deleteMyCommands`, `getMyCommands` |
 | Обновления | `getUpdates` |
 | Текст | `sendMessage`, `sendRichMessage` |
 | Медиа | `sendPhoto`, `sendAnimation`, `sendAudio`, `sendDocument`, `sendLivePhoto`, `sendSticker`, `sendVideo`, `sendVideoNote`, `sendVoice` |
@@ -185,6 +185,30 @@ Ephemeral-сообщения (Bot API 10.2) приходят как обычны
 ### `getMe`
 
 Без параметров. Возвращает собственный объект `User` бота.
+
+### `getMyName` / `setMyName`
+
+`getMyName` возвращает `BotName` (`{"name": ...}`) — то же имя, что и
+`getMe.first_name`. `setMyName` принимает `name` (1–64 символа) и возвращает
+`true`; пустое имя отклоняется, потому что имя профиля по умолчанию нельзя
+очистить. Необязательный `language_code` должен быть пустым: хранится
+только профиль по умолчанию.
+
+### `getMyDescription` / `setMyDescription`
+
+`getMyDescription` возвращает `BotDescription` (`{"description": ...}`).
+`setMyDescription` принимает `description` (до 512 символов; явно пустое
+значение очищает описание, отсутствие параметра оставляет его без
+изменений) и возвращает `true`. Необязательный `language_code` должен быть
+пустым.
+
+### `getMyShortDescription` / `setMyShortDescription`
+
+`getMyShortDescription` возвращает `BotShortDescription`
+(`{"short_description": ...}`). `setMyShortDescription` принимает
+`short_description` (до 120 символов; явно пустое значение очищает,
+отсутствие параметра оставляет значение без изменений) и возвращает
+`true`. Необязательный `language_code` должен быть пустым.
 
 ### `setMyCommands`
 
@@ -679,8 +703,7 @@ Message entities (для `entities` / `caption_entities`, а также entity
   `getChatMemberCount`, `getForumTopic*`, `getUserChatBoosts`;
 - сообщения: `forwardMessage`, `forwardMessages`, `copyMessage`,
   `copyMessages`, `sendPoll` и смежные с `getFile` помощники;
-- администрирование бота: `setMyName`, `setMyDescription`,
-  `setMyShortDescription`, `setMyDefaultAdministratorRights`, `close`,
+- администрирование бота: `setMyDefaultAdministratorRights`, `close`,
   `logOut`;
 - реакции, игры и методы business-аккаунтов.
 
