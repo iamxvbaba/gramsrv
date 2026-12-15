@@ -58,9 +58,7 @@ func (r *Router) onMessagesCreateForumTopic(ctx context.Context, req *tg.Message
 	}
 	echoCache := newViewerPeerCache(r)
 	updates := r.channelMessageUpdatesWithPeerCache(ctx, userID, sendRes, req.RandomID, echoCache)
-	if !res.Duplicate {
-		r.enqueueChannelMessageFanout(ctx, userID, sendRes, nil)
-	}
+	r.applyCreateForumTopicFanout(ctx, userID, res)
 	return updates, nil
 }
 
@@ -114,7 +112,7 @@ func (r *Router) onMessagesEditForumTopic(ctx context.Context, req *tg.MessagesE
 	}
 	echoCache := newViewerPeerCache(r)
 	updates := r.channelMessageUpdatesWithPeerCache(ctx, userID, sendRes, 0, echoCache)
-	r.enqueueChannelMessageFanout(ctx, userID, sendRes, nil)
+	r.applyEditForumTopicFanout(ctx, userID, res)
 	return updates, nil
 }
 
@@ -197,24 +195,11 @@ func (r *Router) onMessagesDeleteTopicHistory(ctx context.Context, req *tg.Messa
 	if r.deps.Channels == nil {
 		return nil, internalErr()
 	}
-	res, err := r.deps.Channels.DeleteForumTopicHistory(ctx, userID, domain.DeleteChannelForumTopicHistoryRequest{
-		UserID:    userID,
-		ChannelID: peer.ID,
-		TopicID:   req.TopMsgID,
-		Date:      int(r.clock.Now().Unix()),
-	})
+	res, err := r.applyDeleteForumTopicHistory(ctx, userID, peer.ID, req.TopMsgID)
 	if err != nil {
 		return nil, forumTopicError(err)
 	}
 	if res.Event.Pts != 0 {
-		r.enqueueChannelFanout(ctx, channelFanoutMessageBox, userID, res.Channel.ID, res.Event.Pts, res.Recipients, func(_ context.Context, viewerUserID int64) *tg.Updates {
-			return &tg.Updates{
-				Updates: []tg.UpdateClass{tgChannelUpdate(viewerUserID, res.Event)},
-				Chats:   []tg.ChatClass{tgChannelChatMin(viewerUserID, res.Channel)},
-				Date:    res.Event.Date,
-				Seq:     0,
-			}
-		})
 		return &tg.MessagesAffectedHistory{Pts: res.Event.Pts, PtsCount: res.Event.PtsCount, Offset: res.Offset}, nil
 	}
 	return &tg.MessagesAffectedHistory{Pts: res.Channel.Pts, PtsCount: 0, Offset: res.Offset}, nil
@@ -491,12 +476,18 @@ func (r *Router) forumTopicsResponse(ctx context.Context, userID int64, view dom
 }
 
 func tgForumGeneralTopic(viewerUserID int64, view domain.ChannelView, topic domain.ChannelForumTopic) *tg.ForumTopic {
+	title := topic.Title
+	if strings.TrimSpace(title) == "" {
+		title = "General"
+	}
 	return &tg.ForumTopic{
 		My:                   view.Channel.CreatorUserID == viewerUserID && viewerUserID != 0,
+		Closed:               topic.Closed,
+		Hidden:               topic.Hidden,
 		ID:                   forumGeneralTopicID,
 		Date:                 view.Channel.Date,
 		Peer:                 &tg.PeerChannel{ChannelID: view.Channel.ID},
-		Title:                "General",
+		Title:                title,
 		IconColor:            forumGeneralIconColor,
 		TopMessage:           topic.TopMessageID,
 		ReadInboxMaxID:       topic.ReadInboxMaxID,

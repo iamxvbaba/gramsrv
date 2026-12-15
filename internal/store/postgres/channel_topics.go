@@ -204,8 +204,22 @@ func (s *ChannelStore) EditForumTopic(ctx context.Context, req domain.EditChanne
 		return domain.EditChannelForumTopicResult{}, domain.ErrChannelForumMissing
 	}
 	topic, err := s.getForumTopic(ctx, s.db, req.ChannelID, req.TopicID)
+	generalMissing := false
 	if err != nil {
-		return domain.EditChannelForumTopicResult{}, err
+		// The General topic (id=1) is computed on the fly rather than seeded;
+		// materialize its row on the first close/hide/title edit.
+		if req.TopicID != domain.ForumGeneralTopicID || !errors.Is(err, domain.ErrMessageIDInvalid) {
+			return domain.EditChannelForumTopicResult{}, err
+		}
+		generalMissing = true
+		topic = domain.ChannelForumTopic{
+			ChannelID:     req.ChannelID,
+			TopicID:       domain.ForumGeneralTopicID,
+			Title:         "General",
+			CreatorUserID: channel.CreatorUserID,
+			Date:          channel.Date,
+			TopMessageID:  channel.TopMessageID,
+		}
 	}
 	selfBoostsApplied := 0
 	if channel.Megagroup {
@@ -268,7 +282,24 @@ func (s *ChannelStore) EditForumTopic(ctx context.Context, req domain.EditChanne
 	if err != nil {
 		return domain.EditChannelForumTopicResult{}, err
 	}
-	if _, err := s.db.Exec(ctx, `
+	if generalMissing {
+		if _, err := s.db.Exec(ctx, `
+INSERT INTO channel_forum_topics (
+    channel_id, topic_id, creator_user_id, title, icon_color, icon_emoji_id,
+    closed, hidden, date, top_message_id, read_inbox_max_id, read_outbox_max_id
+) VALUES ($1, $2, $3, $4, 0, $5, $6, $7, $8, $9, $2, $2)
+ON CONFLICT (channel_id, topic_id) DO UPDATE
+SET title = EXCLUDED.title,
+    icon_emoji_id = EXCLUDED.icon_emoji_id,
+    closed = EXCLUDED.closed,
+    hidden = EXCLUDED.hidden,
+    top_message_id = GREATEST(channel_forum_topics.top_message_id, EXCLUDED.top_message_id),
+    deleted = false,
+    updated_at = now()`,
+			req.ChannelID, req.TopicID, next.CreatorUserID, next.Title, next.IconEmojiID, next.Closed, next.Hidden, next.Date, res.Message.ID); err != nil {
+			return domain.EditChannelForumTopicResult{}, fmt.Errorf("insert general forum topic: %w", err)
+		}
+	} else if _, err := s.db.Exec(ctx, `
 UPDATE channel_forum_topics
 SET title = $3,
     icon_emoji_id = $4,

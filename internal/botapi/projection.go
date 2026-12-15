@@ -695,6 +695,11 @@ func apiMessageMedia(media *domain.MessageMedia, users map[int64]domain.User, ch
 			return nil
 		}
 		return map[string]any{"location": apiLocation(media.GeoLive.Geo, media.GeoLive)}
+	case domain.MessageMediaKindDice:
+		if media.Dice == nil {
+			return nil
+		}
+		return map[string]any{"dice": map[string]any{"emoji": media.Dice.Emoticon, "value": media.Dice.Value}}
 	case domain.MessageMediaKindPoll:
 		if media.Poll == nil {
 			return nil

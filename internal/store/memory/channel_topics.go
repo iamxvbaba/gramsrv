@@ -193,8 +193,20 @@ func (s *ChannelStore) EditForumTopic(ctx context.Context, req domain.EditChanne
 		return domain.EditChannelForumTopicResult{}, domain.ErrChannelForumMissing
 	}
 	if !ok {
-		s.mu.Unlock()
-		return domain.EditChannelForumTopicResult{}, domain.ErrMessageIDInvalid
+		// The General topic (id=1) is computed on the fly rather than seeded, so
+		// allow editing it by materializing a row on first use.
+		if req.TopicID != domain.ForumGeneralTopicID {
+			s.mu.Unlock()
+			return domain.EditChannelForumTopicResult{}, domain.ErrMessageIDInvalid
+		}
+		topic = domain.ChannelForumTopic{
+			ChannelID:     req.ChannelID,
+			TopicID:       domain.ForumGeneralTopicID,
+			Title:         "General",
+			CreatorUserID: channel.CreatorUserID,
+			Date:          channel.Date,
+			TopMessageID:  channel.TopMessageID,
+		}
 	}
 	selfBoostsApplied := 0
 	if channel.Megagroup {
@@ -262,8 +274,11 @@ func (s *ChannelStore) EditForumTopic(ctx context.Context, req domain.EditChanne
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	channel = s.channels[req.ChannelID]
-	if _, ok := s.topics[req.ChannelID][req.TopicID]; !ok {
+	if channel.ID == 0 {
 		return domain.EditChannelForumTopicResult{}, domain.ErrChannelForumMissing
+	}
+	if s.topics[req.ChannelID] == nil {
+		s.topics[req.ChannelID] = map[int]domain.ChannelForumTopic{}
 	}
 	next.TopMessageID = maxInt(next.TopMessageID, res.Message.ID)
 	s.topics[req.ChannelID][req.TopicID] = next

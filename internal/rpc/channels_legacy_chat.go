@@ -268,16 +268,9 @@ func (r *Router) onMessagesEditChatAbout(ctx context.Context, req *tg.MessagesEd
 	if err != nil {
 		return false, err
 	}
-	channel, err := r.deps.Channels.EditAbout(ctx, userID, domain.EditChannelAboutRequest{
-		UserID:    userID,
-		ChannelID: channelID,
-		About:     req.About,
-		Date:      int(r.clock.Now().Unix()),
-	})
-	if err != nil {
+	if _, err := r.applyChannelEditAbout(ctx, userID, channelID, req.About); err != nil {
 		return false, channelAdminErr(err)
 	}
-	r.pushChannelStateToMembers(ctx, userID, channel)
 	return true, nil
 }
 
@@ -309,16 +302,11 @@ func (r *Router) onMessagesEditChatDefaultBannedRights(ctx context.Context, req 
 	if peer.Type != domain.PeerTypeChannel || peer.ID == 0 {
 		return nil, peerIDInvalidErr()
 	}
-	channel, err := r.deps.Channels.EditDefaultBannedRights(ctx, userID, domain.EditChannelDefaultBannedRightsRequest{
-		UserID:       userID,
-		ChannelID:    peer.ID,
-		BannedRights: domainChannelBannedRights(req.BannedRights),
-		Date:         int(r.clock.Now().Unix()),
-	})
+	_, updates, err := r.applyChannelDefaultBannedRights(ctx, userID, peer.ID, domainChannelBannedRights(req.BannedRights))
 	if err != nil {
 		return nil, channelAdminErr(err)
 	}
-	return r.channelStateMutationUpdates(ctx, userID, channel), nil
+	return updates, nil
 }
 
 func (r *Router) onMessagesEditChatCreator(ctx context.Context, req *tg.MessagesEditChatCreatorRequest) (tg.UpdatesClass, error) {

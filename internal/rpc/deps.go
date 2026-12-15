@@ -415,6 +415,11 @@ type BotsService interface {
 
 	BotInvoiceByCharge(ctx context.Context, chargeID string) (domain.BotInvoice, bool, error)
 
+	// Message-less invoice links (Bot API createInvoiceLink).
+	CreateBotInvoiceLink(ctx context.Context, botUserID int64, title, description, payload string, amount int64) (domain.BotInvoiceLink, error)
+	BotInvoiceLinkBySlug(ctx context.Context, slug string) (domain.BotInvoiceLink, bool, error)
+	BotInvoiceLinkByCharge(ctx context.Context, chargeID string) (domain.BotInvoiceLink, bool, error)
+
 	PutWebViewCustomMethodQuery(ctx context.Context, botUserID, userID int64, method, paramsJSON string) (domain.BotWebViewCustomMethodQuery, error)
 }
 

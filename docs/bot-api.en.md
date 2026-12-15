@@ -130,30 +130,40 @@ Markers the gateway can return directly:
 | `IDEMPOTENCY_KEY_INVALID` | 400 | conflicting `request_id`/`Idempotency-Key`, or bad charset/length |
 | `PAYMENT_FORM_INVALID` | 400 | payment form rejected |
 | `CHAT_WRITE_FORBIDDEN`, `CHAT_ADMIN_REQUIRED` | 400 | rights missing |
+| `CHAT_TITLE_INVALID`, `CHAT_DESCRIPTION_INVALID`, `RIGHTS_INVALID`, `PERMISSIONS_INVALID`, `USER_NOT_PARTICIPANT`, `CHAT_NOT_MODIFIED`, `CHAT_PUBLIC_REQUIRED`, `CHAT_DISCUSSION_UNALLOWED`, `RIGHT_FORBIDDEN` | 400 | chat administration validation |
+| `POLL_INVALID`, `POLL_CLOSED`, `POLL_NOT_PUBLIC`, `OPTION_INVALID`, `REVOTE_NOT_ALLOWED` | 400 | poll validation |
+| `CHAT_FORWARDS_RESTRICTED`, `MESSAGE_AUTHOR_REQUIRED` | 400 | forwarding/edit restrictions |
 | `USER_BOT_REQUIRED` | 400 | target is not a bot user |
 | `CONFLICT: ...` | 409 | concurrent poll or webhook delivery |
 | `INTERNAL_SERVER_ERROR` | 500 / 503 | store or transport failure |
 
 ## Method summary
 
-Implemented (50 methods + 1 file route):
+Implemented (99 methods + 1 file route):
 
 | Group | Methods |
 |---|---|
 | Bot & commands | `getMe`, `getMyName`, `setMyName`, `getMyDescription`, `setMyDescription`, `getMyShortDescription`, `setMyShortDescription`, `setMyCommands`, `deleteMyCommands`, `getMyCommands` |
+| Bot administration | `getMyDefaultAdministratorRights`, `setMyDefaultAdministratorRights`, `close`, `logOut` |
 | Updates | `getUpdates` |
 | Text | `sendMessage`, `sendRichMessage` |
 | Media | `sendPhoto`, `sendAnimation`, `sendAudio`, `sendDocument`, `sendLivePhoto`, `sendSticker`, `sendVideo`, `sendVideoNote`, `sendVoice` |
+| Media groups, dice, polls | `sendMediaGroup`, `sendDice`, `sendPoll`, `stopPoll` |
+| Forward / copy | `forwardMessage`, `forwardMessages`, `copyMessage`, `copyMessages` |
 | Location | `sendContact`, `sendLocation`, `sendVenue` |
-| Edit/delete | `editMessageText`, `editMessageCaption`, `editMessageReplyMarkup`, `deleteMessage` |
+| Edit/delete | `editMessageText`, `editMessageMedia`, `editMessageLiveLocation`, `stopMessageLiveLocation`, `editMessageCaption`, `editMessageReplyMarkup`, `deleteMessage` |
 | Chat actions | `sendChatAction` |
+| Chat information | `getChat`, `getChatAdministrators`, `getChatMember`, `getChatMemberCount`, `getUserChatBoosts` |
+| Chat administration | `setChatTitle`, `setChatDescription`, `setChatPhoto`, `deleteChatPhoto`, `pinChatMessage`, `unpinChatMessage`, `unpinAllChatMessages`, `banChatMember`, `unbanChatMember`, `restrictChatMember`, `promoteChatMember`, `setChatPermissions`, `leaveChat` |
+| Forum topics | `getForumTopicIconStickers`, `createForumTopic`, `editForumTopic`, `closeForumTopic`, `reopenForumTopic`, `deleteForumTopic`, `editGeneralForumTopic`, `closeGeneralForumTopic`, `reopenGeneralForumTopic`, `hideGeneralForumTopic`, `unhideGeneralForumTopic` |
 | Ephemeral edit/delete | `editEphemeralMessageText`, `editEphemeralMessageMedia`, `editEphemeralMessageCaption`, `editEphemeralMessageReplyMarkup`, `deleteEphemeralMessage` |
 | Callback | `answerCallbackQuery` |
 | Files | `getFile`, `GET /file/bot<TOKEN>/<file_path>` |
-| Webhooks | `setWebhook`, `deleteWebhook`, `getWebhookInfo` |
+| Webhooks | `setWebhook`, `deleteWebhook`, `getWebhookInfo`, `dropPendingUpdates` |
 | Menus & status | `setChatMenuButton`, `getChatMenuButton`, `setUserEmojiStatus` |
 | Web apps & inline | `answerWebAppQuery`, `savePreparedInlineMessage` |
-| Payments | `giftPremiumSubscription`, `sendInvoice`, `answerPreCheckoutQuery`, `refundStarPayment`, `getMyStarBalance` |
+| Gifts & Premium | `getAvailableGifts`, `sendGift`, `giftPremiumSubscription` |
+| Payments | `sendInvoice`, `refundStarPayment`, `answerPreCheckoutQuery`, `getMyStarBalance`, `getStarTransactions`, `createInvoiceLink` |
 | Blocked by design | `answerShippingQuery` (HTTP 501) |
 
 ## Updates
@@ -685,30 +695,167 @@ units, unknown types are `ENTITY_TYPE_UNSUPPORTED`.
 | Rich message source | 256 KiB |
 | `getFile` offset/limit | offset ignored; size reported in full |
 
+## Methods: chat information and administration
+
+### `getChat` / `getChatMember` / `getChatMemberCount` / `getChatAdministrators`
+
+`getChat` accepts a positive `chat_id` (private chat, returns a `private` Chat
+built from the user) or a supergroup/channel id (`-100…`). For a
+supergroup/channel it returns `title`, `@username`, `type`
+(`channel`/`supergroup`), `is_forum`, `has_protected_content` and the default
+`permissions`.
+
+`getChatMember` returns the correct `ChatMember` variant — `creator`,
+`administrator` (with all `can_*` rights and `custom_title`), `restricted`
+(with `permissions`/`until_date`), `kicked`, `left` or `member`.
+`getChatAdministrators` enumerates every creator/administrator;
+`getChatMemberCount` returns the participant count. All require the bot to be a
+member; insufficient rights return `CHAT_ADMIN_REQUIRED`.
+
+### `getUserChatBoosts`
+
+`chat_id` + `user_id` return `{"boosts": [...]}` with `boost_id`, `add_date`,
+`expiration_date` and a `premium` source. Requires admin rights
+(`CHAT_ADMIN_REQUIRED` otherwise).
+
+### `setChatTitle` / `setChatDescription`
+
+`title` is 1–128 characters, `description` up to 255; both return `true` and
+map to `channels.editTitle` / `channels.editAbout`.
+
+### `setChatPhoto` / `deleteChatPhoto`
+
+`setChatPhoto` accepts an uploaded `photo` part or an HTTP(S) URL; `file_id` is
+not accepted (upload only), as in the official API. `deleteChatPhoto` clears it.
+
+### `pinChatMessage` / `unpinChatMessage` / `unpinAllChatMessages`
+
+Private chats use the private pin/unpin state machine, channels use
+`channels.updatePinnedMessage` / `messages.unpinAllMessages`. All return `true`.
+
+### `banChatMember` / `unbanChatMember` / `restrictChatMember` / `promoteChatMember`
+
+`banChatMember` bans (optionally `until_date`, `revoke_messages`);
+`unbanChatMember` lifts the ban; `restrictChatMember` takes a ChatPermissions
+object (`permissions`, optional `until_date`), converted to the channel banned
+rights; `promoteChatMember` takes the flat `can_*` administrator rights.
+All return `true`; a non-admin bot gets `CHAT_ADMIN_REQUIRED`.
+
+### `setChatPermissions`
+
+Takes a ChatPermissions object and rewrites the channel's default restricted
+rights. Returns `true`.
+
+### `leaveChat`
+
+Removes the bot from a channel/supergroup; a private chat is a no-op. Returns
+`true`.
+
+### `getMyDefaultAdministratorRights` / `setMyDefaultAdministratorRights`
+
+Per-scope (`for_channels`) administrator rights the bot requests when added to
+a group/channel. The stored set is returned by the getter (all-false when never
+set).
+
+### `close` / `logOut`
+
+Both acknowledged no-ops returning `true`: telesrv owns no separate bot
+"instance", and a bot token stays valid until it is revoked.
+
+## Methods: forum topics
+
+`getForumTopicIconStickers` returns an empty sticker array (telesrv ships no
+topic-icon set). `createForumTopic` takes `name` (1–128), optional `icon_color`
+and `icon_custom_emoji_id`, and returns a `ForumTopic`. `editForumTopic` takes
+`message_thread_id` plus optional `name`/`icon_custom_emoji_id`. `closeForumTopic`
+/ `reopenForumTopic` / `deleteForumTopic` act on `message_thread_id`; the
+`*GeneralForumTopic` variants act on the General topic (id 1) and persist its
+closed/hidden state. All return `true` (except create/edit, which return the
+topic).
+
+## Methods: forwarding, copying, media groups
+
+### `forwardMessage` / `forwardMessages`
+
+`chat_id`, `from_chat_id`, `message_id` (or `message_ids` up to 100), optional
+`message_thread_id`, `disable_notification`, `protect_content`. The forward
+header is preserved; `protect_content` sets `noforwards` on the new message.
+Single returns a `Message`, batch returns `[{"message_id": N}]`.
+
+### `copyMessage` / `copyMessages`
+
+Same addressing as forward but without the forward header. `copyMessage`
+additionally accepts `caption`, `parse_mode`, `caption_entities` and
+`reply_markup` (single message only); an absent `caption` keeps the original
+text. Single returns a `Message`, batch returns message ids.
+
+### `sendMediaGroup`
+
+`media` is an array of 2–10 `InputMediaPhoto`/`Video`/`Animation`/`Audio`/
+`Document` entries, each with its own `media` field (upload via `attach://`,
+URL, or `file_id`), `caption`, `parse_mode`, `caption_entities`. The album is
+reserved as a group before sending, so all items share one `grouped_id`.
+
+### `sendDice` / `sendPoll` / `stopPoll`
+
+`sendDice` takes an optional `emoji` (default 🎲); the value is fixed
+server-side. `sendPoll` takes `question` (+ `question_parse_mode`/`question_entities`),
+`options` (2–10 strings or `{text, text_parse_mode, text_entities}` objects),
+`is_anonymous` (default true), `type` (`regular`/`quiz`), `allows_multiple_answers`,
+`correct_option_id` (required for a quiz), `explanation`/`explanation_entities`,
+`open_period` (5–600) or `close_date`, `shuffle_answers`, `allows_revoting`,
+`hide_results_until_close`; `quiz` and `allows_multiple_answers` are mutually
+exclusive. `stopPoll` takes `chat_id` + `message_id`, closes a poll the bot
+created and returns the closed `Poll`.
+
+## Methods: media and live-location edits
+
+`editMessageMedia` replaces a message's media: `chat_id` + `message_id` and a
+`media` object (`type`, `media` upload/URL/file_id, `caption`, `parse_mode`,
+`caption_entities`), plus optional inline `reply_markup`.
+`editMessageLiveLocation` takes `chat_id` + `message_id`, `latitude`,
+`longitude`, optional `horizontal_accuracy`, `heading`, `proximity_alert_radius`
+and `reply_markup`; `stopMessageLiveLocation` expires the share window.
+`inline_message_id` is not accepted for these three (they are chat-only).
+`editMessageCaption` and `editMessageReplyMarkup` **do** accept
+`inline_message_id` (returning `true`) in addition to chat_id + message_id.
+
+## Methods: payments
+
+### `getStarTransactions`
+
+| Parameter | Type | Notes |
+|---|---|---|
+| `offset` | integer | entries to skip, newest first (clamped to 10000) |
+| `limit` | integer | 1–100, default 100 |
+
+Returns `StarTransactions` (`{"transactions": [...]}`) from the same bot wallet
+ledger as `getMyStarBalance`, newest first. Each entry has string `id`, signed
+`amount`, `date` and `source`: invoice credits and refunds (`bot_invoice`,
+`bot_refund`) carry the `invoice_payment` source, spends (`bot_spend`) carry
+`purchase`. `invoice_payload` and the charge ids are empty strings in this
+ledger projection because the wallet store does not retain them.
+
+### `createInvoiceLink`
+
+Creates a message-less XTR invoice and returns its public URL
+(`https://t.me/$<slug>`). `title` (1–32), `description`, `payload` (≤64),
+`currency` (must be `XTR`), and `prices` (an array with exactly one
+`{label, amount}` entry whose amount is positive). A client that resolves the slug
+(`inputInvoiceSlug`) gets a Stars payment form and settles through the same
+durable ledger/receipt path as a message invoice.
+
 ## Not implemented
 
 Every other official method returns HTTP `404 METHOD_NOT_FOUND`. The most
 commonly reached ones:
 
-- editing: `editMessageMedia`, `editMessageLiveLocation`,
-  `stopMessageLiveLocation`, `stopPoll`, and `inline_message_id` for
-  `editMessageCaption` / `editMessageReplyMarkup`;
-- media groups and the rest of the `send*` surface: `sendMediaGroup`,
-  `sendPoll`, `sendDice`, `sendGame`;
-- payments: `createInvoiceLink`, `answerShippingQuery`, `getStarTransactions`;
-- chat administration: `banChatMember`, `unbanChatMember`,
-  `restrictChatMember`, `promoteChatMember`, `setChatPermissions`,
-  `setChatPhoto`, `deleteChatPhoto`, `pinChatMessage`, `unpinChatMessage`,
-  `unpinAllChatMessages`, `setChatTitle`, `setChatDescription`,
-  `leaveChat`;
-- queries: `getChat`, `getChatAdministrators`, `getChatMember`,
-  `getChatMemberCount`, `getForumTopic*`, `getUserChatBoosts`;
-- messages: `forwardMessage`, `forwardMessages`, `copyMessage`,
-  `copyMessages`, `sendPoll`, `getFile`-adjacent helpers;
-- bot administration:
-  `setMyDefaultAdministratorRights`, `deleteWebhook` for other bots,
-  `close`, `logOut`;
-- reactions, games, and business-account methods.
+- `sendGame`, and the rest of the games surface (`getGameHighScores`,
+  `setGameScore`, …);
+- `getUserProfilePhotos` and the other `getFile`-adjacent helpers;
+- `inline_message_id` for `editMessageMedia`, `editMessageLiveLocation` and
+  `stopMessageLiveLocation`;
+- reactions, and business-account methods.
 
 MTProto clients are unaffected: everything implemented for the official
 Android/iOS/Desktop clients is reached over MTProto, not HTTP. See

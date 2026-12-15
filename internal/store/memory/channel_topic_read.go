@@ -189,7 +189,7 @@ func (s *ChannelStore) GeneralForumTopic(_ context.Context, viewerUserID, channe
 	}
 	gid := domain.ForumGeneralTopicID
 	water := s.channelTopicReadInboxLocked(channelID, viewerUserID, gid, member.AvailableMinID)
-	return domain.ChannelForumTopic{
+	topic := domain.ChannelForumTopic{
 		ChannelID:            channelID,
 		TopicID:              gid,
 		Title:                "General",
@@ -201,5 +201,15 @@ func (s *ChannelStore) GeneralForumTopic(_ context.Context, viewerUserID, channe
 		UnreadCount:          s.channelTopicUnreadCountLocked(viewerUserID, channelID, gid, water),
 		UnreadMentionsCount:  s.countChannelUnreadMentionsLocked(viewerUserID, channelID, gid),
 		UnreadReactionsCount: s.countChannelUnreadReactionsLocked(viewerUserID, channelID, gid),
-	}, nil
+	}
+	// A General-topic row is materialized only when its closed/hidden state has
+	// been changed; overlay that state onto the computed view.
+	if stored, ok := s.topics[channelID][gid]; ok {
+		topic.Closed = stored.Closed
+		topic.Hidden = stored.Hidden
+		if stored.Title != "" {
+			topic.Title = stored.Title
+		}
+	}
+	return topic, nil
 }

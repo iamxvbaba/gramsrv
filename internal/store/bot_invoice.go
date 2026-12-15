@@ -12,3 +12,12 @@ type BotInvoicePayments interface {
 	PayBotInvoice(context.Context, int64, int64, int) (domain.SendPrivateTextResult, error)
 	RefundBotInvoice(context.Context, int64, int64, string, int) error
 }
+
+// BotInvoiceLinkPayments settles a message-less invoice link (Bot API
+// createInvoiceLink) in one durable transaction: both ledgers and the payer's
+// receipt message commit together. Like BotInvoicePayments there is no
+// in-memory fallback.
+type BotInvoiceLinkPayments interface {
+	PayBotInvoiceLink(context.Context, int64, int64, int) (domain.SendPrivateTextResult, error)
+	RefundBotInvoiceLink(context.Context, int64, int64, string, int) error
+}

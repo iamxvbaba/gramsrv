@@ -584,6 +584,8 @@ func (r *Router) onPaymentsGetPaymentForm(ctx context.Context, req *tg.PaymentsG
 			return nil, err
 		}
 		return r.premiumPaymentForm(ctx, userID, inv)
+	case *tg.InputInvoiceSlug:
+		return r.botInvoiceLinkPaymentForm(ctx, userID, inv.Slug)
 	case *tg.InputInvoicePremiumGiftStars, *tg.InputInvoicePremiumGiftCode:
 		return r.premiumPaymentForm(ctx, userID, inv)
 	case *tg.InputInvoiceStars:
@@ -797,6 +799,13 @@ func (r *Router) onPaymentsSendStarsForm(ctx context.Context, req *tg.PaymentsSe
 		return nil, internalErr()
 	}
 
+	if slugInv, ok := req.Invoice.(*tg.InputInvoiceSlug); ok {
+		res, handled, err := r.botInvoiceLinkSettle(ctx, userID, req.FormID, slugInv)
+		if handled {
+			return res, err
+		}
+	}
+
 	if msgInv, ok := req.Invoice.(*tg.InputInvoiceMessage); ok {
 		// A bot invoice is settled here too, not only over sendPaymentForm:
 		// TDesktop pays a stars invoice with sendStarsForm, so routing this
@@ -951,6 +960,20 @@ func (r *Router) onPaymentsSendPaymentForm(ctx context.Context, req *tg.Payments
 	// form-bound credentials, which an XTR purchase never carries.
 	if inv, ok := req.Invoice.(*tg.InputInvoiceMessage); ok {
 		if result, settled, err := r.botInvoiceSettle(ctx, userID, req, inv); settled {
+			return result, err
+		}
+	}
+	if slugInv, ok := req.Invoice.(*tg.InputInvoiceSlug); ok {
+		if _, present := req.GetRequestedInfoID(); present || req.RequestedInfoID != "" {
+			return nil, tgerr.New(400, "REQUESTED_INFO_ID_INVALID")
+		}
+		if _, present := req.GetShippingOptionID(); present || req.ShippingOptionID != "" {
+			return nil, tgerr.New(400, "SHIPPING_OPTION_INVALID")
+		}
+		if _, present := req.GetTipAmount(); present || req.TipAmount != 0 {
+			return nil, tgerr.New(400, "TIP_AMOUNT_INVALID")
+		}
+		if result, settled, err := r.botInvoiceLinkSettle(ctx, userID, req.FormID, slugInv); settled {
 			return result, err
 		}
 	}

@@ -129,30 +129,40 @@ credential, ровно как на официальном шлюзе.
 | `IDEMPOTENCY_KEY_INVALID` | 400 | конфликт `request_id`/`Idempotency-Key` либо плохой charset/длина |
 | `PAYMENT_FORM_INVALID` | 400 | платёжная форма отклонена |
 | `CHAT_WRITE_FORBIDDEN`, `CHAT_ADMIN_REQUIRED` | 400 | не хватает прав |
+| `CHAT_TITLE_INVALID`, `CHAT_DESCRIPTION_INVALID`, `RIGHTS_INVALID`, `PERMISSIONS_INVALID`, `USER_NOT_PARTICIPANT`, `CHAT_NOT_MODIFIED`, `CHAT_PUBLIC_REQUIRED`, `CHAT_DISCUSSION_UNALLOWED`, `RIGHT_FORBIDDEN` | 400 | валидация администрирования чата |
+| `POLL_INVALID`, `POLL_CLOSED`, `POLL_NOT_PUBLIC`, `OPTION_INVALID`, `REVOTE_NOT_ALLOWED` | 400 | валидация опросов |
+| `CHAT_FORWARDS_RESTRICTED`, `MESSAGE_AUTHOR_REQUIRED` | 400 | ограничения пересылки/правки |
 | `USER_BOT_REQUIRED` | 400 | адресат не является ботом |
 | `CONFLICT: ...` | 409 | параллельный опрос или активная доставка webhook |
 | `INTERNAL_SERVER_ERROR` | 500 / 503 | сбой хранилища или транспорта |
 
 ## Сводка методов
 
-Реализовано (50 методов + 1 файловый маршрут):
+Реализовано (99 методов + 1 файловый маршрут):
 
 | Группа | Методы |
 |---|---|
 | Бот и команды | `getMe`, `getMyName`, `setMyName`, `getMyDescription`, `setMyDescription`, `getMyShortDescription`, `setMyShortDescription`, `setMyCommands`, `deleteMyCommands`, `getMyCommands` |
+| Администрирование бота | `getMyDefaultAdministratorRights`, `setMyDefaultAdministratorRights`, `close`, `logOut` |
 | Обновления | `getUpdates` |
 | Текст | `sendMessage`, `sendRichMessage` |
 | Медиа | `sendPhoto`, `sendAnimation`, `sendAudio`, `sendDocument`, `sendLivePhoto`, `sendSticker`, `sendVideo`, `sendVideoNote`, `sendVoice` |
+| Медиагруппы, кубик, опросы | `sendMediaGroup`, `sendDice`, `sendPoll`, `stopPoll` |
+| Пересылка / копирование | `forwardMessage`, `forwardMessages`, `copyMessage`, `copyMessages` |
 | Гео | `sendContact`, `sendLocation`, `sendVenue` |
-| Правка/удаление | `editMessageText`, `editMessageCaption`, `editMessageReplyMarkup`, `deleteMessage` |
+| Правка/удаление | `editMessageText`, `editMessageMedia`, `editMessageLiveLocation`, `stopMessageLiveLocation`, `editMessageCaption`, `editMessageReplyMarkup`, `deleteMessage` |
 | Действия в чате | `sendChatAction` |
+| Информация о чате | `getChat`, `getChatAdministrators`, `getChatMember`, `getChatMemberCount`, `getUserChatBoosts` |
+| Администрирование чата | `setChatTitle`, `setChatDescription`, `setChatPhoto`, `deleteChatPhoto`, `pinChatMessage`, `unpinChatMessage`, `unpinAllChatMessages`, `banChatMember`, `unbanChatMember`, `restrictChatMember`, `promoteChatMember`, `setChatPermissions`, `leaveChat` |
+| Темы форума | `getForumTopicIconStickers`, `createForumTopic`, `editForumTopic`, `closeForumTopic`, `reopenForumTopic`, `deleteForumTopic`, `editGeneralForumTopic`, `closeGeneralForumTopic`, `reopenGeneralForumTopic`, `hideGeneralForumTopic`, `unhideGeneralForumTopic` |
 | Правка/удаление ephemeral | `editEphemeralMessageText`, `editEphemeralMessageMedia`, `editEphemeralMessageCaption`, `editEphemeralMessageReplyMarkup`, `deleteEphemeralMessage` |
 | Callback | `answerCallbackQuery` |
 | Файлы | `getFile`, `GET /file/bot<TOKEN>/<file_path>` |
-| Webhooks | `setWebhook`, `deleteWebhook`, `getWebhookInfo` |
+| Webhooks | `setWebhook`, `deleteWebhook`, `getWebhookInfo`, `dropPendingUpdates` |
 | Меню и статус | `setChatMenuButton`, `getChatMenuButton`, `setUserEmojiStatus` |
 | Web apps и inline | `answerWebAppQuery`, `savePreparedInlineMessage` |
-| Платежи | `giftPremiumSubscription`, `sendInvoice`, `answerPreCheckoutQuery`, `refundStarPayment`, `getMyStarBalance` |
+| Подарки и Premium | `getAvailableGifts`, `sendGift`, `giftPremiumSubscription` |
+| Платежи | `sendInvoice`, `refundStarPayment`, `answerPreCheckoutQuery`, `getMyStarBalance`, `getStarTransactions`, `createInvoiceLink` |
 | Заблокировано по design | `answerShippingQuery` (HTTP 501) |
 
 ## Обновления
@@ -684,28 +694,160 @@ Message entities (для `entities` / `caption_entities`, а также entity
 | Исходник rich-сообщения | 256 KiB |
 | `offset`/`limit` в `getFile` | `offset` игнорируется, размер отдаётся целиком |
 
+## Методы: информация и администрирование чата
+
+### `getChat` / `getChatMember` / `getChatMemberCount` / `getChatAdministrators`
+
+`getChat` принимает положительный `chat_id` (приватный чат — `private` из
+пользователя) или id супергруппы/канала (`-100…`), для которого возвращает
+`title`, `@username`, `type` (`channel`/`supergroup`), `is_forum`,
+`has_protected_content` и права по умолчанию `permissions`.
+
+`getChatMember` возвращает верный вариант `ChatMember` — `creator`,
+`administrator` (все права `can_*` и `custom_title`), `restricted`
+(`permissions`/`until_date`), `kicked`, `left` или `member`.
+`getChatAdministrators` перечисляет создателя и администраторов,
+`getChatMemberCount` — число участников. Нужно членство бота; нехватка прав —
+`CHAT_ADMIN_REQUIRED`.
+
+### `getUserChatBoosts`
+
+`chat_id` + `user_id` возвращают `{"boosts": [...]}` с `boost_id`,
+`add_date`, `expiration_date` и источником `premium`. Требуются права
+администратора.
+
+### `setChatTitle` / `setChatDescription`
+
+`title` — 1–128 символов, `description` — до 255. Оба возвращают `true` и
+соответствуют `channels.editTitle` / `channels.editAbout`.
+
+### `setChatPhoto` / `deleteChatPhoto`
+
+`setChatPhoto` принимает загружаемую часть `photo` или HTTP(S)-URL; `file_id`
+не принимается (только загрузка). `deleteChatPhoto` удаляет фото.
+
+### `pinChatMessage` / `unpinChatMessage` / `unpinAllChatMessages`
+
+В приватных чатах используется приватный пайплайн закрепления, в каналах —
+`channels.updatePinnedMessage` / `messages.unpinAllMessages`. Все возвращают
+`true`.
+
+### `banChatMember` / `unbanChatMember` / `restrictChatMember` / `promoteChatMember`
+
+`banChatMember` банит (опционально `until_date`, `revoke_messages`),
+`unbanChatMember` снимает бан, `restrictChatMember` принимает объект
+ChatPermissions (`permissions`, опционально `until_date`),
+`promoteChatMember` — плоские права `can_*`. Не-администратор получает
+`CHAT_ADMIN_REQUIRED`.
+
+### `setChatPermissions`
+
+Принимает объект ChatPermissions и перезаписывает права по умолчанию. Возвращает
+`true`.
+
+### `leaveChat`
+
+Удаляет бота из канала/супергруппы; для приватного чата — no-op. Возвращает
+`true`.
+
+### `getMyDefaultAdministratorRights` / `setMyDefaultAdministratorRights`
+
+Права администратора по областям (`for_channels`), запрашиваемые ботом при
+добавлении в группу/канал.
+
+### `close` / `logOut`
+
+Оба возвращают `true` как подтверждённый no-op: у telesrv нет отдельного
+"экземпляра" бота, а токен действует до его отзыва.
+
+## Методы: темы форума
+
+`getForumTopicIconStickers` возвращает пустой список стикеров.
+`createForumTopic` принимает `name` (1–128), опционально `icon_color` и
+`icon_custom_emoji_id`, возвращает `ForumTopic`. `editForumTopic` принимает
+`message_thread_id` и опционально `name`/`icon_custom_emoji_id`.
+`closeForumTopic` / `reopenForumTopic` / `deleteForumTopic` работают по
+`message_thread_id`; варианты `*GeneralForumTopic` — по теме General (id 1) и
+сохраняют её состояние closed/hidden.
+
+## Методы: пересылка, копирование, медиагруппы
+
+### `forwardMessage` / `forwardMessages`
+
+`chat_id`, `from_chat_id`, `message_id` (или `message_ids` до 100), опционально
+`message_thread_id`, `disable_notification`, `protect_content`. Заголовок
+пересылки сохраняется; `protect_content` включает `noforwards`. Одиночный
+возвращает `Message`, пакет — `[{"message_id": N}]`.
+
+### `copyMessage` / `copyMessages`
+
+Как пересылка, но без заголовка. `copyMessage` дополнительно принимает
+`caption`, `parse_mode`, `caption_entities`, `reply_markup`.
+
+### `sendMediaGroup`
+
+`media` — массив из 2–10 `InputMediaPhoto`/`Video`/`Animation`/`Audio`/
+`Document` с собственным полем `media` (загрузка `attach://`, URL или
+`file_id`), `caption`, `parse_mode`, `caption_entities`. Альбом резервируется
+как группа, поэтому все элементы делят один `grouped_id`.
+
+### `sendDice` / `sendPoll` / `stopPoll`
+
+`sendDice` принимает опциональный `emoji` (по умолчанию 🎲). `sendPoll` —
+`question` (+ `question_parse_mode`/`question_entities`), `options` (2–10 строк
+или объектов `{text, text_parse_mode, text_entities}`), `is_anonymous` (по
+умолчанию true), `type` (`regular`/`quiz`), `allows_multiple_answers`,
+`correct_option_id` (обязателен для quiz), `explanation`,
+`open_period` (5–600) или `close_date`, `shuffle_answers`, `allows_revoting`,
+`hide_results_until_close`. `stopPoll` закрывает созданный ботом опрос и
+возвращает `Poll`.
+
+## Методы: правка медиа и геопозиции
+
+`editMessageMedia` заменяет медиа (`chat_id` + `message_id` и объект `media` с
+`type`, `media`, `caption`, `parse_mode`, `caption_entities`, опционально
+`reply_markup`). `editMessageLiveLocation` принимает координаты и опциональные
+`horizontal_accuracy`, `heading`, `proximity_alert_radius`, `reply_markup`;
+`stopMessageLiveLocation` завершает трансляцию. `inline_message_id` для этих
+трёх не принимается. `editMessageCaption` и `editMessageReplyMarkup`
+**принимают** `inline_message_id` (возвращают `true`).
+
+## Методы: платежи
+
+### `getStarTransactions`
+
+| Параметр | Тип | Комментарий |
+|---|---|---|
+| `offset` | целое | сколько записей пропустить, сначала новые (ограничено 10000) |
+| `limit` | целое | 1–100, по умолчанию 100 |
+
+Возвращает `StarTransactions` (`{"transactions": [...]}`) из того же
+кошелькового учёта бота, что и `getMyStarBalance`, сначала новые записи.
+Каждая запись содержит строковый `id`, знаковый `amount`, `date` и `source`:
+начисления и возвраты по инвойсам (`bot_invoice`, `bot_refund`) дают источник
+`invoice_payment`, расходы (`bot_spend`) — `purchase`. `invoice_payload` и
+charge id в этой проекции пустые строки, потому что кошельковый store их не
+хранит.
+
+### `createInvoiceLink`
+
+Создаёт бесчатный XTR-инвойс и возвращает его публичный URL
+(`https://t.me/$<slug>`). `title` (1–32), `description`, `payload` (≤64),
+`currency` (только `XTR`), `prices` (массив ровно из одного элемента
+`{label, amount}` с положительной суммой). Клиент, разрешающий slug
+(`inputInvoiceSlug`), получает форму оплаты Stars и оплачивает через тот же
+надёжный пайплайн, что и сообщение-инвойс.
+
 ## Не реализовано
 
 Все остальные официальные методы возвращают HTTP `404 METHOD_NOT_FOUND`. Чаще
 всего до них доходят:
 
-- правка: `editMessageMedia`, `editMessageLiveLocation`,
-  `stopMessageLiveLocation`, `stopPoll`, а также `inline_message_id` для
-  `editMessageCaption` / `editMessageReplyMarkup`;
-- медиагруппы и остальной `send*`-набор: `sendMediaGroup`, `sendPoll`,
-  `sendDice`, `sendGame`;
-- платежи: `createInvoiceLink`, `answerShippingQuery`, `getStarTransactions`;
-- администрирование чатов: `banChatMember`, `unbanChatMember`,
-  `restrictChatMember`, `promoteChatMember`, `setChatPermissions`,
-  `setChatPhoto`, `deleteChatPhoto`, `pinChatMessage`, `unpinChatMessage`,
-  `unpinAllChatMessages`, `setChatTitle`, `setChatDescription`, `leaveChat`;
-- запросы: `getChat`, `getChatAdministrators`, `getChatMember`,
-  `getChatMemberCount`, `getForumTopic*`, `getUserChatBoosts`;
-- сообщения: `forwardMessage`, `forwardMessages`, `copyMessage`,
-  `copyMessages`, `sendPoll` и смежные с `getFile` помощники;
-- администрирование бота: `setMyDefaultAdministratorRights`, `close`,
-  `logOut`;
-- реакции, игры и методы business-аккаунтов.
+- `sendGame` и остальной набор игр (`getGameHighScores`, `setGameScore`, …);
+- `getUserProfilePhotos` и прочие помощники рядом с `getFile`;
+- `inline_message_id` для `editMessageMedia`, `editMessageLiveLocation` и
+  `stopMessageLiveLocation`;
+- реакции и методы business-аккаунтов.
 
 MTProto-клиенты это не затрагивает: всё, что реализовано для официальных
 клиентов Android/iOS/Desktop, доступно по MTProto, а не по HTTP. Общие
