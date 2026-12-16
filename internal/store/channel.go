@@ -229,6 +229,13 @@ type ChannelStore interface {
 	AppendStarGiftAdminLog(ctx context.Context, channelID, senderUserID int64, savedID int64, date int, action domain.ChannelMessageAction) error
 }
 
+// ChannelUnreadPollVoteStore is an optional ChannelStore capability that
+// directly queries channel poll messages with unread votes after the viewer's
+// poll-vote read boundary (messages.getUnreadPollVotes).
+type ChannelUnreadPollVoteStore interface {
+	ListChannelUnreadPollVoteMessages(ctx context.Context, viewerUserID int64, filter domain.UnreadPollVotesFilter) (domain.ChannelHistory, error)
+}
+
 // ChannelIDAllocator allocates channel IDs.
 type ChannelIDAllocator interface {
 	NextChannelID(ctx context.Context) (int64, error)

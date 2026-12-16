@@ -28,7 +28,7 @@ type documentHashLookup interface {
 // transcriptionRatingService is an optional TranscriptionService capability
 // for persisting messages.rateTranscribedAudio feedback.
 type transcriptionRatingService interface {
-	RateTranscription(ctx context.Context, userID int64, transcriptionID int64, good bool) error
+	RateTranscription(ctx context.Context, userID int64, documentID int64, transcriptionID int64, good bool) error
 }
 
 // registerStage1Handlers wires the first implementation stage's previously
@@ -569,14 +569,15 @@ func (r *Router) onMessagesRateTranscribedAudio(ctx context.Context, req *tg.Mes
 	if err != nil {
 		return false, err
 	}
-	if _, ok := r.voiceMessageDocument(ctx, userID, peer, req.MsgID); !ok {
+	document, ok := r.voiceMessageDocument(ctx, userID, peer, req.MsgID)
+	if !ok {
 		return false, tgerr400("TRANSCRIPTION_FAILED")
 	}
 	svc, ok := r.deps.Transcriptions.(transcriptionRatingService)
 	if !ok || svc == nil {
 		return false, tgerr400("TRANSCRIPTION_FAILED")
 	}
-	if err := svc.RateTranscription(ctx, userID, req.TranscriptionID, req.Good); err != nil {
+	if err := svc.RateTranscription(ctx, userID, document.ID, req.TranscriptionID, req.Good); err != nil {
 		return false, tgerr400("TRANSCRIPTION_FAILED")
 	}
 	return true, nil
@@ -624,7 +625,9 @@ func (r *Router) onMessagesReadFeaturedStickers(ctx context.Context, ids []int64
 			return false, inputRequestInvalidErr()
 		}
 	}
-	r.markFeaturedStickersRead(userID, ids)
+	if err := r.markFeaturedStickersRead(ctx, userID, ids); err != nil {
+		return false, internalErr()
+	}
 	return true, nil
 }
 

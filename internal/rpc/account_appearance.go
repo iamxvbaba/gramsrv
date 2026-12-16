@@ -8,10 +8,17 @@ import (
 	"strings"
 
 	"github.com/iamxvbaba/td/tg"
+	"go.uber.org/zap"
 
 	"telesrv/internal/compat/tdesktop"
 	"telesrv/internal/domain"
 )
+
+// uploadedDocumentDiscarder is an optional FilesService capability used to roll
+// back a document materialized just before a later RPC step failed.
+type uploadedDocumentDiscarder interface {
+	DiscardUploadedDocument(ctx context.Context, file domain.UploadedFileRef, docID int64) error
+}
 
 func (r *Router) accountAppearanceSvc() (AccountAppearanceService, bool) {
 	if r == nil || r.deps.Account == nil {
@@ -382,15 +389,28 @@ func (r *Router) onAccountGetMultiWallPapers(ctx context.Context, req *tg.Accoun
 	if req == nil || len(req.Wallpapers) > 100 {
 		return nil, tgerr400("WALLPAPER_INVALID")
 	}
+	var saved []domain.SavedWallPaper
+	if svc, hasSvc := r.accountAppearanceSvc(); hasSvc {
+		saved, err = svc.ListSavedWallPapers(ctx, userID)
+		if err != nil {
+			return nil, internalErr()
+		}
+	}
 	found := make([]tg.WallPaperClass, 0, len(req.Wallpapers))
 	for _, input := range req.Wallpapers {
-		wallpaper, _, ok, err := r.resolveAccountWallPaper(ctx, userID, input)
+		wallpaper, ref, ok, err := r.resolveAccountWallPaper(ctx, userID, input)
 		if err != nil {
 			return nil, internalErr()
 		}
 		if !ok {
 			r.log.Debug("wallpaper reference skipped", wallpaperReferenceLogFields("account.getMultiWallPapers", input)...)
 			continue
+		}
+		for _, item := range saved {
+			if domain.SameAccountWallPaper(item.Ref, ref) {
+				applyWallPaperSettings(wallpaper, item.Settings)
+				break
+			}
 		}
 		found = append(found, wallpaper)
 	}
@@ -557,6 +577,12 @@ func (r *Router) onAccountUploadWallPaper(ctx context.Context, req *tg.AccountUp
 	}
 	if hasSvc {
 		if err := svc.CreateCustomWallPaper(ctx, wallpaper); err != nil {
+			if cleaner, ok := r.deps.Files.(uploadedDocumentDiscarder); ok {
+				if cleanupErr := cleaner.DiscardUploadedDocument(ctx, ref, doc.ID); cleanupErr != nil {
+					r.log.Warn("discard failed wallpaper document",
+						zap.Int64("user_id", userID), zap.Int64("document_id", doc.ID), zap.Error(cleanupErr))
+				}
+			}
 			if errors.Is(err, domain.ErrWallPaperInvalid) {
 				return nil, tgerr400("WALLPAPER_INVALID")
 			}

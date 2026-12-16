@@ -4,6 +4,7 @@ import (
 	"context"
 	"math/big"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -185,6 +186,75 @@ func TestRefreshConfirmationsCreditsDepositMovedToNewBlock(t *testing.T) {
 	}
 	if store.blocks[1] != 11 || store.updated[tx.Hash().Hex()] != 3 {
 		t.Fatalf("moved-block pass blocks=%v updated=%v, want block 11 and 3 confirmations", store.blocks, store.updated)
+	}
+}
+
+func TestRefreshConfirmationsOrphansPermanentlyMissingDepositAfterGrace(t *testing.T) {
+	address := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	tx := types.NewTx(&types.LegacyTx{To: &address, Value: big.NewInt(100)})
+	missingChain := verificationChain{missing: true}
+	oldDetected := time.Now().Add(-missingDepositOrphanTTL - time.Minute)
+	store := &orphanTestStore{
+		address: domain.DonationAddress{UserID: 7, Address: address.Hex()},
+		pending: []domain.DonationDeposit{
+			{ID: 1, UserID: 7, ChainKey: "test", TxHash: tx.Hash().Hex(), LogIndex: -1, BlockNumber: 10, AmountRaw: "100", Status: domain.DonationDepositPending, DetectedAt: oldDetected},
+			{ID: 2, UserID: 7, ChainKey: "test", TxHash: tx.Hash().Hex(), LogIndex: -1, BlockNumber: 10, AmountRaw: "100", Status: domain.DonationDepositPending, DetectedAt: time.Now()},
+		},
+		confirmed: []domain.DonationDeposit{
+			{ID: 3, UserID: 7, ChainKey: "test", TxHash: "0xbeef", LogIndex: -1, BlockNumber: 10, AmountRaw: "100", Status: domain.DonationDepositConfirmed, DetectedAt: oldDetected},
+		},
+	}
+	svc := &Service{store: store}
+	chain := domain.DonationChain{Key: "test", NativeDecimals: 18, ConfirmationsRequired: 3}
+	if err := svc.refreshConfirmationsAndCredit(context.Background(), missingChain, chain, 12, zaptest.NewLogger(t)); err != nil {
+		t.Fatalf("missing pass: %v", err)
+	}
+	orphaned := map[int64]bool{}
+	for _, id := range store.orphaned {
+		orphaned[id] = true
+	}
+	if !orphaned[1] || !orphaned[3] || orphaned[2] {
+		t.Fatalf("orphaned ids = %v, want old pending 1 and confirmed 3 orphaned, fresh 2 deferred", store.orphaned)
+	}
+	if len(store.credits) != 0 {
+		t.Fatalf("missing deposits credited = %v, want none", store.credits)
+	}
+}
+
+func TestRefreshConfirmationsDefersChangedTokenContractAsConfigDrift(t *testing.T) {
+	address := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	oldContract := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	newContract := common.HexToAddress("0x3333333333333333333333333333333333333333")
+	tx := types.NewTx(&types.LegacyTx{To: &oldContract, Value: big.NewInt(0)})
+	header := &types.Header{Number: big.NewInt(10)}
+	transferData := make([]byte, 32)
+	big.NewInt(100).FillBytes(transferData)
+	receipt := &types.Receipt{
+		Status: types.ReceiptStatusSuccessful, TxHash: tx.Hash(), BlockNumber: big.NewInt(10), BlockHash: header.Hash(),
+		Logs: []*types.Log{{
+			Address: oldContract,
+			Index:   3,
+			Topics:  []common.Hash{erc20TransferSig, {}, common.BytesToHash(address.Bytes())},
+			Data:    transferData,
+		}},
+	}
+	chainReader := verificationChain{tx: tx, header: header, receipt: receipt}
+	oldDetected := time.Now().Add(-missingDepositOrphanTTL - time.Minute)
+	store := &orphanTestStore{
+		address: domain.DonationAddress{UserID: 7, Address: address.Hex()},
+		tokens:  []domain.DonationToken{{ChainKey: "test", Symbol: "USDT", ContractAddress: newContract.Hex(), Decimals: 6}},
+		pending: []domain.DonationDeposit{{
+			ID: 1, UserID: 7, ChainKey: "test", TokenSymbol: "USDT", TxHash: tx.Hash().Hex(),
+			LogIndex: 3, BlockNumber: 10, AmountRaw: "100", Status: domain.DonationDepositPending, DetectedAt: oldDetected,
+		}},
+	}
+	svc := &Service{store: store}
+	chain := domain.DonationChain{Key: "test", NativeDecimals: 18, ConfirmationsRequired: 3}
+	if err := svc.refreshConfirmationsAndCredit(context.Background(), chainReader, chain, 12, zaptest.NewLogger(t)); err != nil {
+		t.Fatalf("contract drift pass: %v", err)
+	}
+	if len(store.orphaned) != 0 || len(store.credits) != 0 {
+		t.Fatalf("contract drift orphaned=%v credits=%v, want deferred", store.orphaned, store.credits)
 	}
 }
 

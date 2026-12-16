@@ -414,6 +414,21 @@ type CloseChannelMessagePollRequest struct {
 	Date      int
 }
 
+// UnreadPollVotesFilter describes messages.getUnreadPollVotes query conditions.
+// Peer is the channel or private user peer; ReadDate is the per-account poll
+// vote read boundary. Only polls created by the viewer with a vote newer than
+// ReadDate are returned.
+type UnreadPollVotesFilter struct {
+	Peer      Peer
+	TopMsgID  int
+	ReadDate  int
+	OffsetID  int
+	AddOffset int
+	Limit     int
+	MaxID     int
+	MinID     int
+}
+
 // PollVotesListRequest is the paginated request of messages.getPollVotes.
 type PollVotesListRequest struct {
 	PollID       int64

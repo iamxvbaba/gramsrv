@@ -1776,6 +1776,12 @@ type EphemeralAbuseReport struct {
 	CreatedAt          pgtype.Timestamptz
 }
 
+type FeaturedStickerRead struct {
+	UserID int64
+	SetID  int64
+	ReadAt pgtype.Timestamptz
+}
+
 type FeedHiddenChannel struct {
 	UserID    int64
 	PeerType  string

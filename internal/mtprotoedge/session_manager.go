@@ -2100,6 +2100,35 @@ func (m *SessionManager) ActiveRawAuthKeyIDs() [][8]byte {
 	return out
 }
 
+// ActiveBusinessAuthorizations returns a snapshot of the business auth_key IDs
+// currently bound to active connections and the user each connection is bound
+// to (0 when no user is bound yet). The authorization expiry sweeper uses it to
+// close idle sessions whose durable authorization TTL has elapsed even if the
+// client never sends another RPC.
+func (m *SessionManager) ActiveBusinessAuthorizations() map[[8]byte]int64 {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[[8]byte]int64, len(m.bySession))
+	for _, c := range m.bySession {
+		if c == nil {
+			continue
+		}
+		authKeyID, resolved := c.BusinessAuthKeyID()
+		if !resolved {
+			continue
+		}
+		userID := c.userID.Load()
+		if existing, ok := out[authKeyID]; ok && existing != 0 {
+			continue
+		}
+		out[authKeyID] = userID
+	}
+	return out
+}
+
 // IsUserOnline returns whether userID has at least one active connection.
 func (m *SessionManager) IsUserOnline(userID int64) bool {
 	if userID == 0 {

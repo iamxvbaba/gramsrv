@@ -25,6 +25,13 @@ var erc20TransferSig = common.HexToHash("0xddf252ad1be2c89b69c2b068fc378daa952ba
 // up in bounded steps rather than one huge eth_getLogs/BlockByNumber burst.
 const maxScanBatchBlocks = 2000
 
+// missingDepositOrphanTTL bounds how long a recorded deposit whose receipt or
+// transaction is permanently missing (ethereum.NotFound, e.g. a dropped tx or
+// a reorg that never re-included it) may stay pending/confirmed. The watcher
+// cursor has already advanced past the original block, so without this TTL a
+// vanished deposit would be retried forever.
+const missingDepositOrphanTTL = 24 * time.Hour
+
 // WatchChain runs the watcher for one enabled, watchable chain until ctx is
 // canceled: poll for new blocks, record deposits to known user addresses
 // (native transfers by scanning block transactions, ERC-20 transfers via
@@ -261,6 +268,10 @@ func (s *Service) refreshConfirmationsAndCredit(ctx context.Context, client depo
 		d.BlockNumber = canonicalBlock
 		return nil
 	}
+	now := time.Now()
+	missingExpired := func(d domain.DonationDeposit) bool {
+		return !d.DetectedAt.IsZero() && now.Sub(d.DetectedAt) >= missingDepositOrphanTTL
+	}
 	pending, err := s.store.PendingDonationDeposits(ctx, chain.Key)
 	if err != nil {
 		return err
@@ -283,9 +294,17 @@ func (s *Service) refreshConfirmationsAndCredit(ctx context.Context, client depo
 		}
 		switch status {
 		case depositVerificationMissing:
-			// A NotFound receipt/tx or missing token configuration is
-			// transient (lagging node or operator drift), never proof of a
-			// reorg. Defer without mutating the deposit.
+			// NotFound is transient, never proof of a reorg; only a deposit
+			// missing past the grace window is eventually orphaned.
+			if missingExpired(d) {
+				if err := orphanDeposit(d); err != nil {
+					return err
+				}
+			}
+			continue
+		case depositVerificationConfigDrift:
+			// Operator configuration drift (missing token row or changed token
+			// contract) must never orphan an otherwise valid deposit.
 			continue
 		case depositVerificationInvalid:
 			if err := orphanDeposit(d); err != nil {
@@ -331,6 +350,13 @@ func (s *Service) refreshConfirmationsAndCredit(ctx context.Context, client depo
 		}
 		switch status {
 		case depositVerificationMissing:
+			if missingExpired(d) {
+				if err := orphanDeposit(d); err != nil {
+					return err
+				}
+			}
+			continue
+		case depositVerificationConfigDrift:
 			continue
 		case depositVerificationInvalid:
 			if err := orphanDeposit(d); err != nil {

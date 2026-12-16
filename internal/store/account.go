@@ -93,6 +93,17 @@ type UserStickerSetStore interface {
 	ListUserStickerSets(ctx context.Context, userID int64, kind domain.StickerSetKind, archived *bool, offsetID int64, limit int) ([]domain.UserStickerSet, int, error)
 }
 
+// MaxFeaturedStickerReadIDsPerUser bounds the persisted featured sticker read
+// set per account so repeated readFeaturedStickers calls cannot grow it without limit.
+const MaxFeaturedStickerReadIDsPerUser = 10000
+
+// FeaturedStickerReadStore persists the account's read featured sticker/emoji
+// set IDs (messages.getFeaturedStickers unread state / readFeaturedStickers).
+type FeaturedStickerReadStore interface {
+	ListFeaturedStickerReadIDs(ctx context.Context, userID int64, limit int) ([]int64, error)
+	MarkFeaturedStickersRead(ctx context.Context, userID int64, setIDs []int64) error
+}
+
 // AccountAppearanceStore persists saved notification sounds, wallpapers and
 // user-uploaded custom wallpapers.
 type AccountAppearanceStore interface {

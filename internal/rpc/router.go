@@ -299,11 +299,6 @@ type Router struct {
 	supportInfoMu    sync.Mutex
 	supportInfo      map[int64]domain.HelpSupportInfo
 	supportInfoOrder []int64
-	// featuredRead tracks per-user read featured sticker/emoji set IDs so
-	// messages.getFeaturedStickers can report unread sets and readFeaturedStickers
-	// clears them.
-	featuredReadMu sync.Mutex
-	featuredRead   map[int64]map[int64]struct{}
 	// callJoinAs is the fallback for minimal/test channel services without a
 	// persistent ChannelDefaultJoinAsStore; keyed by (user, channel) so one
 	// viewer's choice never leaks to another account.

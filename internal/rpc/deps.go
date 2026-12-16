@@ -193,6 +193,12 @@ type ActiveSessionLayerEvidenceProvider interface {
 	ExplicitLayerEvidenceForAuthKey(rawAuthKeyID [8]byte, sessionID int64) (layer int, msgID int64, ok bool)
 }
 
+// ActiveBusinessAuthorizationProvider exposes the active connections' business
+// auth_key/user bindings for the periodic authorization TTL sweep.
+type ActiveBusinessAuthorizationProvider interface {
+	ActiveBusinessAuthorizations() map[[8]byte]int64
+}
+
 // SessionTerminator exposes the ability to forcibly disconnect active connections by
 // business auth_key (optional). Authorization revocation (a kicked device) must
 // disconnect: outbound pushes encrypt with the key the connection holds and do not
@@ -1326,6 +1332,10 @@ type Deps struct {
 	// and per-post feedback. When nil the feed methods answer the empty/lenient
 	// default for the read paths and reject the stateful ones.
 	Feed store.FeedStore
+	// FeaturedStickers persists the per-account read featured sticker/emoji set
+	// IDs (messages.getFeaturedStickers unread / readFeaturedStickers), shared
+	// across replicas and restarts. When nil read state stays unset.
+	FeaturedStickers store.FeaturedStickerReadStore
 	// NewsFeed is the deployment's News feed availability published as the app
 	// config news_feed key and enforced on feed.* and the for_news join. It is
 	// wired from Config.NewsFeed via config.Load; the zero value fails closed
@@ -1587,6 +1597,13 @@ type SecretChatService interface {
 	MarkStateEventsDelivered(ctx context.Context, deviceAuthKeyID int64, eventIDs []int64) error
 	PutEncryptedFile(ctx context.Context, ownerUserID int64, ref domain.EncryptedFileRef) error
 	GetEncryptedFile(ctx context.Context, id, accessHash int64) (domain.EncryptedFileRef, bool, error)
+}
+
+// secretChatStateEventSettingsService is an optional SecretChatService
+// capability that lists difference state events with pending invitations
+// omitted while encrypted requests are disabled.
+type secretChatStateEventSettingsService interface {
+	ListStateEventsForSettings(ctx context.Context, userID, deviceAuthKeyID int64, encryptedDisabled bool, limit int) ([]domain.EncryptedStateEvent, error)
 }
 
 // PhoneService abstracts the private 1:1 call signaling state machine (app/phone).

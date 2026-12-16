@@ -530,6 +530,60 @@ LIMIT 1`, digest, size, mimeType).Scan(&docID)
 	return s.GetDocument(ctx, docID)
 }
 
+// DeleteUploadedDocument removes a freshly materialized uploaded document's
+// receipt, blob index rows and document row, returning the removed blobs so the
+// files service can reclaim unreferenced object bytes.
+func (s *MediaStore) DeleteUploadedDocument(ctx context.Context, ownerUserID, fileID, docID int64) ([]domain.FileBlob, error) {
+	if s == nil || s.db == nil || docID <= 0 {
+		return nil, nil
+	}
+	var blobs []domain.FileBlob
+	err := withTx(ctx, s.db, "discard uploaded document", func(tx pgx.Tx) error {
+		if ownerUserID > 0 && fileID > 0 {
+			if _, err := tx.Exec(ctx, `
+DELETE FROM uploaded_media_receipts
+WHERE owner_user_id = $1 AND file_id = $2 AND media_kind = 'document' AND media_id = $3`,
+				ownerUserID, fileID, docID); err != nil {
+				return fmt.Errorf("delete uploaded document receipt: %w", err)
+			}
+		}
+		rows, err := tx.Query(ctx, `
+DELETE FROM file_blobs
+WHERE location_key = $1 OR location_key LIKE $2
+RETURNING location_key, backend, object_key, size, sha256, mime_type`,
+			fmt.Sprintf("doc:%d", docID), fmt.Sprintf("doc:%d:%%", docID))
+		if err != nil {
+			return fmt.Errorf("delete uploaded document blobs: %w", err)
+		}
+		for rows.Next() {
+			var (
+				blob    domain.FileBlob
+				backend string
+			)
+			if err := rows.Scan(&blob.LocationKey, &backend, &blob.ObjectKey, &blob.Size, &blob.SHA256, &blob.MimeType); err != nil {
+				rows.Close()
+				return fmt.Errorf("scan deleted uploaded document blob: %w", err)
+			}
+			blob.Backend = domain.MediaBackend(backend)
+			blobs = append(blobs, blob)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("iterate deleted uploaded document blobs: %w", err)
+		}
+		rows.Close()
+		if _, err := tx.Exec(ctx, `DELETE FROM documents WHERE id = $1`, docID); err != nil {
+			return fmt.Errorf("delete uploaded document: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.documents.remove(docID)
+	return blobs, nil
+}
+
 func (s *MediaStore) GetDocuments(ctx context.Context, ids []int64) ([]domain.Document, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -645,6 +699,18 @@ func (c *documentMetaCache) put(id int64, doc domain.Document) {
 			c.ll.Remove(oldest)
 			delete(c.m, oldest.Value.(*documentMetaEntry).id)
 		}
+	}
+}
+
+func (c *documentMetaCache) remove(id int64) {
+	if c == nil || id == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.m[id]; ok {
+		c.ll.Remove(el)
+		delete(c.m, id)
 	}
 }
 

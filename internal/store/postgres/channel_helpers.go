@@ -768,7 +768,7 @@ WITH reaction_messages AS (
     r.message_id,
     CASE
       WHEN cm.id = ANY($3::int[]) THEN cm.id
-      ELSE COALESCE(NULLIF(cm.reply_to_top_id, 0), NULLIF(cm.reply_to_msg_id, 0), 0)
+      ELSE COALESCE(NULLIF(cm.reply_to_top_id, 0), 0)
     END AS topic_id
   FROM channel_message_reactions r
   JOIN channel_messages cm ON cm.channel_id = r.channel_id AND cm.id = r.message_id
@@ -780,7 +780,7 @@ WITH reaction_messages AS (
     AND NOT cm.deleted
     AND (
       cm.id = ANY($3::int[])
-      OR COALESCE(NULLIF(cm.reply_to_top_id, 0), NULLIF(cm.reply_to_msg_id, 0), 0) = ANY($3::int[])
+      OR COALESCE(NULLIF(cm.reply_to_top_id, 0), 0) = ANY($3::int[])
     )
 )
 SELECT topic_id, COUNT(DISTINCT message_id)::int
@@ -916,9 +916,26 @@ WHERE owner_user_id=$1 AND peer_type='user' AND peer_id=$2 AND box_id=$3 AND NOT
 	reply := cloneMessageReply(req.ReplyTo)
 	reply.MessageID = target.ID
 	reply.Peer = channelPeer
-	reply.TopMessageID = target.ID
-	if target.ReplyTo != nil && target.ReplyTo.TopMessageID > 0 {
-		reply.TopMessageID = target.ReplyTo.TopMessageID
+	if channel.Forum {
+		// Forum topic placement comes only from reply_to_top_id. A reply to a
+		// General-topic message stays in General (top id 0), even though its
+		// reply_to_msg_id points at that message.
+		reply.TopMessageID = 0
+		if target.ReplyTo != nil && target.ReplyTo.TopMessageID > 0 && target.ReplyTo.TopMessageID != domain.ForumGeneralTopicID {
+			reply.TopMessageID = target.ReplyTo.TopMessageID
+		}
+		if target.ID != domain.ForumGeneralTopicID {
+			if _, err := s.getForumTopic(ctx, db, req.ChannelID, target.ID); err == nil {
+				reply.TopMessageID = target.ID
+			} else if !errors.Is(err, domain.ErrMessageIDInvalid) {
+				return nil, err
+			}
+		}
+	} else {
+		reply.TopMessageID = target.ID
+		if target.ReplyTo != nil && target.ReplyTo.TopMessageID > 0 {
+			reply.TopMessageID = target.ReplyTo.TopMessageID
+		}
 	}
 	// inputReplyToMessage.top_msg_id is not a criterion for reply validity. Per the TL constructor definition, it "carries
 	// the topic id only when replying to a forum topic message other than General; if the replied-to message is deleted before the method executes, the server uses
@@ -942,7 +959,10 @@ WHERE owner_user_id=$1 AND peer_type='user' AND peer_id=$2 AND box_id=$3 AND NOT
 				return nil, domain.ErrChannelWriteForbidden
 			}
 			reply.ForumTopic = true
-		} else if err != nil && !errors.Is(err, domain.ErrMessageIDInvalid) {
+		} else if errors.Is(err, domain.ErrMessageIDInvalid) {
+			// No such topic row: General is the only topic-less bucket.
+			reply.TopMessageID = 0
+		} else if err != nil {
 			return nil, err
 		}
 	}

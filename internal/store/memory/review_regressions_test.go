@@ -24,6 +24,167 @@ func TestChannelHistoryGeneralTopicIncludesReplies(t *testing.T) {
 	if !channelMessageMatchesTopic(otherTopic, 2) {
 		t.Fatal("topic 2 must include its own reply")
 	}
+	if got := channelMentionTopID(generalReply); got != 0 {
+		t.Fatalf("General reply mention top id = %d, want 0 (not reply_to_msg_id)", got)
+	}
+}
+
+func TestForumGeneralReplyMentionAndMediaSearch(t *testing.T) {
+	ctx := context.Background()
+	store := NewChannelStore()
+	const owner, member = int64(801), int64(802)
+	created, err := store.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner, Title: "General replies", Megagroup: true, Forum: true,
+		MemberUserIDs: []int64{member}, Date: 1000,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channelID := created.Channel.ID
+	if _, err := store.CreateForumTopic(ctx, domain.CreateChannelForumTopicRequest{
+		UserID: owner, ChannelID: channelID, RandomID: 11, Title: "Topic A", Date: 1001,
+	}); err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	channelPeer := domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}
+	root, err := store.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+		UserID: member, ChannelID: channelID, RandomID: 20, Message: "general root", Date: 1002,
+	})
+	if err != nil {
+		t.Fatalf("send general root: %v", err)
+	}
+	reply, err := store.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+		UserID: owner, ChannelID: channelID, RandomID: 21, Message: "general reply", Date: 1003,
+		ReplyTo: &domain.MessageReply{MessageID: root.Message.ID, Peer: channelPeer},
+		Media: &domain.MessageMedia{
+			Kind:  domain.MessageMediaKindPhoto,
+			Photo: &domain.Photo{ID: 77, AccessHash: 7},
+		},
+	})
+	if err != nil {
+		t.Fatalf("send general reply: %v", err)
+	}
+	if reply.Message.ReplyTo == nil || reply.Message.ReplyTo.TopMessageID != 0 || reply.Message.ReplyTo.ForumTopic {
+		t.Fatalf("General reply placement = %+v, want topic-less General reply", reply.Message.ReplyTo)
+	}
+	mentions, err := store.ListChannelUnreadMentions(ctx, member, domain.ChannelUnreadMentionsFilter{
+		ChannelID: channelID, TopMsgID: domain.ForumGeneralTopicID, Limit: 10,
+	})
+	if err != nil {
+		t.Fatalf("list general mentions: %v", err)
+	}
+	if mentions.Count != 1 || len(mentions.Messages) != 1 || mentions.Messages[0].ID != reply.Message.ID {
+		t.Fatalf("General mentions = count %d messages %+v, want reply %d", mentions.Count, mentions.Messages, reply.Message.ID)
+	}
+	history, err := store.ListChannelHistory(ctx, member, domain.ChannelHistoryFilter{
+		ChannelID: channelID, TopMsgID: domain.ForumGeneralTopicID, Limit: 20,
+	})
+	if err != nil {
+		t.Fatalf("list general history: %v", err)
+	}
+	foundReply := false
+	for _, msg := range history.Messages {
+		if msg.ID == reply.Message.ID {
+			foundReply = true
+		}
+	}
+	if !foundReply {
+		t.Fatalf("General history = %+v, missing reply %d", history.Messages, reply.Message.ID)
+	}
+	media, err := store.SearchChannelMedia(ctx, member, channelID, domain.MediaSearchRequest{
+		Categories: []domain.MediaCategory{domain.MediaCategoryPhoto},
+		TopMsgID:   domain.ForumGeneralTopicID,
+		Limit:      10,
+	})
+	if err != nil {
+		t.Fatalf("search general media: %v", err)
+	}
+	if media.Count != 1 || len(media.Messages) != 1 || media.Messages[0].ID != reply.Message.ID {
+		t.Fatalf("General media search = count %d messages %+v, want reply %d", media.Count, media.Messages, reply.Message.ID)
+	}
+}
+
+func TestUnreadPollVoteQueriesFindPollsBeyondHistoryWindow(t *testing.T) {
+	ctx := context.Background()
+	polls := NewPollStore()
+	const owner, friend, channelOwner, channelMember = int64(2001), int64(2002), int64(3001), int64(3002)
+	privatePollID, channelPollID := int64(9001), int64(9002)
+	options := [][]byte{[]byte("a"), []byte("b")}
+	answers := []domain.MessagePollAnswer{{Option: []byte("a"), Text: "A"}, {Option: []byte("b"), Text: "B"}}
+	for _, def := range []domain.PollDefinition{
+		{ID: privatePollID, CreatorUserID: owner, Options: options, Answers: answers},
+		{ID: channelPollID, CreatorUserID: channelOwner, Options: options, Answers: answers},
+	} {
+		if err := polls.CreatePoll(ctx, def); err != nil {
+			t.Fatalf("create poll %d: %v", def.ID, err)
+		}
+	}
+	if err := polls.Vote(privatePollID, friend, [][]byte{[]byte("a")}, 50); err != nil {
+		t.Fatalf("vote private poll: %v", err)
+	}
+	if err := polls.Vote(channelPollID, channelMember, [][]byte{[]byte("a")}, 50); err != nil {
+		t.Fatalf("vote channel poll: %v", err)
+	}
+
+	// Private: poll message id 1 is older than 2100 newer noise messages.
+	messages := NewMessageStore()
+	messages.AttachPollStore(polls)
+	peer := domain.Peer{Type: domain.PeerTypeUser, ID: friend}
+	rows := make([]domain.Message, 0, 2101)
+	rows = append(rows, domain.Message{
+		ID: 1, OwnerUserID: owner, Peer: peer, From: domain.Peer{Type: domain.PeerTypeUser, ID: owner}, Date: 1000,
+		Media: &domain.MessageMedia{Kind: domain.MessageMediaKindPoll, Poll: &domain.MessagePoll{ID: privatePollID, Answers: answers}},
+	})
+	for id := 2; id <= 2101; id++ {
+		rows = append(rows, domain.Message{
+			ID: id, OwnerUserID: owner, Peer: peer, From: domain.Peer{Type: domain.PeerTypeUser, ID: owner},
+			Date: 1000 + id, Body: "noise",
+		})
+	}
+	messages.m[owner] = rows
+	privateList, err := messages.ListUnreadPollVoteMessages(ctx, owner, domain.UnreadPollVotesFilter{Peer: peer, Limit: 10})
+	if err != nil {
+		t.Fatalf("list private unread polls: %v", err)
+	}
+	if privateList.Count != 1 || len(privateList.Messages) != 1 || privateList.Messages[0].ID != 1 {
+		t.Fatalf("private unread polls = count %d messages %+v, want poll message 1", privateList.Count, privateList.Messages)
+	}
+
+	// Channel: same shape over channel messages.
+	channels := NewChannelStore()
+	channels.AttachPollStore(polls)
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: channelOwner, Title: "polls", Megagroup: true,
+		MemberUserIDs: []int64{channelMember}, Date: 1000,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channelID := created.Channel.ID
+	channelRows := make([]domain.ChannelMessage, 0, 2101)
+	channelRows = append(channelRows, domain.ChannelMessage{
+		ChannelID: channelID, ID: 1, SenderUserID: channelOwner,
+		From: domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}, Date: 1000,
+		Media: &domain.MessageMedia{Kind: domain.MessageMediaKindPoll, Poll: &domain.MessagePoll{ID: channelPollID, Answers: answers}},
+	})
+	for id := 2; id <= 2101; id++ {
+		channelRows = append(channelRows, domain.ChannelMessage{
+			ChannelID: channelID, ID: id, SenderUserID: channelMember,
+			From: domain.Peer{Type: domain.PeerTypeUser, ID: channelMember}, Date: 1000 + id, Body: "noise",
+		})
+	}
+	channels.mu.Lock()
+	channels.messages[channelID] = channelRows
+	channels.mu.Unlock()
+	channelList, err := channels.ListChannelUnreadPollVoteMessages(ctx, channelOwner, domain.UnreadPollVotesFilter{
+		Peer: domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}, Limit: 10,
+	})
+	if err != nil {
+		t.Fatalf("list channel unread polls: %v", err)
+	}
+	if channelList.Count != 1 || len(channelList.Messages) != 1 || channelList.Messages[0].ID != 1 {
+		t.Fatalf("channel unread polls = count %d messages %+v, want poll message 1", channelList.Count, channelList.Messages)
+	}
 }
 
 func TestRemovePollOptionKeepsMinimumAnswersAndApplyPollStateClearsAnswers(t *testing.T) {
@@ -163,6 +324,31 @@ func TestMemoryAccountSettingsClonesAutoSaveExceptions(t *testing.T) {
 	again, _, _ = store.GetAccountSettings(ctx, 1001)
 	if !again.AutoSave.Exceptions[0].Settings.Photos {
 		t.Fatal("batch result mutated stored exceptions slice")
+	}
+}
+
+func TestMemoryTranscriptionStoreFeedbackRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	store := NewMessageTranscriptionStore()
+	row, created, err := store.CreateTranscriptionPending(ctx, domain.PendingTranscriptionRequest{
+		DocumentID: 55, TranscriptionID: 77, RequestedBy: 1001,
+		Peer: domain.Peer{Type: domain.PeerTypeUser, ID: 1002}, MsgID: 7,
+	})
+	if err != nil || !created || row.Status != domain.TranscriptionStatusPending {
+		t.Fatalf("create transcription = %+v created=%v err=%v", row, created, err)
+	}
+	if err := store.MarkTranscriptionDone(ctx, 55, "hello"); err != nil {
+		t.Fatalf("mark done: %v", err)
+	}
+	if found, err := store.RateTranscription(ctx, 77, true); err != nil || !found {
+		t.Fatalf("rate transcription found=%v err=%v, want true,nil", found, err)
+	}
+	got, found, err := store.GetTranscription(ctx, 55)
+	if err != nil || !found || got.FeedbackGood == nil || !*got.FeedbackGood {
+		t.Fatalf("transcription after rate = %+v found=%v err=%v, want feedback true", got, found, err)
+	}
+	if found, err := store.RateTranscription(ctx, 78, true); err != nil || found {
+		t.Fatalf("missing transcription rate found=%v err=%v, want false,nil", found, err)
 	}
 }
 

@@ -1,0 +1,1 @@
+DROP TABLE IF EXISTS public.featured_sticker_reads;

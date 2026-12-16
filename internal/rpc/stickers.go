@@ -515,7 +515,10 @@ func (r *Router) featuredStickersForKind(ctx context.Context, hash int64, kind d
 	}
 	catalogHash := featuredStickerSetsHash(visible)
 	viewerUserID, _ := UserIDFrom(ctx)
-	unread := r.featuredStickerUnreadIDs(viewerUserID, visible)
+	unread, err := r.featuredStickerUnreadIDs(ctx, viewerUserID, visible)
+	if err != nil {
+		return nil, internalErr()
+	}
 	responseHash := featuredStickersHashWithUnread(catalogHash, unread)
 	if hash != 0 && hash == responseHash {
 		// Critical perf short-circuit: the catalog and read state are unchanged,
@@ -540,13 +543,21 @@ func (r *Router) featuredStickersForKind(ctx context.Context, hash int64, kind d
 
 const maxFeaturedStickerReadIDs = 10000
 
-func (r *Router) featuredStickerUnreadIDs(userID int64, sets []domain.StickerSet) []int64 {
+func (r *Router) featuredStickerUnreadIDs(ctx context.Context, userID int64, sets []domain.StickerSet) ([]int64, error) {
 	unread := make([]int64, 0, len(sets))
 	if userID == 0 {
-		return unread
+		return unread, nil
 	}
-	r.featuredReadMu.Lock()
-	read := r.featuredRead[userID]
+	read := make(map[int64]struct{})
+	if r.deps.FeaturedStickers != nil {
+		ids, err := r.deps.FeaturedStickers.ListFeaturedStickerReadIDs(ctx, userID, maxFeaturedStickerReadIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			read[id] = struct{}{}
+		}
+	}
 	for _, set := range sets {
 		if set.ID == 0 || set.Archived {
 			continue
@@ -555,30 +566,14 @@ func (r *Router) featuredStickerUnreadIDs(userID int64, sets []domain.StickerSet
 			unread = append(unread, set.ID)
 		}
 	}
-	r.featuredReadMu.Unlock()
-	return unread
+	return unread, nil
 }
 
-func (r *Router) markFeaturedStickersRead(userID int64, ids []int64) {
-	if r == nil || userID == 0 || len(ids) == 0 {
-		return
+func (r *Router) markFeaturedStickersRead(ctx context.Context, userID int64, ids []int64) error {
+	if r == nil || userID == 0 || len(ids) == 0 || r.deps.FeaturedStickers == nil {
+		return nil
 	}
-	r.featuredReadMu.Lock()
-	defer r.featuredReadMu.Unlock()
-	if r.featuredRead == nil {
-		r.featuredRead = make(map[int64]map[int64]struct{})
-	}
-	read := r.featuredRead[userID]
-	if read == nil {
-		read = make(map[int64]struct{}, len(ids))
-		r.featuredRead[userID] = read
-	}
-	for _, id := range ids {
-		if id <= 0 || len(read) >= maxFeaturedStickerReadIDs {
-			continue
-		}
-		read[id] = struct{}{}
-	}
+	return r.deps.FeaturedStickers.MarkFeaturedStickersRead(ctx, userID, ids)
 }
 
 func featuredStickersHashWithUnread(catalogHash int64, unread []int64) int64 {

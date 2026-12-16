@@ -180,7 +180,11 @@ revives the orphaned row to `pending` so the normal confirmation/verification
 path can credit it. Verification checks the canonical receipt height rather
 than requiring the original block number, and a shallow reorg that re-includes
 the transaction at a different height updates the stored block number and
-confirmation count instead of orphaning a valid transfer. Transient lookup
-misses, a removed/unconfigured donation token row, or a missing per-user
-deposit address assignment defer that deposit without orphaning it or blocking
-other deposits on the chain.
+confirmation count instead of orphaning a valid transfer. A transient receipt or
+transaction lookup miss is retried; a deposit whose transaction stays missing
+(`ethereum.NotFound`, e.g. a dropped/replaced transaction) is orphaned after a
+24-hour grace window from `detected_at`. A removed/unconfigured donation token
+row, a changed token contract address for the same symbol (recognized from the
+matching transfer log under another contract), or a missing per-user deposit
+address assignment is treated as operator configuration drift and defers the
+deposit without orphaning it or blocking other deposits on the chain.

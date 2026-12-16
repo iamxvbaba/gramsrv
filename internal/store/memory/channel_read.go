@@ -543,10 +543,12 @@ func channelMentionTopID(msg domain.ChannelMessage) int {
 	if msg.ReplyTo == nil {
 		return 0
 	}
+	// Only reply_to_top_id is topic placement. Reply_to_msg_id in a forum
+	// General-topic reply must not be mistaken for a topic root.
 	if msg.ReplyTo.TopMessageID > 0 {
 		return msg.ReplyTo.TopMessageID
 	}
-	return msg.ReplyTo.MessageID
+	return 0
 }
 
 func (s *ChannelStore) populateChannelMessageUnreadFlagsLocked(viewerUserID int64, messages []domain.ChannelMessage) {

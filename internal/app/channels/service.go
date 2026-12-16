@@ -2049,6 +2049,26 @@ func (s *Service) SetDiscussionGroup(ctx context.Context, userID, broadcastID, g
 	return s.channels.SetDiscussionGroup(ctx, userID, broadcastID, groupID)
 }
 
+// ListUnreadPollVotes returns channel poll messages with unread poll votes
+// directly from the store when the backend implements the optional capability.
+// supported=false asks the RPC layer to use its bounded fallback scan.
+func (s *Service) ListUnreadPollVotes(ctx context.Context, userID int64, filter domain.UnreadPollVotesFilter) (domain.ChannelHistory, bool, error) {
+	if s == nil || s.channels == nil || userID == 0 || filter.Peer.Type != domain.PeerTypeChannel || filter.Peer.ID == 0 {
+		return domain.ChannelHistory{}, false, nil
+	}
+	provider, ok := s.channels.(store.ChannelUnreadPollVoteStore)
+	if !ok {
+		return domain.ChannelHistory{}, false, nil
+	}
+	filter.AddOffset = domain.ClampMessageHistoryAddOffset(filter.AddOffset)
+	filter.Limit = capLimit(filter.Limit, domain.MaxGetMessageIDs)
+	history, err := provider.ListChannelUnreadPollVoteMessages(ctx, userID, filter)
+	if err != nil {
+		return domain.ChannelHistory{}, true, err
+	}
+	return s.filterBotChannelHistory(ctx, userID, history), true, nil
+}
+
 // GetHistory returns a channel/supergroup history page.
 func (s *Service) GetHistory(ctx context.Context, userID int64, filter domain.ChannelHistoryFilter) (domain.ChannelHistory, error) {
 	if s == nil || s.channels == nil || userID == 0 || filter.ChannelID == 0 {

@@ -146,8 +146,183 @@ func TestPurgeDeletedBotPrivateStateStatementsPostgres(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
+	for _, stmt := range []string{
+		`INSERT INTO peer_spam (user_id, peer_type, peer_id) VALUES ($1, 'user', 99)`,
+		`INSERT INTO feed_settings (user_id) VALUES ($1)`,
+		`INSERT INTO feed_hidden_channels (user_id, peer_type, peer_id) VALUES ($1, 'channel', 99)`,
+		`INSERT INTO sim_bind_state (user_id) VALUES ($1)`,
+		`INSERT INTO sim_bind_challenge (user_id, kind) VALUES ($1, 'code')`,
+		`INSERT INTO help_support_info (user_id, message) VALUES ($1, 'support')`,
+		`INSERT INTO featured_sticker_reads (user_id, set_id) VALUES ($1, 123)`,
+	} {
+		if _, err := tx.Exec(ctx, stmt, user.ID); err != nil {
+			t.Fatalf("seed purge table (%s): %v", stmt, err)
+		}
+	}
 	if err := purgeDeletedBotPrivateState(ctx, tx, user.ID, time.Now().UTC()); err != nil {
 		t.Fatalf("purgeDeletedBotPrivateState: %v", err)
+	}
+	for _, table := range []string{"peer_spam", "feed_settings", "feed_hidden_channels", "sim_bind_state", "sim_bind_challenge", "help_support_info", "featured_sticker_reads"} {
+		var count int
+		if err := tx.QueryRow(ctx, `SELECT count(*)::int FROM `+table+` WHERE user_id = $1`, user.ID).Scan(&count); err != nil {
+			t.Fatalf("count %s after purge: %v", table, err)
+		}
+		if count != 0 {
+			t.Fatalf("%s rows after purge = %d, want 0", table, count)
+		}
+	}
+}
+
+func TestFeaturedStickerReadStorePostgres(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	users := NewUserStore(pool)
+	user, err := users.Create(ctx, domain.User{AccessHash: 7501, Phone: "+1889" + randomSuffix(t) + "05", FirstName: "FeaturedReads"})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM featured_sticker_reads WHERE user_id = $1`, user.ID)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, user.ID)
+	})
+	store := NewFeaturedStickerReadStore(pool)
+	if err := store.MarkFeaturedStickersRead(ctx, user.ID, []int64{10, 20, 10}); err != nil {
+		t.Fatalf("mark featured stickers read: %v", err)
+	}
+	ids, err := store.ListFeaturedStickerReadIDs(ctx, user.ID, 10)
+	if err != nil {
+		t.Fatalf("list featured sticker reads: %v", err)
+	}
+	seen := map[int64]bool{}
+	for _, id := range ids {
+		seen[id] = true
+	}
+	if len(ids) != 2 || !seen[10] || !seen[20] {
+		t.Fatalf("featured sticker reads = %v, want {10,20}", ids)
+	}
+	limited, err := store.ListFeaturedStickerReadIDs(ctx, user.ID, 1)
+	if err != nil || len(limited) != 1 {
+		t.Fatalf("limited featured sticker reads = %v err=%v, want one id", limited, err)
+	}
+}
+
+func TestChannelForumGeneralReplyPlacementAndQueriesPostgres(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	suffix := randomSuffix(t)
+	users := NewUserStore(pool)
+	owner, err := users.Create(ctx, domain.User{AccessHash: 7511, Phone: "+1889" + suffix + "06", FirstName: "GeneralOwner"})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	member, err := users.Create(ctx, domain.User{AccessHash: 7512, Phone: "+1889" + suffix + "07", FirstName: "GeneralMember"})
+	if err != nil {
+		t.Fatalf("create member: %v", err)
+	}
+	var channelID int64
+	t.Cleanup(func() {
+		if channelID != 0 {
+			_, _ = pool.Exec(context.Background(), `DELETE FROM channels WHERE id = $1`, channelID)
+		}
+		_, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = ANY($1::bigint[])`, []int64{owner.ID, member.ID})
+	})
+	channels := NewChannelStore(pool)
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner.ID, Title: "General Replies " + suffix, Megagroup: true, Forum: true,
+		MemberUserIDs: []int64{member.ID}, Date: 1700004100,
+	})
+	if err != nil {
+		t.Fatalf("create forum: %v", err)
+	}
+	channelID = created.Channel.ID
+	topicA, err := channels.CreateForumTopic(ctx, domain.CreateChannelForumTopicRequest{
+		UserID: owner.ID, ChannelID: channelID, RandomID: 771001, Title: "Topic A", Date: 1700004101,
+	})
+	if err != nil {
+		t.Fatalf("create topic: %v", err)
+	}
+	channelPeer := domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}
+	root, err := channels.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+		UserID: member.ID, ChannelID: channelID, RandomID: 771010, Message: "general root", Date: 1700004102,
+	})
+	if err != nil {
+		t.Fatalf("send general root: %v", err)
+	}
+	reply, err := channels.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+		UserID: owner.ID, ChannelID: channelID, RandomID: 771011, Message: "general reply", Date: 1700004103,
+		ReplyTo: &domain.MessageReply{MessageID: root.Message.ID, Peer: channelPeer},
+		Media: &domain.MessageMedia{
+			Kind:  domain.MessageMediaKindPhoto,
+			Photo: &domain.Photo{ID: 771122, AccessHash: 7711, DCID: 2, Sizes: []domain.PhotoSize{{Kind: domain.PhotoSizeKindDefault, Type: "m", W: 10, H: 10, Size: 10}}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("send general reply: %v", err)
+	}
+	if reply.Message.ReplyTo == nil || reply.Message.ReplyTo.TopMessageID != 0 || reply.Message.ReplyTo.ForumTopic {
+		t.Fatalf("general reply placement = %+v, want topic-less General reply", reply.Message.ReplyTo)
+	}
+	var storedTop int
+	if err := pool.QueryRow(ctx, `SELECT reply_to_top_id FROM channel_messages WHERE channel_id = $1 AND id = $2`,
+		channelID, reply.Message.ID).Scan(&storedTop); err != nil || storedTop != 0 {
+		t.Fatalf("stored reply_to_top_id = %d err=%v, want 0", storedTop, err)
+	}
+	var mentionTop int
+	if err := pool.QueryRow(ctx, `SELECT top_message_id FROM channel_unread_mentions WHERE user_id = $1 AND channel_id = $2 AND message_id = $3`,
+		member.ID, channelID, reply.Message.ID).Scan(&mentionTop); err != nil || mentionTop != 0 {
+		t.Fatalf("General reply mention top_message_id = %d err=%v, want 0", mentionTop, err)
+	}
+	mentions, err := channels.ListChannelUnreadMentions(ctx, member.ID, domain.ChannelUnreadMentionsFilter{
+		ChannelID: channelID, TopMsgID: domain.ForumGeneralTopicID, Limit: 10,
+	})
+	if err != nil {
+		t.Fatalf("list general mentions: %v", err)
+	}
+	if mentions.Count != 1 || len(mentions.Messages) != 1 || mentions.Messages[0].ID != reply.Message.ID {
+		t.Fatalf("General mentions = count %d messages %+v, want reply %d", mentions.Count, mentions.Messages, reply.Message.ID)
+	}
+	media, err := channels.SearchChannelMedia(ctx, member.ID, channelID, domain.MediaSearchRequest{
+		Categories: []domain.MediaCategory{domain.MediaCategoryPhoto},
+		TopMsgID:   domain.ForumGeneralTopicID,
+		Limit:      10,
+	})
+	if err != nil {
+		t.Fatalf("search general media: %v", err)
+	}
+	if media.Count != 1 || len(media.Messages) != 1 || media.Messages[0].ID != reply.Message.ID {
+		t.Fatalf("General media search = count %d messages %+v, want reply %d", media.Count, media.Messages, reply.Message.ID)
+	}
+	// A General reply whose reply_to_msg_id happens to equal a topic root must
+	// not be attributed to that topic by unread-reaction counters.
+	legacyGeneral, err := channels.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+		UserID: member.ID, ChannelID: channelID, RandomID: 771012, Message: "legacy general", Date: 1700004104,
+	})
+	if err != nil {
+		t.Fatalf("send legacy general: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+UPDATE channel_messages
+SET reply_to_msg_id = $2, reply_to_top_id = 0
+WHERE channel_id = $1 AND id = $3`, channelID, topicA.Topic.TopicID, legacyGeneral.Message.ID); err != nil {
+		t.Fatalf("shape legacy general row: %v", err)
+	}
+	if _, err := channels.SetChannelMessageReactions(ctx, domain.SetChannelMessageReactionsRequest{
+		UserID:    owner.ID,
+		ChannelID: channelID,
+		MessageID: legacyGeneral.Message.ID,
+		Reactions: []domain.MessageReaction{{Type: domain.MessageReactionEmoji, Emoticon: "\U0001f525"}},
+		Date:      1700004105,
+	}); err != nil {
+		t.Fatalf("react to general reply: %v", err)
+	}
+	topics, err := channels.ListForumTopics(ctx, member.ID, domain.ChannelForumTopicFilter{ChannelID: channelID, Limit: 10})
+	if err != nil {
+		t.Fatalf("list forum topics: %v", err)
+	}
+	for _, topic := range topics.Topics {
+		if topic.TopicID == topicA.Topic.TopicID && topic.UnreadReactionsCount != 0 {
+			t.Fatalf("topic A reaction count = %d, want 0 (General reply reaction misattributed)", topic.UnreadReactionsCount)
+		}
 	}
 }
 

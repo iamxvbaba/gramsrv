@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/store"
 )
 
 // SecretChatStore is the in-process implementation of store.SecretChatStore (used as an
@@ -126,6 +127,7 @@ type EncryptedQueueStore struct {
 	delivered   map[int64]map[int64]bool // eventID → deviceAuthKeyID → true
 	nextEventID int64
 	files       map[int64]domain.EncryptedFileRef // file id → snapshot
+	chatStates  store.SecretChatStateSource
 }
 
 type emqDedupKey struct {
@@ -231,6 +233,45 @@ func (s *EncryptedQueueStore) ListUndeliveredStateEvents(_ context.Context, targ
 		}
 		if s.delivered[ev.ID][deviceAuthKeyID] {
 			continue
+		}
+		out = append(out, ev)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+// BindSecretChatStateSource lets the memory queue filter pending invitations
+// using the authoritative in-memory secret chat state.
+func (s *EncryptedQueueStore) BindSecretChatStateSource(source store.SecretChatStateSource) {
+	s.mu.Lock()
+	s.chatStates = source
+	s.mu.Unlock()
+}
+
+func (s *EncryptedQueueStore) ListUndeliveredStateEventsSkippingDisabledInvitations(ctx context.Context, targetUserID, deviceAuthKeyID int64, limit int) ([]domain.EncryptedStateEvent, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if limit <= 0 {
+		limit = 1000
+	}
+	var out []domain.EncryptedStateEvent
+	for _, ev := range s.stateEvents {
+		if ev.TargetUserID != targetUserID {
+			continue
+		}
+		if ev.TargetAuthKeyID != 0 && ev.TargetAuthKeyID != deviceAuthKeyID {
+			continue
+		}
+		if s.delivered[ev.ID][deviceAuthKeyID] {
+			continue
+		}
+		if ev.TargetAuthKeyID == 0 && ev.Type == domain.EncryptedStateEventEncryption && s.chatStates != nil {
+			chat, found, err := s.chatStates.GetSecretChat(ctx, ev.ChatID)
+			if err == nil && found && chat.State == domain.SecretChatStateRequested {
+				continue
+			}
 		}
 		out = append(out, ev)
 		if len(out) >= limit {

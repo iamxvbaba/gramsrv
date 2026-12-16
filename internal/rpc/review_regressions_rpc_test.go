@@ -411,6 +411,185 @@ func TestGetUnreadPollVotesScansBeyondFirstHistoryPage(t *testing.T) {
 	}
 }
 
+type sweepSessions struct {
+	*captureSessions
+	active map[[8]byte]int64
+	closed int
+}
+
+func (s *sweepSessions) ActiveBusinessAuthorizations() map[[8]byte]int64 {
+	out := make(map[[8]byte]int64, len(s.active))
+	for id, userID := range s.active {
+		out[id] = userID
+	}
+	return out
+}
+
+func (s *sweepSessions) CloseSessionsForBusinessAuthKey([8]byte) int {
+	s.mu.Lock()
+	s.userID = 0
+	s.userResolved = true
+	s.mu.Unlock()
+	s.closed++
+	return 1
+}
+
+func TestRouterAuthorizationExpirySweepClosesIdleSession(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	clk := &mutableRPCClock{now: now}
+	auth := &expiringAuthService{userID: 42, found: true, expires: now.Add(time.Minute)}
+	effective := [8]byte{4, 5, 6}
+	sessions := &sweepSessions{
+		captureSessions: &captureSessions{},
+		active:          map[[8]byte]int64{effective: 42},
+	}
+	r := New(Config{}, Deps{Auth: auth, Sessions: sessions}, zaptest.NewLogger(t), clk)
+	ctx := context.Background()
+	if userID, found, err := r.effectiveUserID(ctx, [8]byte{1, 2, 3}, effective, 7); err != nil || !found || userID != 42 {
+		t.Fatalf("prime effectiveUserID = %d,%v,%v", userID, found, err)
+	}
+	// The authorization TTL elapses while the connection stays idle. The sweep
+	// must revoke it without waiting for another inbound RPC.
+	clk.now = now.Add(2 * time.Minute)
+	auth.found = false
+	r.SweepExpiredAuthorizations(ctx)
+	if sessions.closed == 0 {
+		t.Fatal("idle expired authorization session was not closed by sweep")
+	}
+	if snap := sessions.snapshot(); snap.userResolved && snap.userID != 0 {
+		t.Fatalf("edge session still bound after sweep: %+v", snap)
+	}
+}
+
+type rejectingWallpaperStore struct {
+	*memory.PasswordStore
+}
+
+func (s *rejectingWallpaperStore) CreateCustomWallPaper(context.Context, domain.CustomWallPaper) error {
+	return domain.ErrWallPaperInvalid
+}
+
+func TestAccountUploadWallPaperDiscardsDocumentOnInsertFailure(t *testing.T) {
+	ctx := context.Background()
+	files := &fakeFiles{
+		docs:   map[int64]domain.Document{888: {ID: 888, AccessHash: 8, DCID: 2, MimeType: "image/jpeg", Size: 10}},
+		photos: map[int64]domain.Photo{},
+	}
+	store := &rejectingWallpaperStore{PasswordStore: memory.NewPasswordStore()}
+	r := New(Config{}, Deps{
+		Account: appaccount.NewService(store, appaccount.WithAccountAppearance(store)),
+		Files:   files,
+	}, zaptest.NewLogger(t), clock.System)
+	req := &tg.AccountUploadWallPaperRequest{MimeType: "image/jpeg"}
+	req.File = &tg.InputFile{ID: 61, Parts: 1, Name: "wall.jpg"}
+	if _, err := r.onAccountUploadWallPaper(WithUserID(ctx, 1002301), req); !tgerr.Is(err, "WALLPAPER_INVALID") {
+		t.Fatalf("upload wallpaper err = %v, want WALLPAPER_INVALID", err)
+	}
+	if files.createUploadCalls != 1 {
+		t.Fatalf("document create calls = %d, want 1", files.createUploadCalls)
+	}
+	if len(files.discardedDocuments) != 1 || files.discardedDocuments[0] != 888 {
+		t.Fatalf("discarded documents = %v, want [888]", files.discardedDocuments)
+	}
+}
+
+func TestAccountMultiWallPapersApplySavedSettings(t *testing.T) {
+	ctx := context.Background()
+	files := &fakeFiles{docs: map[int64]domain.Document{}, photos: map[int64]domain.Photo{}}
+	store := memory.NewPasswordStore()
+	svc := appaccount.NewService(store, appaccount.WithAccountAppearance(store))
+	r := New(Config{}, Deps{Account: svc, Files: files}, zaptest.NewLogger(t), clock.System)
+	ownerCtx := WithUserID(ctx, 1002401)
+	catalog := tdesktop.WallPapers(0).(*tg.AccountWallPapers)
+	var (
+		catalogInput tg.InputWallPaperClass
+		catalogRef   domain.AccountWallPaperRef
+	)
+	for _, item := range catalog.Wallpapers {
+		value, ok := item.(*tg.WallPaper)
+		if !ok || value.ID == 0 || value.AccessHash == 0 {
+			continue
+		}
+		catalogInput = &tg.InputWallPaper{ID: value.ID, AccessHash: value.AccessHash}
+		catalogRef, _ = wallPaperRefFromTG(item)
+		break
+	}
+	if catalogInput == nil {
+		t.Fatal("default wallpaper catalog has no file wallpaper")
+	}
+	color := 0x654321
+	if err := svc.SaveWallPaper(ownerCtx, 1002401, catalogRef, domain.AccountWallPaperSettings{Blur: true, BackgroundColor: &color}, false); err != nil {
+		t.Fatalf("SaveWallPaper: %v", err)
+	}
+	out, err := r.onAccountGetMultiWallPapers(ownerCtx, &tg.AccountGetMultiWallPapersRequest{Wallpapers: []tg.InputWallPaperClass{catalogInput}})
+	if err != nil {
+		t.Fatalf("getMultiWallPapers: %v", err)
+	}
+	if len(out) != 1 {
+		t.Fatalf("getMultiWallPapers returned %d, want 1", len(out))
+	}
+	wall, ok := out[0].(*tg.WallPaper)
+	if !ok || !wallpaperSettingsMatch(wall, true, &color) {
+		t.Fatalf("getMultiWallPapers wallpaper = %#v, want saved blur/color settings", out[0])
+	}
+}
+
+func TestEncryptedDisabledInvitationStaysUndeliveredUntilReenabled(t *testing.T) {
+	f := newEncryptedFixture(t)
+	auth := &captureAuthService{authorizations: []domain.Authorization{
+		{AuthKeyID: encPartAuthKey, UserID: f.participant.ID, EncryptedRequestsDisabled: true},
+	}}
+	f.router.deps.Auth = auth
+	f.sessions.reset()
+	if _, err := f.router.onMessagesRequestEncryption(f.adminCtx(), &tg.MessagesRequestEncryptionRequest{
+		UserID:   &tg.InputUser{UserID: f.participant.ID, AccessHash: f.participant.AccessHash},
+		GA:       dhParam(1),
+		RandomID: 9931,
+	}); err != nil {
+		t.Fatalf("requestEncryption: %v", err)
+	}
+	// A later event on the same ordered state-event page must still be delivered
+	// while the invitation is skipped out-of-band.
+	laterID, err := f.queue.AppendStateEvent(context.Background(), domain.EncryptedStateEvent{
+		TargetUserID: f.participant.ID, TargetAuthKeyID: 0, ChatID: 9932,
+		Type: domain.EncryptedStateEventRead, MaxDate: 10, Date: 20,
+	})
+	if err != nil {
+		t.Fatalf("append later event: %v", err)
+	}
+	updates, _, eventIDs, _, err := f.router.encryptedStateUpdates(f.participantCtx(), f.participant.ID)
+	if err != nil {
+		t.Fatalf("disabled encryptedStateUpdates: %v", err)
+	}
+	if len(eventIDs) != 1 || eventIDs[0] != laterID {
+		t.Fatalf("disabled acked event ids = %v, want [%d]", eventIDs, laterID)
+	}
+	if len(updates) != 1 {
+		t.Fatalf("disabled updates = %#v, want only later read update", updates)
+	}
+	if _, ok := updates[0].(*tg.UpdateEncryptedMessagesRead); !ok {
+		t.Fatalf("disabled update = %T, want UpdateEncryptedMessagesRead", updates[0])
+	}
+	// The invitation event was not marked delivered: re-enabling the setting
+	// surfaces it on the next difference.
+	auth.authorizations[0].EncryptedRequestsDisabled = false
+	updates, _, _, _, err = f.router.encryptedStateUpdates(f.participantCtx(), f.participant.ID)
+	if err != nil {
+		t.Fatalf("re-enabled encryptedStateUpdates: %v", err)
+	}
+	foundInvitation := false
+	for _, update := range updates {
+		if enc, ok := update.(*tg.UpdateEncryption); ok {
+			if _, ok := enc.Chat.(*tg.EncryptedChatRequested); ok && enc.Chat.GetID() == 9931 {
+				foundInvitation = true
+			}
+		}
+	}
+	if !foundInvitation {
+		t.Fatalf("re-enabled updates = %#v, want pending invitation chat 9931", updates)
+	}
+}
+
 func TestBotAPISetMessageReactionRejectsOverLimit(t *testing.T) {
 	fixture := newBotAPIReceiveFixture(t, false)
 	sent, err := fixture.router.BotAPISendMessage(fixture.ctx, fixture.bot.ID, fixture.owner.ID, "react", nil, nil, false, false, 0)

@@ -2507,6 +2507,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		Widgets:                      widgetStore,
 		WidgetQueries:                widgetQueryStore,
 		Feed:                         feedStore,
+		FeaturedStickers:             postgres.NewFeaturedStickerReadStore(pool),
 		NewsFeed:                     cfg.NewsFeed,
 		PeerSpam:                     postgres.NewPeerSpamStore(pool),
 		StatsGraphCache:              statsGraphCacheStore,
@@ -2769,6 +2770,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 	go router.RunBotAPIEnqueue(ctx)
 	go router.RunPresenceLastSeenBatch(ctx)
 	go router.RunPresenceSweeper(ctx, time.Minute)
+	go router.RunAuthorizationExpirySweeper(ctx, time.Minute)
 	go activeSessions.RunPendingSweeper(ctx, time.Minute)
 	go router.RunPremiumSweeper(ctx, cfg.PremiumSweepInterval, cfg.PremiumSweepBatch)
 	go router.RunAccountLifecycle(ctx, time.Minute, 500)

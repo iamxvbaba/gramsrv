@@ -581,9 +581,24 @@ func (s *ChannelStore) resolveChannelReplyLocked(req domain.SendChannelMessageRe
 	reply := cloneMessageReply(req.ReplyTo)
 	reply.MessageID = target.ID
 	reply.Peer = channelPeer
-	reply.TopMessageID = target.ID
-	if target.ReplyTo != nil && target.ReplyTo.TopMessageID > 0 {
-		reply.TopMessageID = target.ReplyTo.TopMessageID
+	if channel.Forum {
+		// Forum topic placement comes only from reply_to_top_id. A reply to a
+		// General-topic message stays in General (top id 0), even though its
+		// reply_to_msg_id points at that message.
+		reply.TopMessageID = 0
+		if target.ReplyTo != nil && target.ReplyTo.TopMessageID > 0 && target.ReplyTo.TopMessageID != domain.ForumGeneralTopicID {
+			reply.TopMessageID = target.ReplyTo.TopMessageID
+		}
+		if target.ID != domain.ForumGeneralTopicID {
+			if _, ok := s.topics[req.ChannelID][target.ID]; ok {
+				reply.TopMessageID = target.ID
+			}
+		}
+	} else {
+		reply.TopMessageID = target.ID
+		if target.ReplyTo != nil && target.ReplyTo.TopMessageID > 0 {
+			reply.TopMessageID = target.ReplyTo.TopMessageID
+		}
 	}
 	// Same convention as the postgres ChannelStore: top_msg_id is only a topic-placement
 	// hint, not a validity criterion for the reply; reply_to_msg_id already uniquely points
@@ -596,6 +611,9 @@ func (s *ChannelStore) resolveChannelReplyLocked(req domain.SendChannelMessageRe
 				return nil, domain.ErrChannelWriteForbidden
 			}
 			reply.ForumTopic = true
+		} else if !ok {
+			// No such topic row: General is the only topic-less bucket.
+			reply.TopMessageID = 0
 		}
 	}
 	return reply, nil

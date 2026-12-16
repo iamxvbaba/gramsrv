@@ -135,23 +135,128 @@ func (s *Service) GetPhotos(ctx context.Context, ids []int64) ([]domain.Photo, e
 	return out, nil
 }
 
-// GetDocument returns the stored document by id (sticker / file).
-// GetDocumentByHash resolves a previously stored document by its content
-// SHA-256, size and MIME type (messages.getDocumentByHash). Backends that do
-// not index blobs by digest return found=false without error.
-func (s *Service) GetDocumentByHash(ctx context.Context, digest []byte, size int64, mimeType string) (domain.Document, bool, error) {
-	if s == nil || s.media == nil || len(digest) != sha256.Size || size <= 0 || strings.TrimSpace(mimeType) == "" {
-		return domain.Document{}, false, nil
-	}
-	lookup, ok := s.media.(interface {
-		GetDocumentByHash(context.Context, []byte, int64, string) (domain.Document, bool, error)
-	})
-	if !ok {
-		return domain.Document{}, false, nil
-	}
-	return lookup.GetDocumentByHash(ctx, digest, size, mimeType)
+type documentHashKey struct {
+	digest   [sha256.Size]byte
+	size     int64
+	mimeType string
 }
 
+func makeDocumentHashKey(digest []byte, size int64, mimeType string) (documentHashKey, bool) {
+	if len(digest) != sha256.Size || size <= 0 || strings.TrimSpace(mimeType) == "" {
+		return documentHashKey{}, false
+	}
+	var key documentHashKey
+	copy(key.digest[:], digest)
+	key.size = size
+	key.mimeType = mimeType
+	return key, true
+}
+
+func (s *Service) rememberDocumentHash(digest []byte, size int64, mimeType string, docID int64) {
+	key, ok := makeDocumentHashKey(digest, size, mimeType)
+	if !ok || docID == 0 {
+		return
+	}
+	s.documentHashMu.Lock()
+	if s.documentHashIndex == nil {
+		s.documentHashIndex = make(map[documentHashKey]int64)
+	}
+	s.documentHashIndex[key] = docID
+	s.documentHashMu.Unlock()
+}
+
+// GetDocumentByHash resolves a previously stored document by its content
+// SHA-256, size and MIME type (messages.getDocumentByHash). Production
+// PostgreSQL answers from its indexed blob table; backends without that
+// capability fall back to the documents materialized by this service.
+func (s *Service) GetDocumentByHash(ctx context.Context, digest []byte, size int64, mimeType string) (domain.Document, bool, error) {
+	if s == nil || s.media == nil {
+		return domain.Document{}, false, nil
+	}
+	key, valid := makeDocumentHashKey(digest, size, mimeType)
+	if !valid {
+		return domain.Document{}, false, nil
+	}
+	if lookup, ok := s.media.(interface {
+		GetDocumentByHash(context.Context, []byte, int64, string) (domain.Document, bool, error)
+	}); ok {
+		return lookup.GetDocumentByHash(ctx, digest, size, mimeType)
+	}
+	s.documentHashMu.RLock()
+	docID := s.documentHashIndex[key]
+	s.documentHashMu.RUnlock()
+	if docID == 0 {
+		return domain.Document{}, false, nil
+	}
+	doc, found, err := s.media.GetDocument(ctx, docID)
+	if err != nil {
+		return domain.Document{}, false, err
+	}
+	if !found {
+		s.documentHashMu.Lock()
+		if s.documentHashIndex[key] == docID {
+			delete(s.documentHashIndex, key)
+		}
+		s.documentHashMu.Unlock()
+		return domain.Document{}, false, nil
+	}
+	return doc, true, nil
+}
+
+// mediaDocumentDiscarder is the optional MediaStore capability used to remove a
+// document whose owning RPC failed after materialization (for example a custom
+// wallpaper rejected by a concurrent cap/slug race).
+type mediaDocumentDiscarder interface {
+	DeleteUploadedDocument(ctx context.Context, ownerUserID, fileID, docID int64) ([]domain.FileBlob, error)
+}
+
+// DiscardUploadedDocument best-effort removes a freshly materialized uploaded
+// document, its blob index rows, upload receipt, and unreferenced blob objects.
+// Backends without the discard capability keep the old behavior (the periodic
+// storage orphan report/purge reclaims the leftovers).
+func (s *Service) DiscardUploadedDocument(ctx context.Context, file domain.UploadedFileRef, docID int64) error {
+	if s == nil || s.media == nil || docID <= 0 {
+		return nil
+	}
+	discarder, ok := s.media.(mediaDocumentDiscarder)
+	if !ok {
+		return nil
+	}
+	blobs, err := discarder.DeleteUploadedDocument(ctx, file.OwnerUserID, file.FileID, docID)
+	if err != nil {
+		return err
+	}
+	maintenance, ok := s.blobs.(BlobMaintenanceBackend)
+	if !ok || len(blobs) == 0 {
+		return nil
+	}
+	checker, ok := s.media.(blobReferenceChecker)
+	if !ok {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(blobs))
+	for _, blob := range blobs {
+		if blob.ObjectKey == "" || !validBlobObjectKey(blob.ObjectKey) {
+			continue
+		}
+		key := string(blob.Backend) + ":" + blob.ObjectKey
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		refs, err := checker.CountFileBlobReferences(ctx, blob.Backend, blob.ObjectKey)
+		if err != nil || refs > 0 {
+			continue
+		}
+		if err := maintenance.DeleteObject(ctx, blob.ObjectKey); err != nil && s.log != nil {
+			s.log.Debug("discard uploaded document blob failed",
+				zap.String("object_key", blob.ObjectKey), zap.Error(err))
+		}
+	}
+	return nil
+}
+
+// GetDocument returns the stored document by id (sticker / file).
 func (s *Service) GetDocument(ctx context.Context, id int64) (domain.Document, bool, error) {
 	return s.media.GetDocument(ctx, id)
 }
@@ -396,6 +501,11 @@ func (s *Service) CreateDocumentFromUpload(ctx context.Context, file domain.Uplo
 			return domain.Document{}, fmt.Errorf("concurrent upload receipt references missing document %d", receipt.MediaID)
 		}
 		doc = winner
+	}
+	if _, nativeLookup := s.media.(interface {
+		GetDocumentByHash(context.Context, []byte, int64, string) (domain.Document, bool, error)
+	}); !nativeLookup {
+		s.rememberDocumentHash(body.SHA256, body.Size, spec.MimeType, doc.ID)
 	}
 	s.cleanupMaterializedUpload(ctx, file, "document materialized")
 	if spec.Thumb != nil && thumbMaterialized {

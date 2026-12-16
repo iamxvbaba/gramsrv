@@ -428,6 +428,35 @@ func (s *Service) GetMessageByUID(ctx context.Context, userID, uid int64) (domai
 	return list.Messages[0], true, nil
 }
 
+// ListUnreadPollVotes returns private poll messages with unread poll votes
+// directly from the store when the backend implements the optional capability.
+// supported=false asks the RPC layer to use its bounded fallback scan.
+func (s *Service) ListUnreadPollVotes(ctx context.Context, userID int64, filter domain.UnreadPollVotesFilter) (domain.MessageList, bool, error) {
+	if s == nil || s.messages == nil || userID == 0 || filter.Peer.Type != domain.PeerTypeUser || filter.Peer.ID == 0 {
+		return domain.MessageList{}, false, nil
+	}
+	provider, ok := s.messages.(store.MessageUnreadPollVoteStore)
+	if !ok {
+		return domain.MessageList{}, false, nil
+	}
+	filter.AddOffset = domain.ClampMessageHistoryAddOffset(filter.AddOffset)
+	if filter.Limit <= 0 || filter.Limit > domain.MaxGetMessageIDs {
+		filter.Limit = domain.MaxGetMessageIDs
+	}
+	list, err := provider.ListUnreadPollVoteMessages(ctx, userID, filter)
+	if err != nil {
+		return domain.MessageList{}, true, err
+	}
+	if len(list.Messages) == 0 {
+		return list, true, nil
+	}
+	projected, err := s.projectMessageUsers(ctx, userID, list)
+	if err != nil {
+		return domain.MessageList{}, true, err
+	}
+	return projected, true, nil
+}
+
 // GetHistory returns the history messages of a peer for the current account.
 func (s *Service) GetHistory(ctx context.Context, userID int64, filter domain.MessageFilter) (domain.MessageList, error) {
 	return s.list(ctx, userID, filter)

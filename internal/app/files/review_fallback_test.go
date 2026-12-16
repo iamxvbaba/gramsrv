@@ -1,0 +1,46 @@
+package files
+
+import (
+	"context"
+	"crypto/sha256"
+	"testing"
+
+	"telesrv/internal/domain"
+)
+
+func TestGetDocumentByHashFallbackWorksForMemoryMediaStore(t *testing.T) {
+	ctx := context.Background()
+	media := newFakeMediaStore()
+	svc := NewService(media, nil, 2)
+	doc := domain.Document{ID: 777, AccessHash: 77, DCID: 2, MimeType: "image/jpeg", Size: 4}
+	if err := media.PutDocument(ctx, doc); err != nil {
+		t.Fatalf("put document: %v", err)
+	}
+	digest := sha256.Sum256([]byte("data"))
+	svc.rememberDocumentHash(digest[:], 4, "image/jpeg", doc.ID)
+	got, found, err := svc.GetDocumentByHash(ctx, digest[:], 4, "image/jpeg")
+	if err != nil || !found || got.ID != doc.ID {
+		t.Fatalf("GetDocumentByHash fallback = %+v found=%v err=%v, want document %d", got, found, err, doc.ID)
+	}
+	wrong := digest
+	wrong[0] ^= 0xff
+	if _, found, err := svc.GetDocumentByHash(ctx, wrong[:], 4, "image/jpeg"); err != nil || found {
+		t.Fatalf("GetDocumentByHash wrong digest = found:%v err:%v, want not found", found, err)
+	}
+	// A backend with the native capability (PostgreSQL) answers through its
+	// indexed query instead of the fallback map.
+	native := &nativeDocumentHashMediaStore{fakeMediaStore: media}
+	nativeSvc := NewService(native, nil, 2)
+	if _, found, err := nativeSvc.GetDocumentByHash(ctx, digest[:], 4, "image/jpeg"); err != nil || !found {
+		t.Fatalf("native GetDocumentByHash = found:%v err:%v, want found", found, err)
+	}
+}
+
+type nativeDocumentHashMediaStore struct {
+	*fakeMediaStore
+}
+
+func (s *nativeDocumentHashMediaStore) GetDocumentByHash(ctx context.Context, digest []byte, size int64, mimeType string) (domain.Document, bool, error) {
+	doc, found, err := s.fakeMediaStore.GetDocument(ctx, 777)
+	return doc, found, err
+}

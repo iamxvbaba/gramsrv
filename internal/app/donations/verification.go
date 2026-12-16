@@ -27,6 +27,11 @@ const (
 	depositVerificationValid depositVerificationStatus = iota
 	depositVerificationInvalid
 	depositVerificationMissing
+	// depositVerificationConfigDrift means the token registry or the tracked
+	// token contract no longer matches what this deposit was recorded from.
+	// That is operator configuration drift, never proof of a reorg, so the
+	// watcher defers without orphaning.
+	depositVerificationConfigDrift
 )
 
 // Verify the transfer immediately before ledger credit. Confirmation counts
@@ -58,9 +63,11 @@ func verifyDepositCanonical(ctx context.Context, client depositChainReader, d do
 
 // verifyDepositCanonicalStatus checks receipt/header/transfer facts without the
 // confirmation-depth gate and returns the canonical block containing the
-// receipt. A NotFound lookup or missing/unwatchable token configuration is
-// reported as transient (depositVerificationMissing); structural mismatches
-// are explicit invalid evidence and may be orphaned.
+// receipt. A NotFound lookup is depositVerificationMissing (bounded by the
+// watcher's missing-deposit grace window); missing/unwatchable token
+// configuration or a changed tracked contract is
+// depositVerificationConfigDrift; structural mismatches are explicit invalid
+// evidence and may be orphaned.
 func verifyDepositCanonicalStatus(ctx context.Context, client depositChainReader, d domain.DonationDeposit, address string, token domain.DonationToken) (depositVerificationStatus, int64, error) {
 	if d.BlockNumber < 0 || !common.IsHexAddress(address) {
 		return depositVerificationInvalid, -1, nil
@@ -109,19 +116,26 @@ func verifyDepositCanonicalStatus(ctx context.Context, client depositChainReader
 	// A missing, renamed, or not-yet-configured token entry is operator
 	// configuration drift, not proof that the on-chain deposit is invalid.
 	if !token.Watchable() || token.Symbol != d.TokenSymbol || !common.IsHexAddress(token.ContractAddress) {
-		return depositVerificationMissing, -1, nil
+		return depositVerificationConfigDrift, -1, nil
 	}
+	configuredContract := common.HexToAddress(token.ContractAddress)
 	for _, lg := range receipt.Logs {
-		if lg == nil || lg.Removed || int(lg.Index) != d.LogIndex || lg.Address != common.HexToAddress(token.ContractAddress) || len(lg.Topics) != 3 || lg.Topics[0] != erc20TransferSig || len(lg.Data) != 32 {
+		if lg == nil || lg.Removed || int(lg.Index) != d.LogIndex || len(lg.Topics) != 3 || lg.Topics[0] != erc20TransferSig || len(lg.Data) != 32 {
 			continue
 		}
 		if lg.Topics[2] != common.BytesToHash(to.Bytes()) {
 			continue
 		}
-		if new(big.Int).SetBytes(lg.Data).Cmp(amount) == 0 {
-			return depositVerificationValid, canonicalBlock, nil
+		if new(big.Int).SetBytes(lg.Data).Cmp(amount) != 0 {
+			return depositVerificationInvalid, -1, nil
 		}
-		return depositVerificationInvalid, -1, nil
+		if lg.Address != configuredContract {
+			// The exact transfer is present but under a different token contract:
+			// the operator changed the token contract address (or the configured
+			// address is stale), so defer instead of orphaning a valid deposit.
+			return depositVerificationConfigDrift, -1, nil
+		}
+		return depositVerificationValid, canonicalBlock, nil
 	}
 	return depositVerificationInvalid, -1, nil
 }

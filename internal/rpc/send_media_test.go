@@ -48,6 +48,12 @@ type fakeFiles struct {
 	getFileFound       bool
 	getFileCalls       int
 	ensureAvatarErr    error
+	discardedDocuments []int64
+}
+
+func (f *fakeFiles) DiscardUploadedDocument(_ context.Context, _ domain.UploadedFileRef, docID int64) error {
+	f.discardedDocuments = append(f.discardedDocuments, docID)
+	return nil
 }
 
 type fakeProfilePhotoKey struct {

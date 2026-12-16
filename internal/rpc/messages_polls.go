@@ -351,6 +351,17 @@ type privatePollSidesService interface {
 	GetMessagePollSides(ctx context.Context, userID int64, peer domain.Peer, messageID, now int) (domain.PrivateMessagePollResult, error)
 }
 
+// channelUnreadPollVotesService and messageUnreadPollVotesService are optional
+// production services that answer messages.getUnreadPollVotes directly from
+// storage instead of the bounded history scan fallback.
+type channelUnreadPollVotesService interface {
+	ListUnreadPollVotes(ctx context.Context, userID int64, filter domain.UnreadPollVotesFilter) (domain.ChannelHistory, bool, error)
+}
+
+type messageUnreadPollVotesService interface {
+	ListUnreadPollVotes(ctx context.Context, userID int64, filter domain.UnreadPollVotesFilter) (domain.MessageList, bool, error)
+}
+
 func nextOpenPollOption(existing [][]byte, text string) []byte {
 	used := make(map[byte]struct{}, len(existing))
 	for _, option := range existing {
@@ -497,6 +508,40 @@ func (r *Router) onMessagesGetUnreadPollVotes(ctx context.Context, req *tg.Messa
 	}
 	if limit > 100 {
 		limit = 100
+	}
+	pollFilter := domain.UnreadPollVotesFilter{
+		Peer:      peer,
+		TopMsgID:  topMsgID,
+		ReadDate:  readDate,
+		OffsetID:  req.OffsetID,
+		AddOffset: domain.ClampMessageHistoryAddOffset(req.AddOffset),
+		Limit:     limit,
+		MaxID:     req.MaxID,
+		MinID:     req.MinID,
+	}
+	if peer.Type == domain.PeerTypeChannel && r.deps.Channels != nil {
+		if provider, ok := r.deps.Channels.(channelUnreadPollVotesService); ok {
+			history, supported, err := provider.ListUnreadPollVotes(ctx, userID, pollFilter)
+			if err != nil {
+				return nil, channelInvalidErr(err)
+			}
+			if supported {
+				history = r.enrichChannelHistory(ctx, userID, history)
+				return r.tgChannelHistoryMessages(ctx, userID, history), nil
+			}
+		}
+	}
+	if peer.Type == domain.PeerTypeUser && r.deps.Messages != nil {
+		if provider, ok := r.deps.Messages.(messageUnreadPollVotesService); ok {
+			list, supported, err := provider.ListUnreadPollVotes(ctx, userID, pollFilter)
+			if err != nil {
+				return nil, internalErr()
+			}
+			if supported {
+				list = r.enrichMessageList(ctx, userID, list)
+				return r.tgMessagesMessages(ctx, userID, list), nil
+			}
+		}
 	}
 	filterPollMessages := func(ids []int64) (map[int64]bool, error) {
 		if len(ids) == 0 {

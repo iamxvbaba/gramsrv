@@ -9,6 +9,7 @@ import (
 	"go.uber.org/zap/zaptest"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/store/memory"
 )
 
 func featuredStickerRouter(t *testing.T) *Router {
@@ -27,7 +28,7 @@ func featuredStickerRouter(t *testing.T) *Router {
 			},
 		},
 	}
-	return New(Config{}, Deps{Files: files}, zaptest.NewLogger(t), clock.System)
+	return New(Config{}, Deps{Files: files, FeaturedStickers: memory.NewFeaturedStickerReadStore()}, zaptest.NewLogger(t), clock.System)
 }
 
 func TestMessagesGetOldFeaturedStickersPagesByOffsetLimit(t *testing.T) {

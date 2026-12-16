@@ -34,6 +34,21 @@ type SecretChatStore interface {
 	ListActiveSecretChatsByAuthKey(ctx context.Context, authKeyID int64) ([]domain.SecretChat, error)
 }
 
+// SecretChatStateSource is the minimal secret-chat lookup used by filtered
+// state-event delivery.
+type SecretChatStateSource interface {
+	GetSecretChat(ctx context.Context, chatID int) (domain.SecretChat, bool, error)
+}
+
+// EncryptedStateEventFilterStore is an optional EncryptedQueueStore capability
+// that omits account-level pending secret-chat invitations while the device has
+// encrypted requests disabled. Omitting them out-of-band keeps later events
+// unblocked without marking the invitation delivered, so re-enabling the
+// setting can still surface it.
+type EncryptedStateEventFilterStore interface {
+	ListUndeliveredStateEventsSkippingDisabledInvitations(ctx context.Context, targetUserID, deviceAuthKeyID int64, limit int) ([]domain.EncryptedStateEvent, error)
+}
+
 // EncryptedQueueStore persists the secret chat qts delivery queue (device-level, dual
 // memory/postgres implementations). updateNewEncryptedMessage delivers by the receiving
 // device's qts sequence; qts allocation + queue write + reserved watermark advance complete in a

@@ -211,7 +211,13 @@ func (r *Router) encryptedStateUpdates(ctx context.Context, userID int64) (updat
 	if !ok {
 		return nil, nil, nil, false, nil
 	}
-	events, err := r.deps.SecretChats.ListStateEvents(ctx, userID, deviceKey, encryptedDifferencePageSize+1)
+	encryptedDisabled, _ := r.currentAuthorizationSettings(ctx)
+	var events []domain.EncryptedStateEvent
+	if filtered, ok := r.deps.SecretChats.(secretChatStateEventSettingsService); ok {
+		events, err = filtered.ListStateEventsForSettings(ctx, userID, deviceKey, encryptedDisabled, encryptedDifferencePageSize+1)
+	} else {
+		events, err = r.deps.SecretChats.ListStateEvents(ctx, userID, deviceKey, encryptedDifferencePageSize+1)
+	}
 	if err != nil {
 		return nil, nil, nil, false, err
 	}
@@ -222,7 +228,6 @@ func (r *Router) encryptedStateUpdates(ctx context.Context, userID int64) (updat
 	if partial {
 		events = events[:encryptedDifferencePageSize]
 	}
-	encryptedDisabled, _ := r.currentAuthorizationSettings(ctx)
 	seenEncryption := make(map[int]struct{})
 	for _, ev := range events {
 		switch ev.Type {
@@ -232,10 +237,9 @@ func (r *Router) encryptedStateUpdates(ctx context.Context, userID int64) (updat
 				continue
 			}
 			if encryptedDisabled && ev.TargetAuthKeyID == 0 && chat.State == domain.SecretChatStateRequested {
-				// This device disabled receiving encrypted chats: acknowledge the
-				// skipped invitation marker so it cannot head-of-line block later
-				// encrypted events on the same ordered page.
-				eventIDs = append(eventIDs, ev.ID)
+				// Filtered backends already omit this event out-of-band. If a
+				// lightweight test service still returned it, skip it without
+				// marking it delivered or blocking the rest of the page.
 				continue
 			}
 			eventIDs = append(eventIDs, ev.ID)

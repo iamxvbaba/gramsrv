@@ -100,16 +100,25 @@ func (s *Service) SetFileCompletionHandler(handler func(ctx context.Context, use
 }
 
 // RateTranscription persists thumbs-up/down feedback for a completed
-// transcription identified by its public transcription id.
-func (s *Service) RateTranscription(ctx context.Context, userID int64, transcriptionID int64, good bool) error {
-	if s == nil || s.store == nil || userID <= 0 || transcriptionID <= 0 {
+// transcription identified by its public transcription id. The verified voice
+// document must own that transcription id so a caller cannot rate another
+// document's transcription by supplying its id.
+func (s *Service) RateTranscription(ctx context.Context, userID int64, documentID int64, transcriptionID int64, good bool) error {
+	if s == nil || s.store == nil || userID <= 0 || documentID <= 0 || transcriptionID <= 0 {
+		return ErrDocument
+	}
+	row, found, err := s.store.GetTranscription(ctx, documentID)
+	if err != nil {
+		return err
+	}
+	if !found || row.Status != domain.TranscriptionStatusDone || row.TranscriptionID != transcriptionID {
 		return ErrDocument
 	}
 	feedback, ok := s.store.(store.TranscriptionFeedbackStore)
 	if !ok {
 		return ErrUnavailable
 	}
-	found, err := feedback.RateTranscription(ctx, transcriptionID, good)
+	found, err = feedback.RateTranscription(ctx, transcriptionID, good)
 	if err != nil {
 		return err
 	}
