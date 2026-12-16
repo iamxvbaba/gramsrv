@@ -1392,6 +1392,15 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		WithChannelUpdateRetention(channelStore).
 		WithOrphanAuthKeyRetention(authKeyStore, activeSessions, cfg.OrphanAuthKeyRetention).
 		Run(ctx)
+	go maintenance.NewStatsRollupWorker(
+		channelStore,
+		"stats-rollup",
+		logger.Named("maintenance").Named("stats-rollups"),
+		5*time.Minute,
+		2,
+		100,
+		300,
+	).Run(ctx)
 	go filesapp.NewUploadPartGCWorker(filesService, logger.Named("files").Named("upload_gc"),
 		cfg.UploadPartTTL,
 		cfg.UploadPartGCInterval,

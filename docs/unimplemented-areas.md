@@ -180,8 +180,18 @@ point-in-time baseline, and the method-gap guard test in
   `20261203040029_stats_graph_cache`) keyed by the signed zoom-token claim;
   ownership/channel checks still run before a cache hit, expired rows are
   reclaimed by the retention worker, and `TELESRV_STATS_TOKEN_SECRET` can be
-  shared across instances so tokens validate cluster-wide. Remaining Stats-B/C
-  dimensions (daily rollups and broader event-table retention) are still open.
+  shared across instances so tokens validate cluster-wide. Daily rollups are
+  materialized in `channel_stats_daily` with lease rows in
+  `channel_stats_rollup_leases` (migration
+  `20261203040030_channel_stats_rollups`): a lease-protected worker refreshes
+  recent complete UTC days for a bounded channel page, `RefreshChannelStatsRollups`
+  supports explicit historical backfill, and memory/PostgreSQL share the same
+  idempotent `(channel_id, day)` upsert and rollup-overlay semantics
+  (`domain.ApplyChannelStatsRollups`). Complete UTC-day buckets are overlaid
+  from rollups; partial boundary days, period-level metrics, and unavailable
+  rollup days still use the bounded direct queries. Remaining Stats-B/C
+  dimensions (routing broader period-level queries through rollups and
+  broader event-table retention) are still open.
 - **Still open**: story live/startLive, poll subscribers-only/country vote
   restrictions (product policy), TON proof (already verified in app/wallet;
   OAuth session path uses the session
@@ -745,8 +755,11 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 > bounded-TTL cache (`stats_graph_cache`, migration `20261203040029`) with
 > ownership revalidation before hits and retention-worker cleanup, and the
 > signing secret is configurable via `TELESRV_STATS_TOKEN_SECRET` for
-> multi-instance token validation. Remaining Stage-B/C rows stay open: IV
-> telemetry, daily rollups, and broader event-table retention.
+> multi-instance token validation. Daily rollups (`channel_stats_daily`,
+> migration `20261203040030`) are written by a lease-protected worker/backfill
+> path and overlaid for complete UTC-day buckets in both stores. Remaining
+> Stage-B/C rows stay open: IV telemetry, routing broader period-level queries
+> through rollups, and broader event-table retention.
 
 #### `stats.broadcastStats`
 
@@ -806,8 +819,8 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 | Dark theme | Ignored | Palette selection based on `dark` flag | A |
 | `loadAsyncGraph` / `zoom_token` | Signed/bounded token encoding query parameters + zoom `X`, ownership/channel checks on every load, and a shared bounded-TTL `stats_graph_cache` result cache (`TELESRV_STATS_TOKEN_SECRET` enables cross-instance token validation; expired entries reclaimed by retention) | Signed/bounded token, validated ownership, DB-backed bounded cache; `statsGraphAsync` only if generation becomes asynchronous | B (implemented 2026-12-16) |
 | Period/zoom bounds | Fixed 7 days / max 31 | Client-compatible period/zoom with bounded horizon and query budgets | A/B |
-| Large-channel scaling | Ad-hoc scans, member loop in Go, correlated subqueries | Day buckets/dimension rollups, required indexes, cached/async generation, query-count tests | B |
-| Retention/backfill | None | Decide stats horizon (e.g. 31/90 days or official client range), backfill existing schema, prune event/rollup tables safely | B/C |
+| Large-channel scaling | Complete UTC-day buckets can be served from `channel_stats_daily` rollups written by a lease-protected worker/explicit backfill; partial boundary days and period-level aggregates still run bounded direct queries | Rollups for day series (implemented 2026-12-16), plus rollup-backed period aggregates and query-count tests for large channels | B (partial) |
+| Retention/backfill | Explicit `RefreshChannelStatsRollups` backfill + worker refresh of recent days; async graph cache cleanup wired; broader event-table retention horizon not decided | Decide stats horizon (e.g. 31/90 days or official client range), backfill existing schema, prune event/rollup tables safely | B/C (partial) |
 
 ### 2.3 Required data model and telemetry changes (Stats-B)
 
@@ -899,12 +912,21 @@ migration 0123; current working-tree migrations reach
      muted count, messages, viewers, posters, views, shares, reactions,
      story views/shares/reactions, etc.) plus dimension tables/rows for
      source/language/reaction-emotion/message-type/hour/weekday/actions.
+     Status (2026-12-16): `channel_stats_daily` stores the full
+     `ChannelStatsDay` JSON snapshot (including source/kind/reaction-emotion
+     arrays) plus the 24-slot activity histogram; lease rows live in
+     `channel_stats_rollup_leases`.
    - Populate incrementally by a bounded stats worker and lazily/backfill for
      existing channels; idempotent upserts keyed by `(channel_id, day, ...)`.
+     Status: worker refreshes recent complete days for a bounded channel page;
+     `RefreshChannelStatsRollups` provides explicit historical backfill.
    - Use distributed locking/lease protection for multiple instances; cache
      graph responses/tokens with bounded TTL.
+     Status: lease protection and shared `stats_graph_cache` are implemented.
    - Make queries read rollups for ranges beyond the ad-hoc bounded window;
      retain direct queries for small windows/tests to compare parity.
+     Status: complete UTC-day buckets overlay from rollups; partial boundary
+     days and period-level aggregates still use direct queries.
 
 9. **Graph/Zoom infrastructure**
    - Move graph building out of ad hoc RPC helpers into a typed emitter

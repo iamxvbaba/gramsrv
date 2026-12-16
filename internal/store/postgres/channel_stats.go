@@ -23,8 +23,24 @@ func (s *ChannelStore) GetChannelStats(ctx context.Context, req domain.ChannelSt
 	if member.Role != domain.ChannelRoleCreator && member.Role != domain.ChannelRoleAdmin {
 		return domain.ChannelStats{}, domain.ErrChannelAdminRequired
 	}
+	stats, err := s.buildChannelStats(ctx, channel, req.Period)
+	if err != nil {
+		return domain.ChannelStats{}, err
+	}
+	rollups, err := s.GetChannelStatsRollups(ctx, req.ChannelID, req.Period)
+	if err != nil {
+		return domain.ChannelStats{}, err
+	}
+	domain.ApplyChannelStatsRollups(&stats, rollups)
+	return stats, nil
+}
 
-	stats := domain.ChannelStats{Channel: channel, Period: req.Period}
+// buildChannelStats computes channel statistics directly without caller
+// authorization. The rollup refresh path calls it with a single UTC-day
+// period, while GetChannelStats layers available rollups on top.
+func (s *ChannelStore) buildChannelStats(ctx context.Context, channel domain.Channel, period domain.StatsPeriod) (domain.ChannelStats, error) {
+	req := domain.ChannelStatsRequest{ChannelID: channel.ID, Period: period}
+	stats := domain.ChannelStats{Channel: channel, Period: period}
 	days, dayIndex := newPGStatsDays(req.Period)
 	previousMin := req.Period.PreviousMinDate()
 

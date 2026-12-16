@@ -1,0 +1,135 @@
+package memory
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"time"
+
+	"telesrv/internal/domain"
+	"telesrv/internal/store"
+)
+
+var _ store.ChannelStatsRollupStore = (*ChannelStore)(nil)
+
+// RefreshChannelStatsRollups materializes complete UTC-day snapshots for one
+// channel under an in-memory lease mirroring the PostgreSQL implementation.
+func (s *ChannelStore) RefreshChannelStatsRollups(ctx context.Context, req domain.ChannelStatsRollupRefreshRequest) (domain.ChannelStatsRollupRefreshResult, error) {
+	if req.ChannelID == 0 || !req.Period.Valid() || req.Period.MinDate%86400 != 0 || req.Period.MaxDate%86400 != 0 ||
+		req.Owner == "" || req.LeaseTTL <= 0 {
+		return domain.ChannelStatsRollupRefreshResult{}, domain.ErrChannelInvalid
+	}
+	now := req.Now
+	if now <= 0 {
+		now = int(time.Now().Unix())
+	}
+	key := fmt.Sprintf("stats_rollup:%d:%d:%d", req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
+	s.mu.Lock()
+	if existing, ok := s.statsRollupLeases[key]; ok && existing.expires > now {
+		s.mu.Unlock()
+		return domain.ChannelStatsRollupRefreshResult{Acquired: false}, nil
+	}
+	s.statsRollupLeases[key] = memoryStatsRollupLease{owner: req.Owner, expires: now + req.LeaseTTL}
+	channel, exists := s.channels[req.ChannelID]
+	if exists && channel.Deleted {
+		exists = false
+	}
+	var viewerID int64
+	if exists {
+		for userID, member := range s.members[req.ChannelID] {
+			if member.Status == domain.ChannelMemberActive &&
+				(member.Role == domain.ChannelRoleCreator || member.Role == domain.ChannelRoleAdmin) {
+				if viewerID == 0 || member.Role == domain.ChannelRoleCreator {
+					viewerID = userID
+					if member.Role == domain.ChannelRoleCreator {
+						break
+					}
+				}
+			}
+		}
+	}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		if lease, ok := s.statsRollupLeases[key]; ok && lease.owner == req.Owner {
+			delete(s.statsRollupLeases, key)
+		}
+		s.mu.Unlock()
+	}()
+	if !exists {
+		return domain.ChannelStatsRollupRefreshResult{}, domain.ErrChannelInvalid
+	}
+	if viewerID == 0 {
+		return domain.ChannelStatsRollupRefreshResult{}, domain.ErrChannelAdminRequired
+	}
+	written := 0
+	for dayStart := req.Period.MinDate; dayStart < req.Period.MaxDate; dayStart += 86400 {
+		dayPeriod := domain.StatsPeriod{MinDate: dayStart, MaxDate: dayStart + 86400}
+		stats, err := s.getChannelStats(ctx, domain.ChannelStatsRequest{
+			ViewerUserID: viewerID, ChannelID: req.ChannelID, Period: dayPeriod,
+		}, false)
+		if err != nil {
+			return domain.ChannelStatsRollupRefreshResult{}, err
+		}
+		if len(stats.Days) == 0 {
+			continue
+		}
+		rollup := domain.ChannelStatsRollupDay{
+			Day:   domain.CloneChannelStatsDay(stats.Days[0]),
+			Hours: append([]int(nil), stats.TopHours...),
+		}
+		s.mu.Lock()
+		if s.statsRollups == nil {
+			s.statsRollups = make(map[int64]map[int]domain.ChannelStatsRollupDay)
+		}
+		if s.statsRollups[req.ChannelID] == nil {
+			s.statsRollups[req.ChannelID] = make(map[int]domain.ChannelStatsRollupDay)
+		}
+		s.statsRollups[req.ChannelID][rollup.Day.Date] = domain.CloneChannelStatsRollupDay(rollup)
+		s.mu.Unlock()
+		written++
+	}
+	return domain.ChannelStatsRollupRefreshResult{Acquired: true, DaysWritten: written}, nil
+}
+
+func (s *ChannelStore) GetChannelStatsRollups(_ context.Context, channelID int64, period domain.StatsPeriod) ([]domain.ChannelStatsRollupDay, error) {
+	if channelID == 0 || !period.Valid() {
+		return nil, domain.ErrChannelInvalid
+	}
+	dayStart := period.MinDate - period.MinDate%86400
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	byDay := s.statsRollups[channelID]
+	if len(byDay) == 0 {
+		return nil, nil
+	}
+	out := make([]domain.ChannelStatsRollupDay, 0, len(byDay))
+	for day, rollup := range byDay {
+		if day < dayStart || day >= period.MaxDate {
+			continue
+		}
+		out = append(out, domain.CloneChannelStatsRollupDay(rollup))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Day.Date < out[j].Day.Date })
+	return out, nil
+}
+
+func (s *ChannelStore) ListChannelStatsRollupChannelIDs(_ context.Context, afterID int64, limit int) ([]int64, error) {
+	if limit <= 0 {
+		return nil, domain.ErrChannelInvalid
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]int64, 0, limit)
+	for id, channel := range s.channels {
+		if channel.Deleted || id <= afterID {
+			continue
+		}
+		out = append(out, id)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}

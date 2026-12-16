@@ -131,6 +131,15 @@ type ChannelStore struct {
 	storyStore  *StoryStore
 	notifyStore *PasswordStore
 	userStore   *UserStore
+	// statsRollups materializes complete UTC-day channel stats snapshots;
+	// statsRollupLeases mirrors the PostgreSQL lease table used by the worker.
+	statsRollups      map[int64]map[int]domain.ChannelStatsRollupDay
+	statsRollupLeases map[string]memoryStatsRollupLease
+}
+
+type memoryStatsRollupLease struct {
+	owner   string
+	expires int
 }
 
 type memoryChannelMessageView struct {
@@ -217,5 +226,7 @@ func NewChannelStore() *ChannelStore {
 		boostSlots:             make(map[boostSlotKey]domain.PremiumBoostSlot),
 		readMarks:              make(map[int64]channelReadWatermark),
 		topicReads:             make(map[int64]map[int64]map[int]memoryTopicRead),
+		statsRollups:           make(map[int64]map[int]domain.ChannelStatsRollupDay),
+		statsRollupLeases:      make(map[string]memoryStatsRollupLease),
 	}
 }

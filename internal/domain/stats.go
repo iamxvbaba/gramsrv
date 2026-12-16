@@ -345,6 +345,110 @@ type ChannelStatsRequest struct {
 	Period       StatsPeriod
 }
 
+// ChannelStatsRollupDay is one materialized UTC-day snapshot for a channel.
+// Day is the same shape returned by direct stats aggregation, and Hours holds
+// the 24-slot activity histogram selected for the channel kind (view hours for
+// broadcast channels, message hours for megagroups).
+type ChannelStatsRollupDay struct {
+	Day   ChannelStatsDay `json:"day"`
+	Hours []int           `json:"hours,omitempty"`
+}
+
+// ChannelStatsRollupRefreshRequest asks a store to materialize complete UTC
+// days for one channel under a distributed lease. Period must be day aligned
+// for deterministic per-day snapshots.
+type ChannelStatsRollupRefreshRequest struct {
+	ChannelID int64
+	Period    StatsPeriod
+	Owner     string
+	LeaseTTL  int
+	Now       int
+}
+
+// ChannelStatsRollupRefreshResult reports whether the lease was acquired and
+// how many day snapshots were written.
+type ChannelStatsRollupRefreshResult struct {
+	Acquired    bool
+	DaysWritten int
+}
+
+// CloneChannelStatsDay returns a deep copy of a day bucket.
+func CloneChannelStatsDay(day ChannelStatsDay) ChannelStatsDay {
+	clone := day
+	clone.ByReaction = append([]StatsReactionCount(nil), day.ByReaction...)
+	clone.MessageKinds = append([]StatsMessageKindCount(nil), day.MessageKinds...)
+	clone.NewSources = append([]ChannelStatsSourceCount(nil), day.NewSources...)
+	clone.ViewSources = append([]ChannelStatsViewSourceCount(nil), day.ViewSources...)
+	clone.StoryByReaction = append([]StatsReactionCount(nil), day.StoryByReaction...)
+	return clone
+}
+
+// CloneChannelStatsRollupDay returns a deep copy of one rollup row.
+func CloneChannelStatsRollupDay(rollup ChannelStatsRollupDay) ChannelStatsRollupDay {
+	return ChannelStatsRollupDay{
+		Day:   CloneChannelStatsDay(rollup.Day),
+		Hours: append([]int(nil), rollup.Hours...),
+	}
+}
+
+// ApplyChannelStatsRollups overlays materialized day snapshots onto a
+// directly-computed stats result. Only fully-covered UTC-day buckets are
+// replaced, so partial boundary days keep their direct event-time values.
+// When every requested day is covered, the period TopHours and Weekdays
+// aggregates are also rebuilt from the rollup rows. The return value is the
+// number of replaced days.
+func ApplyChannelStatsRollups(stats *ChannelStats, rollups []ChannelStatsRollupDay) int {
+	if stats == nil || len(rollups) == 0 || len(stats.Days) == 0 {
+		return 0
+	}
+	byDate := make(map[int]ChannelStatsRollupDay, len(rollups))
+	for _, rollup := range rollups {
+		if rollup.Day.Date != 0 {
+			byDate[rollup.Day.Date] = rollup
+		}
+	}
+	replaced := 0
+	used := make([]ChannelStatsRollupDay, 0, len(stats.Days))
+	for i := range stats.Days {
+		day := stats.Days[i]
+		if day.Date < stats.Period.MinDate || day.Date+86400 > stats.Period.MaxDate {
+			continue
+		}
+		rollup, ok := byDate[day.Date]
+		if !ok {
+			continue
+		}
+		stats.Days[i] = CloneChannelStatsDay(rollup.Day)
+		replaced++
+		used = append(used, rollup)
+	}
+	if replaced == 0 || replaced != len(stats.Days) {
+		return replaced
+	}
+	weekdays := make([]int, 7)
+	hours := make([]int, 24)
+	hoursComplete := true
+	for _, rollup := range used {
+		weekday := (rollup.Day.Date/86400 + 4) % 7
+		if weekday < 0 || weekday >= 7 {
+			continue
+		}
+		weekdays[weekday] += rollup.Day.Messages
+		if len(rollup.Hours) != 24 {
+			hoursComplete = false
+			continue
+		}
+		for i := 0; i < 24; i++ {
+			hours[i] += rollup.Hours[i]
+		}
+	}
+	stats.Weekdays = weekdays
+	if hoursComplete {
+		stats.TopHours = hours
+	}
+	return replaced
+}
+
 // ChannelMessageStats contains event-time view and reaction buckets for one
 // existing channel message.
 type ChannelMessageStats struct {

@@ -9,7 +9,11 @@ import (
 	"telesrv/internal/domain"
 )
 
-func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStatsRequest) (domain.ChannelStats, error) {
+func (s *ChannelStore) GetChannelStats(ctx context.Context, req domain.ChannelStatsRequest) (domain.ChannelStats, error) {
+	return s.getChannelStats(ctx, req, true)
+}
+
+func (s *ChannelStore) getChannelStats(ctx context.Context, req domain.ChannelStatsRequest, applyRollups bool) (domain.ChannelStats, error) {
 	if req.ViewerUserID == 0 || req.ChannelID == 0 || !req.Period.Valid() {
 		return domain.ChannelStats{}, domain.ErrChannelInvalid
 	}
@@ -336,6 +340,13 @@ func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStat
 	} else {
 		total := len(activeMemberIDs)
 		stats.EnabledNotifications = domain.StatsPercentValue{Part: float64(total), Total: float64(total)}
+	}
+	if applyRollups {
+		rollups, err := s.GetChannelStatsRollups(ctx, req.ChannelID, req.Period)
+		if err != nil {
+			return domain.ChannelStats{}, err
+		}
+		domain.ApplyChannelStatsRollups(&stats, rollups)
 	}
 	return stats, nil
 }
