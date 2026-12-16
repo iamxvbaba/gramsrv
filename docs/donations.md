@@ -172,8 +172,6 @@ required), the same pattern as Premium plan edits.
 - **Manual, operator-triggered sweep** of accumulated funds out of
   per-user deposit addresses into a treasury address. `Wallet.PrivateKeyHex`
   exists for this; nothing calls it yet.
-- **Reorg handling.** A deposit currently only moves forward
-  (`pending → confirmed → credited`); there is no `orphaned` transition yet
-  if a block gets reorganized out before reaching depth. Ganache/Sepolia
-  testing at low confirmation counts makes this more likely to matter in
-  practice than it will once mainnet chains (12+ confirmations) are enabled.
+
+Reorg/orphan handling is implemented: pending and confirmed non-canonical
+transfers transition to `orphaned` and are never credited.

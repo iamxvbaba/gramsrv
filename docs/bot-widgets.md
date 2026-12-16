@@ -130,8 +130,9 @@ server does and the deliberate limits.
 - `channels.toggleForum` models only the list and tabs layouts: enabling a forum
   with `sidebar=true` fails closed (the author's Layer 233 decision is unchanged),
   and `channel.forum_sidebar` is never emitted.
-- TON widget signing is not implemented: `wallet.tonConnect*` still refuses with
-  `WALLET_UNAVAILABLE`.
+- TON widget signing is not implemented. `wallet.tonConnect*` works when TON
+  Connect is configured and fails closed with `WALLET_UNAVAILABLE` only when
+  the backend is absent, but it does not cover bot widget signing.
 - `updateBotProfileWidget` after a public-data edit is a best-effort hint to the
   bot account's own sessions, not a fan-out to every viewer (the viewer set of a
   bot profile is not enumerable). A viewer that misses it re-fetches `userFull`,

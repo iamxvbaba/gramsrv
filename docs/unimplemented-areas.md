@@ -1,12 +1,14 @@
 # Unimplemented and partial areas
 
 Snapshot date: 2026-12-16
-Branch: `feat/botapi-unimplemented-methods`
-HEAD: `ff3a2e63` (`feat(botapi): implement remaining Bot API methods`)
+Branch: `feat/unimplemented-stage2-continued`
+Updated: current re-inventory after Stage 0/1 and the implementable Stage 2 work
 
 This document inventories unimplemented or partially implemented areas in the
 repository and proposes a staged implementation plan. It is a point-in-time
-snapshot; counts and line numbers will drift as code changes.
+snapshot; counts and line numbers will drift as code changes. The remaining
+product-dependent areas are documented here for future area-by-area PRs and are
+not blocking current work.
 
 ## How this was produced
 
@@ -21,16 +23,21 @@ snapshot; counts and line numbers will drift as code changes.
 - Cross-checked feature-level "not implemented / deliberate non-goal" sections
   in `docs/`.
 
-Headline results:
+Headline results (current tree):
 
-- **127 canonical MTProto methods have no registered handler** and fall through
-  to `500 NOT_IMPLEMENTED` via `Router.fallback`.
-- Many registered methods are explicit compatibility stubs, validation-only
-  no-ops, or empty-result placeholders.
-- The HTTP Bot API lists **99 methods + `/file/bot...`**; everything else
-  returns `404 METHOD_NOT_FOUND` or `501`.
-- Several docs contain stale claims that contradict current code (see the last
-  section of "Inventory").
+- **74 canonical MTProto methods have no registered handler** and fall through
+  to `500 NOT_IMPLEMENTED` via `Router.fallback` (down from 127 at the original
+  snapshot).
+- Registered handlers still contain explicit compatibility stubs, validation-only
+  no-ops, or empty-result placeholders where the underlying product or external
+  integration does not exist (section 1.2).
+- The HTTP Bot API now includes profile photos, reactions, and inline-message
+  edits in addition to the original surface; remaining gaps are games, business
+  methods, extra update kinds, and other product-dependent helper families.
+- Remaining channel statistics work is the product-gated `IvInteractionsGraph`
+  and optional rollup optimization for distinct/cohort/top-poster/recent period
+  metrics; the stats compatibility semantics are documented in
+  `docs/channel-statistics.md`.
 
 ## Progress update (2026-12-16)
 
@@ -227,40 +234,40 @@ point-in-time baseline, and the method-gap guard test in
   throughput next to the generic per-method RPC database metrics.
   Client-facing compatibility and operational semantics are documented in
   `docs/channel-statistics.md`.
-- **Still open**: story live/startLive, poll subscribers-only/country vote
-  restrictions (product policy), TON proof (already verified in app/wallet;
-  OAuth session path uses the session
-  challenge), TON NFT owner/auction indexers, donations
-  `/deposit` QR, Chainlink feeds and operator sweep, **remaining channel
-  statistics cohort/distinct period-level rollup metrics and product-gated IV
-  telemetry (Stats-B/C, see section 2)**, and the large
-  Stage 3 product areas (games, business accounts,
-  payments/Passport/takeout/history import, group-call messaging, CDN files,
-  serverless pooling, `.ton` minting).
+- **Still open (documented for future area-by-area PRs, no decision required
+  now)**: story live/startLive; poll subscribers-only/country vote restrictions;
+  `ton_proof` stock-wallet digest compatibility; TON NFT owner/auction indexers
+  and generic write signers; donations `/deposit` QR, Chainlink feeds, operator
+  sweep and separate “Support the project” flow; Lottie native packaging; bot
+  webview custom-method/star-ref/app-bot gaps; **remaining channel statistics
+  distinct/cohort/top-poster/recent rollup optimization and product-gated IV
+  telemetry (Stats-B/C, see section 2)**; and the large Stage 3 product areas
+  (games, business accounts, payments/Passport/takeout/history import,
+  group-call messaging, CDN files, serverless pooling, `.ton` minting). Section
+  1.5 groups all current findings by likely PR area and records the product or
+  infrastructure decision each one needs when revisited.
 
 ---
 
 ## 1. Inventory
 
-### 1.1 MTProto methods with no handler (127)
+### 1.1 MTProto methods with no handler (74)
 
 These methods exist in the canonical profile but are absent from
-`internal/rpc` registration. Calls hit `internal/rpc/router.go:1964` and
-`internal/rpc/layer_dispatch.go:292` (`500 NOT_IMPLEMENTED`, plus a
-"compatibility trace" warning).
+`internal/rpc` registration. Calls hit `internal/rpc/router.go` and
+`internal/rpc/layer_dispatch.go` (`500 NOT_IMPLEMENTED`, plus a compatibility
+trace warning). This is the current list after Stage 0/1 and the implementable
+Stage 2 slices; the original snapshot had 127.
 
-#### account (21)
+#### account (13)
 
 `account.acceptAuthorization`, `account.confirmBotConnection`,
-`account.deleteAutoSaveExceptions`, `account.deleteSecureValue`,
-`account.finishTakeoutSession`, `account.getAllSecureValues`,
-`account.getAuthorizationForm`, `account.getAutoSaveSettings`,
-`account.getPaidMessagesRevenue`, `account.getSecureValue`,
-`account.initTakeoutSession`, `account.invalidateSignInCodes`,
-`account.saveAutoSaveSettings`, `account.saveRingtone`,
-`account.saveSecureValue`, `account.sendVerifyPhoneCode`,
-`account.toggleNoPaidMessagesException`, `account.toggleSponsoredMessages`,
-`account.uploadRingtone`, `account.uploadWallPaper`, `account.verifyPhone`
+`account.deleteSecureValue`, `account.finishTakeoutSession`,
+`account.getAllSecureValues`, `account.getAuthorizationForm`,
+`account.getSecureValue`, `account.initTakeoutSession`,
+`account.invalidateSignInCodes`, `account.saveSecureValue`,
+`account.sendVerifyPhoneCode`, `account.toggleSponsoredMessages`,
+`account.verifyPhone`
 
 #### auth (7)
 
@@ -273,55 +280,31 @@ These methods exist in the canonical profile but are absent from
 
 `bots.addUsername`, `bots.removeUsername`, `bots.setJoinChatResults`
 
-#### contacts (11)
-
-`contacts.blockFromReplies`, `contacts.deleteByPhones`,
-`contacts.exportContactToken`, `contacts.exportNoPaidMessagesToken`,
-`contacts.getLocated`, `contacts.getSaved`, `contacts.importContactToken`,
-`contacts.importNoPaidMessagesToken`, `contacts.resetSaved`,
-`contacts.resetTopPeerRating`, `contacts.toggleTopPeers`
-
-#### help (10)
-
-`help.acceptTermsOfService`, `help.editUserInfo`, `help.getCdnConfig`,
-`help.getPassportConfig`, `help.getRecentMeUrls`, `help.getSupport`,
-`help.getSupportName`, `help.getUserInfo`, `help.hidePromoData`,
-`help.setBotUpdatesStatus`
-
-#### messages (24)
+#### messages (11)
 
 `messages.checkHistoryImport`, `messages.checkHistoryImportPeer`,
-`messages.clickSponsoredMessage`, `messages.composeRichMessageWithAI`,
-`messages.deletePhoneCallHistory`, `messages.getDocumentByHash`,
-`messages.getEmojiURL`, `messages.getPersonalChannelHistory`,
-`messages.getShareThemeBackdrops`, `messages.getSplitRanges`,
-`messages.initHistoryImport`, `messages.rateTranscribedAudio`,
-`messages.readFeaturedStickers`, `messages.requestChatJoinWebView`,
-`messages.searchCustomEmoji`, `messages.searchSentMedia`,
-`messages.sendScreenshotNotification`, `messages.setBotGuestChatResult`,
-`messages.setShareTheme`, `messages.startHistoryImport`,
-`messages.summarizeText`, `messages.translateRichMessage`,
-`messages.uploadImportedMedia`, `messages.viewSponsoredMessage`
+`messages.clickSponsoredMessage`, `messages.getShareThemeBackdrops`,
+`messages.initHistoryImport`, `messages.requestChatJoinWebView`,
+`messages.setBotGuestChatResult`, `messages.setShareTheme`,
+`messages.startHistoryImport`, `messages.uploadImportedMedia`,
+`messages.viewSponsoredMessage`
 
-#### payments (21)
+#### payments (18)
 
 `payments.applyGiftCode`, `payments.assignAppStoreTransaction`,
 `payments.botCancelStarsSubscription`, `payments.changeStarsSubscription`,
-`payments.checkGiftCode`, `payments.clearSavedInfo`,
-`payments.connectStarRefBot`, `payments.depositStarGift`,
-`payments.displayStarGift`, `payments.editConnectedStarRefBot`,
-`payments.exportInvoice`, `payments.fulfillStarsSubscription`,
-`payments.getConnectedStarRefBot`, `payments.getConnectedStarRefBots`,
-`payments.getPaymentReceipt`, `payments.getSavedInfo`,
-`payments.getStarsTransactionsByID`, `payments.getSuggestedStarRefBots`,
-`payments.launchPrepaidGiveaway`, `payments.refundStarsCharge`,
-`payments.withdrawStarGift`
+`payments.checkGiftCode`, `payments.connectStarRefBot`,
+`payments.depositStarGift`, `payments.displayStarGift`,
+`payments.editConnectedStarRefBot`, `payments.exportInvoice`,
+`payments.fulfillStarsSubscription`, `payments.getConnectedStarRefBot`,
+`payments.getConnectedStarRefBots`, `payments.getPaymentReceipt`,
+`payments.getSuggestedStarRefBots`, `payments.launchPrepaidGiveaway`,
+`payments.refundStarsCharge`, `payments.withdrawStarGift`
 
-#### phone (7)
+#### phone (4)
 
 `phone.deleteGroupCallMessages`,
-`phone.deleteGroupCallParticipantMessages`, `phone.getGroupCallStars`,
-`phone.saveCallLog`, `phone.saveDefaultSendAs`,
+`phone.deleteGroupCallParticipantMessages`,
 `phone.sendGroupCallEncryptedMessage`, `phone.sendGroupCallMessage`
 
 #### smsjobs (7)
@@ -329,11 +312,6 @@ These methods exist in the canonical profile but are absent from
 `smsjobs.finishJob`, `smsjobs.getSmsJob`, `smsjobs.getStatus`,
 `smsjobs.isEligibleToJoin`, `smsjobs.join`, `smsjobs.leave`,
 `smsjobs.updateSettings`
-
-#### stickers (3)
-
-`stickers.changeSticker`, `stickers.replaceSticker`,
-`stickers.setStickerSetThumb`
 
 #### test (2)
 
@@ -343,9 +321,9 @@ These methods exist in the canonical profile but are absent from
 
 `upload.getCdnFile`, `upload.getCdnFileHashes`, `upload.reuploadCdnFile`
 
-#### users (2)
+#### users (1)
 
-`users.setSecureValueErrors`, `users.suggestBirthday`
+`users.setSecureValueErrors`
 
 #### Unsupported TL wrapper methods (5)
 
@@ -361,275 +339,178 @@ decoded and validated, then the inner query executes normally.
 
 ---
 
-### 1.2 Registered MTProto methods that are stubbed or partial
+### 1.2 Registered MTProto methods that are stubbed or partial (current)
+
+These remain as explicit findings after Stage 0/1 and the implementable
+Stage 2 slices. They are kept as honest stubs or documented limits rather than
+fabricated success.
 
 #### Stories (`internal/rpc/stories.go`)
 
-- `stories.startLive`: validates request, then always returns
-  `METHOD_INVALID` (`stories.go:844-859`). Live stories are not implemented.
-- Story albums:
-  - `stories.getAlbums` returns the static empty `tdesktop.StoryAlbums()`
-    (`stories.go:784-796`).
-  - `stories.createAlbum` and `stories.updateAlbum` return `METHOD_INVALID`
-    after validation (`stories.go:905-923`).
-  - `stories.reorderAlbums` and `stories.deleteAlbum` return `true` without
-    persisting anything (`stories.go:990-1027`).
-  - `stories.getAlbumStories` always returns an empty `StoriesStories`
-    (`stories.go:805-816`).
-- `stories.sendStory` rejects non-empty `albums` (`MEDIA_INVALID`) and
-  non-empty `music` (`DOCUMENT_INVALID`) (`stories.go:1607-1615`).
-- `stories.editStory` rejects non-empty music (`stories.go:1642-1647`).
-- `stories.toggleAllStoriesHidden` only invalidates a cache and returns `true`;
-  no hidden-all state is persisted (`stories.go:835-841`).
-- Read/watch/pin/reaction/media-area/story-view functionality is otherwise
-  implemented and has substantial tests.
+- `stories.startLive` validates request, privacy rules and peer, then always
+  returns `METHOD_INVALID`; there is no live-story session/stream model.
+- Story albums, inline story music, persistent hidden-all, and view/watch/pin/
+  reaction functionality are implemented.
+
+#### Polls
+
+- Poll creation rejects `subscribers_only` and `countries_iso2` with
+  `MEDIA_INVALID` (`internal/rpc/convert_polls.go`); no subscriber/country
+  eligibility is stored or enforced on the vote path.
+- Quiz `solution_media`, open answers, unread votes, and poll vote-event stats
+  are implemented.
 
 #### Games (`internal/rpc/messages_games.go`)
 
 - `messages.getEmojiGameInfo` always returns `messages.emojiGameUnavailable`.
 - `messages.getGameHighScores`, `messages.getInlineGameHighScores`,
-  `messages.setGameScore`, `messages.setInlineGameScore` all end in
-  `MESSAGE_ID_INVALID`.
-- No game persistence, scoring, or bot game surface exists.
+  `messages.setGameScore`, and `messages.setInlineGameScore` validate input and
+  then return `MESSAGE_ID_INVALID`; there is no game/score persistence and no
+  Bot API games surface.
 
-#### Bots and bot web apps (`internal/rpc/bots_longtail.go`, `bots.go`, `callback_registry.go`)
+#### Bots and bot web apps
 
-- `bots.sendCustomRequest` returns `METHOD_INVALID` (`bots_longtail.go:53-58`).
-- `bots.answerWebhookJSONQuery` returns `QUERY_ID_INVALID`
-  (`bots_longtail.go:60-65`).
-- `bots.setBotBroadcastDefaultAdminRights` and
-  `bots.setBotGroupDefaultAdminRights` ignore the rights argument and return
-  `RIGHTS_NOT_MODIFIED` (`bots_longtail.go:67-80`). Note: `app/bots` already
-  has `SetBotDefaultAdminRights` / `GetBotDefaultAdminRights` used by the HTTP
-  Bot API, so this is primarily an unwired MTProto handler.
-- `bots.updateStarRefProgram` always returns `BOT_INVALID` after ownership
-  checks (`bots_longtail.go:503-509`). Star-ref bot management is entirely
-  unimplemented.
-- `bots.getBotRecommendations` returns an empty user list
-  (`bots_longtail.go:587-591`).
-- `bots.getPopularAppBots` returns an empty catalog
-  (`bots_longtail.go:244-249`).
-- `bots.invokeWebViewCustomMethod` persists a query through
-  `PutWebViewCustomMethodQuery`, then always returns `METHOD_INVALID`
-  (`bots_longtail.go:225-242`). There is no handler that consumes or answers
-  those pending queries.
-- Bot commands only persist the default scope with empty `language_code`.
-  Non-default scopes/languages are accepted but silently not stored
-  (`bots.go:310-315`). Per-user bot menu buttons and persistent
-  `chat_instance` values are noted as TODO (`bots.go:24`,
-  `callback_registry.go:127`).
+- `bots.invokeWebViewCustomMethod` validates JSON and persists a pending query
+  through `PutWebViewCustomMethodQuery`, then always returns `METHOD_INVALID`;
+  no handler consumes or answers those pending queries.
+- `bots.sendCustomRequest` returns `METHOD_INVALID`;
+  `bots.answerWebhookJSONQuery` returns `QUERY_ID_INVALID`.
+- `bots.updateStarRefProgram` returns `BOT_INVALID`; the Star-ref family is
+  unregistered (section 1.1).
+- `bots.getBotRecommendations` and `bots.getPopularAppBots` return empty user
+  catalogs.
+- Scoped/localized bot commands and per-user menu buttons are implemented; bot
+  username management, join webviews, guest chat results, and approval-webview
+  join flows are unregistered.
 
-#### Account and settings (`internal/rpc/account.go`)
+#### Account and settings
 
 - Web-browser bot settings are static/no-op: `account.getWebBrowserSettings`
-  returns empty settings; `updateWebBrowserSettings`,
-  `deleteWebBrowserSettingsExceptions`, `toggleWebBrowserSettingsException`
-  do nothing (`account.go:422-443`). There is no web-browser-bot feature.
-- `account.saveAutoDownloadSettings` returns `true` without persisting;
-  `account.getAutoDownloadSettings` returns static
-  `tdesktop.AutoDownloadSettings()` (`account.go:447-452`).
-- `account.setAuthorizationTTL` and `account.changeAuthorizationSettings`
-  return `true` without persistence (`account.go:476-486`).
-- `account.getSavedRingtones` always returns empty (`account.go:459-467`);
-  `saveRingtone` and `uploadRingtone` are unregistered.
-- Wallpapers are a read-only static catalog (`tdesktop.WallPapers`).
-  `saveWallPaper` / `installWallPaper` only validate and return `true`;
-  `resetWallPapers` is a no-op; `uploadWallPaper` is unregistered
-  (`account.go:250-331`).
-- `getRecentEmojiStatuses`, `clearRecentEmojiStatuses`,
-  `getChannelDefaultEmojiStatuses` return static/empty values
-  (`account.go:355-401`).
-- `account.saveMusic` / `getSavedMusicIds` are implemented; passkeys are
-  implemented; ringtones and Passport/secure-values are not.
+  returns empty settings and the update/delete/toggle handlers do nothing;
+  there is no web-browser-bot feature.
+- Auto-download, auto-save, authorization TTL/settings, ringtones, wallpapers,
+  passkeys, and paid-message revenue/exceptions/tokens are implemented.
 
-#### Messages, search, polls, markup
+#### Messages, search, markup, channels
 
-- `messages.getSearchResultsCalendar` and `messages.getSearchResultsPositions`
-  always return empty results (`internal/rpc/messages_history.go:12-52`).
-- `messages.search` chat-photo filter returns empty
-  (`messages_register.go:759`, `messages_history.go:893`); `messages.searchGlobal`
-  returns empty for media filters other than music
-  (`messages_history.go:531`). Main message/channel search is implemented.
-- `messages.getExtendedMedia` returns empty updates
-  (`messages_compat.go:310-322`).
-- `messages.getAttachedStickers` always returns an empty list
-  (`messages_compat.go:206-214`).
-- `messages.getUnreadPollVotes` always returns empty; `messages.readPollVotes`
-  returns a no-op affected history (`messages_polls.go:263-301`).
-- `messages.addPollAnswer` and `messages.deletePollAnswer` exist but always
-  end in `MESSAGE_ID_INVALID` (`messages_polls.go:237-260`); `open_answers` is
-  explicitly stripped because of that (`convert_polls.go:44-52`).
-- Poll creation rejects `subscribers_only` and `countries_iso2`, and rejects
-  `solution_media` (`convert_polls.go:44-46`, `convert_polls.go:196-199`).
-- `messages.getRichMessage` works for private chats only; channel-rich text
-  returns empty (Phase 2 not wired; `messages_history.go:466-488`).
-- `messages.editMessage` does not support markup-only edits; text must be
-  included together with the markup (`messages_edit.go:105-112`).
-- `messages.unpinAllMessages` ignores Saved Messages `saved_peer_id` pin state
-  and silently no-ops topic-pin clearing in several branches
-  (`channels_stubs.go:180-225`).
-- `messages.setBotShippingResults` always returns `QUERY_ID_INVALID`
-  (`messages_bot_no_state.go:362-368`); shipping is unsupported in the
-  XTR-only payment model.
-- Server-side auto-entities detect mentions, hashtags, cashtags, bot commands,
-  bank cards, and URLs, but **email and phone entities are unimplemented**
-  (`message_entities_autodetect.go:44`).
-- Markup parsing supports callback, URL, URL-auth, webview, switch-inline and
-  copy inline buttons, plus basic reply buttons; the parser default rejects
-  unsupported constructors such as game/request-peer variants
-  (`convert_markup.go:240-343`).
-- `stats.loadAsyncGraph` always returns `StatsGraphError{"GRAPH_INVALID_RELOAD"}`
-  (`stats.go:154-159`). Several stats graphs return `GRAPH_NOT_AVAILABLE`, and
-  story/poll stats use single-snapshot graphs rather than historical series.
-  See section 2 for the full channel statistics parity gap and staged plan.
-- `messages.getReplies` implements the channel branch; its non-channel branch
-  returns empty.
-
-#### Channels and forums
-
-- `channels.toggleForum` with `enabled=true, sidebar=true` always returns
-  `NOT_IMPLEMENTED`; `channel.forum_sidebar` is never emitted
-  (`internal/rpc/channels_topics.go:9-19`; part of `docs/bot-widgets.md`).
-- `messages.getChatInviteImporters` rejects `link` + `q` together with
-  `SEARCH_WITH_LINK_NOT_SUPPORTED` (`channels_invites.go:313-320`).
-- Monoforum/channel linkage has explicit `CHANNEL_MONOFORUM_UNSUPPORTED`
-  paths (`channels_stubs.go:763-766`).
+- `messages.getReplies` implements the channel branch; the non-channel branch
+  returns an empty message list.
+- `messages.getExtendedMedia` returns empty updates.
+- `messages.unpinAllMessages` does not implement Saved Messages `saved_peer_id`
+  pin state or forum-topic pin clearing in several branches; those branches
+  return a no-op affected history.
+- `channels.toggleForum` with `enabled=true, sidebar=true` returns
+  `NOT_IMPLEMENTED`; `channel.forum_sidebar` is never emitted. List/tabs forum
+  layouts work.
+- Monoforum/channel linkage still has explicit `CHANNEL_MONOFORUM_UNSUPPORTED`
+  paths.
+- Markup parsing remains limited to supported button constructors; game/
+  request-peer variants are not parsed.
+- Search calendar/positions, chat-photo and global media search, attached
+  stickers, rich-message channel read path, email/phone auto-entities, and
+  markup-only edits are implemented.
 
 #### Calls and group calls
 
-- `phone.saveDefaultGroupCallJoinAs` is an unconditional no-op returning
-  `true`; the preference is not persisted/backfilled
-  (`internal/rpc/phone_stubs.go:16-26`).
-- `phone.toggleGroupCallRecord` returns empty updates without recording state
-  (`phone_stubs.go:27-33`).
+- `phone.saveDefaultGroupCallJoinAs`, `phone.saveDefaultSendAs`,
+  `phone.toggleGroupCallRecord`, `phone.saveCallLog`, `phone.getGroupCallStars`
+  (truthful empty donor response), and `messages.deletePhoneCallHistory` are
+  implemented.
 - `phone.setCallRating` returns empty updates and `phone.saveCallDebug`
-  discards the debug JSON (`phone_calls.go:287-304`).
-- Scheduled group-call start does not deliver a push notification to offline
-  subscribers (`phone_group_call_scheduled.go:74-75`).
-- Group-call chat messages/encrypted messages/deletion/stars/call log/default
-  send-as are unregistered (section 1.1).
+  discards the debug JSON by design.
+- Starting a scheduled group call fans out online updates and the service
+  message but does not deliver a push notification to offline subscribers.
+- Group-call messages, encrypted messages, and message deletion are
+  unregistered (section 1.1).
 
 #### Payments, Star Gifts, Premium
 
-- `payments.canPurchaseStore` returns `false`;
-  `payments.assignPlayMarketTransaction` returns `STORE_PAYMENT_UNAVAILABLE`
-  (`payments.go:201-216`). Google Play / App Store receipt verification is not
+- `payments.canPurchaseStore` returns false;
+  `payments.assignPlayMarketTransaction` returns `STORE_PAYMENT_UNAVAILABLE`;
+  Apple IAP is absent and Google Play/App Store receipt verification is not
   implemented.
-- `payments.getCurrencyRates` returns only a fixed USD reference rate
-  (`payments.go:26-30`).
-- `payments.getStarsRevenueAdsAccountURL` returns a generic public link instead
-  of a real ads account (`payments.go:175-188`).
-- Personal-user revenue stats return the bounded compatibility stub
-  (`payments.go:226-260`).
-- `payments.getPaymentForm`, `payments.validateRequestedInfo`,
-  `payments.sendStarsForm`, and `payments.sendPaymentForm` return
-  `NOT_IMPLEMENTED` for unsupported invoice families/fallback cases
-  (`payments_star_gifts.go:558-1048`). Requested-info validation only accepts an
-  exactly empty info object; shipping is absent.
-- Channel-side `payments.deleteStarGift` is rejected as
-  `STARGIFT_OWNER_INVALID`; only personal user-owned deletion exists
-  (`payments_star_gift_lifecycle.go:780-820`).
-- Channel Craft execution is not implemented; `can_craft_at` is advertised only
-  for user-owned gifts (`payments_star_gifts.go:2148-2153`).
+- `payments.getCurrencyRates` returns only a fixed USD reference rate;
+  `payments.getStarsRevenueAdsAccountURL` returns a generic public link; the
+  personal-user revenue stats response remains the bounded compatibility stub.
+  Channel/bot Stars revenue and exact transaction-by-ID lookups are real.
+- `payments.getSavedInfo` / `payments.clearSavedInfo` are truthful empty
+  responses for the XTR-only model.
+- Channel-side `payments.deleteStarGift` rejects with `STARGIFT_OWNER_INVALID`;
+  channel Craft execution is not implemented and `can_craft_at` is advertised
+  only for user-owned gifts.
 - On-chain marketplace methods fail closed with `STARGIFT_ONCHAIN_UNAVAILABLE`
-  unless a `GiftMarket` backend is configured
-  (`internal/rpc/payments_star_gift_onchain.go`).
-- Premium giveaways and multi-user gift codes are not implemented; `boost_peer`
-  on Premium gift-code options is rejected (`docs/premium-stars.md`).
-- Documented collectible-gift gaps: `.ton` username minting, hosted Fragment
-  UI, `fragment_listed_*` / `last_sale_on_fragment` fields, and TON-to-Stars
-  price conversion for `sort_by_value` (`docs/collectible-gifts.md:220-225`).
-- Apple IAP is deliberately absent/unverifiable
-  (`docs/payment-providers.md:94-99`).
-- Gift codes, Stars subscriptions/refunds, Star ref bots, payment receipts, saved
-  payment info, `withdrawStarGift`, etc. are unregistered (section 1.1).
+  unless a `GiftMarket` backend is configured.
+- Premium giveaways, multi-user gift codes, `boost_peer`, fiat/store purchases,
+  recurring renewal, and external payment providers are not implemented (see
+  `docs/premium-stars.md`).
+- Gift codes, Stars subscriptions/refunds, Star-ref bots, receipts, refund
+  charges, prepaid giveaways, and `withdrawStarGift` are unregistered (section
+  1.1).
+- Collectible gaps: `.ton` username minting, hosted Fragment UI,
+  `fragment_listed_*` / `last_sale_on_fragment` fields, and TON-to-Stars price
+  conversion for `sort_by_value` (`docs/collectible-gifts.md`).
 
 #### Wallet and TON
 
-Most wallet functionality is implemented and wired (wallet creation/import,
-SRP replacement, local-ledger and on-chain transfers when TON is enabled,
-staking when configured, backup/export, TON Connect sessions, onramp when
-configured). Remaining gaps:
-
-- `wallet.getExistingWaltBalance` always returns `has_balance=false`
-  (`internal/rpc/wallet.go:47-56`).
-- `wallet.getGaslessInfo` reports no gasless rail
-  (`internal/rpc/wallet_gram_transfer.go:128-138`).
-- Live-chain NFT owner enumeration requires an indexer; `NFTsByOwner` returns
-  `ErrNFTEnumerationUnsupported` and `wallet.getNfts` reports empty
-  (`internal/ton/nft_client.go:55-61`).
-- Generic TON client `MintNFT` and `TransferNFT` return `ErrUnavailable`
-  because no collection signer exists on the generic client
-  (`internal/ton/nft_client.go:63-70`).
-- Auction escrow bid-ladder enumeration requires indexer support
-  (`internal/ton/auction_client.go:76`).
-- TON Connect `ton_proof` verifies the session-challenge Ed25519 signature, not
-  the official domain-separated `ton-proof-item-v2` digest
-  (`docs/ton-network.md:359`, `docs/ton-network.md:409-425`).
+- Local-ledger and on-chain wallet flows, staking, backup/export, TON Connect
+  sessions, and onramp are wired as documented.
+- `wallet.getExistingWaltBalance` always reports `has_balance=false`;
+  `wallet.getGaslessInfo` reports no gasless rail because no fee relayer runs.
+- Live-chain NFT owner enumeration needs an indexer
+  (`ErrNFTEnumerationUnsupported`); generic `MintNFT`/`TransferNFT` return
+  `ErrUnavailable` without a collection-specific signer; live auction
+  bid-ladder enumeration needs an indexer.
+- TON Connect OAuth `ton_proof` verifies the wallet's session-challenge Ed25519
+  signature, not the stock domain-separated `ton-proof-item-v2` digest.
 - Paid-message privacy rules are not applied to the custom internal Gram
-  transfer path (`docs/configuration.en.md:908-913`).
-- `internal/lottierender` has a normal-build stub (`render_stub.go`, build tag
-  `!rlottie || !cgo`) returning `ErrUnavailable`. Lottie rendering used by
-  CustomFragment gift posters and cross-collection gift crafting previews
-  requires `-tags=rlottie` and native `librlottie`.
+  transfer path.
+- TON widget signing and `.ton` minting/hosted Fragment UI remain
+  unimplemented.
+- `internal/lottierender` default builds return `ErrUnavailable`; real
+  rendering requires `-tags=rlottie`, cgo, and native `librlottie`.
 
 #### Donations, serverless, push, demos, storage
 
-- Donations (`docs/donations.md:165-180`): `@premiumbot /deposit` QR image;
-  "Support the project" flow; Chainlink price feeds (manual USD rate only);
-  manual operator sweep of deposit-address funds (`Wallet.PrivateKeyHex` exists
-  but nothing calls it); reorg/orphaned handling (only
-  pending -> confirmed -> credited).
-- Serverless (`docs/serverless.md:92`): isolate pooling is not implemented.
-  Default `TELESRV_SERVERLESS_ENGINE=stub` executes no JavaScript; the `node`
-  engine exists (`internal/serverless/doc.go:11` is stale saying JavaScript
-  execution is not implemented).
-- Push (`docs/push-notifications.md:284-293`): native APNs sender is not
-  implemented. FCM, web push, Bark, and ntfy senders exist.
-- CustomFragment (`docs/custom-fragment.md:6`): `.ton` username minting and the
-  hosted Fragment UI are not implemented.
-- Wallet demo (`cmd/walletminiapp/main.go:270`): `POST /api/payment-intent`
-  always returns `501 PAYMENTS_BLOCKED`; it is a demo placeholder, not the core
-  Bot API invoice implementation.
-- Admin storage stats: `cmd/telesrv-admin/readstore.go:214-217` notes the
-  complete media-reference graph is unavailable, so unreferenced objects cannot
-  be certified safe to delete.
-- A `501 "... is not configured"` response in `internal/adminapi` is generally
-  an optional-interface type assertion; production `admin.Service` implements
-  those interfaces, so it is not a missing feature by itself.
-
----
+- Donations: `/deposit` returns the raw address (no QR image); the "Support the
+  project" flow is not started; native-currency pricing uses
+  `manual_usd_rate_micros` (the Chainlink feed column is not read); the manual
+  operator-triggered sweep is not implemented (`Wallet.PrivateKeyHex` is unused).
+  Reorg/orphan handling is implemented.
+- Serverless: isolate pooling is not implemented (one Node process per
+  invocation today); default `TELESRV_SERVERLESS_ENGINE=stub` executes no
+  JavaScript while `node` engine exists.
+- Native APNs sender is implemented; FCM, web push, Bark, and ntfy senders also
+  exist.
+- Admin storage stats cannot certify unreferenced objects safe to delete because
+  the complete media-reference graph is unavailable.
+- Wallet Mini App demo `POST /api/payment-intent` returns
+  `501 PAYMENTS_BLOCKED`; it is a demo placeholder, not the core Bot API
+  invoice implementation.
 
 ### 1.3 HTTP Bot API gaps
 
-Supported surface is documented in `docs/bot-api.en.md` (99 methods + file
-route). Documented and code-confirmed gaps:
+Supported surface is documented in `docs/bot-api.en.md`. `getUserProfilePhotos`,
+`setMessageReaction`, and `inline_message_id` for `editMessageMedia` /
+live-location edits are now implemented. Remaining documented gaps:
 
 - **Games**: `sendGame`, `getGameHighScores`, `setGameScore`, etc. (MTProto game
   methods are also stubs).
-- **`getUserProfilePhotos`** and related helpers.
-- **`inline_message_id`** for `editMessageMedia`, `editMessageLiveLocation`,
-  `stopMessageLiveLocation`; rejected with `INLINE_MESSAGE_ID_UNSUPPORTED`.
-  `editMessageText`, `editMessageCaption`, and `editMessageReplyMarkup` do
-  accept `inline_message_id`.
-- **Reactions** and **business-account methods**.
+- **Business-account methods** and `business_connection_id` surfaces (for
+  example `sendChatAction` explicitly ignores `business_connection_id`).
 - `answerShippingQuery` returns `501 METHOD_NOT_FOUND` by design (XTR-only
   settlement, no shipping flow).
 - Only `message`, `edited_message`, and `callback_query` update kinds are
   produced; `allowed_updates` accepts names but only those three ever match
-  (`docs/bot-api.en.md:169-190`).
+  (`docs/bot-api.en.md`).
 - Maximum upload is 25 MiB (Telegram is 50 MB).
 - Every other official Bot API method returns `404 METHOD_NOT_FOUND` from the
-  route switch (`internal/botapi/server.go:315-514`).
-- `sendChatAction` explicitly does not support `business_connection_id`
-  (`docs/bot-api.en.md:465`).
-- `setMyCommands` / `deleteMyCommands` / `getMyCommands` accept only default
-  scope and empty `language_code`; other scopes/languages return
-  `BOT_COMMAND_SCOPE_UNSUPPORTED`.
+  route switch (`internal/botapi/server.go`).
+- Remaining inline media/file helpers around `getFile` and other official
+  families besides the implemented route table are still 404.
 
 ---
 
-### 1.4 False positives, optional wiring, and documentation drift
+### 1.4 Optional wiring, deliberate limits, and compatibility responses
 
 Not every `NOT_IMPLEMENTED`/`501` path is a missing feature:
 
@@ -639,22 +520,50 @@ Not every `NOT_IMPLEMENTED`/`501` path is a missing feature:
 - `internal/adminapi` `501 "... not configured"` responses are optional-interface
   assertions; `internal/admin.ReadStore/Service` implements the production
   surface.
-- Wallet capabilities are more complete than some docs state:
-  `docs/configuration.en.md:881` claims chain sending, gasless, wallet
-  backup/export, and TON Connect sessions are unimplemented, while
-  `internal/app/wallet/README.md` and the code implement backup/export, TON
-  Connect sessions, and chain sending when `TELESRV_TON_ENABLE` is set.
-- `docs/verification.md` still says `bots.setCustomVerification` is refused and
-  third-party verification is not written; `docs/bot_verification.md` and the
-  implementation show that third-party verification is now implemented.
-- `docs/bot-api.en.md` has stale sentences around `editMessageCaption` /
-  `editMessageReplyMarkup` `inline_message_id` and claims
-  `editMessageMedia` / live-location methods do not exist, while later sections
-  document them as implemented.
-- `internal/serverless/doc.go` still says JavaScript execution is not
-  implemented, while `NodeEngine` is implemented.
-- `docs/bot-widgets.md` says `wallet.tonConnect*` refuses with
-  `WALLET_UNAVAILABLE`; that is true only when TON Connect is unconfigured.
+- Accounting helpers such as `help.getCdnConfig`, `help.getPassportConfig`,
+  `help.getRecentMeUrls`, `help.getPromoData`, and `help.acceptTermsOfService`
+  are truthful empty/idempotent responses because no CDN, Passport, referral, or
+  TOS update product exists. They are not stubs hiding missing storage.
+- `MuteGraph` returns `GRAPH_NOT_AVAILABLE` only when the requested period
+  predates recorded notification history; periods covered by history render from
+  `notify_setting_events`.
+- On-chain gift marketplace methods fail closed only when no `GiftMarket`
+  backend is configured; with a configured backend they use the configured
+  chain.
+- Wallet capabilities are broader than some older docs claim: backup/export,
+  TON Connect sessions, and chain sending when `TELESRV_TON_ENABLE` is set are
+  implemented; gasless and stock-wallet NFT enumeration remain separate gaps.
+- `internal/serverless/doc.go` correctly notes isolate pooling is not
+  implemented while `NodeEngine` JavaScript execution exists.
+
+---
+
+### 1.5 Remaining work grouped for future area PRs
+
+No decision is required now. When an area is revisited, the likely PR boundary
+and the mechanism/product question to settle first are recorded here.
+
+| Area / candidate PR | Mechanism / finding | Question to settle when revisited |
+|---|---|---|
+| **Instant View stats** | Instant View would render article pages and emit interaction events (post/context/date/source) for `IvInteractionsGraph`; no IV renderer or telemetry exists, so the graph stays `GRAPH_NOT_AVAILABLE`. | Ship Instant View + telemetry, or keep graph explicitly unavailable? |
+| **Live stories** | `stories.startLive` validates then returns `METHOD_INVALID`; live stories need a session tied to RTMP/livestream/group-call and viewer lifecycle/projection. | Attach to existing RTMP/group-call, build a dedicated live-story model, or keep unsupported? |
+| **Poll restrictions** | Poll construction rejects `subscribers_only`/`countries_iso2`; enforcement needs subscriber and country eligibility checks on every vote. | Is this a commercial product, and what defines subscriber/country eligibility and privacy? |
+| **Games** | Game messages hold game state; bot score writes/read requests need a durable score store and updates; MTProto score methods return `MESSAGE_ID_INVALID` and Bot API has no `sendGame`. | Are games a product goal with a score ledger, update fan-out, and Bot API surface? |
+| **Business accounts** | A business connection binds a bot to a user's business account; `business_connection_id` routes bot actions and updates through that connection with ownership/lease rules; partial services exist, methods missing. | Build full connection/lease/revocation and Bot API business methods? |
+| **Payments families** | Gift codes redeem ledger value; subscriptions renew idempotently on a worker; Star-ref pays partner commissions; receipts derive from payments; refunds reverse charges; prepaid giveaways reserve Stars; gift withdrawal/display/deposit move ownership. Most methods are unregistered. | Which families to productize, and what pricing/renewal/refund/payout/compliance rules apply? |
+| **Passport / secure values / takeout** | Clients encrypt values; server stores opaque encrypted blobs by type and reports verification errors. Takeout grants temporary chunked account export; `invokeWithTakeout` carries the session. | Implement storage/export with what key management, archive format, retention, and legal rules? |
+| **History import** | Client initializes import, uploads media, maps old IDs into target chat, and checks progress; server needs durable job lifecycle, dedupe, media validation, abuse limits. | Is import wanted, and with what origins, limits, dedupe, and moderation rules? |
+| **Group-call rich messaging** | Call messages target active call participants; encrypted messages carry opaque payloads; delete is call/participant scoped with moderation/retention. Send/delete methods are unregistered. | Support call/encrypted messages with what moderation, retention, and encryption policy? |
+| **TON collectible extras & indexers** | Generic NFT writes need collection signers/contracts; lite-server API cannot enumerate owner NFTs or auction bid ladders without an indexer; `.ton` minting needs operator keys/contracts + hosted Fragment UI; OAuth `ton_proof` verifies a session challenge rather than stock-wallet domain-separated digest. | Which signers/contracts/indexers will be operated, and should stock-wallet `ton-proof-item-v2` proofs be accepted? |
+| **Donations** | `/deposit` returns a raw address (QR could be bot media); native pricing uses a manual USD rate until Chainlink aggregator reads; sweep signs from per-user deposit wallets to treasury with operator audit; "Support the project" is a separate operator-wallet flow. Reorg handling is done. | Add QR/Chainlink/operator sweep/support flow with what custody and audit policy? |
+| **CDN files** | CDN upload methods fetch redirects, bytes/hashes, and re-upload against a `help.getCdnConfig` key list; only meaningful with a CDN storage/serving topology. | Introduce a CDN deployment or keep methods explicitly unsupported? |
+| **Serverless pooling** | Node engine runs one Node process per invocation; pooling reuses V8 workers/isolates at the cost of lifecycle/isolation/resource complexity. | Is serverless scale important enough to build a persistent pool with defined isolation/resource limits? |
+| **Lottie packaging** | `internal/lottierender` renders only with `-tags=rlottie` + cgo + native `librlottie`; default builds return `ErrUnavailable` for gift posters/craft previews. | Ship native librlottie in deploy builds, add a pure-Go/CI fallback, or keep graceful unavailable? |
+| **Bot platform gaps** | `bots.invokeWebViewCustomMethod` stores pending queries but no bot-side answer/update delivery exists; join webviews, guest chat results, bot usernames, and app-bot catalogs need contracts; handlers currently reject or return empty catalogs. | Define bot-side custom-method delivery and which webview/username/app-bot surfaces are in scope. |
+| **Auth families** | Phone verification, Firebase PNV, web-token auth, and authorization/QR forms change login/phone-link state and need SMS/Firebase/payment credentials and anti-abuse controls; methods are unregistered. | Support any of these login flows, and with which providers and paid-auth/security UX rules? |
+| **Ads / sponsored messages** | Sponsored messages insert into chats with view/click telemetry; ads account URL/personal revenue require an ads backend. Methods are unregistered or compatibility stubs. | Build ads/sponsored product and revenue accounting, or keep explicit stubs? |
+| **Stats rollup optimization** | Daily rollups serve complete aligned periods for additive metrics/notifications/languages/actors; distinct-across-days, cohort, top-poster, and recent lists need per-user identity sets/live cohort counters and still use bounded direct queries. | Are large-channel scale requirements enough to add per-user/event rollup tables? |
+| **Explicit non-goals (Stage 4)** | `test.*` is test-server-only; shipping assumes a shipping flow absent from XTR-only settlement; Play/App Store/Apple IAP need verifiable receipts/client purchase flow; SMS jobs are a separate marketplace/legal surface; web-browser bot settings and ads revenue have no product; generic TON writes lack collection signers. | Confirm these stay explicit non-goals unless a specific product design is approved. |
 
 ---
 
@@ -666,14 +575,18 @@ covering all fields of `stats.broadcastStats`, `stats.megagroupStats`,
 pagination, graph rendering, dark theme, and `stats.loadAsyncGraph` zoom/async
 tokens.
 
-### 2.1 Current implementation snapshot
+### 2.1 Original implementation snapshot (superseded by progress update and matrix)
 
 The RPC surface is registered in `internal/rpc/stats.go` (`registerStats`):
 `stats.getBroadcastStats`, `stats.getMegagroupStats`,
 `stats.getMessageStats`, `stats.getMessagePublicForwards`,
 `stats.loadAsyncGraph`, `stats.getStoryStats`, `stats.getStoryPublicForwards`,
 and `stats.getPollStats`. Public-forwards pagination is implemented in both
-stores; the rest is partial or placeholder:
+stores. The baseline below is kept for historical context; current status is
+recorded in the progress update and section 2.2 status notes. Remaining gap:
+`IvInteractionsGraph` is `GRAPH_NOT_AVAILABLE` pending Instant View telemetry,
+and distinct/cohort/top-poster/recent period metrics intentionally use bounded
+direct queries rather than exhaustive rollups.
 
 - **Fixed period / ignored flags**: `statsPeriod()` always returns the last
   7 days; `domain.MaxChannelStatsDays` is 31. The TL requests only carry
@@ -1167,6 +1080,11 @@ infrastructure always; IV only if Instant View product exists.**
 ---
 
 ## 4. Staged implementation plan
+
+> **Status note (2026-12-16):** Stage 0, Stage 1, and the implementable Stage 2
+> slices are implemented. The remaining items in the tables below are documented
+> in section 1.5 as future area-by-area PR candidates; they are not active work
+> and require no decision until their area is picked up.
 
 ### Stage 0 - Guardrails and documentation truth (1-2 days)
 
