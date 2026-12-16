@@ -339,6 +339,8 @@ func (h *handler) handle(w http.ResponseWriter, r *http.Request) {
 		h.getChatMember(w, r, botID)
 	case "getuserchatboosts":
 		h.getUserChatBoosts(w, r, botID)
+	case "getuserprofilephotos":
+		h.getUserProfilePhotos(w, r, botID)
 	case "leavechat":
 		h.leaveChat(w, r, botID)
 	case "setchattitle":
@@ -455,6 +457,8 @@ func (h *handler) handle(w http.ResponseWriter, r *http.Request) {
 		h.editMessageReplyMarkup(w, r, botID)
 	case "sendchataction":
 		h.sendChatAction(w, r, botID)
+	case "setmessagereaction":
+		h.setMessageReaction(w, r, botID)
 	case "deletemessage":
 		h.deleteMessage(w, r, botID)
 	case "editephemeralmessagetext":
@@ -1994,6 +1998,9 @@ func apiErrorDescription(err error) string {
 		"MESSAGE_THREAD_ID_INVALID",
 		"MESSAGE_HAS_NO_CAPTION",
 		"MESSAGE_AUTHOR_REQUIRED",
+		"REACTIONS_TOO_MANY",
+		"REACTION_INVALID",
+		"PREMIUM_ACCOUNT_REQUIRED",
 		"ACTION_INVALID",
 		"MESSAGE_ID_INVALID",
 		"MESSAGE_NOT_MODIFIED",
@@ -2002,6 +2009,8 @@ func apiErrorDescription(err error) string {
 		"EPHEMERAL_ACTION_EXPIRED",
 		"CHAT_WRITE_FORBIDDEN",
 		"CHAT_ADMIN_REQUIRED",
+		"CHAT_RESTRICTED",
+		"USER_BANNED_IN_CHANNEL",
 		"CHAT_TITLE_INVALID",
 		"CHAT_DESCRIPTION_INVALID",
 		"RIGHTS_INVALID",

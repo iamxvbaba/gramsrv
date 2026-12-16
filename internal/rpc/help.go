@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/iamxvbaba/td/tg"
+	"go.uber.org/zap"
 
 	"github.com/iamxvbaba/td/tlprofile"
 	"telesrv/internal/branding"
@@ -102,6 +103,34 @@ func (r *Router) registerHelp(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.HelpGetPremiumPromoRequest](d, tlprofile.SemanticMethodHelpGetPremiumPromo, func(ctx context.Context, layerRequest *tg.HelpGetPremiumPromoRequest) (any, error) {
 		return r.onHelpGetPremiumPromo(ctx)
 	})
+	registerRPC[*tg.HelpSetBotUpdatesStatusRequest](d, tlprofile.SemanticMethodHelpSetBotUpdatesStatus, func(ctx context.Context, req *tg.HelpSetBotUpdatesStatusRequest) (any, error) {
+		return r.onHelpSetBotUpdatesStatus(ctx, req)
+	})
+}
+
+// onHelpSetBotUpdatesStatus accepts a bot's pending-update status report and
+// logs it for operators. The status is diagnostic telemetry, not account state.
+func (r *Router) onHelpSetBotUpdatesStatus(ctx context.Context, req *tg.HelpSetBotUpdatesStatusRequest) (bool, error) {
+	if req == nil {
+		return false, inputRequestInvalidErr()
+	}
+	userID, authorized, err := r.currentUserID(ctx)
+	if err != nil {
+		return false, internalErr()
+	}
+	if !authorized || userID == 0 || !r.userIsBot(ctx, userID) {
+		return false, userBotRequiredErr()
+	}
+	if req.PendingUpdatesCount < 0 || req.PendingUpdatesCount > 1_000_000 || len(req.Message) > 4096 {
+		return false, limitInvalidErr()
+	}
+	if r.log != nil {
+		r.log.Info("bot pending updates status",
+			zap.Int64("bot_id", userID),
+			zap.Int("pending_updates", req.PendingUpdatesCount),
+			zap.String("message", req.Message))
+	}
+	return true, nil
 }
 
 // onHelpSaveAppLog provides a bounded compatibility response for the official

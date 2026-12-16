@@ -89,6 +89,21 @@ func TestChannelMediaIndexSearch(t *testing.T) {
 	wantIDs("music", search(domain.MediaCategoryMusic), musicID)
 	wantIDs("photoVideo", search(domain.MediaCategoryPhoto, domain.MediaCategoryVideo), videoID, photoID) // newest-first
 	wantIDs("voice empty", search(domain.MediaCategoryVoice))
+	globalSearch := func(query string, cats ...domain.MediaCategory) domain.ChannelHistory {
+		h, err := channels.SearchJoinedMessages(ctx, owner.ID, domain.ChannelGlobalSearchRequest{
+			Query: query, MediaCategories: cats, Limit: 50,
+		})
+		if err != nil {
+			t.Fatalf("global channel media search q=%q cats=%v: %v", query, cats, err)
+		}
+		return h
+	}
+	wantIDs("global photos", globalSearch("", domain.MediaCategoryPhoto), photoID)
+	wantIDs("global files", globalSearch("", domain.MediaCategoryFile), fileID)
+	wantIDs("global video with query", globalSearch("VID", domain.MediaCategoryVideo), videoID)
+	wantIDs("global photoVideo", globalSearch("", domain.MediaCategoryPhoto, domain.MediaCategoryVideo), videoID, photoID)
+	wantIDs("global url", globalSearch("", domain.MediaCategoryURL), urlID)
+	wantIDs("global voice empty", globalSearch("", domain.MediaCategoryVoice))
 	combined, err := channels.SearchChannelMedia(ctx, owner.ID, channelID, domain.MediaSearchRequest{
 		Categories:   []domain.MediaCategory{domain.MediaCategoryVideo},
 		Query:        "VID",
@@ -214,6 +229,21 @@ func TestPrivateMediaCategoryCountsMaterialized(t *testing.T) {
 	}
 	wantCount("alice initial", alice.ID, bob.ID, domain.MediaCategoryFile, 1)
 	wantCount("bob initial", bob.ID, alice.ID, domain.MediaCategoryFile, 1)
+	globalPrivate, err := messages.ListByUser(ctx, bob.ID, domain.MessageFilter{
+		MediaCategories: []domain.MediaCategory{domain.MediaCategoryFile}, Limit: 10,
+	})
+	if err != nil {
+		t.Fatalf("global private media search: %v", err)
+	}
+	if len(globalPrivate.Messages) != 1 || globalPrivate.Messages[0].Body != "doc" {
+		t.Fatalf("global private media messages = %+v, want one doc message", globalPrivate.Messages)
+	}
+	globalPrivateCount, err := messages.ListByUser(ctx, bob.ID, domain.MessageFilter{
+		MediaCategories: []domain.MediaCategory{domain.MediaCategoryFile}, CountOnly: true,
+	})
+	if err != nil || globalPrivateCount.Count != 1 {
+		t.Fatalf("global private media count = %+v err=%v, want 1", globalPrivateCount, err)
+	}
 
 	if _, err := messages.EditMessage(ctx, domain.EditMessageRequest{
 		OwnerUserID: alice.ID,
@@ -229,6 +259,18 @@ func TestPrivateMediaCategoryCountsMaterialized(t *testing.T) {
 	wantCount("alice voice after edit", alice.ID, bob.ID, domain.MediaCategoryVoice, 1)
 	wantCount("bob file after edit", bob.ID, alice.ID, domain.MediaCategoryFile, 0)
 	wantCount("bob voice after edit", bob.ID, alice.ID, domain.MediaCategoryVoice, 1)
+	globalPrivate, err = messages.ListByUser(ctx, bob.ID, domain.MessageFilter{
+		MediaCategories: []domain.MediaCategory{domain.MediaCategoryFile}, Limit: 10,
+	})
+	if err != nil || len(globalPrivate.Messages) != 0 {
+		t.Fatalf("global private file after edit = %+v err=%v, want empty", globalPrivate.Messages, err)
+	}
+	globalPrivate, err = messages.ListByUser(ctx, bob.ID, domain.MessageFilter{
+		MediaCategories: []domain.MediaCategory{domain.MediaCategoryVoice}, Limit: 10,
+	})
+	if err != nil || len(globalPrivate.Messages) != 1 || globalPrivate.Messages[0].Body != "voice" {
+		t.Fatalf("global private voice after edit = %+v err=%v, want one voice message", globalPrivate.Messages, err)
+	}
 
 	if _, err := messages.DeleteMessages(ctx, domain.DeleteMessagesRequest{
 		OwnerUserID: alice.ID, IDs: []int{sent.SenderMessage.ID}, Revoke: true, Date: 1700003102,

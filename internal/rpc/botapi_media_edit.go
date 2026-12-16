@@ -185,6 +185,204 @@ func (r *Router) botAPIEditMessageWithMedia(ctx context.Context, botID, chatID i
 	return self.Message, nil
 }
 
+// botAPIInlineTarget locates the private or channel message behind a Bot API
+// inline_message_id without changing it.
+type botAPIInlineTarget struct {
+	private   domain.Message
+	channel   domain.ChannelMessage
+	isPrivate bool
+}
+
+func (r *Router) botAPIInlineTarget(ctx context.Context, botID int64, inlineMessageID domain.BotInlineMessageID) (botAPIInlineTarget, bool, error) {
+	input := tgInputBotInlineMessageID(inlineMessageID)
+	target, found, err := r.privateMessageFromInlineID(ctx, botID, input)
+	if err != nil {
+		return botAPIInlineTarget{}, false, err
+	}
+	if found {
+		return botAPIInlineTarget{private: target, isPrivate: true}, true, nil
+	}
+	_, channelTarget, found, err := r.channelMessageFromInlineID(ctx, botID, input)
+	if err != nil {
+		return botAPIInlineTarget{}, false, err
+	}
+	if found {
+		return botAPIInlineTarget{channel: channelTarget}, true, nil
+	}
+	return botAPIInlineTarget{}, false, nil
+}
+
+func (t botAPIInlineTarget) media() *domain.MessageMedia {
+	if t.isPrivate {
+		return t.private.Media
+	}
+	return t.channel.Media
+}
+
+func (t botAPIInlineTarget) date() int {
+	if t.isPrivate {
+		return t.private.Date
+	}
+	return t.channel.Date
+}
+
+func (r *Router) applyBotAPIInlineEdit(ctx context.Context, botID int64, inlineMessageID domain.BotInlineMessageID, target botAPIInlineTarget, req *tg.MessagesEditInlineBotMessageRequest, media *domain.MessageMedia) error {
+	req.ID = tgInputBotInlineMessageID(inlineMessageID)
+	if target.isPrivate {
+		_, err := r.editPrivateInlineBotMessageResolved(ctx, botID, target.private, req, media)
+		return err
+	}
+	_, err := r.editChannelInlineBotMessageResolved(ctx, botID, target.channel, req, media)
+	return err
+}
+
+// BotAPIEditInlineMessageMedia replaces the media and caption of an inline
+// message the bot sent over an inline query.
+func (r *Router) BotAPIEditInlineMessageMedia(ctx context.Context, botID int64, inlineMessageID domain.BotInlineMessageID, kind string, file domain.BotAPIFileInput, caption string, entities []domain.MessageEntity, setReplyMarkup bool, markup *domain.MessageReplyMarkup) (bool, error) {
+	if r == nil || r.deps.Files == nil || botID == 0 || !r.userIsBot(ctx, botID) {
+		return false, errors.New("BOT_INVALID")
+	}
+	if utf8.RuneCountInString(caption) > domain.MaxEphemeralCaptionLength {
+		return false, errors.New("MESSAGE_TOO_LONG")
+	}
+	if err := r.rejectBotAPIText(ctx, botID, caption); err != nil {
+		return false, err
+	}
+	if err := domain.ValidateReplyMarkup(markup); err != nil {
+		return false, replyMarkupErr(err)
+	}
+	if setReplyMarkup {
+		if err := r.prepareTelegramLoginMarkup(ctx, botID, markup); err != nil {
+			return false, replyMarkupErr(err)
+		}
+	}
+	target, found, err := r.botAPIInlineTarget(ctx, botID, inlineMessageID)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return false, errors.New("MESSAGE_ID_INVALID")
+	}
+	media, err := r.botAPIFileMedia(ctx, botID, kind, file)
+	if err != nil {
+		return false, err
+	}
+	if !inlineEditMediaAllowed(media) {
+		return false, errors.New("MEDIA_INVALID")
+	}
+	req := &tg.MessagesEditInlineBotMessageRequest{}
+	req.SetMessage(caption)
+	if entities = r.augmentBotAPIAutoEntities(caption, entities); len(entities) > 0 {
+		req.SetEntities(tgMessageEntities(entities))
+	}
+	if setReplyMarkup {
+		req.SetReplyMarkup(tgInlineReplyMarkupOrEmpty(markup))
+	}
+	if err := r.applyBotAPIInlineEdit(ctx, botID, inlineMessageID, target, req, media); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// BotAPIEditInlineMessageLiveLocation updates the coordinates of an inline
+// live-location message the bot sent, keeping its share window unless changed.
+func (r *Router) BotAPIEditInlineMessageLiveLocation(ctx context.Context, botID int64, inlineMessageID domain.BotInlineMessageID, lat, long, horizontalAccuracy float64, heading, proximityRadius int, setReplyMarkup bool, markup *domain.MessageReplyMarkup) (bool, error) {
+	if r == nil || botID == 0 || !r.userIsBot(ctx, botID) {
+		return false, errors.New("BOT_INVALID")
+	}
+	if math.IsNaN(lat) || math.IsInf(lat, 0) || lat < -90 || lat > 90 ||
+		math.IsNaN(long) || math.IsInf(long, 0) || long < -180 || long > 180 {
+		return false, errors.New("MEDIA_INVALID")
+	}
+	if math.IsNaN(horizontalAccuracy) || math.IsInf(horizontalAccuracy, 0) || horizontalAccuracy < 0 || horizontalAccuracy > 1500 {
+		return false, errors.New("MEDIA_INVALID")
+	}
+	if heading < 0 || heading > maxLiveLocationHeading {
+		return false, errors.New("MEDIA_INVALID")
+	}
+	if proximityRadius < 0 || proximityRadius > maxProximityRadiusMeters {
+		return false, errors.New("MEDIA_INVALID")
+	}
+	if err := domain.ValidateReplyMarkup(markup); err != nil {
+		return false, replyMarkupErr(err)
+	}
+	if setReplyMarkup {
+		if err := r.prepareTelegramLoginMarkup(ctx, botID, markup); err != nil {
+			return false, replyMarkupErr(err)
+		}
+	}
+	target, found, err := r.botAPIInlineTarget(ctx, botID, inlineMessageID)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return false, errors.New("MESSAGE_ID_INVALID")
+	}
+	stored := target.media()
+	if stored == nil || stored.Kind != domain.MessageMediaKindGeoLive || stored.GeoLive == nil {
+		return false, errors.New("MEDIA_INVALID")
+	}
+	next := *stored.GeoLive
+	next.Geo = domain.MessageGeoPoint{Lat: lat, Long: long, AccuracyRadius: int(horizontalAccuracy)}
+	if heading > 0 {
+		next.Heading = heading
+	}
+	if proximityRadius > 0 {
+		next.ProximityNotificationRadius = proximityRadius
+	}
+	media := &domain.MessageMedia{Kind: domain.MessageMediaKindGeoLive, GeoLive: &next}
+	req := &tg.MessagesEditInlineBotMessageRequest{}
+	if setReplyMarkup {
+		req.SetReplyMarkup(tgInlineReplyMarkupOrEmpty(markup))
+	}
+	if err := r.applyBotAPIInlineEdit(ctx, botID, inlineMessageID, target, req, media); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// BotAPIStopInlineMessageLiveLocation expires an inline live-location message
+// by collapsing its remaining share window.
+func (r *Router) BotAPIStopInlineMessageLiveLocation(ctx context.Context, botID int64, inlineMessageID domain.BotInlineMessageID, setReplyMarkup bool, markup *domain.MessageReplyMarkup) (bool, error) {
+	if r == nil || botID == 0 || !r.userIsBot(ctx, botID) {
+		return false, errors.New("BOT_INVALID")
+	}
+	if err := domain.ValidateReplyMarkup(markup); err != nil {
+		return false, replyMarkupErr(err)
+	}
+	if setReplyMarkup {
+		if err := r.prepareTelegramLoginMarkup(ctx, botID, markup); err != nil {
+			return false, replyMarkupErr(err)
+		}
+	}
+	target, found, err := r.botAPIInlineTarget(ctx, botID, inlineMessageID)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return false, errors.New("MESSAGE_ID_INVALID")
+	}
+	stored := target.media()
+	if stored == nil || stored.Kind != domain.MessageMediaKindGeoLive || stored.GeoLive == nil {
+		return false, errors.New("MEDIA_INVALID")
+	}
+	period := int(time.Now().Unix()) - target.date()
+	if period < 1 {
+		period = 1
+	}
+	next := *stored.GeoLive
+	next.Period = period
+	media := &domain.MessageMedia{Kind: domain.MessageMediaKindGeoLive, GeoLive: &next}
+	req := &tg.MessagesEditInlineBotMessageRequest{}
+	if setReplyMarkup {
+		req.SetReplyMarkup(tgInlineReplyMarkupOrEmpty(markup))
+	}
+	if err := r.applyBotAPIInlineEdit(ctx, botID, inlineMessageID, target, req, media); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // BotAPIEditInlineMessageCaption replaces the caption of an inline message the
 // bot sent over an inline query.
 func (r *Router) BotAPIEditInlineMessageCaption(ctx context.Context, botID int64, inlineMessageID domain.BotInlineMessageID, caption string, entities []domain.MessageEntity, setReplyMarkup bool, markup *domain.MessageReplyMarkup) (bool, error) {

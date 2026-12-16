@@ -2220,6 +2220,98 @@ func TestStoryUpdateEventPayloadPostgres(t *testing.T) {
 	}
 }
 
+func TestStoryStoreAlbumsHiddenAllAndMusicPostgres(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	owner, viewer := createStoryTestUsers(t, ctx, pool)
+	store := NewStoryStore(pool)
+	ownerPeer := domain.Peer{Type: domain.PeerTypeUser, ID: owner.ID}
+	photo := &domain.Photo{ID: 9701, AccessHash: 97, DCID: 2, Sizes: []domain.PhotoSize{{Kind: domain.PhotoSizeKindDefault, Type: "m", W: 100, H: 100, Size: 10}}}
+	video := &domain.Document{ID: 9702, AccessHash: 98, MimeType: "video/mp4", Attributes: []domain.DocumentAttribute{{Kind: domain.DocAttrVideo, W: 100, H: 100, Duration: 5}}}
+	music := &domain.Document{ID: 9703, AccessHash: 99, MimeType: "audio/mpeg", Attributes: []domain.DocumentAttribute{{Kind: domain.DocAttrAudio, Title: "Song"}}}
+	first, err := store.UpsertStory(ctx, domain.UpsertStoryRequest{Story: domain.Story{
+		Owner: ownerPeer, ID: 1, Date: 1700001000, ExpireDate: 1700087400, Public: true,
+		Media: &domain.MessageMedia{Kind: domain.MessageMediaKindPhoto, Photo: photo}, Music: music,
+	}})
+	if err != nil {
+		t.Fatalf("upsert first story: %v", err)
+	}
+	if first.Music == nil || first.Music.ID != music.ID {
+		t.Fatalf("first story music = %+v, want %d", first.Music, music.ID)
+	}
+	if _, err := store.UpsertStory(ctx, domain.UpsertStoryRequest{Story: domain.Story{
+		Owner: ownerPeer, ID: 2, Date: 1700001001, ExpireDate: 1700087400, Public: true,
+		Media: &domain.MessageMedia{Kind: domain.MessageMediaKindDocument, Document: video},
+	}}); err != nil {
+		t.Fatalf("upsert second story: %v", err)
+	}
+	album, err := store.CreateStoryAlbum(ctx, domain.StoryAlbumCreateRequest{Owner: ownerPeer, Title: "Fav", Stories: []int{1, 2}})
+	if err != nil {
+		t.Fatalf("create story album: %v", err)
+	}
+	if album.ID != 1 || album.IconPhoto == nil || album.IconPhoto.ID != photo.ID || len(album.StoryIDs) != 2 {
+		t.Fatalf("created story album = %+v, want photo icon and two stories", album)
+	}
+	exact, err := store.GetStoriesByID(ctx, viewer.ID, ownerPeer, []int{1}, 1700001002)
+	if err != nil || len(exact.Stories) != 1 || len(exact.Stories[0].Albums) != 1 || exact.Stories[0].Albums[0] != album.ID {
+		t.Fatalf("story with album membership = %+v, %v; want album %d", exact, err, album.ID)
+	}
+	page, err := store.GetStoryAlbumStories(ctx, viewer.ID, ownerPeer, album.ID, 1, 10, 1700001002)
+	if err != nil || page.Count != 2 || len(page.Stories) != 1 || page.Stories[0].ID != 2 {
+		t.Fatalf("album stories page = %+v, %v; want count 2 second story", page, err)
+	}
+	updated, err := store.UpdateStoryAlbum(ctx, domain.StoryAlbumUpdateRequest{
+		Owner: ownerPeer, ID: album.ID, UpdateTitle: true, Title: "Travel",
+		DeleteStories: []int{1}, AddStories: []int{1}, UpdateOrder: true, Order: []int{2, 1},
+	})
+	if err != nil {
+		t.Fatalf("update story album: %v", err)
+	}
+	if updated.Title != "Travel" || updated.IconVideo == nil || updated.IconVideo.ID != video.ID || len(updated.StoryIDs) != 2 || updated.StoryIDs[0] != 2 {
+		t.Fatalf("updated story album = %+v, want reordered with video icon", updated)
+	}
+	second, err := store.CreateStoryAlbum(ctx, domain.StoryAlbumCreateRequest{Owner: ownerPeer, Title: "Other", Stories: []int{1}})
+	if err != nil {
+		t.Fatalf("create second story album: %v", err)
+	}
+	if err := store.ReorderStoryAlbums(ctx, ownerPeer, []int{second.ID, album.ID}); err != nil {
+		t.Fatalf("reorder story albums: %v", err)
+	}
+	albums, err := store.ListStoryAlbums(ctx, ownerPeer)
+	if err != nil || len(albums) != 2 || albums[0].ID != second.ID {
+		t.Fatalf("listed story albums = %+v, %v; want second first", albums, err)
+	}
+	if err := store.DeleteStoryAlbum(ctx, ownerPeer, album.ID); err != nil {
+		t.Fatalf("delete story album: %v", err)
+	}
+	cleared, err := store.EditStory(ctx, domain.StoryEditRequest{Owner: ownerPeer, ID: 1, UpdateMusic: true, Music: nil})
+	if err != nil || cleared.Story.Music != nil || cleared.Previous.Music == nil {
+		t.Fatalf("cleared story music = %+v, %v; want nil current and previous music", cleared, err)
+	}
+	active, err := store.ListActiveStories(ctx, viewer.ID, false, 1700001002, 100)
+	if err != nil || active.Count != 1 {
+		t.Fatalf("active stories before hide all = %+v, %v; want count 1", active, err)
+	}
+	if err := store.SetAllStoriesHidden(ctx, viewer.ID, true, 1700001002); err != nil {
+		t.Fatalf("hide all stories: %v", err)
+	}
+	visible, err := store.ListActiveStories(ctx, viewer.ID, false, 1700001002, 100)
+	if err != nil || visible.Count != 0 {
+		t.Fatalf("visible stories after hide all = %+v, %v; want empty", visible, err)
+	}
+	hidden, err := store.ListActiveStories(ctx, viewer.ID, true, 1700001002, 100)
+	if err != nil || hidden.Count != 1 {
+		t.Fatalf("hidden stories after hide all = %+v, %v; want count 1", hidden, err)
+	}
+	if err := store.SetAllStoriesHidden(ctx, viewer.ID, false, 1700001002); err != nil {
+		t.Fatalf("unhide all stories: %v", err)
+	}
+	visible, err = store.ListActiveStories(ctx, viewer.ID, false, 1700001002, 100)
+	if err != nil || visible.Count != 1 {
+		t.Fatalf("visible stories after unhide all = %+v, %v; want count 1", visible, err)
+	}
+}
+
 func createStoryTestUsers(t *testing.T, ctx context.Context, pool *pgxpool.Pool) (domain.User, domain.User) {
 	t.Helper()
 	suffix := randomSuffix(t)
@@ -2265,6 +2357,11 @@ WHERE viewer_user_id = $1
 		t.Fatalf("cleanup story exposures: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `
+DELETE FROM story_albums
+WHERE owner_peer_id = ANY($1::bigint[])`, []int64{ownerID, viewerID}); err != nil {
+		t.Fatalf("cleanup story albums: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
 DELETE FROM stories
 WHERE owner_peer_id = ANY($1::bigint[])`, []int64{ownerID, viewerID}); err != nil {
 		t.Fatalf("cleanup stories: %v", err)
@@ -2301,6 +2398,12 @@ DELETE FROM story_exposures
 WHERE (owner_peer_type = 'channel' AND owner_peer_id = $1)
    OR viewer_user_id = ANY($2::bigint[])`, channelID, userIDs); err != nil {
 		t.Fatalf("cleanup channel story exposures: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+DELETE FROM story_albums
+WHERE owner_peer_type = 'channel'
+  AND owner_peer_id = $1`, channelID); err != nil {
+		t.Fatalf("cleanup channel story albums: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `
 DELETE FROM stories

@@ -2,11 +2,16 @@ package rpc
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"os"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/iamxvbaba/td/tg"
 
@@ -17,7 +22,9 @@ import (
 const (
 	maxStatsPublicForwardsLimit = 100
 	maxStatsOffsetLength        = 128
-	maxStatsGraphTokenLength    = 128
+	maxStatsGraphTokenLength    = 1024
+	statsGraphTokenVersion      = 1
+	statsGraphTokenTTLSeconds   = 3600
 )
 
 func (r *Router) registerStats(d *tlprofile.Dispatcher) {
@@ -47,6 +54,52 @@ func (r *Router) registerStats(d *tlprofile.Dispatcher) {
 	})
 }
 
+type storyStatsService interface {
+	GetStats(ctx context.Context, viewerUserID int64, req domain.StoryStatsRequest) (domain.StoryStats, error)
+}
+
+type pollStatsService interface {
+	GetStats(ctx context.Context, req domain.PollStatsRequest) (domain.PollStats, error)
+}
+
+type channelStoryStatsService interface {
+	GetChannelStoryStats(ctx context.Context, viewerUserID int64, req domain.ChannelStoryStatsRequest) (domain.ChannelStoryStats, error)
+}
+
+func (r *Router) enrichBroadcastStoryStats(ctx context.Context, viewerUserID int64, stats domain.ChannelStats) domain.ChannelStats {
+	if stats.StoryStatsResolved || r.deps.Stories == nil {
+		return stats
+	}
+	service, ok := r.deps.Stories.(channelStoryStatsService)
+	if !ok {
+		return stats
+	}
+	storyStats, err := service.GetChannelStoryStats(ctx, viewerUserID, domain.ChannelStoryStatsRequest{
+		Owner: domain.Peer{Type: domain.PeerTypeChannel, ID: stats.Channel.ID}, Period: stats.Period,
+	})
+	if err != nil {
+		return stats
+	}
+	stats.ViewsPerStory = storyStats.ViewsPerStory
+	stats.SharesPerStory = storyStats.SharesPerStory
+	stats.ReactionsPerStory = storyStats.ReactionsPerStory
+	stats.RecentStories = storyStats.RecentStories
+	dayIndex := make(map[int]int, len(stats.Days))
+	for i, day := range stats.Days {
+		dayIndex[day.Date] = i
+	}
+	for _, storyDay := range storyStats.Days {
+		if i, ok := dayIndex[storyDay.Date]; ok {
+			stats.Days[i].StoryViews = storyDay.StoryViews
+			stats.Days[i].StoryShares = storyDay.StoryShares
+			stats.Days[i].StoryReactions = storyDay.StoryReactions
+			stats.Days[i].StoryByReaction = storyDay.StoryByReaction
+		}
+	}
+	stats.StoryStatsResolved = true
+	return stats
+}
+
 func (r *Router) onStatsGetBroadcastStats(ctx context.Context, req *tg.StatsGetBroadcastStatsRequest) (*tg.StatsBroadcastStats, error) {
 	view, err := r.statsChannelView(ctx, req.Channel)
 	if err != nil {
@@ -55,14 +108,16 @@ func (r *Router) onStatsGetBroadcastStats(ctx context.Context, req *tg.StatsGetB
 	if !view.Channel.Broadcast {
 		return nil, tgerr400("BROADCAST_REQUIRED")
 	}
+	period := r.statsPeriod()
 	stats, err := r.deps.Channels.GetStats(ctx, view.Self.UserID, domain.ChannelStatsRequest{
 		ChannelID: view.Channel.ID,
-		Period:    r.statsPeriod(),
+		Period:    period,
 	})
 	if err != nil {
 		return nil, statsServiceErr(err)
 	}
-	return r.tgBroadcastStats(stats), nil
+	stats = r.enrichBroadcastStoryStats(ctx, view.Self.UserID, stats)
+	return r.tgBroadcastStats(view.Self.UserID, req.Dark, stats), nil
 }
 
 func (r *Router) onStatsGetMegagroupStats(ctx context.Context, req *tg.StatsGetMegagroupStatsRequest) (*tg.StatsMegagroupStats, error) {
@@ -73,14 +128,15 @@ func (r *Router) onStatsGetMegagroupStats(ctx context.Context, req *tg.StatsGetM
 	if !view.Channel.Megagroup {
 		return nil, tgerr400("MEGAGROUP_REQUIRED")
 	}
+	period := r.statsPeriod()
 	stats, err := r.deps.Channels.GetStats(ctx, view.Self.UserID, domain.ChannelStatsRequest{
 		ChannelID: view.Channel.ID,
-		Period:    r.statsPeriod(),
+		Period:    period,
 	})
 	if err != nil {
 		return nil, statsServiceErr(err)
 	}
-	return r.tgMegagroupStats(ctx, view.Self.UserID, stats), nil
+	return r.tgMegagroupStats(ctx, view.Self.UserID, req.Dark, stats), nil
 }
 
 func (r *Router) onStatsGetMessageStats(ctx context.Context, req *tg.StatsGetMessageStatsRequest) (*tg.StatsMessageStats, error) {
@@ -91,19 +147,22 @@ func (r *Router) onStatsGetMessageStats(ctx context.Context, req *tg.StatsGetMes
 	if err != nil {
 		return nil, err
 	}
+	period := r.statsPeriod()
 	stats, err := r.deps.Channels.GetMessageStats(ctx, view.Self.UserID, domain.ChannelMessageStatsRequest{
 		ChannelID: view.Channel.ID,
 		MessageID: req.MsgID,
-		Period:    r.statsPeriod(),
+		Period:    period,
 	})
 	if err != nil {
 		return nil, statsServiceErr(err)
 	}
+	claim := statsGraphTokenClaim{
+		Kind: statsTokenKindMessage, ViewerUserID: view.Self.UserID, ChannelID: view.Channel.ID,
+		MessageID: req.MsgID, Dark: req.Dark, MinDate: period.MinDate, MaxDate: period.MaxDate,
+	}
 	return &tg.StatsMessageStats{
-		ViewsGraph: r.statsGraph(stats.Days, []statsGraphSeries{{
-			Key: "views", Label: "Views", Color: statsGraphColors[0], Value: func(day domain.ChannelStatsDay) int { return day.Views },
-		}}),
-		ReactionsByEmotionGraph: r.statsReactionGraph(stats.Days),
+		ViewsGraph:              r.messageGraph(claim.withGraph("message_views"), stats),
+		ReactionsByEmotionGraph: r.messageGraph(claim.withGraph("message_reactions"), stats),
 	}, nil
 }
 
@@ -143,11 +202,116 @@ func (r *Router) onStatsGetMessagePublicForwards(ctx context.Context, req *tg.St
 	}), nil
 }
 
-func (r *Router) onStatsLoadAsyncGraph(_ context.Context, req *tg.StatsLoadAsyncGraphRequest) (tg.StatsGraphClass, error) {
-	if len(req.Token) > maxStatsGraphTokenLength {
-		return &tg.StatsGraphError{Error: "GRAPH_INVALID_RELOAD"}, nil
+func statsGraphError(message string) tg.StatsGraphClass {
+	return &tg.StatsGraphError{Error: message}
+}
+
+func (r *Router) onStatsLoadAsyncGraph(ctx context.Context, req *tg.StatsLoadAsyncGraphRequest) (tg.StatsGraphClass, error) {
+	if req == nil || len(req.Token) == 0 || len(req.Token) > maxStatsGraphTokenLength {
+		return statsGraphError("GRAPH_INVALID_RELOAD"), nil
 	}
-	return &tg.StatsGraphError{Error: "GRAPH_INVALID_RELOAD"}, nil
+	now := int(r.clock.Now().Unix())
+	claim, ok := parseStatsGraphToken(req.Token, now)
+	if !ok {
+		return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+	}
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil || userID == 0 || userID != claim.ViewerUserID {
+		return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+	}
+	period := domain.StatsPeriod{MinDate: claim.MinDate, MaxDate: claim.MaxDate}
+	if !period.Valid() {
+		return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+	}
+	if x, hasX := req.GetX(); hasX {
+		zoomed, ok := zoomStatsGraphPeriod(period, x)
+		if !ok {
+			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+		}
+		period = zoomed
+	}
+	claim.MinDate, claim.MaxDate = period.MinDate, period.MaxDate
+	var graph tg.StatsGraphClass
+	switch claim.Kind {
+	case statsTokenKindBroadcast, statsTokenKindMegagroup:
+		if r.deps.Channels == nil || claim.ChannelID == 0 {
+			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+		}
+		view, err := r.deps.Channels.GetChannel(ctx, userID, claim.ChannelID)
+		if err != nil || userID == 0 ||
+			(view.Self.Role != domain.ChannelRoleCreator && view.Self.Role != domain.ChannelRoleAdmin) {
+			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+		}
+		if claim.Kind == statsTokenKindBroadcast && !view.Channel.Broadcast {
+			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+		}
+		if claim.Kind == statsTokenKindMegagroup && !view.Channel.Megagroup {
+			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+		}
+		stats, err := r.deps.Channels.GetStats(ctx, userID, domain.ChannelStatsRequest{
+			ChannelID: claim.ChannelID, Period: period,
+		})
+		if err != nil {
+			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+		}
+		if claim.Kind == statsTokenKindBroadcast {
+			stats = r.enrichBroadcastStoryStats(ctx, userID, stats)
+			graph = r.broadcastGraph(claim, stats)
+		} else {
+			graph = r.megagroupGraph(claim, stats)
+		}
+	case statsTokenKindMessage:
+		if r.deps.Channels == nil || claim.ChannelID == 0 || claim.MessageID <= 0 {
+			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+		}
+		view, err := r.deps.Channels.GetChannel(ctx, userID, claim.ChannelID)
+		if err != nil || (view.Self.Role != domain.ChannelRoleCreator && view.Self.Role != domain.ChannelRoleAdmin) {
+			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+		}
+		stats, err := r.deps.Channels.GetMessageStats(ctx, userID, domain.ChannelMessageStatsRequest{
+			ChannelID: claim.ChannelID, MessageID: claim.MessageID, Period: period,
+		})
+		if err != nil {
+			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+		}
+		graph = r.messageGraph(claim, stats)
+	case statsTokenKindStory:
+		if r.deps.Stories == nil || claim.PeerID == 0 || claim.StoryID <= 0 {
+			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+		}
+		peer := domain.Peer{Type: domain.PeerType(claim.PeerType), ID: claim.PeerID}
+		if err := r.deps.Stories.CanViewStoryStats(ctx, userID, peer); err != nil {
+			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+		}
+		service, ok := r.deps.Stories.(storyStatsService)
+		if !ok {
+			return statsGraphError("GRAPH_NOT_AVAILABLE"), nil
+		}
+		stats, err := service.GetStats(ctx, userID, domain.StoryStatsRequest{Owner: peer, StoryID: claim.StoryID, Period: period})
+		if err != nil {
+			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+		}
+		graph = r.storyGraph(claim, stats)
+	case statsTokenKindPoll:
+		if r.deps.Polls == nil || claim.PollID == 0 {
+			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+		}
+		service, ok := r.deps.Polls.(pollStatsService)
+		if !ok {
+			return statsGraphError("GRAPH_NOT_AVAILABLE"), nil
+		}
+		stats, err := service.GetStats(ctx, domain.PollStatsRequest{PollID: claim.PollID, Period: period})
+		if err != nil {
+			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+		}
+		graph = r.pollGraph(claim, stats)
+	default:
+		return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+	}
+	if graph == nil {
+		return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+	}
+	return graph, nil
 }
 
 func (r *Router) onStatsGetStoryStats(ctx context.Context, req *tg.StatsGetStoryStatsRequest) (*tg.StatsStoryStats, error) {
@@ -167,6 +331,30 @@ func (r *Router) onStatsGetStoryStats(ctx context.Context, req *tg.StatsGetStory
 			return nil, storyErr(err)
 		}
 	}
+	period := r.statsPeriod()
+	claim := statsGraphTokenClaim{
+		Kind: statsTokenKindStory, ViewerUserID: userID,
+		PeerType: string(peer.Type), PeerID: peer.ID, StoryID: req.ID,
+		Dark: req.Dark, MinDate: period.MinDate, MaxDate: period.MaxDate,
+	}
+	if r.deps.Stories != nil {
+		if service, ok := r.deps.Stories.(storyStatsService); ok {
+			stats, loadErr := service.GetStats(ctx, userID, domain.StoryStatsRequest{
+				Owner: peer, StoryID: req.ID, Period: period,
+			})
+			if loadErr == nil {
+				return &tg.StatsStoryStats{
+					ViewsGraph:              r.storyGraph(claim.withGraph("story_views"), stats),
+					ReactionsByEmotionGraph: r.storyGraph(claim.withGraph("story_reactions"), stats),
+				}, nil
+			}
+			if !errors.Is(loadErr, domain.ErrStoryNotFound) {
+				return nil, storyErr(loadErr)
+			}
+		}
+	}
+	// Lenient fallback for lightweight StoryService test doubles or a missing
+	// story: preserve the historical empty snapshot shape instead of failing.
 	date := int(r.clock.Now().Unix()) - 1
 	views := 0
 	reactions := []domain.ChannelMessageReactionCount(nil)
@@ -185,9 +373,24 @@ func (r *Router) onStatsGetStoryStats(ctx context.Context, req *tg.StatsGetStory
 			break
 		}
 	}
+	now := int(r.clock.Now().Unix())
+	if date <= 0 || date >= now {
+		date = now - 1
+	}
+	days := []domain.ChannelStatsDay{{Date: statsDayStart(date)}, {Date: statsDayStart(now)}}
+	days[len(days)-1].Views = views
+	for _, item := range reactions {
+		days[len(days)-1].Reactions += item.Count
+		days[len(days)-1].ByReaction = append(days[len(days)-1].ByReaction, domain.StatsReactionCount{Reaction: item.Reaction, Count: item.Count})
+	}
+	emptyClaim := claim
+	emptyClaim.MinDate, emptyClaim.MaxDate = 0, 0
+	emptyClaim.Kind = ""
+	viewsClaim := emptyClaim.withGraph("story_views")
+	reactionsClaim := emptyClaim.withGraph("story_reactions")
 	return &tg.StatsStoryStats{
-		ViewsGraph:              r.statsSnapshotGraph("views", "Views", date, views),
-		ReactionsByEmotionGraph: r.statsReactionSnapshotGraph(date, reactions),
+		ViewsGraph:              r.storyGraph(viewsClaim, domain.StoryStats{Days: days}),
+		ReactionsByEmotionGraph: r.storyGraph(reactionsClaim, domain.StoryStats{Days: days}),
 	}, nil
 }
 
@@ -261,7 +464,7 @@ func (r *Router) onStatsGetPollStats(ctx context.Context, req *tg.StatsGetPollSt
 	if err != nil {
 		return nil, err
 	}
-	date, votes := int(r.clock.Now().Unix())-1, 0
+	date, votes, pollID := int(r.clock.Now().Unix())-1, 0, int64(0)
 	if peer.Type == domain.PeerTypeChannel && r.deps.Channels != nil {
 		history, loadErr := r.deps.Channels.GetMessages(ctx, userID, peer.ID, []int{req.MsgID})
 		if loadErr != nil {
@@ -270,6 +473,7 @@ func (r *Router) onStatsGetPollStats(ctx context.Context, req *tg.StatsGetPollSt
 		for _, message := range history.Messages {
 			if message.ID == req.MsgID && message.Media != nil && message.Media.Poll != nil {
 				date = message.Date
+				pollID = message.Media.Poll.ID
 				if message.Media.Poll.Results != nil {
 					votes = message.Media.Poll.Results.TotalVoters
 				}
@@ -284,6 +488,7 @@ func (r *Router) onStatsGetPollStats(ctx context.Context, req *tg.StatsGetPollSt
 		for _, message := range messages.Messages {
 			if message.ID == req.MsgID && message.Peer == peer && message.Media != nil && message.Media.Poll != nil {
 				date = message.Date
+				pollID = message.Media.Poll.ID
 				if message.Media.Poll.Results != nil {
 					votes = message.Media.Poll.Results.TotalVoters
 				}
@@ -291,7 +496,30 @@ func (r *Router) onStatsGetPollStats(ctx context.Context, req *tg.StatsGetPollSt
 			}
 		}
 	}
-	return &tg.StatsPollStats{VotesGraph: r.statsSnapshotGraph("votes", "Votes", date, votes)}, nil
+	period := r.statsPeriod()
+	claim := statsGraphTokenClaim{
+		Kind: statsTokenKindPoll, ViewerUserID: userID, PollID: pollID,
+		Dark: req.Dark, MinDate: period.MinDate, MaxDate: period.MaxDate,
+	}
+	if pollID != 0 && r.deps.Polls != nil {
+		if service, ok := r.deps.Polls.(pollStatsService); ok {
+			stats, loadErr := service.GetStats(ctx, domain.PollStatsRequest{PollID: pollID, Period: period})
+			if loadErr != nil {
+				return nil, statsServiceErr(loadErr)
+			}
+			return &tg.StatsPollStats{VotesGraph: r.pollGraph(claim.withGraph("poll_votes"), stats)}, nil
+		}
+	}
+	now := int(r.clock.Now().Unix())
+	if date <= 0 || date >= now {
+		date = now - 1
+	}
+	days := []domain.ChannelStatsDay{{Date: statsDayStart(date)}, {Date: statsDayStart(now)}}
+	days[len(days)-1].Votes = votes
+	emptyClaim := claim
+	emptyClaim.MinDate, emptyClaim.MaxDate = 0, 0
+	emptyClaim.Kind = ""
+	return &tg.StatsPollStats{VotesGraph: r.pollGraph(emptyClaim.withGraph("poll_votes"), domain.PollStats{Days: days})}, nil
 }
 
 func (r *Router) statsChannelView(ctx context.Context, input tg.InputChannelClass) (domain.ChannelView, error) {
@@ -305,8 +533,44 @@ func (r *Router) statsChannelView(ctx context.Context, input tg.InputChannelClas
 	return view, nil
 }
 
+// Graph palettes. The light palette keeps the historical hex colors; dark is
+// chosen from the explicit request dark flag (or the signed token's dark bit).
 var statsGraphColors = [...]string{
 	"#4A90E2", "#50E3C2", "#F5A623", "#D0021B", "#9013FE", "#7ED321", "#B8E986", "#BD10E0",
+}
+
+var statsGraphColorsDark = [...]string{
+	"#5CA5F2", "#4FD1C5", "#F6AD55", "#FC8181", "#B794F4", "#68D391", "#9AE6B4", "#D6BCFA",
+}
+
+func statsGraphPalette(dark bool) []string {
+	if dark {
+		return statsGraphColorsDark[:]
+	}
+	return statsGraphColors[:]
+}
+
+type statsGraphShape string
+
+const (
+	statsGraphShapeLine       statsGraphShape = "line"
+	statsGraphShapeBar        statsGraphShape = "bar"
+	statsGraphShapeStackedBar statsGraphShape = "stacked_bar"
+	statsGraphShapePie        statsGraphShape = "pie"
+)
+
+func statsGraphShapeType(shape statsGraphShape) (typ string, stacked, percentage bool) {
+	switch shape {
+	case statsGraphShapeBar:
+		return "bar", false, false
+	case statsGraphShapeStackedBar:
+		return "bar", true, false
+	case statsGraphShapePie:
+		// Official clients render a pie chart from a percentage area graph.
+		return "area", false, true
+	default:
+		return "line", false, false
+	}
 }
 
 type statsGraphSeries struct {
@@ -316,11 +580,324 @@ type statsGraphSeries struct {
 	Value func(domain.ChannelStatsDay) int
 }
 
+type statsGraphValueSeries struct {
+	Key    string
+	Label  string
+	Color  string
+	Values []int
+}
+
 type statsGraphJSON struct {
-	Columns [][]any           `json:"columns"`
-	Types   map[string]string `json:"types"`
-	Names   map[string]string `json:"names"`
-	Colors  map[string]string `json:"colors"`
+	Columns    [][]any           `json:"columns"`
+	Types      map[string]string `json:"types"`
+	Names      map[string]string `json:"names"`
+	Colors     map[string]string `json:"colors"`
+	Stacked    bool              `json:"stacked,omitempty"`
+	Percentage bool              `json:"percentage,omitempty"`
+}
+
+func buildStatsGraphJSON(shape statsGraphShape, dark bool, x []any, series []statsGraphValueSeries) statsGraphJSON {
+	palette := statsGraphPalette(dark)
+	typ, stacked, percentage := statsGraphShapeType(shape)
+	graph := statsGraphJSON{
+		Columns:    make([][]any, 0, len(series)+1),
+		Types:      map[string]string{"x": "x"},
+		Names:      make(map[string]string, len(series)),
+		Colors:     make(map[string]string, len(series)),
+		Stacked:    stacked,
+		Percentage: percentage,
+	}
+	if len(x) == 0 {
+		x = []any{"x"}
+	}
+	graph.Columns = append(graph.Columns, x)
+	for i, item := range series {
+		key := "y" + strconv.Itoa(i)
+		column := make([]any, 1, len(item.Values)+1)
+		column[0] = key
+		for _, value := range item.Values {
+			column = append(column, value)
+		}
+		graph.Columns = append(graph.Columns, column)
+		graph.Types[key] = typ
+		label := item.Label
+		if label == "" {
+			label = item.Key
+		}
+		graph.Names[key] = label
+		color := item.Color
+		if color == "" {
+			color = palette[i%len(palette)]
+		}
+		graph.Colors[key] = color
+	}
+	return graph
+}
+
+func statsDaysX(days []domain.ChannelStatsDay) []any {
+	x := make([]any, 1, len(days)+1)
+	x[0] = "x"
+	for _, day := range days {
+		x = append(x, int64(day.Date)*1000)
+	}
+	return x
+}
+
+func statsHoursX(period domain.StatsPeriod) []any {
+	base := int64(statsDayStart(period.MinDate)) * 1000
+	x := make([]any, 1, 25)
+	x[0] = "x"
+	for hour := 0; hour < 24; hour++ {
+		x = append(x, base+int64(hour)*3600*1000)
+	}
+	return x
+}
+
+func statsWeekdaysX(period domain.StatsPeriod) []any {
+	base := int64(statsDayStart(period.MinDate)) * 1000
+	x := make([]any, 1, 8)
+	x[0] = "x"
+	for day := 0; day < 7; day++ {
+		x = append(x, base+int64(day)*86400*1000)
+	}
+	return x
+}
+
+func statsGraphValueSeriesFromDays(days []domain.ChannelStatsDay, series []statsGraphSeries) []statsGraphValueSeries {
+	out := make([]statsGraphValueSeries, 0, len(series))
+	for _, item := range series {
+		values := make([]int, 0, len(days))
+		for _, day := range days {
+			values = append(values, item.Value(day))
+		}
+		out = append(out, statsGraphValueSeries{
+			Key: item.Key, Label: item.Label, Color: item.Color, Values: values,
+		})
+	}
+	return out
+}
+
+func statsDayStart(date int) int {
+	if date <= 0 {
+		return 0
+	}
+	return date - date%86400
+}
+
+func (r *Router) statsGraphClass(claim statsGraphTokenClaim, shape statsGraphShape, x []any, series []statsGraphValueSeries) tg.StatsGraphClass {
+	graph := buildStatsGraphJSON(shape, claim.Dark, x, series)
+	data, err := json.Marshal(graph)
+	if err != nil {
+		return statsGraphError("GRAPH_SERIALIZATION_FAILED")
+	}
+	out := &tg.StatsGraph{JSON: tg.DataJSON{Data: string(data)}}
+	if claim.Graph != "" && claim.Kind != "" {
+		if token := signStatsGraphToken(claim, int(r.clock.Now().Unix())+statsGraphTokenTTLSeconds); token != "" {
+			out.SetZoomToken(token)
+		}
+	}
+	return out
+}
+
+func (r *Router) statsGraphForDays(claim statsGraphTokenClaim, shape statsGraphShape, days []domain.ChannelStatsDay, series []statsGraphSeries) tg.StatsGraphClass {
+	return r.statsGraphClass(claim, shape, statsDaysX(days), statsGraphValueSeriesFromDays(days, series))
+}
+
+func (r *Router) statsPieGraph(claim statsGraphTokenClaim, labels []string, series []statsGraphValueSeries) tg.StatsGraphClass {
+	x := make([]any, 1, len(labels)+1)
+	x[0] = "x"
+	for _, label := range labels {
+		x = append(x, label)
+	}
+	return r.statsGraphClass(claim, statsGraphShapePie, x, series)
+}
+
+func (r *Router) statsEmotionGraph(
+	claim statsGraphTokenClaim,
+	days []domain.ChannelStatsDay,
+	byReaction func(domain.ChannelStatsDay) []domain.StatsReactionCount,
+	total func(domain.ChannelStatsDay) int,
+) tg.StatsGraphClass {
+	labels := map[domain.StatsReactionEmotion]string{
+		domain.StatsReactionEmotionPositive: "Positive",
+		domain.StatsReactionEmotionNegative: "Negative",
+		domain.StatsReactionEmotionOther:    "Other",
+	}
+	perDay := make([]map[domain.StatsReactionEmotion]int, 0, len(days))
+	for _, day := range days {
+		counts := domain.AggregateReactionEmotions(byReaction(day))
+		sum := 0
+		for _, emotion := range domain.StatsReactionEmotionOrder {
+			sum += counts[emotion]
+		}
+		if extra := total(day) - sum; extra > 0 {
+			counts[domain.StatsReactionEmotionOther] += extra
+		}
+		perDay = append(perDay, counts)
+	}
+	series := make([]statsGraphValueSeries, 0, len(domain.StatsReactionEmotionOrder))
+	for _, emotion := range domain.StatsReactionEmotionOrder {
+		values := make([]int, 0, len(days))
+		for _, counts := range perDay {
+			values = append(values, counts[emotion])
+		}
+		series = append(series, statsGraphValueSeries{
+			Key: string(emotion), Label: labels[emotion], Values: values,
+		})
+	}
+	return r.statsGraphClass(claim, statsGraphShapeStackedBar, statsDaysX(days), series)
+}
+
+func (r *Router) statsReactionEmotionGraph(claim statsGraphTokenClaim, days []domain.ChannelStatsDay) tg.StatsGraphClass {
+	return r.statsEmotionGraph(claim, days,
+		func(day domain.ChannelStatsDay) []domain.StatsReactionCount { return day.ByReaction },
+		func(day domain.ChannelStatsDay) int { return day.Reactions },
+	)
+}
+
+func (r *Router) statsStoryReactionEmotionGraph(claim statsGraphTokenClaim, days []domain.ChannelStatsDay) tg.StatsGraphClass {
+	return r.statsEmotionGraph(claim, days,
+		func(day domain.ChannelStatsDay) []domain.StatsReactionCount { return day.StoryByReaction },
+		func(day domain.ChannelStatsDay) int { return day.StoryReactions },
+	)
+}
+
+func (r *Router) statsInteractionsGraph(claim statsGraphTokenClaim, stats domain.ChannelStats) tg.StatsGraphClass {
+	return r.statsGraphForDays(claim, statsGraphShapeLine, stats.Days, []statsGraphSeries{
+		{Key: "views", Label: "Views", Value: func(day domain.ChannelStatsDay) int { return day.Views }},
+		{Key: "shares", Label: "Shares", Value: func(day domain.ChannelStatsDay) int { return day.Shares }},
+		{Key: "reactions", Label: "Reactions", Value: func(day domain.ChannelStatsDay) int { return day.Reactions }},
+	})
+}
+
+func (r *Router) statsStoryInteractionsGraph(claim statsGraphTokenClaim, stats domain.ChannelStats) tg.StatsGraphClass {
+	return r.statsGraphForDays(claim, statsGraphShapeLine, stats.Days, []statsGraphSeries{
+		{Key: "story_views", Label: "Views", Value: func(day domain.ChannelStatsDay) int { return day.StoryViews }},
+		{Key: "story_shares", Label: "Shares", Value: func(day domain.ChannelStatsDay) int { return day.StoryShares }},
+	})
+}
+
+func (r *Router) statsTopHoursGraph(claim statsGraphTokenClaim, period domain.StatsPeriod, label string, hours []int) tg.StatsGraphClass {
+	if len(hours) != 24 {
+		normalized := make([]int, 24)
+		copy(normalized, hours)
+		hours = normalized
+	}
+	return r.statsGraphClass(claim, statsGraphShapeBar, statsHoursX(period), []statsGraphValueSeries{
+		{Key: "activity", Label: label, Values: hours},
+	})
+}
+
+func (r *Router) statsWeekdaysGraph(claim statsGraphTokenClaim, period domain.StatsPeriod, weekdays []int) tg.StatsGraphClass {
+	if len(weekdays) != 7 {
+		normalized := make([]int, 7)
+		copy(normalized, weekdays)
+		weekdays = normalized
+	}
+	return r.statsGraphClass(claim, statsGraphShapeBar, statsWeekdaysX(period), []statsGraphValueSeries{
+		{Key: "messages", Label: "Messages", Values: weekdays},
+	})
+}
+
+func (r *Router) statsMessagesKindsGraph(claim statsGraphTokenClaim, stats domain.ChannelStats) tg.StatsGraphClass {
+	present := make(map[string]struct{})
+	for _, day := range stats.Days {
+		for _, item := range day.MessageKinds {
+			if item.Count > 0 {
+				present[item.Kind] = struct{}{}
+			}
+		}
+	}
+	order := make([]string, 0, len(present))
+	seen := make(map[string]struct{})
+	for _, kind := range domain.ChannelStatsMessageKindOrder {
+		if _, ok := present[kind]; ok {
+			order = append(order, kind)
+			seen[kind] = struct{}{}
+		}
+	}
+	var extras []string
+	for kind := range present {
+		if _, ok := seen[kind]; !ok {
+			extras = append(extras, kind)
+		}
+	}
+	sort.Strings(extras)
+	order = append(order, extras...)
+	if len(order) == 0 {
+		values := make([]int, 0, len(stats.Days))
+		for _, day := range stats.Days {
+			values = append(values, day.Messages)
+		}
+		return r.statsGraphClass(claim, statsGraphShapeStackedBar, statsDaysX(stats.Days), []statsGraphValueSeries{
+			{Key: "messages", Label: "Messages", Values: values},
+		})
+	}
+	series := make([]statsGraphValueSeries, 0, len(order))
+	for _, kind := range order {
+		values := make([]int, 0, len(stats.Days))
+		for _, day := range stats.Days {
+			count := 0
+			for _, item := range day.MessageKinds {
+				if item.Kind == kind {
+					count = item.Count
+					break
+				}
+			}
+			values = append(values, count)
+		}
+		series = append(series, statsGraphValueSeries{
+			Key: kind, Label: statsMessageKindLabel(kind), Values: values,
+		})
+	}
+	return r.statsGraphClass(claim, statsGraphShapeStackedBar, statsDaysX(stats.Days), series)
+}
+
+func statsMessageKindLabel(kind string) string {
+	switch kind {
+	case "text":
+		return "Text"
+	case "photo":
+		return "Photo"
+	case "video":
+		return "Video"
+	case "round_video":
+		return "Video messages"
+	case "gif":
+		return "GIF"
+	case "music":
+		return "Music"
+	case "voice":
+		return "Voice"
+	case "file":
+		return "Files"
+	case "poll":
+		return "Polls"
+	case "story":
+		return "Stories"
+	case "sticker":
+		return "Stickers"
+	case "service":
+		return "Service messages"
+	default:
+		return "Other media"
+	}
+}
+
+func (r *Router) statsActionsGraph(claim statsGraphTokenClaim, stats domain.ChannelStats) tg.StatsGraphClass {
+	deleted := make([]int, 0, len(stats.Days))
+	edited := make([]int, 0, len(stats.Days))
+	blocked := make([]int, 0, len(stats.Days))
+	for _, day := range stats.Days {
+		deleted = append(deleted, day.ActionsDeleted)
+		edited = append(edited, day.ActionsEdited)
+		blocked = append(blocked, day.ActionsBlocked)
+	}
+	return r.statsGraphClass(claim, statsGraphShapeStackedBar, statsDaysX(stats.Days), []statsGraphValueSeries{
+		{Key: "deleted", Label: "Deleted messages", Values: deleted},
+		{Key: "edited", Label: "Edited messages", Values: edited},
+		{Key: "blocked", Label: "Blocked users", Values: blocked},
+	})
 }
 
 func (r *Router) statsPeriod() domain.StatsPeriod {
@@ -339,197 +916,198 @@ func tgStatsValue(value domain.StatsValueAndPrev) tg.StatsAbsValueAndPrev {
 	return tg.StatsAbsValueAndPrev{Current: value.Current, Previous: value.Previous}
 }
 
-func (r *Router) tgBroadcastStats(stats domain.ChannelStats) *tg.StatsBroadcastStats {
-	recent := make([]tg.PostInteractionCountersClass, 0, len(stats.RecentPosts))
+func (r *Router) broadcastGraph(claim statsGraphTokenClaim, stats domain.ChannelStats) tg.StatsGraphClass {
+	switch claim.Graph {
+	case "growth":
+		return r.statsGraphForDays(claim, statsGraphShapeLine, stats.Days, []statsGraphSeries{{
+			Key: "members", Label: "Followers", Value: func(day domain.ChannelStatsDay) int { return day.Members },
+		}})
+	case "followers":
+		return r.statsGraphForDays(claim, statsGraphShapeLine, stats.Days, []statsGraphSeries{{
+			Key: "new_members", Label: "New followers", Value: func(day domain.ChannelStatsDay) int { return day.NewMembers },
+		}})
+	case "top_hours":
+		return r.statsTopHoursGraph(claim, stats.Period, "Views", stats.TopHours)
+	case "interactions":
+		return r.statsInteractionsGraph(claim, stats)
+	case "reactions_by_emotion":
+		return r.statsReactionEmotionGraph(claim, stats.Days)
+	case "story_interactions":
+		return r.statsStoryInteractionsGraph(claim, stats)
+	case "story_reactions_by_emotion":
+		return r.statsStoryReactionEmotionGraph(claim, stats.Days)
+	default:
+		return nil
+	}
+}
+
+func (r *Router) tgBroadcastStats(viewerUserID int64, dark bool, stats domain.ChannelStats) *tg.StatsBroadcastStats {
+	claim := statsGraphTokenClaim{
+		Kind: statsTokenKindBroadcast, ViewerUserID: viewerUserID, ChannelID: stats.Channel.ID,
+		Dark: dark, MinDate: stats.Period.MinDate, MaxDate: stats.Period.MaxDate,
+	}
+	recent := make([]tg.PostInteractionCountersClass, 0, len(stats.RecentPosts)+len(stats.RecentStories))
+	type recentEntry struct {
+		date int
+		kind int
+		id   int
+		item tg.PostInteractionCountersClass
+	}
+	entries := make([]recentEntry, 0, len(stats.RecentPosts)+len(stats.RecentStories))
 	for _, item := range stats.RecentPosts {
-		recent = append(recent, &tg.PostInteractionCountersMessage{
+		entries = append(entries, recentEntry{date: item.Date, kind: 0, id: item.MessageID, item: &tg.PostInteractionCountersMessage{
 			MsgID: item.MessageID, Views: item.Views, Forwards: item.Forwards, Reactions: item.Reactions,
-		})
+		}})
+	}
+	for _, item := range stats.RecentStories {
+		entries = append(entries, recentEntry{date: item.Date, kind: 1, id: item.StoryID, item: &tg.PostInteractionCountersStory{
+			StoryID: item.StoryID, Views: item.Views, Forwards: item.Forwards, Reactions: item.Reactions,
+		}})
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].date != entries[j].date {
+			return entries[i].date > entries[j].date
+		}
+		if entries[i].kind != entries[j].kind {
+			return entries[i].kind < entries[j].kind
+		}
+		return entries[i].id > entries[j].id
+	})
+	for _, entry := range entries {
+		recent = append(recent, entry.item)
 	}
 	return &tg.StatsBroadcastStats{
-		Period:               tgStatsPeriod(stats.Period),
-		Followers:            tgStatsValue(stats.Members),
-		ViewsPerPost:         tgStatsValue(stats.ViewsPerPost),
-		SharesPerPost:        tgStatsValue(stats.SharesPerPost),
-		ReactionsPerPost:     tgStatsValue(stats.ReactionsPerPost),
-		ViewsPerStory:        tg.StatsAbsValueAndPrev{},
-		SharesPerStory:       tg.StatsAbsValueAndPrev{},
-		ReactionsPerStory:    tg.StatsAbsValueAndPrev{},
-		EnabledNotifications: tg.StatsPercentValue{},
-		GrowthGraph: r.statsGraph(stats.Days, []statsGraphSeries{{
-			Key: "members", Label: "Followers", Color: statsGraphColors[0], Value: func(day domain.ChannelStatsDay) int { return day.Members },
-		}}),
-		FollowersGraph: r.statsGraph(stats.Days, []statsGraphSeries{{
-			Key: "new_members", Label: "New followers", Color: statsGraphColors[1], Value: func(day domain.ChannelStatsDay) int { return day.NewMembers },
-		}}),
-		MuteGraph:     statsGraphUnavailable(),
-		TopHoursGraph: statsGraphUnavailable(),
-		InteractionsGraph: r.statsGraph(stats.Days, []statsGraphSeries{
-			{Key: "views", Label: "Views", Color: statsGraphColors[0], Value: func(day domain.ChannelStatsDay) int { return day.Views }},
-			{Key: "shares", Label: "Shares", Color: statsGraphColors[1], Value: func(day domain.ChannelStatsDay) int { return day.Shares }},
-		}),
+		Period:                       tgStatsPeriod(stats.Period),
+		Followers:                    tgStatsValue(stats.Members),
+		ViewsPerPost:                 tgStatsValue(stats.ViewsPerPost),
+		SharesPerPost:                tgStatsValue(stats.SharesPerPost),
+		ReactionsPerPost:             tgStatsValue(stats.ReactionsPerPost),
+		ViewsPerStory:                tgStatsValue(stats.ViewsPerStory),
+		SharesPerStory:               tgStatsValue(stats.SharesPerStory),
+		ReactionsPerStory:            tgStatsValue(stats.ReactionsPerStory),
+		EnabledNotifications:         tg.StatsPercentValue{Part: stats.EnabledNotifications.Part, Total: stats.EnabledNotifications.Total},
+		GrowthGraph:                  r.broadcastGraph(claim.withGraph("growth"), stats),
+		FollowersGraph:               r.broadcastGraph(claim.withGraph("followers"), stats),
+		MuteGraph:                    statsGraphUnavailable(),
+		TopHoursGraph:                r.broadcastGraph(claim.withGraph("top_hours"), stats),
+		InteractionsGraph:            r.broadcastGraph(claim.withGraph("interactions"), stats),
 		IvInteractionsGraph:          statsGraphUnavailable(),
 		ViewsBySourceGraph:           statsGraphUnavailable(),
 		NewFollowersBySourceGraph:    statsGraphUnavailable(),
 		LanguagesGraph:               statsGraphUnavailable(),
-		ReactionsByEmotionGraph:      r.statsReactionGraph(stats.Days),
-		StoryInteractionsGraph:       statsGraphUnavailable(),
-		StoryReactionsByEmotionGraph: statsGraphUnavailable(),
+		ReactionsByEmotionGraph:      r.broadcastGraph(claim.withGraph("reactions_by_emotion"), stats),
+		StoryInteractionsGraph:       r.broadcastGraph(claim.withGraph("story_interactions"), stats),
+		StoryReactionsByEmotionGraph: r.broadcastGraph(claim.withGraph("story_reactions_by_emotion"), stats),
 		RecentPostsInteractions:      recent,
 	}
 }
 
-func (r *Router) tgMegagroupStats(ctx context.Context, viewerUserID int64, stats domain.ChannelStats) *tg.StatsMegagroupStats {
-	posterIDs := make([]int64, 0, len(stats.TopPosters))
+func (r *Router) megagroupGraph(claim statsGraphTokenClaim, stats domain.ChannelStats) tg.StatsGraphClass {
+	switch claim.Graph {
+	case "growth":
+		return r.statsGraphForDays(claim, statsGraphShapeLine, stats.Days, []statsGraphSeries{{
+			Key: "members", Label: "Members", Value: func(day domain.ChannelStatsDay) int { return day.Members },
+		}})
+	case "members":
+		return r.statsGraphForDays(claim, statsGraphShapeLine, stats.Days, []statsGraphSeries{{
+			Key: "new_members", Label: "New members", Value: func(day domain.ChannelStatsDay) int { return day.NewMembers },
+		}})
+	case "messages":
+		return r.statsMessagesKindsGraph(claim, stats)
+	case "actions":
+		return r.statsActionsGraph(claim, stats)
+	case "top_hours":
+		return r.statsTopHoursGraph(claim, stats.Period, "Messages", stats.TopHours)
+	case "weekdays":
+		return r.statsWeekdaysGraph(claim, stats.Period, stats.Weekdays)
+	default:
+		return nil
+	}
+}
+
+func (r *Router) tgMegagroupStats(ctx context.Context, viewerUserID int64, dark bool, stats domain.ChannelStats) *tg.StatsMegagroupStats {
+	claim := statsGraphTokenClaim{
+		Kind: statsTokenKindMegagroup, ViewerUserID: viewerUserID, ChannelID: stats.Channel.ID,
+		Dark: dark, MinDate: stats.Period.MinDate, MaxDate: stats.Period.MaxDate,
+	}
+	userIDSet := make(map[int64]struct{})
 	topPosters := make([]tg.StatsGroupTopPoster, 0, len(stats.TopPosters))
 	for _, item := range stats.TopPosters {
-		posterIDs = append(posterIDs, item.UserID)
+		userIDSet[item.UserID] = struct{}{}
 		topPosters = append(topPosters, tg.StatsGroupTopPoster{UserID: item.UserID, Messages: item.Messages, AvgChars: item.AvgChars})
 	}
-	users := tgUsersForViewer(viewerUserID, r.domainUsersForIDs(ctx, viewerUserID, posterIDs))
+	topAdmins := make([]tg.StatsGroupTopAdmin, 0, len(stats.TopAdmins))
+	for _, item := range stats.TopAdmins {
+		userIDSet[item.UserID] = struct{}{}
+		topAdmins = append(topAdmins, tg.StatsGroupTopAdmin{UserID: item.UserID, Deleted: item.Deleted, Kicked: item.Kicked, Banned: item.Banned})
+	}
+	topInviters := make([]tg.StatsGroupTopInviter, 0, len(stats.TopInviters))
+	for _, item := range stats.TopInviters {
+		userIDSet[item.UserID] = struct{}{}
+		topInviters = append(topInviters, tg.StatsGroupTopInviter{UserID: item.UserID, Invitations: item.Invitations})
+	}
+	userIDs := make([]int64, 0, len(userIDSet))
+	for id := range userIDSet {
+		if id != 0 {
+			userIDs = append(userIDs, id)
+		}
+	}
+	sort.Slice(userIDs, func(i, j int) bool { return userIDs[i] < userIDs[j] })
+	users := tgUsersForViewer(viewerUserID, r.domainUsersForIDs(ctx, viewerUserID, userIDs))
 	out := &tg.StatsMegagroupStats{
-		Period:   tgStatsPeriod(stats.Period),
-		Members:  tgStatsValue(stats.Members),
-		Messages: tgStatsValue(stats.Messages),
-		Viewers:  tgStatsValue(stats.Viewers),
-		Posters:  tgStatsValue(stats.Posters),
-		GrowthGraph: r.statsGraph(stats.Days, []statsGraphSeries{{
-			Key: "members", Label: "Members", Color: statsGraphColors[0], Value: func(day domain.ChannelStatsDay) int { return day.Members },
-		}}),
-		MembersGraph: r.statsGraph(stats.Days, []statsGraphSeries{{
-			Key: "new_members", Label: "New members", Color: statsGraphColors[1], Value: func(day domain.ChannelStatsDay) int { return day.NewMembers },
-		}}),
+		Period:                  tgStatsPeriod(stats.Period),
+		Members:                 tgStatsValue(stats.Members),
+		Messages:                tgStatsValue(stats.Messages),
+		Viewers:                 tgStatsValue(stats.Viewers),
+		Posters:                 tgStatsValue(stats.Posters),
+		GrowthGraph:             r.megagroupGraph(claim.withGraph("growth"), stats),
+		MembersGraph:            r.megagroupGraph(claim.withGraph("members"), stats),
 		NewMembersBySourceGraph: statsGraphUnavailable(),
 		LanguagesGraph:          statsGraphUnavailable(),
-		MessagesGraph: r.statsGraph(stats.Days, []statsGraphSeries{{
-			Key: "messages", Label: "Messages", Color: statsGraphColors[0], Value: func(day domain.ChannelStatsDay) int { return day.Messages },
-		}}),
-		ActionsGraph:  statsGraphUnavailable(),
-		TopHoursGraph: statsGraphUnavailable(),
-		WeekdaysGraph: statsGraphUnavailable(),
-		TopPosters:    topPosters,
-		TopAdmins:     []tg.StatsGroupTopAdmin{},
-		TopInviters:   []tg.StatsGroupTopInviter{},
-		Users:         users,
+		MessagesGraph:           r.megagroupGraph(claim.withGraph("messages"), stats),
+		ActionsGraph:            r.megagroupGraph(claim.withGraph("actions"), stats),
+		TopHoursGraph:           r.megagroupGraph(claim.withGraph("top_hours"), stats),
+		WeekdaysGraph:           r.megagroupGraph(claim.withGraph("weekdays"), stats),
+		TopPosters:              topPosters,
+		TopAdmins:               topAdmins,
+		TopInviters:             topInviters,
+		Users:                   users,
 	}
 	r.applyPeerReadModels(ctx, viewerUserID, out.Users, nil)
 	return out
 }
 
-func (r *Router) statsGraph(days []domain.ChannelStatsDay, series []statsGraphSeries) tg.StatsGraphClass {
-	graph := statsGraphJSON{
-		Columns: make([][]any, 0, len(series)+1),
-		Types:   map[string]string{"x": "x"},
-		Names:   make(map[string]string, len(series)),
-		Colors:  make(map[string]string, len(series)),
-	}
-	x := make([]any, 1, len(days)+1)
-	x[0] = "x"
-	for _, day := range days {
-		x = append(x, int64(day.Date)*1000)
-	}
-	graph.Columns = append(graph.Columns, x)
-	for i, item := range series {
-		key := "y" + strconv.Itoa(i)
-		column := make([]any, 1, len(days)+1)
-		column[0] = key
-		for _, day := range days {
-			column = append(column, item.Value(day))
-		}
-		graph.Columns = append(graph.Columns, column)
-		graph.Types[key] = "line"
-		graph.Names[key] = item.Label
-		color := item.Color
-		if color == "" {
-			color = statsGraphColors[i%len(statsGraphColors)]
-		}
-		graph.Colors[key] = color
-	}
-	data, err := json.Marshal(graph)
-	if err != nil {
-		return &tg.StatsGraphError{Error: "GRAPH_SERIALIZATION_FAILED"}
-	}
-	return &tg.StatsGraph{JSON: tg.DataJSON{Data: string(data)}}
-}
-
-func (r *Router) statsReactionGraph(days []domain.ChannelStatsDay) tg.StatsGraphClass {
-	byKey := make(map[string]domain.MessageReaction)
-	for _, day := range days {
-		for _, item := range day.ByReaction {
-			byKey[item.Reaction.Key()] = item.Reaction
-		}
-	}
-	keys := make([]string, 0, len(byKey))
-	for key := range byKey {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	if len(keys) == 0 {
-		return r.statsGraph(days, []statsGraphSeries{{
-			Key: "reactions", Label: "Reactions", Color: statsGraphColors[2], Value: func(day domain.ChannelStatsDay) int { return day.Reactions },
+func (r *Router) messageGraph(claim statsGraphTokenClaim, stats domain.ChannelMessageStats) tg.StatsGraphClass {
+	switch claim.Graph {
+	case "message_reactions":
+		return r.statsReactionEmotionGraph(claim, stats.Days)
+	default:
+		return r.statsGraphForDays(claim, statsGraphShapeLine, stats.Days, []statsGraphSeries{{
+			Key: "views", Label: "Views", Value: func(day domain.ChannelStatsDay) int { return day.Views },
 		}})
 	}
-	series := make([]statsGraphSeries, 0, len(keys))
-	for i, reactionKey := range keys {
-		key := reactionKey
-		reaction := byKey[key]
-		series = append(series, statsGraphSeries{
-			Key: key, Label: statsReactionLabel(reaction), Color: statsGraphColors[i%len(statsGraphColors)],
-			Value: func(day domain.ChannelStatsDay) int {
-				for _, item := range day.ByReaction {
-					if item.Reaction.Key() == key {
-						return item.Count
-					}
-				}
-				return 0
-			},
+}
+
+func (r *Router) storyGraph(claim statsGraphTokenClaim, stats domain.StoryStats) tg.StatsGraphClass {
+	switch claim.Graph {
+	case "story_reactions":
+		return r.statsReactionEmotionGraph(claim, stats.Days)
+	default:
+		return r.statsGraphForDays(claim, statsGraphShapeLine, stats.Days, []statsGraphSeries{
+			{Key: "views", Label: "Views", Value: func(day domain.ChannelStatsDay) int { return day.Views }},
+			{Key: "shares", Label: "Shares", Value: func(day domain.ChannelStatsDay) int { return day.Shares }},
 		})
 	}
-	return r.statsGraph(days, series)
 }
 
-func statsReactionLabel(reaction domain.MessageReaction) string {
-	if reaction.Type == domain.MessageReactionCustomEmoji {
-		return fmt.Sprintf("Custom emoji %d", reaction.DocumentID)
-	}
-	if reaction.Emoticon != "" {
-		return reaction.Emoticon
-	}
-	return "Reaction"
-}
-
-func (r *Router) statsSnapshotGraph(key, label string, date, value int) tg.StatsGraphClass {
-	now := int(r.clock.Now().Unix())
-	if date <= 0 || date >= now {
-		date = now - 1
-	}
-	days := []domain.ChannelStatsDay{{Date: date}, {Date: now, Views: value, Reactions: value}}
-	return r.statsGraph(days, []statsGraphSeries{{
-		Key: key, Label: label, Color: statsGraphColors[0],
-		Value: func(day domain.ChannelStatsDay) int {
-			if key == "views" {
-				return day.Views
-			}
-			return day.Reactions
-		},
+func (r *Router) pollGraph(claim statsGraphTokenClaim, stats domain.PollStats) tg.StatsGraphClass {
+	return r.statsGraphForDays(claim, statsGraphShapeLine, stats.Days, []statsGraphSeries{{
+		Key: "votes", Label: "Votes", Value: func(day domain.ChannelStatsDay) int { return day.Votes },
 	}})
 }
 
-func (r *Router) statsReactionSnapshotGraph(date int, counts []domain.ChannelMessageReactionCount) tg.StatsGraphClass {
-	now := int(r.clock.Now().Unix())
-	if date <= 0 || date >= now {
-		date = now - 1
-	}
-	end := domain.ChannelStatsDay{Date: now}
-	for _, item := range counts {
-		end.Reactions += item.Count
-		end.ByReaction = append(end.ByReaction, domain.StatsReactionCount{Reaction: item.Reaction, Count: item.Count})
-	}
-	return r.statsReactionGraph([]domain.ChannelStatsDay{{Date: date}, end})
-}
-
 func statsGraphUnavailable() tg.StatsGraphClass {
-	return &tg.StatsGraphError{Error: "GRAPH_NOT_AVAILABLE"}
+	return statsGraphError("GRAPH_NOT_AVAILABLE")
 }
 
 func statsServiceErr(err error) error {
@@ -592,4 +1170,125 @@ func tgPublicForwardItems(viewerUserID int64, views []domain.StoryView) []tg.Pub
 		}
 	}
 	return out
+}
+
+// --- Signed bounded zoom tokens -------------------------------------------
+
+type statsTokenKind string
+
+const (
+	statsTokenKindBroadcast statsTokenKind = "broadcast"
+	statsTokenKindMegagroup statsTokenKind = "megagroup"
+	statsTokenKindMessage   statsTokenKind = "message"
+	statsTokenKindStory     statsTokenKind = "story"
+	statsTokenKindPoll      statsTokenKind = "poll"
+)
+
+type statsGraphTokenClaim struct {
+	Kind         statsTokenKind `json:"k"`
+	ViewerUserID int64          `json:"u"`
+	ChannelID    int64          `json:"c,omitempty"`
+	PeerType     string         `json:"pt,omitempty"`
+	PeerID       int64          `json:"pid,omitempty"`
+	MessageID    int            `json:"m,omitempty"`
+	StoryID      int            `json:"sid,omitempty"`
+	PollID       int64          `json:"poll,omitempty"`
+	Graph        string         `json:"g"`
+	Dark         bool           `json:"d,omitempty"`
+	MinDate      int            `json:"lo,omitempty"`
+	MaxDate      int            `json:"hi,omitempty"`
+}
+
+func (c statsGraphTokenClaim) withGraph(graph string) statsGraphTokenClaim {
+	c.Graph = graph
+	return c
+}
+
+type statsGraphTokenEnvelope struct {
+	Version int                  `json:"v"`
+	Claim   statsGraphTokenClaim `json:"c"`
+	Expires int64                `json:"e"`
+}
+
+var statsTokenSigningKey = initStatsTokenSigningKey()
+
+func initStatsTokenSigningKey() []byte {
+	if secret := strings.TrimSpace(os.Getenv("TELESRV_STATS_TOKEN_SECRET")); secret != "" {
+		sum := sha256.Sum256([]byte(secret))
+		return sum[:]
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		sum := sha256.Sum256([]byte("telesrv-stats-token-fallback"))
+		return sum[:]
+	}
+	return key
+}
+
+func signStatsGraphToken(claim statsGraphTokenClaim, expires int) string {
+	payload, err := json.Marshal(statsGraphTokenEnvelope{Version: statsGraphTokenVersion, Claim: claim, Expires: int64(expires)})
+	if err != nil {
+		return ""
+	}
+	mac := hmac.New(sha256.New, statsTokenSigningKey)
+	mac.Write(payload)
+	signature := mac.Sum(nil)
+	return base64.RawURLEncoding.EncodeToString(payload) + "." + base64.RawURLEncoding.EncodeToString(signature)
+}
+
+func parseStatsGraphToken(token string, now int) (statsGraphTokenClaim, bool) {
+	if len(token) == 0 || len(token) > maxStatsGraphTokenLength {
+		return statsGraphTokenClaim{}, false
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) != 2 {
+		return statsGraphTokenClaim{}, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return statsGraphTokenClaim{}, false
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return statsGraphTokenClaim{}, false
+	}
+	mac := hmac.New(sha256.New, statsTokenSigningKey)
+	mac.Write(payload)
+	if !hmac.Equal(signature, mac.Sum(nil)) {
+		return statsGraphTokenClaim{}, false
+	}
+	var envelope statsGraphTokenEnvelope
+	if err := json.Unmarshal(payload, &envelope); err != nil {
+		return statsGraphTokenClaim{}, false
+	}
+	if envelope.Version != statsGraphTokenVersion || envelope.Expires <= int64(now) || envelope.Claim.ViewerUserID <= 0 || envelope.Claim.Kind == "" {
+		return statsGraphTokenClaim{}, false
+	}
+	return envelope.Claim, true
+}
+
+func zoomStatsGraphPeriod(period domain.StatsPeriod, x int64) (domain.StatsPeriod, bool) {
+	if x <= 0 {
+		return domain.StatsPeriod{}, false
+	}
+	ts := x
+	if ts >= 1_000_000_000_000 {
+		ts /= 1000
+	}
+	if ts < int64(period.MinDate) || ts >= int64(period.MaxDate) {
+		return domain.StatsPeriod{}, false
+	}
+	dayStart := statsDayStart(int(ts))
+	minDate := period.MinDate
+	if dayStart > minDate {
+		minDate = dayStart
+	}
+	maxDate := dayStart + 86400
+	if maxDate > period.MaxDate {
+		maxDate = period.MaxDate
+	}
+	if minDate >= maxDate || maxDate-minDate > domain.MaxChannelStatsDays*86400 {
+		return domain.StatsPeriod{}, false
+	}
+	return domain.StatsPeriod{MinDate: minDate, MaxDate: maxDate}, true
 }

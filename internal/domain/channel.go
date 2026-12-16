@@ -2347,14 +2347,17 @@ type ChannelGlobalSearchRequest struct {
 	BroadcastsOnly     bool
 	GroupsOnly         bool
 	MusicOnly          bool
-	HasFolderID        bool
-	FolderID           int
-	OffsetRate         int
-	OffsetChannelID    int64
-	OffsetID           int
-	MinDate            int
-	MaxDate            int
-	Limit              int
+	// MediaCategories restricts global channel search to messages belonging to
+	// any of these shared-media categories. Empty means no media filter.
+	MediaCategories []MediaCategory
+	HasFolderID     bool
+	FolderID        int
+	OffsetRate      int
+	OffsetChannelID int64
+	OffsetID        int
+	MinDate         int
+	MaxDate         int
+	Limit           int
 }
 
 // ChannelRepliesFilter describes messages.getReplies query conditions.

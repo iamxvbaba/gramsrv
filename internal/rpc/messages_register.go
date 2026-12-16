@@ -345,11 +345,7 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 		return r.onMessagesGetEmojiKeywordsDifference(ctx, layerRequest)
 	})
 	registerRPC[*tg.MessagesGetEmojiKeywordsLanguagesRequest](d, tlprofile.SemanticMethodMessagesGetEmojiKeywordsLanguages, func(ctx context.Context, layerRequest *tg.MessagesGetEmojiKeywordsLanguagesRequest) (any, error) {
-		langcodes := layerRequest.
-			LangCodes
-		_ = langcodes
-
-		return []tg.EmojiLanguage{}, nil
+		return r.onMessagesGetEmojiKeywordsLanguages(ctx, layerRequest.LangCodes)
 	})
 	registerRPC[*tg.MessagesGetCustomEmojiDocumentsRequest](d, tlprofile.SemanticMethodMessagesGetCustomEmojiDocuments, func(ctx context.Context, layerRequest *tg.MessagesGetCustomEmojiDocumentsRequest) (any, error) {
 		return r.onMessagesGetCustomEmojiDocuments(ctx, layerRequest.
@@ -757,19 +753,41 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 				return &tg.MessagesMessages{}, nil
 			}
 			if messagesSearchFilterChatPhotos(req.Filter) {
-				view, err := r.resolveInputPeerChannelView(ctx, userID, req.Peer, filter.Peer.ID)
+				if err := r.validateInputPeerChannelAccess(ctx, userID, req.Peer, filter.Peer.ID); err != nil {
+					return nil, err
+				}
+				limit := req.Limit
+				if limit <= 0 || limit > 100 {
+					limit = 100
+				}
+				history, err := r.deps.Channels.GetHistory(ctx, userID, domain.ChannelHistoryFilter{
+					ChannelID: filter.Peer.ID,
+					OffsetID:  req.OffsetID,
+					AddOffset: domain.ClampMessageHistoryAddOffset(req.AddOffset),
+					Limit:     limit,
+					MaxID:     req.MaxID,
+					MinID:     req.MinID,
+				})
 				if err != nil {
 					return nil, channelInvalidErr(err)
 				}
-				out := &tg.MessagesChannelMessages{
-					Pts:      view.Channel.Pts,
-					Count:    0,
-					Messages: []tg.MessageClass{},
-					Chats:    []tg.ChatClass{tgChannelChatForView(userID, view)},
-					Users:    []tg.UserClass{},
+				history = r.enrichChannelHistory(ctx, userID, history)
+				photoMessages := make([]domain.ChannelMessage, 0, len(history.Messages))
+				for _, msg := range history.Messages {
+					if msg.Action == nil {
+						continue
+					}
+					if msg.Action.Type == domain.ChannelActionChatEditPhoto || msg.Action.Type == domain.ChannelActionChatDeletePhoto {
+						photoMessages = append(photoMessages, msg)
+					}
 				}
-				r.applyPeerReadModelsToMessages(ctx, userID, out)
-				return out, nil
+				history.Messages = photoMessages
+				history.Count = len(photoMessages)
+				if req.Limit == 0 {
+					history.Messages = nil
+				}
+				r.trackChannelInterest(ctx, userID, filter.Peer.ID)
+				return r.tgChannelHistoryMessages(ctx, userID, history), nil
 			}
 			if searchFilterNeedsMediaStore(req.Filter) {
 				if mediaSearchCountOnlyRequest(req) {

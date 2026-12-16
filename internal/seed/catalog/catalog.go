@@ -15,6 +15,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"hash/fnv"
+	"sort"
 	"sync"
 
 	"telesrv/internal/domain"
@@ -169,4 +170,15 @@ func EmojiKeywords(lang string) (EmojiKeywordSet, bool) {
 	load()
 	ks, ok := emojiKeywordSets[lang]
 	return ks, ok
+}
+
+// EmojiKeywordLanguages returns the sorted language codes with seeded emoji keyword dictionaries.
+func EmojiKeywordLanguages() []string {
+	load()
+	langs := make([]string, 0, len(emojiKeywordSets))
+	for lang := range emojiKeywordSets {
+		langs = append(langs, lang)
+	}
+	sort.Strings(langs)
+	return langs
 }

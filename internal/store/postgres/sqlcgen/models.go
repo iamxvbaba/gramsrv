@@ -8,6 +8,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AccountCustomWallpaper struct {
+	WallpaperID   int64
+	AccessHash    int64
+	Slug          string
+	CreatorUserID int64
+	DocumentID    int64
+	ForChat       bool
+	SettingsJson  string
+	CreatedAt     pgtype.Timestamptz
+}
+
 type AccountDeletionNotification struct {
 	ID            int64
 	TargetUserID  int64
@@ -134,6 +145,26 @@ type AccountRestriction struct {
 	Version     int64
 }
 
+type AccountRingtone struct {
+	UserID     int64
+	DocumentID int64
+	SortOrder  int32
+	CreatedAt  pgtype.Timestamptz
+}
+
+type AccountSavedWallpaper struct {
+	UserID        int64
+	RefKind       string
+	RefID         int64
+	RefAccessHash int64
+	RefSlug       string
+	SettingsJson  string
+	Installed     bool
+	SortOrder     int32
+	CreatedAt     pgtype.Timestamptz
+	UpdatedAt     pgtype.Timestamptz
+}
+
 type AccountSetting struct {
 	UserID                           int64
 	ArchiveAndMuteNewNoncontactPeers bool
@@ -152,6 +183,9 @@ type AccountSetting struct {
 	DisallowUniqueStargifts          bool
 	DisallowPremiumGifts             bool
 	DisallowStargiftsFromChannels    bool
+	AutoDownloadJson                 string
+	AuthorizationTtlDays             int32
+	AutoSaveJson                     string
 }
 
 type AccountTmpPassword struct {
@@ -482,6 +516,13 @@ type BotChatState struct {
 	UpdatedAt pgtype.Timestamptz
 }
 
+type BotDefaultAdminRight struct {
+	BotUserID   int64
+	ForChannels bool
+	Rights      []byte
+	UpdatedAt   pgtype.Timestamptz
+}
+
 type BotEmojiStatusPermission struct {
 	BotUserID int64
 	UserID    int64
@@ -495,6 +536,23 @@ type BotInvoice struct {
 	BotUserID   int64
 	ChatID      int64
 	MessageID   int32
+	Title       string
+	Description string
+	Amount      int64
+	Currency    string
+	Payload     string
+	ChargeID    string
+	PayerUserID int64
+	Paid        bool
+	Refunded    bool
+	PaidAt      int32
+	Date        int32
+}
+
+type BotInvoiceLink struct {
+	ID          int64
+	Slug        string
+	BotUserID   int64
 	Title       string
 	Description string
 	Amount      int64
@@ -1661,10 +1719,25 @@ type EphemeralAbuseReport struct {
 	CreatedAt          pgtype.Timestamptz
 }
 
+type FeedHiddenChannel struct {
+	UserID    int64
+	PeerType  string
+	PeerID    int64
+	HiddenAt  int32
+	UpdatedAt pgtype.Timestamptz
+}
+
 type FeedInterestCategory struct {
 	UserID      int64
 	CategoryIds []int32
 	UpdatedAt   pgtype.Timestamptz
+}
+
+type FeedNewsChannel struct {
+	UserID    int64
+	ChannelID int64
+	AddedAt   int32
+	UpdatedAt pgtype.Timestamptz
 }
 
 type FeedPostFeedback struct {
@@ -1684,6 +1757,17 @@ type FeedReadState struct {
 	PeerID       int64
 	MsgID        int32
 	UpdatedAt    pgtype.Timestamptz
+}
+
+type FeedSetting struct {
+	UserID                    int64
+	ExcludeArchive            bool
+	OpenAdded                 bool
+	ExpandedView              bool
+	FilterIds                 []int32
+	ForYouTranslateToLang     string
+	ForYouDoNotTranslateLangs []string
+	UpdatedAt                 pgtype.Timestamptz
 }
 
 type FileBlob struct {
@@ -1737,6 +1821,8 @@ type GroupCall struct {
 	MigratedFromPhoneCallID int64
 	RtmpStream              bool
 	ScheduleDate            int32
+	RecordStartDate         int32
+	RecordVideoActive       bool
 }
 
 type GroupCallChainBlock struct {
@@ -2204,6 +2290,8 @@ type Poll struct {
 	Solution         string
 	SolutionEntities []byte
 	CreatedAt        pgtype.Timestamptz
+	OpenAnswers      bool
+	SolutionMedia    []byte
 }
 
 type PollVote struct {
@@ -2212,6 +2300,15 @@ type PollVote struct {
 	Options   []byte
 	VoteDate  int32
 	CreatedAt pgtype.Timestamptz
+}
+
+type PollVoteRead struct {
+	UserID    int64
+	PeerType  string
+	PeerID    int64
+	TopMsgID  int32
+	ReadUntil int32
+	UpdatedAt pgtype.Timestamptz
 }
 
 type PremiumAuditEvent struct {
@@ -2559,6 +2656,29 @@ type ShopSetting struct {
 	Value     int64
 	UpdatedBy string
 	UpdatedAt pgtype.Timestamptz
+}
+
+type SimBindChallenge struct {
+	UserID        int64
+	Kind          string
+	Token         string
+	PhoneCodeHash string
+	Expires       int32
+	Numbers       []string
+	Attempts      int32
+	UpdatedAt     pgtype.Timestamptz
+}
+
+type SimBindState struct {
+	UserID         int64
+	Bound          bool
+	PrimarySim     bool
+	Weak           bool
+	Required       bool
+	Restricted     bool
+	UntilDate      int32
+	PrimaryAuthKey string
+	UpdatedAt      pgtype.Timestamptz
 }
 
 type SponsoredMessageImpression struct {
@@ -3219,6 +3339,19 @@ type Story struct {
 	UpdatedAt        pgtype.Timestamptz
 	PinnedToTopOrder int32
 	FwdFrom          []byte
+	AlbumIds         []int32
+	Music            []byte
+}
+
+type StoryAlbum struct {
+	OwnerPeerType string
+	OwnerPeerID   int64
+	AlbumID       int32
+	Title         string
+	SortOrder     int32
+	StoryIds      []int32
+	CreatedAt     pgtype.Timestamptz
+	UpdatedAt     pgtype.Timestamptz
 }
 
 type StoryExposure struct {

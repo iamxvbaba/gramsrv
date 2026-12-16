@@ -16,3 +16,25 @@ type PollStore interface {
 	GetPollDefinition(ctx context.Context, pollID int64) (domain.PollDefinition, bool, error)
 	ListPollVotes(ctx context.Context, req domain.PollVotesListRequest) (domain.PollVotesList, error)
 }
+
+// PollOpenAnswerStore is the optional capability for polls with open_answers
+// (messages.addPollAnswer / messages.deletePollAnswer).
+type PollOpenAnswerStore interface {
+	AddPollOption(ctx context.Context, pollID int64, option []byte) (domain.PollDefinition, error)
+	RemovePollOption(ctx context.Context, pollID int64, option []byte) (domain.PollDefinition, error)
+}
+
+// PollUnreadVoteStore is the optional per-account poll-vote read boundary
+// capability used by messages.getUnreadPollVotes / messages.readPollVotes.
+type PollUnreadVoteStore interface {
+	GetPollVotesReadDate(ctx context.Context, userID int64, peer domain.Peer, topMsgID int) (int, error)
+	SetPollVotesReadDate(ctx context.Context, userID int64, peer domain.Peer, topMsgID, date int) error
+	PollVoteCountAfter(ctx context.Context, pollIDs []int64, after int) (map[int64]int, error)
+}
+
+// PollStatsStore is the optional poll statistics capability. It aggregates
+// poll_votes.vote_date into UTC-day buckets; re-votes move the user's stored
+// vote_date to the latest vote and retractions remove the row.
+type PollStatsStore interface {
+	GetPollStats(ctx context.Context, req domain.PollStatsRequest) (domain.PollStats, error)
+}

@@ -1608,6 +1608,12 @@ type fakeBotAPIGateway struct {
 	ephemeralEdits           []domain.BotAPIEphemeralEditInput
 	ephemeralDeleteCalled    bool
 	ephemeralDeleteMessageID int
+	profilePhotos            []domain.Photo
+	profilePhotosTotal       int
+	profilePhotosUserID      int64
+	profilePhotosOffset      int
+	profilePhotosLimit       int
+	profilePhotosCalled      bool
 	premiumGiftCalled        bool
 	premiumGiftBotID         int64
 	premiumGiftUserID        int64
@@ -1665,6 +1671,14 @@ func (f *fakeBotAPIGateway) BotAPISendStarGift(_ context.Context, botID, giftID,
 
 func (f *fakeBotAPIGateway) BotAPISelf(context.Context, int64) (domain.User, error) {
 	return f.self, nil
+}
+
+func (f *fakeBotAPIGateway) BotAPIGetUserProfilePhotos(_ context.Context, botID, userID int64, offset, limit int) ([]domain.Photo, int, error) {
+	f.profilePhotosCalled = true
+	f.profilePhotosUserID = userID
+	f.profilePhotosOffset = offset
+	f.profilePhotosLimit = limit
+	return append([]domain.Photo(nil), f.profilePhotos...), f.profilePhotosTotal, nil
 }
 
 func (f *fakeBotAPIGateway) BotAPIUpdates(_ context.Context, botID int64, offset int64) ([]domain.UpdateEvent, error) {

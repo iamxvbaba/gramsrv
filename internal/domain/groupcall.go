@@ -73,6 +73,9 @@ type GroupCall struct {
 	// StartedMsgID is the channel message id of messageActionGroupCall(started) (on discard the
 	// client uses it to locate the starting service message; currently only recorded).
 	StartedMsgID int
+	// RecordStartDate > 0 means recording started at that unix second.
+	RecordStartDate   int
+	RecordVideoActive bool
 	// InviteSlug/InviteLink are used only by conference. The slug must be stably parseable in the migrate reason and
 	// InputGroupCallSlug; the link is the full URL used by the client UI for copy/share.
 	InviteSlug string

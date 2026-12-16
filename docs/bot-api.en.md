@@ -139,7 +139,7 @@ Markers the gateway can return directly:
 
 ## Method summary
 
-Implemented (99 methods + 1 file route):
+Implemented (101 methods + 1 file route):
 
 | Group | Methods |
 |---|---|
@@ -153,7 +153,8 @@ Implemented (99 methods + 1 file route):
 | Location | `sendContact`, `sendLocation`, `sendVenue` |
 | Edit/delete | `editMessageText`, `editMessageMedia`, `editMessageLiveLocation`, `stopMessageLiveLocation`, `editMessageCaption`, `editMessageReplyMarkup`, `deleteMessage` |
 | Chat actions | `sendChatAction` |
-| Chat information | `getChat`, `getChatAdministrators`, `getChatMember`, `getChatMemberCount`, `getUserChatBoosts` |
+| Reactions | `setMessageReaction` |
+| Chat information | `getChat`, `getChatAdministrators`, `getChatMember`, `getChatMemberCount`, `getUserChatBoosts`, `getUserProfilePhotos` |
 | Chat administration | `setChatTitle`, `setChatDescription`, `setChatPhoto`, `deleteChatPhoto`, `pinChatMessage`, `unpinChatMessage`, `unpinAllChatMessages`, `banChatMember`, `unbanChatMember`, `restrictChatMember`, `promoteChatMember`, `setChatPermissions`, `leaveChat` |
 | Forum topics | `getForumTopicIconStickers`, `createForumTopic`, `editForumTopic`, `closeForumTopic`, `reopenForumTopic`, `deleteForumTopic`, `editGeneralForumTopic`, `closeGeneralForumTopic`, `reopenGeneralForumTopic`, `hideGeneralForumTopic`, `unhideGeneralForumTopic` |
 | Ephemeral edit/delete | `editEphemeralMessageText`, `editEphemeralMessageMedia`, `editEphemeralMessageCaption`, `editEphemeralMessageReplyMarkup`, `deleteEphemeralMessage` |
@@ -434,24 +435,26 @@ the updated `Message`. An edit that changes nothing returns
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `chat_id` + `message_id` | | required; `inline_message_id` is not supported yet (`INLINE_MESSAGE_ID_UNSUPPORTED`) |
+| `chat_id` + `message_id` | | one addressing mode |
+| `inline_message_id` | string | the other mode; must not be mixed with the first |
 | `caption` | string | up to 1024 characters; omitted or empty removes the caption |
 | `parse_mode`, `caption_entities` | | as in `sendPhoto` |
 | `reply_markup` | object | inline only; omitted keeps the keyboard, empty clears it |
 
 Only a photo or document message (photo, video, animation, audio, voice,
-file) has a caption; a text message returns `MESSAGE_HAS_NO_CAPTION`. Returns
-the updated `Message`. Works in private chats and in channels/supergroups.
+file) has a caption; a text message returns `MESSAGE_HAS_NO_CAPTION`. For an
+`inline_message_id` the result is a boolean; for a chat message it is the
+updated `Message`. Works in private chats and in channels/supergroups.
 
 ### `editMessageReplyMarkup`
 
-`chat_id` + `message_id` (no `inline_message_id` yet) and an optional inline
+`chat_id` + `message_id` or `inline_message_id`, and an optional inline
 `reply_markup`. Only the keyboard changes; an omitted `reply_markup` removes
-it. Returns the updated `Message`.
+it. For an `inline_message_id` the result is a boolean; for a chat message it
+is the updated `Message`.
 
-There is no `editMessageMedia`, `editMessageLiveLocation`, or
-`stopMessageLiveLocation` — use `editMessageText` (or the ephemeral variants)
-instead.
+`editMessageMedia`, `editMessageLiveLocation`, and `stopMessageLiveLocation`
+are documented under [Methods: media and live-location edits](#methods-media-and-live-location-edits).
 
 ### `sendChatAction`
 
@@ -718,6 +721,14 @@ member; insufficient rights return `CHAT_ADMIN_REQUIRED`.
 `expiration_date` and a `premium` source. Requires admin rights
 (`CHAT_ADMIN_REQUIRED` otherwise).
 
+### `getUserProfilePhotos`
+
+`user_id`, optional `offset` (0-based, default 0) and `limit` (1–100, default
+100) return `{"total_count": N, "photos": [[PhotoSize, ...], ...]}` from the
+user's profile photo album. Returned `file_id` values work with `getFile` and
+`/file/bot<TOKEN>/<file_path>`. Invalid input returns `USER_ID_INVALID`,
+`OFFSET_INVALID` or `LIMIT_INVALID`; a deleted account has an empty album.
+
 ### `setChatTitle` / `setChatDescription`
 
 `title` is 1–128 characters, `description` up to 255; both return `true` and
@@ -816,9 +827,21 @@ created and returns the closed `Poll`.
 `editMessageLiveLocation` takes `chat_id` + `message_id`, `latitude`,
 `longitude`, optional `horizontal_accuracy`, `heading`, `proximity_alert_radius`
 and `reply_markup`; `stopMessageLiveLocation` expires the share window.
-`inline_message_id` is not accepted for these three (they are chat-only).
-`editMessageCaption` and `editMessageReplyMarkup` **do** accept
-`inline_message_id` (returning `true`) in addition to chat_id + message_id.
+All three also accept `inline_message_id` instead of `chat_id` + `message_id`
+and return `true` on success. `editMessageCaption` and
+`editMessageReplyMarkup` accept `inline_message_id` as well.
+
+## Methods: reactions
+
+### `setMessageReaction`
+
+Sets or clears the bot's reaction on a message: `chat_id`, `message_id`, and an
+optional `reaction` array of `{"type":"emoji","emoji":"👍"}` or
+`{"type":"custom_emoji","custom_emoji_id":"<document id>"}` objects. An omitted
+or empty `reaction` removes the bot's reaction; `is_big` requests a large
+reaction animation. Returns `true`. Paid reactions are not accepted through
+this method. It uses the same permission, policy and update path as MTProto
+`messages.sendReaction`.
 
 ## Methods: payments
 
@@ -852,10 +875,11 @@ commonly reached ones:
 
 - `sendGame`, and the rest of the games surface (`getGameHighScores`,
   `setGameScore`, …);
-- `getUserProfilePhotos` and the other `getFile`-adjacent helpers;
-- `inline_message_id` for `editMessageMedia`, `editMessageLiveLocation` and
-  `stopMessageLiveLocation`;
-- reactions, and business-account methods.
+- inline media helpers around `getFile`;
+- business-account methods.
+
+`answerShippingQuery` returns `501 METHOD_NOT_FOUND` by design: telesrv settles
+XTR only, so there is no shipping step to answer.
 
 MTProto clients are unaffected: everything implemented for the official
 Android/iOS/Desktop clients is reached over MTProto, not HTTP. See

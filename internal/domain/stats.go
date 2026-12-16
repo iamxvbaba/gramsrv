@@ -16,11 +16,142 @@ const (
 	MaxChannelStatsTopPosters = 10
 	// MaxChannelStatsRecentPosts bounds correlated interaction aggregation.
 	MaxChannelStatsRecentPosts = 10
+	// MaxChannelStatsTopAdmins bounds admin-log actor aggregation.
+	MaxChannelStatsTopAdmins = 10
+	// MaxChannelStatsTopInviters bounds invite actor aggregation.
+	MaxChannelStatsTopInviters = 10
 	// MaxChannelMessagePublicForwards is Telegram's public-forwards page cap.
 	MaxChannelMessagePublicForwards = 100
 )
 
 var ErrStatsOffsetInvalid = errors.New("stats offset invalid")
+
+// StatsReactionEmotion is the client-facing reaction bucket used by the
+// reactions-by-emotion graphs for channels, messages, and stories.
+type StatsReactionEmotion string
+
+const (
+	StatsReactionEmotionPositive StatsReactionEmotion = "positive"
+	StatsReactionEmotionNegative StatsReactionEmotion = "negative"
+	StatsReactionEmotionOther    StatsReactionEmotion = "other"
+)
+
+// StatsReactionEmotionOrder is the deterministic series order for emotion graphs.
+var StatsReactionEmotionOrder = []StatsReactionEmotion{
+	StatsReactionEmotionPositive,
+	StatsReactionEmotionNegative,
+	StatsReactionEmotionOther,
+}
+
+// ReactionEmotion maps a stored reaction to Telegram's positive/negative/other
+// emotion buckets. Custom emoji and unmapped emoji fall into "other" rather
+// than being guessed. Variation selectors are ignored so "❤" and "❤️" match.
+func ReactionEmotion(reaction MessageReaction) StatsReactionEmotion {
+	if reaction.Type != MessageReactionEmoji && !(reaction.Type == "" && reaction.Emoticon != "") {
+		return StatsReactionEmotionOther
+	}
+	key := strings.ReplaceAll(strings.TrimSpace(reaction.Emoticon), "\ufe0f", "")
+	if _, ok := statsPositiveReactionEmojis[key]; ok {
+		return StatsReactionEmotionPositive
+	}
+	if _, ok := statsNegativeReactionEmojis[key]; ok {
+		return StatsReactionEmotionNegative
+	}
+	return StatsReactionEmotionOther
+}
+
+var statsPositiveReactionEmojis = map[string]struct{}{
+	"👍": {}, "❤": {}, "🔥": {}, "🥰": {}, "👏": {}, "😁": {}, "🤩": {}, "🤗": {},
+	"😍": {}, "😘": {}, "😊": {}, "😄": {}, "😃": {}, "😀": {}, "😎": {},
+	"🥳": {}, "🎉": {}, "🎊": {}, "💯": {}, "🙏": {}, "👌": {}, "💪": {}, "🤝": {},
+	"🫶": {}, "✨": {}, "🌟": {}, "💖": {}, "💕": {}, "💗": {}, "💓": {}, "💞": {},
+	"💘": {}, "😇": {}, "😉": {}, "😋": {}, "👑": {}, "🏆": {}, "🚀": {}, "📈": {},
+	"✅": {}, "🟢": {}, "🙌": {}, "👊": {}, "💐": {}, "🌹": {}, "🍾": {}, "🥂": {},
+	"😂": {}, "🤣": {}, "😆": {}, "😅": {}, "☺": {}, "😌": {}, "🥹": {}, "🤍": {},
+	"💙": {}, "💚": {}, "💛": {}, "🧡": {}, "💜": {}, "🩷": {}, "🏅": {}, "🎯": {},
+}
+
+var statsNegativeReactionEmojis = map[string]struct{}{
+	"👎": {}, "💔": {}, "😢": {}, "😭": {}, "😔": {}, "😞": {}, "😟": {}, "😠": {},
+	"😡": {}, "🤬": {}, "🤮": {}, "🤢": {}, "👿": {}, "💀": {}, "☠": {}, "😨": {},
+	"😱": {}, "😰": {}, "😥": {}, "🥶": {}, "🤕": {}, "🤒": {}, "😵": {}, "😤": {},
+	"😒": {}, "🙁": {}, "☹": {}, "😕": {}, "😬": {}, "😑": {}, "😖": {}, "😣": {},
+	"🤦": {}, "🤷": {}, "🖕": {}, "🚮": {}, "❌": {}, "🔴": {}, "📉": {}, "😿": {},
+	"🙀": {}, "😾": {}, "😩": {}, "😫": {}, "🥺": {}, "🤥": {}, "🤐": {}, "🙄": {},
+}
+
+// AggregateReactionEmotions folds per-reaction day buckets into the three
+// emotion buckets while keeping zero-valued buckets present.
+func AggregateReactionEmotions(counts []StatsReactionCount) map[StatsReactionEmotion]int {
+	out := make(map[StatsReactionEmotion]int, len(StatsReactionEmotionOrder))
+	for _, emotion := range StatsReactionEmotionOrder {
+		out[emotion] = 0
+	}
+	for _, item := range counts {
+		out[ReactionEmotion(item.Reaction)] += item.Count
+	}
+	return out
+}
+
+// StatsMessageKindCount is one message-kind bucket of a megagroup messages graph.
+type StatsMessageKindCount struct {
+	Kind  string
+	Count int
+}
+
+// ChannelStatsMessageKindOrder is the deterministic stacked-bar series order.
+var ChannelStatsMessageKindOrder = []string{
+	"text", "photo", "video", "round_video", "gif", "music", "voice", "file",
+	"poll", "story", "sticker", "other_media", "service",
+}
+
+// ChannelStatsMessageKind classifies one channel message for MessagesGraph.
+// Service actions are "service"; plain text is "text"; media uses the same
+// shared-media category rules as domain.ClassifyMediaCategories.
+func ChannelStatsMessageKind(msg ChannelMessage) string {
+	if msg.Action != nil {
+		return "service"
+	}
+	if msg.Media == nil || msg.Media.IsZero() {
+		return "text"
+	}
+	switch msg.Media.Kind {
+	case MessageMediaKindPhoto:
+		return "photo"
+	case MessageMediaKindPoll:
+		return "poll"
+	case MessageMediaKindStory:
+		return "story"
+	case MessageMediaKindDocument:
+		doc := msg.Media.Document
+		if doc != nil && doc.IsStickerLike() {
+			return "sticker"
+		}
+		for _, category := range ClassifyMediaCategories(msg.Media, msg.Entities) {
+			switch category {
+			case MediaCategoryPhoto:
+				return "photo"
+			case MediaCategoryVideo:
+				return "video"
+			case MediaCategoryRoundVideo:
+				return "round_video"
+			case MediaCategoryGif:
+				return "gif"
+			case MediaCategoryMusic:
+				return "music"
+			case MediaCategoryVoice:
+				return "voice"
+			case MediaCategoryFile:
+				return "file"
+			}
+		}
+		return "other_media"
+	case MessageMediaKindWebPage:
+		return "text"
+	default:
+		return "other_media"
+	}
+}
 
 // StatsPeriod is a half-open Unix-second range [MinDate, MaxDate).  Previous
 // values always use the equally sized range immediately before MinDate.
@@ -51,17 +182,28 @@ type StatsReactionCount struct {
 }
 
 // ChannelStatsDay is a UTC-day bucket. Date is the bucket start.
+// Views, Shares, and Reactions are event-time daily graph series. Story fields
+// are event-time story interactions for broadcast channels.
 type ChannelStatsDay struct {
-	Date       int
-	Members    int
-	NewMembers int
-	Messages   int
-	Viewers    int
-	Posters    int
-	Views      int
-	Shares     int
-	Reactions  int
-	ByReaction []StatsReactionCount
+	Date            int
+	Members         int
+	NewMembers      int
+	Messages        int
+	Votes           int
+	Viewers         int
+	Posters         int
+	Views           int
+	Shares          int
+	Reactions       int
+	ByReaction      []StatsReactionCount
+	MessageKinds    []StatsMessageKindCount
+	ActionsDeleted  int
+	ActionsEdited   int
+	ActionsBlocked  int
+	StoryViews      int
+	StoryShares     int
+	StoryReactions  int
+	StoryByReaction []StatsReactionCount
 }
 
 type ChannelStatsTopPoster struct {
@@ -70,30 +212,87 @@ type ChannelStatsTopPoster struct {
 	AvgChars int
 }
 
+type ChannelStatsTopAdmin struct {
+	UserID  int64
+	Deleted int
+	Kicked  int
+	Banned  int
+}
+
+type ChannelStatsTopInviter struct {
+	UserID      int64
+	Invitations int
+}
+
 type ChannelStatsRecentPost struct {
 	MessageID int
+	Date      int
+	Views     int
+	Forwards  int
+	Reactions int
+}
+
+type ChannelStatsRecentStory struct {
+	StoryID   int
+	Date      int
 	Views     int
 	Forwards  int
 	Reactions int
 }
 
 // ChannelStats is the durable minimum needed by broadcast/megagroup stats.
-// Unsupported Telegram dimensions (language, notification mute, IV sources)
-// are deliberately absent so the RPC edge can return statsGraphError instead
-// of manufacturing zero-valued facts.
+// Unsupported Telegram dimensions (language, view/invite sources, mute
+// history, IV sources) are deliberately absent so the RPC edge can return
+// statsGraphError instead of manufacturing zero-valued facts.
 type ChannelStats struct {
-	Channel          Channel
-	Period           StatsPeriod
-	Members          StatsValueAndPrev
-	Messages         StatsValueAndPrev
-	Viewers          StatsValueAndPrev
-	Posters          StatsValueAndPrev
-	ViewsPerPost     StatsValueAndPrev
-	SharesPerPost    StatsValueAndPrev
-	ReactionsPerPost StatsValueAndPrev
-	Days             []ChannelStatsDay
-	TopPosters       []ChannelStatsTopPoster
-	RecentPosts      []ChannelStatsRecentPost
+	Channel              Channel
+	Period               StatsPeriod
+	Members              StatsValueAndPrev
+	Messages             StatsValueAndPrev
+	Viewers              StatsValueAndPrev
+	Posters              StatsValueAndPrev
+	ViewsPerPost         StatsValueAndPrev
+	SharesPerPost        StatsValueAndPrev
+	ReactionsPerPost     StatsValueAndPrev
+	ViewsPerStory        StatsValueAndPrev
+	SharesPerStory       StatsValueAndPrev
+	ReactionsPerStory    StatsValueAndPrev
+	EnabledNotifications StatsPercentValue
+	Days                 []ChannelStatsDay
+	TopHours             []int // length 24, UTC hours
+	Weekdays             []int // length 7, 0=Sunday .. 6=Saturday UTC
+	TopPosters           []ChannelStatsTopPoster
+	TopAdmins            []ChannelStatsTopAdmin
+	TopInviters          []ChannelStatsTopInviter
+	RecentPosts          []ChannelStatsRecentPost
+	RecentStories        []ChannelStatsRecentStory
+	// StoryStatsResolved reports that the channel store filled story metrics
+	// from its own story store/table. The RPC edge may fill the same fields from
+	// the Stories service when a memory ChannelStore was not wired to it.
+	StoryStatsResolved bool
+}
+
+// ChannelStoryStats is the channel-owned story slice used to enrich broadcast
+// stats from the Stories service when the channel store cannot see stories.
+type ChannelStoryStats struct {
+	ViewsPerStory     StatsValueAndPrev
+	SharesPerStory    StatsValueAndPrev
+	ReactionsPerStory StatsValueAndPrev
+	Days              []ChannelStatsDay
+	RecentStories     []ChannelStatsRecentStory
+}
+
+type ChannelStoryStatsRequest struct {
+	ViewerUserID int64
+	Owner        Peer
+	Period       StatsPeriod
+}
+
+// StatsPercentValue mirrors Telegram's part/total percentage pair. Clients
+// derive the percentage from part/total; both values are counts here.
+type StatsPercentValue struct {
+	Part  float64
+	Total float64
 }
 
 type ChannelStatsRequest struct {
@@ -116,6 +315,39 @@ type ChannelMessageStatsRequest struct {
 	ChannelID    int64
 	MessageID    int
 	Period       StatsPeriod
+}
+
+// StoryStats contains event-time view/share/reaction buckets for one existing
+// story. Story reactions use the existing story_views row date as the best
+// available event date until Stats-B separates view and reaction dates.
+type StoryStats struct {
+	Owner   Peer
+	StoryID int
+	Story   Story
+	Period  StatsPeriod
+	Days    []ChannelStatsDay
+}
+
+type StoryStatsRequest struct {
+	ViewerUserID int64
+	Owner        Peer
+	StoryID      int
+	Period       StatsPeriod
+}
+
+// PollStats contains event-time vote buckets for one poll. poll_votes stores
+// one row per (poll,user): re-votes overwrite the row and its vote_date, and a
+// retracted vote removes the row. The series therefore reflects the latest
+// vote date of each currently stored vote.
+type PollStats struct {
+	PollID int64
+	Period StatsPeriod
+	Days   []ChannelStatsDay
+}
+
+type PollStatsRequest struct {
+	PollID int64
+	Period StatsPeriod
 }
 
 // ChannelMessagePublicForwardListRequest pages public channel/supergroup

@@ -14,16 +14,25 @@ import (
 // to the polls / poll_votes tables on the postgres side). Validation and gating reuse
 // domain.ValidatePollVote / ResolvePollResults to stay consistent with postgres behavior.
 type PollStore struct {
-	mu    sync.RWMutex
-	polls map[int64]domain.PollDefinition
-	votes map[int64]map[int64]domain.PollVote
+	mu        sync.RWMutex
+	polls     map[int64]domain.PollDefinition
+	votes     map[int64]map[int64]domain.PollVote
+	readDates map[pollVoteReadKey]int
+}
+
+type pollVoteReadKey struct {
+	userID   int64
+	peerType domain.PeerType
+	peerID   int64
+	topMsgID int
 }
 
 // NewPollStore creates the in-memory poll authority store.
 func NewPollStore() *PollStore {
 	return &PollStore{
-		polls: make(map[int64]domain.PollDefinition),
-		votes: make(map[int64]map[int64]domain.PollVote),
+		polls:     make(map[int64]domain.PollDefinition),
+		votes:     make(map[int64]map[int64]domain.PollVote),
+		readDates: make(map[pollVoteReadKey]int),
 	}
 }
 
@@ -145,6 +154,84 @@ func (s *PollStore) Close(pollID, byUserID int64) error {
 	return nil
 }
 
+// AddPollOption appends an option to an open-answers poll definition.
+func (s *PollStore) AddPollOption(_ context.Context, pollID int64, option []byte) (domain.PollDefinition, error) {
+	if pollID == 0 || len(option) == 0 {
+		return domain.PollDefinition{}, domain.ErrPollInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	def, ok := s.polls[pollID]
+	if !ok {
+		return domain.PollDefinition{}, domain.ErrPollNotFound
+	}
+	if !def.OpenAnswers {
+		return domain.PollDefinition{}, domain.ErrPollInvalid
+	}
+	if def.Closed {
+		return domain.PollDefinition{}, domain.ErrPollClosed
+	}
+	if def.HasOption(option) {
+		return domain.PollDefinition{}, domain.ErrPollOptionInvalid
+	}
+	if len(def.Options) >= domain.MaxPollAnswers {
+		return domain.PollDefinition{}, domain.ErrPollOptionInvalid
+	}
+	def.Options = append(append([][]byte(nil), def.Options...), append([]byte(nil), option...))
+	s.polls[pollID] = def
+	return clonePollDefinition(def), nil
+}
+
+// RemovePollOption removes an option from an open-answers poll definition.
+func (s *PollStore) RemovePollOption(_ context.Context, pollID int64, option []byte) (domain.PollDefinition, error) {
+	if pollID == 0 || len(option) == 0 {
+		return domain.PollDefinition{}, domain.ErrPollInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	def, ok := s.polls[pollID]
+	if !ok {
+		return domain.PollDefinition{}, domain.ErrPollNotFound
+	}
+	if !def.OpenAnswers {
+		return domain.PollDefinition{}, domain.ErrPollInvalid
+	}
+	if def.Closed {
+		return domain.PollDefinition{}, domain.ErrPollClosed
+	}
+	found := false
+	options := make([][]byte, 0, len(def.Options))
+	for _, existing := range def.Options {
+		if string(existing) == string(option) {
+			found = true
+			continue
+		}
+		options = append(options, existing)
+	}
+	if !found {
+		return domain.PollDefinition{}, domain.ErrPollOptionInvalid
+	}
+	def.Options = options
+	s.polls[pollID] = def
+	if votes := s.votes[pollID]; len(votes) > 0 {
+		for userID, vote := range votes {
+			kept := make([][]byte, 0, len(vote.Options))
+			for _, chosen := range vote.Options {
+				if string(chosen) != string(option) {
+					kept = append(kept, chosen)
+				}
+			}
+			if len(kept) == 0 {
+				delete(votes, userID)
+			} else {
+				vote.Options = kept
+				votes[userID] = vote
+			}
+		}
+	}
+	return clonePollDefinition(def), nil
+}
+
 // EnrichPoll writes the authoritative state plus viewer-perspective aggregates back into the media definition snapshot; the snapshot is left unchanged when the poll does not exist.
 func (s *PollStore) EnrichPoll(poll *domain.MessagePoll, viewerUserID int64, now int) {
 	if s == nil || poll == nil || poll.ID == 0 {
@@ -257,6 +344,10 @@ func clonePollDefinition(def domain.PollDefinition) domain.PollDefinition {
 	def.Options = cloneOptionList(def.Options)
 	def.CorrectOptions = cloneOptionList(def.CorrectOptions)
 	def.SolutionEntities = append([]domain.MessageEntity(nil), def.SolutionEntities...)
+	if def.SolutionMedia != nil {
+		media := *def.SolutionMedia
+		def.SolutionMedia = &media
+	}
 	return def
 }
 
@@ -283,4 +374,38 @@ func voteHasOption(vote domain.PollVote, option []byte) bool {
 		}
 	}
 	return false
+}
+
+func (s *PollStore) GetPollVotesReadDate(_ context.Context, userID int64, peer domain.Peer, topMsgID int) (int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.readDates[pollVoteReadKey{userID: userID, peerType: peer.Type, peerID: peer.ID, topMsgID: topMsgID}], nil
+}
+
+func (s *PollStore) SetPollVotesReadDate(_ context.Context, userID int64, peer domain.Peer, topMsgID, date int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.readDates[pollVoteReadKey{userID: userID, peerType: peer.Type, peerID: peer.ID, topMsgID: topMsgID}] = date
+	return nil
+}
+
+func (s *PollStore) PollVoteCountAfter(_ context.Context, pollIDs []int64, after int) (map[int64]int, error) {
+	out := make(map[int64]int, len(pollIDs))
+	if len(pollIDs) == 0 {
+		return out, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, pollID := range pollIDs {
+		count := 0
+		for _, vote := range s.votes[pollID] {
+			if vote.Date > after {
+				count++
+			}
+		}
+		if count > 0 {
+			out[pollID] = count
+		}
+	}
+	return out, nil
 }

@@ -44,6 +44,27 @@ func TestOnPaymentsGetStarsStatusGranted(t *testing.T) {
 	}
 }
 
+func TestOnPaymentsSavedInfoIsEmptyForXTROnlyDeployment(t *testing.T) {
+	r := starsRouter(t, 1000)
+	ctx := WithUserID(context.Background(), 1000000001)
+	info, err := r.onPaymentsGetSavedInfo(ctx)
+	if err != nil {
+		t.Fatalf("getSavedInfo: %v", err)
+	}
+	if info == nil || info.HasSavedCredentials {
+		t.Fatalf("savedInfo = %+v, want no saved credentials", info)
+	}
+	if saved, ok := info.GetSavedInfo(); ok {
+		t.Fatalf("saved order info = %+v, want absent", saved)
+	}
+	clearReq := &tg.PaymentsClearSavedInfoRequest{}
+	clearReq.SetCredentials(true)
+	clearReq.SetInfo(true)
+	if ok, err := r.onPaymentsClearSavedInfo(ctx, clearReq); err != nil || !ok {
+		t.Fatalf("clearSavedInfo = %v err=%v, want true", ok, err)
+	}
+}
+
 func TestOnPaymentsGetStarsSubscriptionsReturnsTerminalEmptyPage(t *testing.T) {
 	r := starsRouter(t, 1000)
 	ctx := WithUserID(context.Background(), 1000000001)

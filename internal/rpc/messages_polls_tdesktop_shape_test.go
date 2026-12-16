@@ -53,8 +53,8 @@ func TestSendMediaPollTDesktopShape(t *testing.T) {
 	if !poll.PublicVoters || !poll.MultipleChoice || !poll.ShuffleAnswers {
 		t.Fatalf("create flags lost: %+v", poll)
 	}
-	if poll.OpenAnswers {
-		t.Fatal("open_answers must be stripped (addPollAnswer not wired, no add-answer UI entry)")
+	if !poll.OpenAnswers {
+		t.Fatal("open_answers must be preserved now that addPollAnswer/deletePollAnswer are wired")
 	}
 	if len(poll.Answers) != 3 {
 		t.Fatalf("answers = %d, want 3", len(poll.Answers))

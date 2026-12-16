@@ -290,13 +290,127 @@ type AccountSettings struct {
 	// ContactSignUpSilent corresponds to the silent parameter of account.setContactSignUpNotification:
 	// true = do not notify this user when a contact signs up. getContactSignUpNotification returns this value directly.
 	ContactSignUpSilent bool
+	// AutoDownload holds account.get/saveAutoDownloadSettings presets.
+	AutoDownload AutoDownloadPresets
+	// AutoSave holds account.get/saveAutoSaveSettings media autosave defaults
+	// (users/chats/broadcasts) and peer-specific exceptions.
+	AutoSave AutoSaveSettingsSet
+	// AuthorizationTTLDays is the current session lifetime set by account.setAuthorizationTTL.
+	AuthorizationTTLDays int
+}
+
+// ErrAutoSavePeerInvalid marks an auto-save exception peer that is neither a user nor a channel peer.
+var ErrAutoSavePeerInvalid = errors.New("auto save peer invalid")
+
+// AutoSaveSettings is the protocol-neutral form of TL AutoSaveSettings.
+type AutoSaveSettings struct {
+	Photos       bool  `json:"photos,omitempty"`
+	Videos       bool  `json:"videos,omitempty"`
+	VideoMaxSize int64 `json:"video_max_size,omitempty"` // 0 means the optional limit is unset
+}
+
+// AutoSaveException is one peer-specific media autosave override.
+type AutoSaveException struct {
+	Peer     Peer             `json:"peer"`
+	Settings AutoSaveSettings `json:"settings"`
+}
+
+// AutoSaveSettingsSet groups the default scopes and peer exceptions returned by account.getAutoSaveSettings.
+type AutoSaveSettingsSet struct {
+	Users      AutoSaveSettings    `json:"users"`
+	Chats      AutoSaveSettings    `json:"chats"`
+	Broadcasts AutoSaveSettings    `json:"broadcasts"`
+	Exceptions []AutoSaveException `json:"exceptions,omitempty"`
+}
+
+// Normalize clamps negative limits to unset and drops invalid exception peers.
+func (s AutoSaveSettings) Normalize() AutoSaveSettings {
+	if s.VideoMaxSize < 0 {
+		s.VideoMaxSize = 0
+	}
+	return s
+}
+
+// NormalizeAutoSaveSettings returns a normalized copy with duplicate exception peers
+// collapsed (the last entry wins) and invalid peer kinds dropped.
+func NormalizeAutoSaveSettings(s AutoSaveSettingsSet) AutoSaveSettingsSet {
+	s.Users = s.Users.Normalize()
+	s.Chats = s.Chats.Normalize()
+	s.Broadcasts = s.Broadcasts.Normalize()
+	if len(s.Exceptions) == 0 {
+		s.Exceptions = nil
+		return s
+	}
+	order := make([]Peer, 0, len(s.Exceptions))
+	byPeer := make(map[Peer]AutoSaveSettings, len(s.Exceptions))
+	for _, exception := range s.Exceptions {
+		if exception.Peer.ID <= 0 || (exception.Peer.Type != PeerTypeUser && exception.Peer.Type != PeerTypeChannel) {
+			continue
+		}
+		if _, seen := byPeer[exception.Peer]; !seen {
+			order = append(order, exception.Peer)
+		}
+		byPeer[exception.Peer] = exception.Settings.Normalize()
+	}
+	if len(order) == 0 {
+		s.Exceptions = nil
+		return s
+	}
+	out := make([]AutoSaveException, 0, len(order))
+	for _, peer := range order {
+		out = append(out, AutoSaveException{Peer: peer, Settings: byPeer[peer]})
+	}
+	s.Exceptions = out
+	return s
+}
+
+// AutoDownloadPreset is the protocol-neutral form of TL AutoDownloadSettings.
+type AutoDownloadPreset struct {
+	Disabled                      bool  `json:"disabled,omitempty"`
+	VideoPreloadLarge             bool  `json:"video_preload_large,omitempty"`
+	AudioPreloadNext              bool  `json:"audio_preload_next,omitempty"`
+	PhonecallsLessData            bool  `json:"phonecalls_less_data,omitempty"`
+	StoriesPreload                bool  `json:"stories_preload,omitempty"`
+	PhotoSizeMax                  int   `json:"photo_size_max,omitempty"`
+	VideoSizeMax                  int64 `json:"video_size_max,omitempty"`
+	FileSizeMax                   int64 `json:"file_size_max,omitempty"`
+	VideoUploadMaxbitrate         int   `json:"video_upload_maxbitrate,omitempty"`
+	SmallQueueActiveOperationsMax int   `json:"small_queue_active_operations_max,omitempty"`
+	LargeQueueActiveOperationsMax int   `json:"large_queue_active_operations_max,omitempty"`
+}
+
+// AutoDownloadPresets groups the low/medium/high presets returned by account.getAutoDownloadSettings.
+type AutoDownloadPresets struct {
+	Low    AutoDownloadPreset `json:"low"`
+	Medium AutoDownloadPreset `json:"medium"`
+	High   AutoDownloadPreset `json:"high"`
+}
+
+// DefaultAutoDownloadPreset matches the desktop compatibility defaults.
+func DefaultAutoDownloadPreset() AutoDownloadPreset {
+	return AutoDownloadPreset{
+		PhotoSizeMax:                  10 * 1024 * 1024,
+		VideoSizeMax:                  20 * 1024 * 1024,
+		FileSizeMax:                   20 * 1024 * 1024,
+		VideoUploadMaxbitrate:         1000,
+		SmallQueueActiveOperationsMax: 2,
+		LargeQueueActiveOperationsMax: 1,
+	}
+}
+
+// DefaultAutoDownloadPresets fills all three presets with the default profile.
+func DefaultAutoDownloadPresets() AutoDownloadPresets {
+	preset := DefaultAutoDownloadPreset()
+	return AutoDownloadPresets{Low: preset, Medium: preset, High: preset}
 }
 
 // DefaultAccountSettings is the account settings default when nothing is persisted (matching the historical echo stub behavior:
 // all global privacy off, TTL 365 days, sensitive content off, contact-signup notifications on).
 func DefaultAccountSettings() AccountSettings {
 	return AccountSettings{
-		AccountTTLDays: DefaultAccountTTLDays,
+		AccountTTLDays:       DefaultAccountTTLDays,
+		AutoDownload:         DefaultAutoDownloadPresets(),
+		AuthorizationTTLDays: 180,
 	}
 }
 

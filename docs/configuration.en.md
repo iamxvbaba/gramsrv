@@ -654,6 +654,9 @@ The following fallback keys are accepted from the **process environment only**. 
 | `TELESRV_PUSH_BARK_SOUND` / `_GROUP` | string / — | Default Bark sound/group, overridable per token. |
 | `TELESRV_PUSH_NTFY_SERVER` | URL / — | Self-hosted ntfy base URL (Android/iOS via the ntfy app, token_type 15). Empty disables ntfy. |
 | `TELESRV_PUSH_NTFY_TOKEN` | string / — | Optional bearer token for a protected ntfy server. |
+| `TELESRV_PUSH_APNS_KEY_FILE` | path / — | Apple token-auth `.p8` key file (file-backed secret). With key id, team id and topic it enables native APNs (token_type 1). Empty disables APNs. |
+| `TELESRV_PUSH_APNS_KEY_ID` / `_TEAM_ID` / `_TOPIC` | string / — | APNs key id, Apple team id and app bundle id (`apns-topic`). |
+| `TELESRV_PUSH_APNS_BASE_URL` | URL / — | Override `https://api.push.apple.com` (tests/proxies). |
 | `TELESRV_SEND_RATE_LIMIT` | int / `30` | Per-account messages per send window; `<=0` disables send limiting. |
 | `TELESRV_SEND_RATE_WINDOW` | duration / `1m` | Send-rate window. |
 | `TELESRV_CATCHUP_RATE_LIMIT` | int / `0` | Per-user difference/catch-up RPCs per window; `<=0` disables the gate. |
@@ -877,9 +880,13 @@ an enabled state directory. Empty means no external HTTP provider is contacted;
 when `TELESRV_TON_ENABLE` is set the wallet serves its account reads
 (`getAddressBalance` and the other account endpoints) from the configured chain,
 so `toncenter.performApiRequest` no longer fails for them.
-Balances/history come from this server's local nanoton ledger. Chain sending,
-gasless, wallet backup/export and TON Connect sessions remain unimplemented;
-this setting does not make them available.
+Balances/history come from this server's local nanoton ledger unless the chain
+is enabled. Chain sending (from server-custodied wallets only), wallet
+backup/export and TON Connect sessions are implemented when their configuration
+is present; gasless transfers are sponsored by the custodial wallet, and staking
+requires `TELESRV_TON_STAKING_POOL`. Onramp remains unimplemented; capability
+metadata must not advertise it. See `internal/app/wallet/README.md` and
+`docs/ton-network.md`.
 
 `TELESRV_WALLET_INTERNAL_TRANSFERS=false` is a separate, disabled-by-default
 extension for transfers between users of this deployment's internal Gram ledger.

@@ -1,0 +1,1138 @@
+# Unimplemented and partial areas
+
+Snapshot date: 2026-12-16
+Branch: `feat/botapi-unimplemented-methods`
+HEAD: `ff3a2e63` (`feat(botapi): implement remaining Bot API methods`)
+
+This document inventories unimplemented or partially implemented areas in the
+repository and proposes a staged implementation plan. It is a point-in-time
+snapshot; counts and line numbers will drift as code changes.
+
+## How this was produced
+
+- Searched `internal/` and `cmd/` for `notImplementedErr`, `NOT_IMPLEMENTED`,
+  `METHOD_NOT_FOUND`, `METHOD_INVALID`, `UNSUPPORTED`, `UNAVAILABLE`, TODO/FIXME
+  comments, and explicit compatibility stubs.
+- Compared every canonical semantic method in
+  `github.com/iamxvbaba/td/tlprofile` (`ProfileCanonical`) against the semantic
+  methods referenced by `registerRPC` in non-test `internal/rpc` files.
+- Read the HTTP Bot API route table in `internal/botapi/server.go` and the
+  supported-method list in `docs/bot-api.en.md`.
+- Cross-checked feature-level "not implemented / deliberate non-goal" sections
+  in `docs/`.
+
+Headline results:
+
+- **127 canonical MTProto methods have no registered handler** and fall through
+  to `500 NOT_IMPLEMENTED` via `Router.fallback`.
+- Many registered methods are explicit compatibility stubs, validation-only
+  no-ops, or empty-result placeholders.
+- The HTTP Bot API lists **99 methods + `/file/bot...`**; everything else
+  returns `404 METHOD_NOT_FOUND` or `501`.
+- Several docs contain stale claims that contradict current code (see the last
+  section of "Inventory").
+
+## Progress update (2026-12-16)
+
+Implemented after this snapshot; the inventory below is kept as the original
+point-in-time baseline, and the method-gap guard test in
+`internal/rpc/method_gap_test.go` tracks any new unregistered canonical methods.
+
+- **Stage 0**: stale docs corrected; method-gap guard and intentional-stub
+  contract tests added.
+- **Stage 1**: default bot admin rights wiring; channel rich messages; search
+  calendar/positions; attached stickers; poll open answers/add/delete answers;
+  emoji URL/search/document-by-hash; screenshot notification, transcript rating,
+  split ranges, featured sticker read state; contact/help helpers; auto-download
+  and authorization TTL persistence; group-call recording state; group-call
+  join-as preference; `messages.deletePhoneCallHistory` batched
+  deletion/revocation of stored call history; `phone.saveDefaultSendAs`
+  persistence through the channel default send-as store;
+  `phone.getGroupCallStars` truthful empty donor response (no group-call Stars
+  donation ledger exists).
+- **Stage 2 slices**: story albums CRUD/ordering/membership, inline story music,
+  and persistent `toggleAllStoriesHidden`; markup-only `messages.editMessage`;
+  email/phone automatic entity detection; global `messages.searchGlobal`
+  shared-media filters (photo, video, photo/video, document, URL, GIF, voice,
+  round video/voice, poll) across private chats and joined channels; Bot API
+  `getUserProfilePhotos`,
+  `inline_message_id` for `editMessageMedia`/live-location edits; account
+  ringtone upload/save/list and wallpaper upload/save/install/reset persistence;
+  poll quiz `solution_media` and unread-vote read boundaries
+  (`messages.getUnreadPollVotes` / `messages.readPollVotes`); channel chat-photo
+  search; native APNs HTTP/2 sender with `.p8` token auth; Bot API
+  `setMessageReaction` over the shared private/channel reaction path; account
+  media autosave settings (`get/saveAutoSaveSettings` and
+  `deleteAutoSaveExceptions`); `phone.saveCallLog` acknowledgement;
+  `help.setBotUpdatesStatus` bot status logging; truthful empty
+  `payments.getSavedInfo` / `payments.clearSavedInfo` for the XTR-only model;
+  crypto-donation watcher reorg/orphan handling (pending and confirmed
+  non-canonical transfers transition to `orphaned` and are never credited).
+- **Stage 2 Stats-A**: channel statistics existing-data and graph
+  infrastructure: graph emitter supports line/bar/stacked-bar/pie with
+  light/dark palettes and signed bounded zoom tokens (`stats.loadAsyncGraph`
+  round-trip/zoom/ownership/expiry checks); channel reaction days use
+  `reaction_date`; shared positive/negative/other reaction mapping for
+  channel/message/story graphs; broadcast story metrics and
+  interactions/reaction-emotion/recent-story counters, `EnabledNotifications`
+  from peer/category notification defaults, `TopHoursGraph`, full
+  `InteractionsGraph`; megagroup stacked message-kind `MessagesGraph`,
+  `ActionsGraph`, `TopAdmins`/`TopInviters` from admin log (new
+  `channel_admin_log_events_stats_period_idx` migration
+  `20261203040019`), `TopHoursGraph`/`WeekdaysGraph`, all referenced users
+  hydrated; message emotion buckets; story stats event-time best effort; poll
+  vote series from `poll_votes.vote_date` with documented overwrite/re-vote
+  semantics. Source/language/mute-history/IV graphs remain explicit
+  `GRAPH_NOT_AVAILABLE` and are Stats-B/C.
+- **Still open**: story live/startLive, poll subscribers-only/country vote
+  restrictions (product policy), TON proof (already verified in app/wallet;
+  OAuth session path uses the session
+  challenge), TON NFT owner/auction indexers, donations
+  `/deposit` QR, Chainlink feeds and operator sweep, **remaining channel
+  statistics attribution/rollup parity (Stats-B/C, see section 2)**, and the large
+  Stage 3 product areas (games, business accounts,
+  payments/Passport/takeout/history import, group-call messaging, CDN files,
+  serverless pooling, `.ton` minting).
+
+---
+
+## 1. Inventory
+
+### 1.1 MTProto methods with no handler (127)
+
+These methods exist in the canonical profile but are absent from
+`internal/rpc` registration. Calls hit `internal/rpc/router.go:1964` and
+`internal/rpc/layer_dispatch.go:292` (`500 NOT_IMPLEMENTED`, plus a
+"compatibility trace" warning).
+
+#### account (21)
+
+`account.acceptAuthorization`, `account.confirmBotConnection`,
+`account.deleteAutoSaveExceptions`, `account.deleteSecureValue`,
+`account.finishTakeoutSession`, `account.getAllSecureValues`,
+`account.getAuthorizationForm`, `account.getAutoSaveSettings`,
+`account.getPaidMessagesRevenue`, `account.getSecureValue`,
+`account.initTakeoutSession`, `account.invalidateSignInCodes`,
+`account.saveAutoSaveSettings`, `account.saveRingtone`,
+`account.saveSecureValue`, `account.sendVerifyPhoneCode`,
+`account.toggleNoPaidMessagesException`, `account.toggleSponsoredMessages`,
+`account.uploadRingtone`, `account.uploadWallPaper`, `account.verifyPhone`
+
+#### auth (7)
+
+`auth.cancelWebTokenAuthorization`, `auth.checkPaidAuth`,
+`auth.finishFirebasePnvLogin`, `auth.firebasePnvSignUp`,
+`auth.importWebTokenAuthorization`, `auth.initFirebasePnvLogin`,
+`auth.requestFirebaseSms`
+
+#### bots (3)
+
+`bots.addUsername`, `bots.removeUsername`, `bots.setJoinChatResults`
+
+#### contacts (11)
+
+`contacts.blockFromReplies`, `contacts.deleteByPhones`,
+`contacts.exportContactToken`, `contacts.exportNoPaidMessagesToken`,
+`contacts.getLocated`, `contacts.getSaved`, `contacts.importContactToken`,
+`contacts.importNoPaidMessagesToken`, `contacts.resetSaved`,
+`contacts.resetTopPeerRating`, `contacts.toggleTopPeers`
+
+#### help (10)
+
+`help.acceptTermsOfService`, `help.editUserInfo`, `help.getCdnConfig`,
+`help.getPassportConfig`, `help.getRecentMeUrls`, `help.getSupport`,
+`help.getSupportName`, `help.getUserInfo`, `help.hidePromoData`,
+`help.setBotUpdatesStatus`
+
+#### messages (24)
+
+`messages.checkHistoryImport`, `messages.checkHistoryImportPeer`,
+`messages.clickSponsoredMessage`, `messages.composeRichMessageWithAI`,
+`messages.deletePhoneCallHistory`, `messages.getDocumentByHash`,
+`messages.getEmojiURL`, `messages.getPersonalChannelHistory`,
+`messages.getShareThemeBackdrops`, `messages.getSplitRanges`,
+`messages.initHistoryImport`, `messages.rateTranscribedAudio`,
+`messages.readFeaturedStickers`, `messages.requestChatJoinWebView`,
+`messages.searchCustomEmoji`, `messages.searchSentMedia`,
+`messages.sendScreenshotNotification`, `messages.setBotGuestChatResult`,
+`messages.setShareTheme`, `messages.startHistoryImport`,
+`messages.summarizeText`, `messages.translateRichMessage`,
+`messages.uploadImportedMedia`, `messages.viewSponsoredMessage`
+
+#### payments (21)
+
+`payments.applyGiftCode`, `payments.assignAppStoreTransaction`,
+`payments.botCancelStarsSubscription`, `payments.changeStarsSubscription`,
+`payments.checkGiftCode`, `payments.clearSavedInfo`,
+`payments.connectStarRefBot`, `payments.depositStarGift`,
+`payments.displayStarGift`, `payments.editConnectedStarRefBot`,
+`payments.exportInvoice`, `payments.fulfillStarsSubscription`,
+`payments.getConnectedStarRefBot`, `payments.getConnectedStarRefBots`,
+`payments.getPaymentReceipt`, `payments.getSavedInfo`,
+`payments.getStarsTransactionsByID`, `payments.getSuggestedStarRefBots`,
+`payments.launchPrepaidGiveaway`, `payments.refundStarsCharge`,
+`payments.withdrawStarGift`
+
+#### phone (7)
+
+`phone.deleteGroupCallMessages`,
+`phone.deleteGroupCallParticipantMessages`, `phone.getGroupCallStars`,
+`phone.saveCallLog`, `phone.saveDefaultSendAs`,
+`phone.sendGroupCallEncryptedMessage`, `phone.sendGroupCallMessage`
+
+#### smsjobs (7)
+
+`smsjobs.finishJob`, `smsjobs.getSmsJob`, `smsjobs.getStatus`,
+`smsjobs.isEligibleToJoin`, `smsjobs.join`, `smsjobs.leave`,
+`smsjobs.updateSettings`
+
+#### stickers (3)
+
+`stickers.changeSticker`, `stickers.replaceSticker`,
+`stickers.setStickerSetThumb`
+
+#### test (2)
+
+`test.useConfigSimple`, `test.useError`
+
+#### upload (3)
+
+`upload.getCdnFile`, `upload.getCdnFileHashes`, `upload.reuploadCdnFile`
+
+#### users (2)
+
+`users.setSecureValueErrors`, `users.suggestBirthday`
+
+#### Unsupported TL wrapper methods (6)
+
+Rejected by `validateLayerRPCWrappers` in
+`internal/rpc/layer_dispatch.go:505`:
+
+`invokeWithApnsSecret`, `invokeWithBusinessConnection`,
+`invokeWithGooglePlayIntegrity`, `invokeWithMessagesRange`,
+`invokeWithReCaptcha`, `invokeWithTakeout`
+
+---
+
+### 1.2 Registered MTProto methods that are stubbed or partial
+
+#### Stories (`internal/rpc/stories.go`)
+
+- `stories.startLive`: validates request, then always returns
+  `METHOD_INVALID` (`stories.go:844-859`). Live stories are not implemented.
+- Story albums:
+  - `stories.getAlbums` returns the static empty `tdesktop.StoryAlbums()`
+    (`stories.go:784-796`).
+  - `stories.createAlbum` and `stories.updateAlbum` return `METHOD_INVALID`
+    after validation (`stories.go:905-923`).
+  - `stories.reorderAlbums` and `stories.deleteAlbum` return `true` without
+    persisting anything (`stories.go:990-1027`).
+  - `stories.getAlbumStories` always returns an empty `StoriesStories`
+    (`stories.go:805-816`).
+- `stories.sendStory` rejects non-empty `albums` (`MEDIA_INVALID`) and
+  non-empty `music` (`DOCUMENT_INVALID`) (`stories.go:1607-1615`).
+- `stories.editStory` rejects non-empty music (`stories.go:1642-1647`).
+- `stories.toggleAllStoriesHidden` only invalidates a cache and returns `true`;
+  no hidden-all state is persisted (`stories.go:835-841`).
+- Read/watch/pin/reaction/media-area/story-view functionality is otherwise
+  implemented and has substantial tests.
+
+#### Games (`internal/rpc/messages_games.go`)
+
+- `messages.getEmojiGameInfo` always returns `messages.emojiGameUnavailable`.
+- `messages.getGameHighScores`, `messages.getInlineGameHighScores`,
+  `messages.setGameScore`, `messages.setInlineGameScore` all end in
+  `MESSAGE_ID_INVALID`.
+- No game persistence, scoring, or bot game surface exists.
+
+#### Bots and bot web apps (`internal/rpc/bots_longtail.go`, `bots.go`, `callback_registry.go`)
+
+- `bots.sendCustomRequest` returns `METHOD_INVALID` (`bots_longtail.go:53-58`).
+- `bots.answerWebhookJSONQuery` returns `QUERY_ID_INVALID`
+  (`bots_longtail.go:60-65`).
+- `bots.setBotBroadcastDefaultAdminRights` and
+  `bots.setBotGroupDefaultAdminRights` ignore the rights argument and return
+  `RIGHTS_NOT_MODIFIED` (`bots_longtail.go:67-80`). Note: `app/bots` already
+  has `SetBotDefaultAdminRights` / `GetBotDefaultAdminRights` used by the HTTP
+  Bot API, so this is primarily an unwired MTProto handler.
+- `bots.updateStarRefProgram` always returns `BOT_INVALID` after ownership
+  checks (`bots_longtail.go:503-509`). Star-ref bot management is entirely
+  unimplemented.
+- `bots.getBotRecommendations` returns an empty user list
+  (`bots_longtail.go:587-591`).
+- `bots.getPopularAppBots` returns an empty catalog
+  (`bots_longtail.go:244-249`).
+- `bots.invokeWebViewCustomMethod` persists a query through
+  `PutWebViewCustomMethodQuery`, then always returns `METHOD_INVALID`
+  (`bots_longtail.go:225-242`). There is no handler that consumes or answers
+  those pending queries.
+- Bot commands only persist the default scope with empty `language_code`.
+  Non-default scopes/languages are accepted but silently not stored
+  (`bots.go:310-315`). Per-user bot menu buttons and persistent
+  `chat_instance` values are noted as TODO (`bots.go:24`,
+  `callback_registry.go:127`).
+
+#### Account and settings (`internal/rpc/account.go`)
+
+- Web-browser bot settings are static/no-op: `account.getWebBrowserSettings`
+  returns empty settings; `updateWebBrowserSettings`,
+  `deleteWebBrowserSettingsExceptions`, `toggleWebBrowserSettingsException`
+  do nothing (`account.go:422-443`). There is no web-browser-bot feature.
+- `account.saveAutoDownloadSettings` returns `true` without persisting;
+  `account.getAutoDownloadSettings` returns static
+  `tdesktop.AutoDownloadSettings()` (`account.go:447-452`).
+- `account.setAuthorizationTTL` and `account.changeAuthorizationSettings`
+  return `true` without persistence (`account.go:476-486`).
+- `account.getSavedRingtones` always returns empty (`account.go:459-467`);
+  `saveRingtone` and `uploadRingtone` are unregistered.
+- Wallpapers are a read-only static catalog (`tdesktop.WallPapers`).
+  `saveWallPaper` / `installWallPaper` only validate and return `true`;
+  `resetWallPapers` is a no-op; `uploadWallPaper` is unregistered
+  (`account.go:250-331`).
+- `getRecentEmojiStatuses`, `clearRecentEmojiStatuses`,
+  `getChannelDefaultEmojiStatuses` return static/empty values
+  (`account.go:355-401`).
+- `account.saveMusic` / `getSavedMusicIds` are implemented; passkeys are
+  implemented; ringtones and Passport/secure-values are not.
+
+#### Messages, search, polls, markup
+
+- `messages.getSearchResultsCalendar` and `messages.getSearchResultsPositions`
+  always return empty results (`internal/rpc/messages_history.go:12-52`).
+- `messages.search` chat-photo filter returns empty
+  (`messages_register.go:759`, `messages_history.go:893`); `messages.searchGlobal`
+  returns empty for media filters other than music
+  (`messages_history.go:531`). Main message/channel search is implemented.
+- `messages.getExtendedMedia` returns empty updates
+  (`messages_compat.go:310-322`).
+- `messages.getAttachedStickers` always returns an empty list
+  (`messages_compat.go:206-214`).
+- `messages.getUnreadPollVotes` always returns empty; `messages.readPollVotes`
+  returns a no-op affected history (`messages_polls.go:263-301`).
+- `messages.addPollAnswer` and `messages.deletePollAnswer` exist but always
+  end in `MESSAGE_ID_INVALID` (`messages_polls.go:237-260`); `open_answers` is
+  explicitly stripped because of that (`convert_polls.go:44-52`).
+- Poll creation rejects `subscribers_only` and `countries_iso2`, and rejects
+  `solution_media` (`convert_polls.go:44-46`, `convert_polls.go:196-199`).
+- `messages.getRichMessage` works for private chats only; channel-rich text
+  returns empty (Phase 2 not wired; `messages_history.go:466-488`).
+- `messages.editMessage` does not support markup-only edits; text must be
+  included together with the markup (`messages_edit.go:105-112`).
+- `messages.unpinAllMessages` ignores Saved Messages `saved_peer_id` pin state
+  and silently no-ops topic-pin clearing in several branches
+  (`channels_stubs.go:180-225`).
+- `messages.setBotShippingResults` always returns `QUERY_ID_INVALID`
+  (`messages_bot_no_state.go:362-368`); shipping is unsupported in the
+  XTR-only payment model.
+- Server-side auto-entities detect mentions, hashtags, cashtags, bot commands,
+  bank cards, and URLs, but **email and phone entities are unimplemented**
+  (`message_entities_autodetect.go:44`).
+- Markup parsing supports callback, URL, URL-auth, webview, switch-inline and
+  copy inline buttons, plus basic reply buttons; the parser default rejects
+  unsupported constructors such as game/request-peer variants
+  (`convert_markup.go:240-343`).
+- `stats.loadAsyncGraph` always returns `StatsGraphError{"GRAPH_INVALID_RELOAD"}`
+  (`stats.go:154-159`). Several stats graphs return `GRAPH_NOT_AVAILABLE`, and
+  story/poll stats use single-snapshot graphs rather than historical series.
+  See section 2 for the full channel statistics parity gap and staged plan.
+- `messages.getReplies` implements the channel branch; its non-channel branch
+  returns empty.
+
+#### Channels and forums
+
+- `channels.toggleForum` with `enabled=true, sidebar=true` always returns
+  `NOT_IMPLEMENTED`; `channel.forum_sidebar` is never emitted
+  (`internal/rpc/channels_topics.go:9-19`; part of `docs/bot-widgets.md`).
+- `messages.getChatInviteImporters` rejects `link` + `q` together with
+  `SEARCH_WITH_LINK_NOT_SUPPORTED` (`channels_invites.go:313-320`).
+- Monoforum/channel linkage has explicit `CHANNEL_MONOFORUM_UNSUPPORTED`
+  paths (`channels_stubs.go:763-766`).
+
+#### Calls and group calls
+
+- `phone.saveDefaultGroupCallJoinAs` is an unconditional no-op returning
+  `true`; the preference is not persisted/backfilled
+  (`internal/rpc/phone_stubs.go:16-26`).
+- `phone.toggleGroupCallRecord` returns empty updates without recording state
+  (`phone_stubs.go:27-33`).
+- `phone.setCallRating` returns empty updates and `phone.saveCallDebug`
+  discards the debug JSON (`phone_calls.go:287-304`).
+- Scheduled group-call start does not deliver a push notification to offline
+  subscribers (`phone_group_call_scheduled.go:74-75`).
+- Group-call chat messages/encrypted messages/deletion/stars/call log/default
+  send-as are unregistered (section 1.1).
+
+#### Payments, Star Gifts, Premium
+
+- `payments.canPurchaseStore` returns `false`;
+  `payments.assignPlayMarketTransaction` returns `STORE_PAYMENT_UNAVAILABLE`
+  (`payments.go:201-216`). Google Play / App Store receipt verification is not
+  implemented.
+- `payments.getCurrencyRates` returns only a fixed USD reference rate
+  (`payments.go:26-30`).
+- `payments.getStarsRevenueAdsAccountURL` returns a generic public link instead
+  of a real ads account (`payments.go:175-188`).
+- Personal-user revenue stats return the bounded compatibility stub
+  (`payments.go:226-260`).
+- `payments.getPaymentForm`, `payments.validateRequestedInfo`,
+  `payments.sendStarsForm`, and `payments.sendPaymentForm` return
+  `NOT_IMPLEMENTED` for unsupported invoice families/fallback cases
+  (`payments_star_gifts.go:558-1048`). Requested-info validation only accepts an
+  exactly empty info object; shipping is absent.
+- Channel-side `payments.deleteStarGift` is rejected as
+  `STARGIFT_OWNER_INVALID`; only personal user-owned deletion exists
+  (`payments_star_gift_lifecycle.go:780-820`).
+- Channel Craft execution is not implemented; `can_craft_at` is advertised only
+  for user-owned gifts (`payments_star_gifts.go:2148-2153`).
+- On-chain marketplace methods fail closed with `STARGIFT_ONCHAIN_UNAVAILABLE`
+  unless a `GiftMarket` backend is configured
+  (`internal/rpc/payments_star_gift_onchain.go`).
+- Premium giveaways and multi-user gift codes are not implemented; `boost_peer`
+  on Premium gift-code options is rejected (`docs/premium-stars.md`).
+- Documented collectible-gift gaps: `.ton` username minting, hosted Fragment
+  UI, `fragment_listed_*` / `last_sale_on_fragment` fields, and TON-to-Stars
+  price conversion for `sort_by_value` (`docs/collectible-gifts.md:220-225`).
+- Apple IAP is deliberately absent/unverifiable
+  (`docs/payment-providers.md:94-99`).
+- Gift codes, Stars subscriptions/refunds, Star ref bots, payment receipts, saved
+  payment info, `withdrawStarGift`, etc. are unregistered (section 1.1).
+
+#### Wallet and TON
+
+Most wallet functionality is implemented and wired (wallet creation/import,
+SRP replacement, local-ledger and on-chain transfers when TON is enabled,
+staking when configured, backup/export, TON Connect sessions, onramp when
+configured). Remaining gaps:
+
+- `wallet.getExistingWaltBalance` always returns `has_balance=false`
+  (`internal/rpc/wallet.go:47-56`).
+- `wallet.getGaslessInfo` reports no gasless rail
+  (`internal/rpc/wallet_gram_transfer.go:128-138`).
+- Live-chain NFT owner enumeration requires an indexer; `NFTsByOwner` returns
+  `ErrNFTEnumerationUnsupported` and `wallet.getNfts` reports empty
+  (`internal/ton/nft_client.go:55-61`).
+- Generic TON client `MintNFT` and `TransferNFT` return `ErrUnavailable`
+  because no collection signer exists on the generic client
+  (`internal/ton/nft_client.go:63-70`).
+- Auction escrow bid-ladder enumeration requires indexer support
+  (`internal/ton/auction_client.go:76`).
+- TON Connect `ton_proof` verifies the session-challenge Ed25519 signature, not
+  the official domain-separated `ton-proof-item-v2` digest
+  (`docs/ton-network.md:359`, `docs/ton-network.md:409-425`).
+- Paid-message privacy rules are not applied to the custom internal Gram
+  transfer path (`docs/configuration.en.md:908-913`).
+- `internal/lottierender` has a normal-build stub (`render_stub.go`, build tag
+  `!rlottie || !cgo`) returning `ErrUnavailable`. Lottie rendering used by
+  CustomFragment gift posters and cross-collection gift crafting previews
+  requires `-tags=rlottie` and native `librlottie`.
+
+#### Donations, serverless, push, demos, storage
+
+- Donations (`docs/donations.md:165-180`): `@premiumbot /deposit` QR image;
+  "Support the project" flow; Chainlink price feeds (manual USD rate only);
+  manual operator sweep of deposit-address funds (`Wallet.PrivateKeyHex` exists
+  but nothing calls it); reorg/orphaned handling (only
+  pending -> confirmed -> credited).
+- Serverless (`docs/serverless.md:92`): isolate pooling is not implemented.
+  Default `TELESRV_SERVERLESS_ENGINE=stub` executes no JavaScript; the `node`
+  engine exists (`internal/serverless/doc.go:11` is stale saying JavaScript
+  execution is not implemented).
+- Push (`docs/push-notifications.md:284-293`): native APNs sender is not
+  implemented. FCM, web push, Bark, and ntfy senders exist.
+- CustomFragment (`docs/custom-fragment.md:6`): `.ton` username minting and the
+  hosted Fragment UI are not implemented.
+- Wallet demo (`cmd/walletminiapp/main.go:270`): `POST /api/payment-intent`
+  always returns `501 PAYMENTS_BLOCKED`; it is a demo placeholder, not the core
+  Bot API invoice implementation.
+- Admin storage stats: `cmd/telesrv-admin/readstore.go:214-217` notes the
+  complete media-reference graph is unavailable, so unreferenced objects cannot
+  be certified safe to delete.
+- A `501 "... is not configured"` response in `internal/adminapi` is generally
+  an optional-interface type assertion; production `admin.Service` implements
+  those interfaces, so it is not a missing feature by itself.
+
+---
+
+### 1.3 HTTP Bot API gaps
+
+Supported surface is documented in `docs/bot-api.en.md` (99 methods + file
+route). Documented and code-confirmed gaps:
+
+- **Games**: `sendGame`, `getGameHighScores`, `setGameScore`, etc. (MTProto game
+  methods are also stubs).
+- **`getUserProfilePhotos`** and related helpers.
+- **`inline_message_id`** for `editMessageMedia`, `editMessageLiveLocation`,
+  `stopMessageLiveLocation`; rejected with `INLINE_MESSAGE_ID_UNSUPPORTED`.
+  `editMessageText`, `editMessageCaption`, and `editMessageReplyMarkup` do
+  accept `inline_message_id`.
+- **Reactions** and **business-account methods**.
+- `answerShippingQuery` returns `501 METHOD_NOT_FOUND` by design (XTR-only
+  settlement, no shipping flow).
+- Only `message`, `edited_message`, and `callback_query` update kinds are
+  produced; `allowed_updates` accepts names but only those three ever match
+  (`docs/bot-api.en.md:169-190`).
+- Maximum upload is 25 MiB (Telegram is 50 MB).
+- Every other official Bot API method returns `404 METHOD_NOT_FOUND` from the
+  route switch (`internal/botapi/server.go:315-514`).
+- `sendChatAction` explicitly does not support `business_connection_id`
+  (`docs/bot-api.en.md:465`).
+- `setMyCommands` / `deleteMyCommands` / `getMyCommands` accept only default
+  scope and empty `language_code`; other scopes/languages return
+  `BOT_COMMAND_SCOPE_UNSUPPORTED`.
+
+---
+
+### 1.4 False positives, optional wiring, and documentation drift
+
+Not every `NOT_IMPLEMENTED`/`501` path is a missing feature:
+
+- Many `notImplementedErr()` returns in `internal/rpc` are guarded by
+  `r.deps.X == nil` checks and are test/embedding fallbacks. Production wiring
+  in `cmd/telesrv/main.go` supplies those dependencies.
+- `internal/adminapi` `501 "... not configured"` responses are optional-interface
+  assertions; `internal/admin.ReadStore/Service` implements the production
+  surface.
+- Wallet capabilities are more complete than some docs state:
+  `docs/configuration.en.md:881` claims chain sending, gasless, wallet
+  backup/export, and TON Connect sessions are unimplemented, while
+  `internal/app/wallet/README.md` and the code implement backup/export, TON
+  Connect sessions, and chain sending when `TELESRV_TON_ENABLE` is set.
+- `docs/verification.md` still says `bots.setCustomVerification` is refused and
+  third-party verification is not written; `docs/bot_verification.md` and the
+  implementation show that third-party verification is now implemented.
+- `docs/bot-api.en.md` has stale sentences around `editMessageCaption` /
+  `editMessageReplyMarkup` `inline_message_id` and claims
+  `editMessageMedia` / live-location methods do not exist, while later sections
+  document them as implemented.
+- `internal/serverless/doc.go` still says JavaScript execution is not
+  implemented, while `NodeEngine` is implemented.
+- `docs/bot-widgets.md` says `wallet.tonConnect*` refuses with
+  `WALLET_UNAVAILABLE`; that is true only when TON Connect is unconfigured.
+
+---
+
+## 2. Channel statistics parity plan
+
+Scope: bring the Telegram channel/supergroup statistics surface to full parity,
+covering all fields of `stats.broadcastStats`, `stats.megagroupStats`,
+`stats.messageStats`, `stats.storyStats`, `stats.pollStats`, public-forwards
+pagination, graph rendering, dark theme, and `stats.loadAsyncGraph` zoom/async
+tokens.
+
+### 2.1 Current implementation snapshot
+
+The RPC surface is registered in `internal/rpc/stats.go` (`registerStats`):
+`stats.getBroadcastStats`, `stats.getMegagroupStats`,
+`stats.getMessageStats`, `stats.getMessagePublicForwards`,
+`stats.loadAsyncGraph`, `stats.getStoryStats`, `stats.getStoryPublicForwards`,
+and `stats.getPollStats`. Public-forwards pagination is implemented in both
+stores; the rest is partial or placeholder:
+
+- **Fixed period / ignored flags**: `statsPeriod()` always returns the last
+  7 days; `domain.MaxChannelStatsDays` is 31. The TL requests only carry
+  `dark`, `channel`/`peer`, and message/story IDs; period/zoom semantics are
+  driven by graph tokens in official clients. `dark` is ignored entirely.
+- **Graphs**: `statsGraph` only emits a `{columns, types: line, names, colors}`
+  line chart. There is no bar/stacked-bar/pie support, no dark palette, no
+  `StatsGraph.zoom_token`, and `stats.loadAsyncGraph` always returns
+  `StatsGraphError{"GRAPH_INVALID_RELOAD"}` (`stats.go:154-159`), ignoring the
+  token and optional `X` zoom value.
+- **Broadcast channel gaps** (`tgBroadcastStats`, `stats.go:260-327`):
+  - Present: `Period`, `Followers`, `ViewsPerPost`, `SharesPerPost`,
+    `ReactionsPerPost`, `GrowthGraph` (line), `FollowersGraph` (line),
+    `InteractionsGraph` (views + shares line), `ReactionsByEmotionGraph`
+    (actually per-emoji series), `RecentPostsInteractions` (messages only).
+  - Hard-coded zero: `ViewsPerStory`, `SharesPerStory`, `ReactionsPerStory`,
+    `EnabledNotifications`.
+  - `GRAPH_NOT_AVAILABLE`: `MuteGraph`, `TopHoursGraph`,
+    `IvInteractionsGraph`, `ViewsBySourceGraph`, `NewFollowersBySourceGraph`,
+    `LanguagesGraph`, `StoryInteractionsGraph`,
+    `StoryReactionsByEmotionGraph`.
+  - `RecentPostsInteractions` never includes `PostInteractionCountersStory`.
+- **Megagroup gaps** (`tgMegagroupStats`, `stats.go:365-405`):
+  - Present: `Period`, `Members`, `Messages`, `Viewers`, `Posters`,
+    `GrowthGraph`, `MembersGraph`, `MessagesGraph` (single line, not stacked
+    by message type), `TopPosters`, `Users` (hydrated for top posters only).
+  - Empty lists: `TopAdmins`, `TopInviters`.
+  - `GRAPH_NOT_AVAILABLE`: `NewMembersBySourceGraph`, `LanguagesGraph`,
+    `ActionsGraph`, `TopHoursGraph`, `WeekdaysGraph`.
+- **Message/story/poll stats**:
+  - `getMessageStats` builds an event-time views graph from
+    `channel_message_viewers.viewed_at` and a reaction graph from
+    `reaction_date`, but reactions are grouped by individual emoji/custom
+    emoji rather than the client's emotion buckets.
+  - `getStoryStats` returns two-point snapshot graphs built from current
+    `story.Views`; `ViewsGraph` has no shares series, and reactions are current
+    totals rather than event-time history.
+  - `getPollStats` returns a two-point snapshot of current total voters; it does
+    not use `poll_votes.vote_date`.
+- **Existing store/model issues**
+  (`internal/domain/stats.go`, `internal/store/postgres/channel_stats.go`,
+  `internal/store/memory/channel_stats.go`):
+  - Channel-level reaction days group reactions by `channel_messages.message_date`
+    instead of `channel_message_reactions.reaction_date`, so the graph is
+    attributed to post dates rather than reaction event dates.
+  - Members are read from the current `channel_members` row (joined/left
+    scanned in Go in Postgres) and membership history is lost when a member
+    leaves/rejoins because `joined_at`/`left_at` are overwritten; there is no
+    join source attribution.
+  - `channel_message_viewers` stores one row per
+    `(channel, message, viewer)` (first-time view only); `views_count` increments
+    only on first-time insert. There is no view source (`views by source`
+    impossible today) and no repeated-view event history.
+  - `channel_members` has `inviter_user_id` for current members only; there is
+    no source/invite-link attribution and no historical inviter ledger.
+  - No per-user language is persisted (`initConnection`/client-session
+    `LangCode` exists only in context/auth metadata); there is no language
+    aggregation.
+  - `notify_settings` persists peer/category/global notification settings but
+    has no history or batch aggregate query for muted/enabled notification
+    percentages.
+  - `stories` / `story_views` have view `date` and `reaction`, but
+    `StoryStore.SetReaction` overwrites `story_views.date` on a reaction change,
+    so original view dates and reaction dates are conflated; there is no
+    per-story stats query.
+  - `poll_votes` has `vote_date` and is indexed by `(poll_id, user_id)` only;
+    there is no stats query and no vote-event history (re-votes overwrite the
+    row/date).
+  - `channel_admin_log_events` already records joins/leaves/invites/bans/kicks,
+    message edits/deletes, and actor/event dates, which can supply historical
+    membership, top-admins, actions graph, and top-inviters data; indexes and
+    retention coverage for the stats horizon must be verified/added.
+  - Queries are ad-hoc scans/correlated subqueries; there is no daily rollup
+    table/worker for bounded long-range or zoom queries.
+
+### 2.2 Field-by-field parity matrix
+
+Stage labels map to the slices in section 2.4: **A** = Stats-A (existing data
+and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
+**C** = Stats-C (product-dependent/polish).
+
+> **Stats-A status (2026-12-16)**: Stage-A rows below are implemented from the
+> existing tables, with memory and PostgreSQL store parity and focused tests:
+> graph shapes/dark palettes/golden JSON, signed zoom tokens +
+> `stats.loadAsyncGraph`, event-time reaction/share/view buckets, emotion
+> mapping, broadcast story fields and notifications, megagroup admin-log
+> actions/top admins/inviters/hours/weekdays/stacked message kinds and user
+> hydration, message emotion buckets, story event-time best effort, and poll
+> vote-date series. Values noted as "best effort" still use existing rows
+> (`story_views.date` conflates view/reaction dates; `poll_votes` overwrites on
+> re-vote; `EnabledNotifications` is current state without history; memory
+> notification overrides need `AttachNotifySettingsStore` for explicit mute
+> resolution). Stage-B/C rows remain open: source attribution, language, mute
+> history, exact membership/inviter ledger, story reaction-date separation,
+> vote-event history if required, IV telemetry, rollups/retention, and
+> multi-instance token secret/caching.
+
+#### `stats.broadcastStats`
+
+| TL field | Current | Required for parity | Stage |
+|---|---|---|---|
+| `Period` | Fixed 7 days | Client-compatible period/zoom semantics with bounded max horizon; previous period equal length | A |
+| `Followers` | Current/previous active count from current rows | Exact boundary snapshots from join/leave event history | A (rows/admin log), B (ledger) |
+| `ViewsPerPost` / `SharesPerPost` / `ReactionsPerPost` | Present; reactions event-dated by post date; shares limited to public-channel forwards | Correct event-time/cohort definitions, public shares, previous period | A |
+| `ViewsPerStory` / `SharesPerStory` / `ReactionsPerStory` | Zero | Aggregate channel stories over current/previous period from `stories`, `story_views`, story shares/reposts | A/B |
+| `EnabledNotifications` | Zero | Active members with effective notifications enabled (resolve peer/category/global notify defaults) | A (current), B (history/rollup) |
+| `GrowthGraph` / `FollowersGraph` | Line graphs from current rows | Joins/leaves per day, correct relative follower growth | A/B |
+| `MuteGraph` | `GRAPH_NOT_AVAILABLE` | Muted share/count per day from notification-state snapshots/events | B |
+| `TopHoursGraph` | `GRAPH_NOT_AVAILABLE` | Activity distribution by hour (defined activity metric) | A |
+| `InteractionsGraph` | Views + shares lines | Full interactions series (views, shares, reactions; client graph shape) | A |
+| `IvInteractionsGraph` | `GRAPH_NOT_AVAILABLE` | Requires Instant View telemetry; instrument if IV product exists, otherwise keep explicit unavailable (do not fabricate) | C / product decision |
+| `ViewsBySourceGraph` | `GRAPH_NOT_AVAILABLE` | View source attribution plus per-day/source counts | B |
+| `NewFollowersBySourceGraph` | `GRAPH_NOT_AVAILABLE` | Join source attribution (search, invite link, join request, admin add/import, other/unknown) | B |
+| `LanguagesGraph` | `GRAPH_NOT_AVAILABLE` | Persisted normalized user language, aggregated over active members | B |
+| `ReactionsByEmotionGraph` | Per-emoji series | Official emotion buckets (positive/negative/other mapping) over event dates | A |
+| `StoryInteractionsGraph` | `GRAPH_NOT_AVAILABLE` | Story views + shares per day | A/B |
+| `StoryReactionsByEmotionGraph` | `GRAPH_NOT_AVAILABLE` | Story reactions grouped by emotion, event-time | A/B |
+| `RecentPostsInteractions` | Message counters only | Include `PostInteractionCountersStory` for recent stories plus messages | A |
+
+#### `stats.megagroupStats`
+
+| TL field | Current | Required for parity | Stage |
+|---|---|---|---|
+| `Members` / `Messages` / `Viewers` / `Posters` | Present from current rows; membership history limited | Exact current/previous-period snapshots, event-time counts | A/B |
+| `GrowthGraph` / `MembersGraph` | Line graphs | Joins/leaves per day with correct relative/absolute values | A/B |
+| `NewMembersBySourceGraph` | `GRAPH_NOT_AVAILABLE` | Join source attribution/event ledger | B |
+| `LanguagesGraph` | `GRAPH_NOT_AVAILABLE` | Persisted language aggregation | B |
+| `MessagesGraph` | Single line | Stacked bar by message type (text, media category, service/action; existing `channel_message_media`/media JSON) | A |
+| `ActionsGraph` | `GRAPH_NOT_AVAILABLE` | Deleted/edited messages and blocked/kicked users per day from admin log or stats events | A/B |
+| `TopHoursGraph` / `WeekdaysGraph` | `GRAPH_NOT_AVAILABLE` | Activity by hour and weekday (defined event metric) | A |
+| `TopPosters` | Present | Keep; ensure UTF-8 char average and bounded top N | A |
+| `TopAdmins` | Empty | Deleted/kicked/banned counts per admin over period from admin-log actor/events | A/B |
+| `TopInviters` | Empty | Invitations per inviter over period from join/invite event history | A/B |
+| `Users` | Hydrated only for top posters | Hydrate all referenced users (posters, admins, inviters) | A |
+
+#### Message, story, poll stats
+
+| Method/field | Current | Required for parity | Stage |
+|---|---|---|---|
+| `stats.getMessageStats` `ViewsGraph` | Event-time viewer rows (unique first-time viewers) | Defined view metric with event-time day buckets and per-message semantics | A |
+| `stats.getMessageStats` `ReactionsByEmotionGraph` | Per-emoji series | Emotion-bucketed event-time series | A |
+| `stats.getStoryStats` `ViewsGraph` | Two-point snapshot, views only | Event-time views and shares per day | A/B |
+| `stats.getStoryStats` `ReactionsByEmotionGraph` | Two-point snapshot of current reactions | Event-time reactions grouped by emotion; preserve reaction event date | B |
+| `stats.getPollStats` `VotesGraph` | Two-point snapshot of current total | Votes over time from `poll_votes.vote_date` (define cumulative vs daily and re-vote semantics) | A |
+| `stats.getMessagePublicForwards` | Implemented with `cmf1` cursor | Keep; verify parity edge cases | done |
+| `stats.getStoryPublicForwards` | Implemented (story/message forwards merged) | Keep; ensure story forward counts/series align | A |
+
+#### Graph/model infrastructure
+
+| Item | Current | Required | Stage |
+|---|---|---|---|
+| Graph JSON emitter | Line charts only | Line, bar, stacked bar, pie shapes matching official client expectations; deterministic golden fixtures | A |
+| Dark theme | Ignored | Palette selection based on `dark` flag | A |
+| `loadAsyncGraph` / `zoom_token` | Always `GRAPH_INVALID_RELOAD` | Signed/bounded token encoding query parameters + zoom `X`, validated ownership, cache/DB-backed result, `statsGraphAsync` support where needed | A/B |
+| Period/zoom bounds | Fixed 7 days / max 31 | Client-compatible period/zoom with bounded horizon and query budgets | A/B |
+| Large-channel scaling | Ad-hoc scans, member loop in Go, correlated subqueries | Day buckets/dimension rollups, required indexes, cached/async generation, query-count tests | B |
+| Retention/backfill | None | Decide stats horizon (e.g. 31/90 days or official client range), backfill existing schema, prune event/rollup tables safely | B/C |
+
+### 2.3 Required data model and telemetry changes (Stats-B)
+
+Proposed additive schema (choose exact names at implementation; do not reuse
+migration 0123; current working-tree migrations reach
+`20261203040018_*`, so pick the next available sequence after rebasing):
+
+1. **User language**
+   - Persist normalized language on users (`users.language_code` plus
+     `language_updated_at`, or a small `user_language` table).
+   - Populate from `initConnection`/client-session metadata (`lang_code`, fallback
+     `system_lang_code`) on authenticated RPC/session observation; normalize
+     (`en`, `ru`, ...), keep `unknown` when absent.
+   - Aggregate only; never expose individual language/mute attribution.
+
+2. **Membership and join-source event ledger**
+   - Add `channel_member_events` (or equivalent) with `(channel_id, user_id,
+     event_type, event_date, source_kind, invite_hash, inviter_user_id)`,
+     indexed by `(channel_id, event_date, event_type)`,
+     `(channel_id, source_kind, event_date)`, and
+     `(channel_id, inviter_user_id, event_date)`.
+   - Record join/leave/kick/ban/rejoin events with source classification at all
+     join paths: public/search join, invite-link export/import, join-request
+     approval, admin invite/add, membership import, and other/unknown.
+   - Backfill as far as possible from `channel_members` and
+     `channel_admin_log_events`; mark un-attributed historical rows `unknown`
+     (do not infer wrong sources). `channel_members.inviter_user_id` remains
+     useful for current state but is insufficient after leave/rejoin.
+
+3. **View source attribution and view event semantics**
+   - Decide and document the view metric (the current implementation records
+     unique first-time viewers per message and increments `views_count` only
+     once per viewer/message). Preserve compatibility with existing
+     `messages.getMessagesViews` counters.
+   - Add source classification to view records: either extend
+     `channel_message_viewers` with `source`/`viewed_at` plus a bounded daily
+     rollup, or add `channel_message_view_events` keyed by
+     `(channel_id, message_id, viewer_user_id, source, day)` / event row with
+     retention.
+   - Carry a protocol-neutral source through
+     `domain.ChannelMessageViewsRequest` from `messages.getMessagesViews` call
+     sites (channel history, feed/search, public preview, forwarded message,
+     story forward, etc.); default `other`/`unknown` when not derivable.
+   - Only attribute the first/recorded view if maintaining unique-view
+     semantics; if full views-by-source needs repeat views, record repeated-view
+     events with explicit bounds.
+
+4. **Notification/mute state history**
+   - Current `notify_settings` resolution gives enabled-notification state for
+     active members; add a batch store query that joins active members with
+     peer/category/global defaults and counts muted vs enabled.
+   - For `MuteGraph` time series, add either daily snapshot rollups per channel
+     or notification-change events from `account.updateNotifySettings`
+     (including category/global scope changes affecting many channels) and
+     replay them into day buckets. Define whether `EnabledNotifications` uses
+     active members with `MuteUntil` in the future or silent settings.
+
+5. **Story event dates and shares**
+   - Separate view date from reaction date: stop overwriting
+     `story_views.date` on `SetReaction`; add `reaction_date` (or a
+     `story_reaction_events` table) and preserve `view_date`/`date` for views.
+   - Add story stats store queries over `stories` + `story_views` by owner/date
+     and reaction emotion; index `(owner_peer_type, owner_peer_id, date)` and
+     reaction date.
+   - Count story shares/reposts from public repost stories (`fwd_from` story
+     source) and public message forwards; reuse the existing public-forwards
+     predicates and add a date index.
+
+6. **Poll stats**
+   - Add `(poll_id, vote_date)` index on `poll_votes`.
+   - Implement a stats query in `PollStore` (or channel/message store) that
+     aggregates votes per day and exposes current/previous totals.
+   - Decide re-vote semantics: if `poll_votes` overwrite semantics are
+     acceptable, use the current row's latest `vote_date`; for true vote-event
+     history add `poll_vote_events` or a vote counter table. Document the choice
+     and implement the TL `VotesGraph` accordingly.
+
+7. **Admin-log based actions and top admins**
+   - Verify `channel_admin_log_events` retention covers the stats horizon.
+   - Add index `(channel_id, event_date, actor_user_id, event_type)`.
+   - Derive `ActionsGraph` from delete/edit/ban/kick event types and
+     `TopAdmins` from actor counts; derive `TopInviters` from invite/join events
+     where actor is inviter, with the member-event ledger preferred for exact
+     source/inviter history.
+   - Keep a stats-events fallback if admin-log retention can be pruned.
+
+8. **Daily rollups and worker**
+   - Add `channel_stats_daily` (per channel/day: active members, joins, leaves,
+     muted count, messages, viewers, posters, views, shares, reactions,
+     story views/shares/reactions, etc.) plus dimension tables/rows for
+     source/language/reaction-emotion/message-type/hour/weekday/actions.
+   - Populate incrementally by a bounded stats worker and lazily/backfill for
+     existing channels; idempotent upserts keyed by `(channel_id, day, ...)`.
+   - Use distributed locking/lease protection for multiple instances; cache
+     graph responses/tokens with bounded TTL.
+   - Make queries read rollups for ranges beyond the ad-hoc bounded window;
+     retain direct queries for small windows/tests to compare parity.
+
+9. **Graph/Zoom infrastructure**
+   - Move graph building out of ad hoc RPC helpers into a typed emitter
+     (line/bar/stacked/pie) with dark palette and deterministic keys/colors.
+   - Implement `StatsGraph.zoom_token` and `stats.loadAsyncGraph` with signed
+     bounded tokens carrying channel/params/period/zoom; validate channel
+     access again on load and return `statsGraphError` for invalid/expired/
+     foreign tokens.
+   - Add golden JSON tests against the exact shapes consumed by
+     TDesktop/Android (do not assume the current `columns/types/names/colors`
+     line shape is sufficient).
+
+### 2.4 Staged delivery slices
+
+#### Stats-A - Existing-data parity and graph infrastructure (Stage 2 early; ~1-2 weeks)
+
+**Status**: implemented (2026-12-16); see progress update and section 2.2.
+
+Can implement? **Yes. Should implement? Yes** - high user visibility on real
+clients, mostly derivable from existing tables, low policy risk.
+
+- Graph emitter: line/bar/stacked/pie, dark palette, golden JSON fixtures;
+  bounded zoom token + `loadAsyncGraph` over current on-demand queries.
+- Fix channel-level stats correctness: use `reaction_date` for reaction days;
+  fix period previous-range boundaries and view/unique semantics; create
+  reaction-emotion mapping used by message/channel/story graphs.
+- Broadcast existing-data fields: `EnabledNotifications` from notify settings,
+  `TopHoursGraph`, `InteractionsGraph` series, story per-post metrics and
+  story interactions/reactions from existing `stories`/`story_views`,
+  `RecentPostsInteractions` including stories.
+- Megagroup existing-data fields: `MessagesGraph` stacked by media/action type,
+  `ActionsGraph` and `TopAdmins`/`TopInviters` from `channel_admin_log_events`
+  (+ new index), `TopHoursGraph`/`WeekdaysGraph`, hydrate all referenced users.
+- Message stats emotion grouping; poll stats from existing `poll_votes.vote_date`;
+  story stats event-time best effort from existing rows (full story reaction
+  date correctness in Stats-B).
+- Add memory+Postgres store methods, integration tests, query-count bounds, and
+  update the parity matrix/progress note.
+- Leave explicitly `GRAPH_NOT_AVAILABLE` (not fake zeros): source attribution
+  graphs, language, mute history, IV if IV not implemented; document in tests.
+
+**Acceptance**: fixture tests for broadcast/megagroup/message/story/poll cover
+all Stage-A fields; `loadAsyncGraph` token round-trip/zoom/denial tests pass;
+no incorrect attribution of reactions to post dates; queries bounded by
+`dbtrace` tests.
+
+#### Stats-B - Attribution, schema, historical truth, rollups (Stage 2 late / Stage 3 early; ~2-4 weeks)
+
+Can implement? **Yes, with schema + write-path work. Should implement? Yes for
+"full parity"** - required for source, language, mute, exact membership history,
+story event-time, and large-range zoom.
+
+- Add migrations/domain/store changes from section 2.3: user language,
+  member join/leave/source event ledger, view source/event semantics,
+  notification/mute history, story view/reaction date separation, poll index/
+  semantics, admin-log index/retention verification.
+- Wire all write paths and backfill/unknown handling; no fabricated
+  attribution for historical data.
+- Implement `ViewsBySourceGraph`, `NewFollowersBySourceGraph`,
+  `NewMembersBySourceGraph`, `LanguagesGraph`, `MuteGraph`, exact
+  `Followers`/`Members` history, exact `TopInviters`/actions when admin log is
+  insufficient.
+- Add daily rollup tables + stats worker/backfill/cache and distributed
+  locking; route long-range/zoom queries through rollups.
+- Privacy review: aggregated dimensions only, admin-only stats access,
+  no per-user source/language reporting.
+
+**Acceptance**: migration up/down tests; Postgres integration tests for
+attribution and rollups plus memory parity; historical backfill leaves unknown
+buckets honest; rollup worker idempotent/restart-safe and query budgets stable;
+all previously unavailable graphs have real data when inputs exist.
+
+#### Stats-C - Product-dependent and polish parity (Stage 3; ~1-2 weeks + product decision)
+
+Can implement? **Yes, with scope decisions. Should implement? Implement
+infrastructure always; IV only if Instant View product exists.**
+
+- `IvInteractionsGraph`: define/instrument Instant View interaction telemetry
+  (channel/post context, event date, source) if IV exists; otherwise keep
+  documented `GRAPH_NOT_AVAILABLE`/explicit empty contract and do not claim
+  parity for a feature the server does not offer.
+- Full period/zoom behavior verified against current TDesktop/Android clients;
+  async graph caching across instances; dark/light JSON fixtures; chart
+  interaction/zoom edge cases.
+- Story/poll edge cases (public story repost counts, reaction changes,
+  revote history if required), rollup retention/cleanup, multi-instance
+  backfills, large-channel load tests.
+- Update client-facing compatibility docs/new stats doc and metrics.
+
+### 2.5 Risks and semantic decisions to lock before coding
+
+- **View semantics**: current `channel_message_viewers` + `views_count`
+  represent unique first-time viewers, not repeat views. Decide whether
+  parity expects Telegram's view-count semantics and whether to preserve
+  existing counters or introduce an event ledger; document migration impact.
+- **Reaction emotion mapping**: define the exact emoji/custom-emoji -> emotion
+  bucket table used by official clients (positive/negative/other) and test
+  `ReactionsByEmotionGraph` for channels, messages, and stories.
+- **Period/zoom/timezone**: define default period, max horizon, UTC day
+  buckets, previous-period boundaries, and what `loadAsyncGraph X` means; keep
+  bounds and query budgets independent of client-supplied values.
+- **Honesty for historical unknown data**: source/language/mute before
+  telemetry is collected must be reported as `unknown`/unavailable, not zeros
+  disguised as facts. Once rollups exist, backfill only where evidence exists.
+- **Admin log completeness**: `channel_admin_log_events` may omit events from
+  older data or future retention pruning; verify all join/leave/ban/kick/edit/
+  delete paths write events and either retain logs for the stats horizon or
+  mirror needed counters into stats event/rollup tables.
+- **Privacy**: language, mute, source, and inviter dimensions are aggregates
+  and must remain admin/owner-only; do not expose per-user fact lists through
+  stats responses.
+- **Performance**: avoid O(members) work in RPC handlers and unbounded
+  correlated scans; require indexes, day/dimension rollups, query-count tests,
+  and async/cached graph generation for large channels.
+- **Client JSON contract**: current graph JSON shape is unverified against
+  official clients beyond line charts; build golden fixtures for each graph
+  type and test decode/rendering expectations before shipping.
+
+### 2.6 Definition of done for full parity
+
+- Every field in `StatsBroadcastStats` and `StatsMegagroupStats` is populated
+  from real event/rollup data; `GRAPH_NOT_AVAILABLE` remains only for a
+  deliberately documented product-gated dimension (currently IV if no Instant
+  View product).
+- `getMessageStats`, `getStoryStats`, and `getPollStats` return event-time
+  series (views, shares, reactions, votes) with emotion bucketing and correct
+  UTC periods.
+- `getMessagePublicForwards` and `getStoryPublicForwards` remain correct and
+  paginate stably; story/message counts are reflected in interaction counters.
+- `dark` changes graph colors; zoom tokens + `loadAsyncGraph` work for
+  valid/expired/foreign tokens and are multi-instance safe.
+- Memory and PostgreSQL stores match on fixtures; integration tests cover
+  joins/leaves/rejoins, sources, views/sources, reactions by date/emotion,
+  languages, notify/mute states, stories/shares, polls/revotes, actions/top
+  admins/inviters, and period boundaries; query budgets and retention cleanup
+  are tested.
+
+---
+
+## 3. Feasibility and value assessment
+
+### 3.1 Criteria
+
+| Factor | Meaning |
+|---|---|
+| User value | Does a real Telegram Desktop/Android/iOS client or bot use it in a normal flow? |
+| Protocol value | Does it remove noisy `NOT_IMPLEMENTED` traces or fill a coherent TL family? |
+| Dependency readiness | Are data models, stores, migrations, and service interfaces already present? |
+| Risk | Money movement, auth/crypto, abuse potential, client compatibility, schema churn |
+| Effort | S: under 1 day, M: 2-5 days, L: 1-3 weeks, XL: more than 3 weeks (rough order) |
+
+### 3.2 Recommendations summary
+
+- **Can and should be done early**: unwired handlers with existing services,
+  small persistence gaps, documented client-visible stubs, and Bot API helper
+  methods with existing gateway primitives.
+- **Can be done with medium work**: story albums, poll collaboration/quiz media,
+  search calendar/positions, account settings persistence, Bot API inline
+  media/profile photos/reactions, wallet/TON proof and indexer work, donations
+  QR/reorg handling.
+- **Large product/compliance areas**: games, business accounts, gift codes and
+  Stars subscriptions, Passport/takeout, history import, group-call messaging,
+  APNs, serverless pooling, native Lottie packaging.
+- **Should stay unimplemented or be explicit non-goals**: `test.*`, shipping
+  query in the XTR-only model, fake Apple/Google store receipt acceptance,
+  SMS-jobs marketplace by default, generic TON NFT mint/transfer without a
+  deployment signer, `.ton` username minting unless product decides, ads
+  account URL / personal revenue stubs until the underlying products exist,
+  web-browser-bot settings unless that feature is productized.
+
+---
+
+## 4. Staged implementation plan
+
+### Stage 0 - Guardrails and documentation truth (1-2 days)
+
+Goal: make this inventory maintainable and stop stale docs from misleading
+implementers.
+
+1. **Fix stale documentation** listed in section 1.4:
+   `docs/bot-api.en.md` (inline edit sections, stale media/edit paragraph),
+   `docs/configuration.en.md` wallet paragraph, `docs/verification.md`
+   third-party verification section, `internal/serverless/doc.go`.
+2. **Add a method-gap report tool/test**: a small script or test that
+   enumerates canonical semantic methods, compares them to `registerRPC`
+   references, and fails (or reports) when the unregistered list changes without
+   updating an allowlist in this document. This makes the 127-method list
+   reviewable and prevents accidental unregistration.
+3. **Pin intentional stubs**: keep explicit contract tests for stubs such as
+   `TEST_...`, `answerShippingQuery`, and `canPurchaseStore=false` so behavior
+   does not drift silently.
+
+Effort: S. Risk: low. No protocol behavior change.
+
+---
+
+### Stage 1 - High-value wiring and small fixes (1-2 weeks)
+
+Best first feature work: items with existing data models or narrow handlers.
+
+| Item | Can implement? | Effort | Why / notes |
+|---|---|---|---|
+| Wire MTProto `bots.setBotBroadcastDefaultAdminRights` and `bots.setBotGroupDefaultAdminRights` to existing `Bots.SetBotDefaultAdminRights` | Yes | S | Store and app service already exist for the HTTP Bot API; only handler + update/cache behavior and tests are needed. |
+| `messages.getRichMessage` channel branch | Yes, with channel rich-text wiring check | M | Comment says `channel_message` rich-text column is prepared but not wired; inspect schema/store and fill projection/tests. |
+| `messages.getSearchResultsCalendar` and `messages.getSearchResultsPositions` | Yes | M | Need a bounded store query for media/date buckets; existing history/search and media counts can be reused. |
+| `messages.getAttachedStickers` | Yes | M | Resolve sticker/custom-emoji sets attached to a document/media from catalog data instead of returning empty. |
+| `messages.getUnreadPollVotes` / `readPollVotes` | Yes, with poll store fields | M | Poll store already exists; add per-user unread-vote boundary and history update. |
+| `messages.addPollAnswer` / `deletePollAnswer` + stop stripping `open_answers` | Yes | M | Implement against polls store; add permission/vote semantics and client-shape tests. Also update `convert_polls.go` comment. |
+| `phone.saveDefaultGroupCallJoinAs` persistence | Yes, with group-call/peer setting store | M | Persist and project join-as preference; remove no-op stub. |
+| `phone.toggleGroupCallRecord` state | Yes, with group-call store fields | M | Persist record state and fan out update where clients expect it. |
+| `account.saveAutoDownloadSettings` persistence | Yes, with account settings store fields | M | Currently static defaults; wire settings store + cache invalidation. |
+| `account.setAuthorizationTTL` / `changeAuthorizationSettings` persistence | Yes, with authorization store extension | M | Authorization rows exist; add TTL/hidden flag handling and tests. |
+| `help.getEmojiKeywordsLanguages` / `messages.getEmojiStatusGroups` etc. static returns | Yes for catalog-backed lists; no for unsupported theme features | S-M | Return actual catalog languages/status sets where data exists; leave deliberate compat stubs documented. |
+| `messages.getEmojiURL` / `messages.getDocumentByHash` / `messages.searchCustomEmoji` | Yes | S-M | Built on existing document/file/custom-emoji catalogs. |
+| `messages.rateTranscribedAudio` | Yes | S | Transcription store exists; add rating field/endpoint or accept and persist where schema supports. |
+| `messages.sendScreenshotNotification` | Yes | S-M | Send normal service message using existing message pipeline. |
+| `users.suggestBirthday` | Yes | S | Persist/validate against existing birthday field/privacy if present; otherwise small store addition. |
+| `messages.getSplitRanges` / `messages.readFeaturedStickers` | Yes | S-M | Check client expectations; likely static/range or simple read-state persistence. |
+| `help.getSupport`, `help.getSupportName`, `help.getUserInfo`, `help.editUserInfo` | Yes | M | Need support user/config decision; reuse seeded system users/identity. |
+
+**Acceptance for Stage 1**: each resolved stub either returns real persisted
+state or fails with a specific documented error; add RPC-level tests analogous
+to the existing `*_rpc_test.go` fixtures; run `go test ./internal/rpc -count=1`
+and `go test ./... -count=1`.
+
+---
+
+### Stage 2 - Core feature completion (3-6 weeks)
+
+Coherent client-visible feature families with moderate schema/UI work.
+
+| Area | Work | Effort | Dependencies / risks |
+|---|---|---|---|
+| Story albums + music + hidden-all | Add `story_album` store/migration and CRUD; wire `getAlbums`, `create/update/reorder/deleteAlbum`, `getAlbumStories`; persist `toggleAllStoriesHidden`; support story music/albums in send/edit | M-L | New schema + migrations and reply/projection tests; watch client Layer 237 album shapes. |
+| Story live (`stories.startLive`) | Implement live story session model or explicitly connect to livestream service; otherwise remain `METHOD_INVALID` and document | L | Requires product decision on live stories vs video chats/RTMP. Do not fake successful live state. |
+| Polls complete | Quiz `solution_media` (polls authoritative table extension), subscribers-only/country restrictions policy decision, unread votes, open answers | M-L | Schema + poll engine tests; commercial restrictions need product policy. |
+| Search media completeness | Chat-photo search, global media search (`searchGlobal` media filters), search calendar/positions storage | M | Store query support and performance bounds; avoid unbounded scans. |
+| Rich messages / markup | Channel rich-message read path, markup-only edits, remaining button constructors where protocol supports them, email/phone auto-entity detection decision | M | Check TL support and client tests; auto-entity false positives need strict regex/limits. |
+| Account settings | Auto-download, auth TTL/settings, ringtones, wallpaper persistence, saved ringtone upload hookup | M | Schema and cache invalidation; ringtone document validation. |
+| Bots/web apps | Answer path for `bots.invokeWebViewCustomMethod` pending queries; star-ref program; popular app bots from app registry; scoped bot commands/menu persistence | M-L | Need define bot-side API/update delivery for custom methods; star-ref ledger/business rules. |
+| Bot API helpers | `inline_message_id` for `editMessageMedia`/live location, `getUserProfilePhotos`, reactions, remaining sticker/profile helpers | M-L | Reuses gateway surfaces; reactions require reaction gateway methods and update projection; games/business excluded. |
+| Channel statistics parity (Stats-A) | Graph infrastructure (line/bar/stacked/pie, dark palette, zoom/async tokens), event-time fixes, existing-data broadcast/megagroup/message/story/poll fields (see section 2) | L | Bounded queries/indexes, reaction-emotion mapping, admin-log queries; leave source/language/mute/IV for Stats-B/C. |
+| Account/Passport-adjacent lightweight | Paid-message revenue / `toggleNoPaidMessagesException`, `toggleSponsoredMessages` if models exist; contacts top peers/saved/token helpers | M-L | Decide if these product features exist; some are tied to paid messages or contact discovery policy. |
+| Calls/group calls | Call rating/debug persistence or explicit discard documentation; join-as/record state; group-call messages/stars group | M-L | Messaging in group calls may need new schema and moderation rules; split from Stage 1 basic state. |
+| Wallet/TON | `wallet.getExistingWaltBalance` import hookup; `ton_proof` domain-separated verification; NFT owner indexer abstraction; NFT mint/transfer collection-signer interfaces; auction bid indexer | M-L | Crypto correctness and external lite-server/indexer contracts; use offline chain tests first. |
+| Lottie renderer | Decide packaging: build with `-tags=rlottie` in deploy, or add a pure-Go/CI-tested fallback; surface graceful 503 if unavailable | M | Native dependency/packaging; must not break default `go build`/CI. |
+| Donations | `/deposit` QR image, reorg/orphaned status transition, Chainlink price feed adapter, manual operator sweep with explicit audit/confirm | S-M each | Money movement and audit/security review; sweep must stay operator-triggered. |
+| APNs push | Add sender behind existing `PushSender` interface, config, tests with stub HTTP/2 server | M | Apple credentials unavailable in CI; keep optional and document client rebuild requirement. |
+
+---
+
+### Stage 3 - Large platform areas (multi-week, product-dependent)
+
+Only start after product owner confirms need; these are large, riskier, or need
+external contracts.
+
+| Area | Scope | Effort | Main blockers / notes |
+|---|---|---|---|
+| Games | MTProto `messages.getEmojiGameInfo`/high-scores/set-score + Bot API `sendGame`/scores + game message/media persistence | L-XL | New domain/store/migrations, client game bot UX; likely low usage unless games are a product goal. |
+| Business accounts / Bot API business | `business_connection_id`, business message methods, `account_business` gaps, Bot API business methods | L-XL | Existing business automation services are partial; requires coherent connection/lease model and many Bot API methods. |
+| Payments - gift codes, subscriptions, Star ref | Implement unregistered `payments.*` gift-code, Stars subscription, Star-ref, receipts, saved info, refund charge families | L-XL | Money movement, idempotency, ledger invariants, subscription renewal jobs, compliance. Split into slices per family. |
+| Passport / secure values / takeout | `account.*SecureValue*`, `users.setSecureValueErrors`, `account.*Takeout*`, `invokeWithTakeout` | L-XL | Encryption at rest, key management, export archive format, privacy/legal. |
+| History import | `messages.initHistoryImport`, `startHistoryImport`, `checkHistoryImport`, `uploadImportedMedia`, wrappers | L-XL | Import job lifecycle, media validation, dedupe/idempotency, abuse limits. |
+| Phone group-call rich features | `phone.sendGroupCallMessage`, encrypted messages, delete messages, `getGroupCallStars`, call logs/default send-as | L | Needs group-call message schema, fan-out, moderation/retention; split messaging from stars. |
+| TON collectible extras | `.ton` username minting + hosted Fragment UI, TON widget signing, real NFT writes on deployment collections, auction indexer | L-XL | Operator signing keys, TON contracts/compliance, indexer infrastructure, client support. |
+| Serverless scale | Isolate pooling / persistent V8 worker pool | M-L | Security/isolation and resource limits; document single-instance limits until done. |
+| Donations "Support the project" | Separate operator-wallet donation flow across site/admin | L | Product/UI work and separate wallet custody path. |
+| APNs (if not done in Stage 2) | Native APNs HTTP/2 sender and token auth | M-L | Apple developer credentials and iOS client rebuild. |
+| CDN files | `upload.getCdnFile`, `getCdnFileHashes`, `reuploadCdnFile`, `help.getCdnConfig` | M-L | Only meaningful if a CDN storage/serving topology is introduced; otherwise document unsupported. |
+| Channel statistics parity (Stats-B/Stats-C) | Attribution schema/telemetry (join source, view source, user language, mute history, story reaction dates), daily rollups/worker, views-by-source/languages/mute graphs, async zoom polish, IV telemetry if Instant View exists | L-XL | Additive migrations, privacy aggregation review, backfill/unknown handling, rollup worker locking; see section 2.3-2.4. |
+
+---
+
+### Stage 4 - Do not fake; keep unsupported unless a product decision changes
+
+| Item | Recommendation | Rationale |
+|---|---|---|
+| `test.*` methods | Never implement in production | Test-only RPCs; returning errors is safer than emulating test server. |
+| Shipping query (`answerShippingQuery`, `messages.setBotShippingResults`) | Keep blocked | Server settles XTR only; no shipping/requested-info flow. Do not accept unpayable shipping quotes. |
+| Google Play / App Store transactions (`assignPlayMarketTransaction`, `assignAppStoreTransaction`, `canPurchaseStore=false`) | Keep unavailable until a client-side receipt/StoreKit/Play flow and server verification design exist | Accepting unverifiable receipts would mint Stars/Premium for free. |
+| Apple IAP | Deliberately absent (per `docs/payment-providers.md`) | Needs intent token delivery to client, appAccountToken, product/price verification. |
+| SMS jobs (`smsjobs.*`) | Keep unimplemented by default | Marketplace/abuse/liability surface unrelated to chat server goals; only add with explicit product/legal scope. |
+| Web-browser bot settings | Keep static empty unless a web-bot feature is built | Server has no web-browser integration to persist. |
+| Ads revenue account URL / personal revenue stub | Keep compatibility stub until an ads/revenue product exists | Returning a fake account URL as real would mislead clients. |
+| Generic TON `MintNFT`/`TransferNFT` | Keep `ErrUnavailable` on generic client | Requires collection-specific signer/contract; implement only as layer for configured collections. |
+| `.ton` username minting / hosted Fragment UI | Product decision; keep withdraw-only | Operator contract/deployment/compliance work, explicitly listed as not implemented. |
+| Deprecated or low-traffic compatibility stubs | Keep explicit errors/empty answers with tests | Better than partial emulation; document in compatibility matrix/this file. |
+
+---
+
+## 5. Suggested sequencing and parallelization
+
+1. **Sprint 0 (days)**: docs fixes + method-gap guard + stub contract tests.
+2. **Sprint 1 (1-2 weeks)**: all Stage 1 items; prioritize
+   `bots.*DefaultAdminRights`, search calendar/positions, polls add/delete +
+   unread votes, rich-message channel, small account/call persistence.
+   Can run in parallel:
+   - track A: messages/polls/search;
+   - track B: bots/account/help/calls;
+   - track C: Bot API helper methods.
+3. **Sprint 2-4 (3-6 weeks)**: Stage 2 slices. Keep each slice independently
+   shippable and tested; do not start games/business/passport until product
+   confirms. Story albums, search media completeness, Bot API inline media, and
+   channel statistics Stats-A are the highest-value Stage 2 slices. Stats-A can
+   run as a dedicated track parallel to messages/polls/Bot API work; it should
+   not start Stats-B migrations until Stats-A fixture tests and graph JSON
+   shapes are pinned.
+4. **Later**: Stage 3 areas split by product value:
+   payments/Star features and TON work have income/security impact and need
+   separate design reviews; channel statistics Stats-B (attribution + rollups)
+   is the main follow-up to Stats-A and Stats-C (IV/zoom polish) remains
+   product-dependent; games/business/SMS are lowest priority unless demanded.
+5. **Never fake**: Stage 4 items stay explicit and documented, with tests
+   pinning their intentional error answers.
+
+## 6. Test and validation expectations per stage
+
+- After each protocol slice: add or extend RPC tests under `internal/rpc`
+  (memory stores), store tests where schema changes, and Postgres integration
+  tests under `internal/store/postgres` guarded by
+  `TELESRV_TEST_POSTGRES_DSN` if applicable.
+- Run `go vet ./...` and `go test ./... -count=1`; for focused iteration use
+  `go test ./internal/rpc -run <TestName> -count=1`.
+- For migrations: add `NNNN_name.up.sql` and `.down.sql` under
+  `deploy/migrations`, keep sqlc generated code in sync if queries/schema
+  change (`sqlc generate`), and respect the deliberate gap at migration 0123.
+- For Bot API changes: update `docs/bot-api.en.md` and
+  `docs/bot-api.ru.md` consistently and add route/handler tests in
+  `internal/botapi`.
+- For admin/API changes: update admin panel `nav.ts`/permissions docs if routes
+  change and run `scripts/gen_admin_panel_doc_tables.py --write` (or `--check`
+  in CI).
+
+## 7. Re-checking this inventory
+
+The categories can be re-derived with:
+
+- Grep for `notImplementedErr`, `METHOD_NOT_FOUND`, `METHOD_INVALID`,
+  `UNSUPPORTED`, `UNAVAILABLE`, and TODO comments in `internal/` and `cmd/`.
+- Compare `tlprofile.SemanticMethod*` constants for canonical `"function"`
+  methods (metadata in `tlprofile/tl_profile_metadata_gen.go`) against constants
+  referenced in `internal/rpc/*.go` non-test files.
+- Check `internal/botapi/server.go` route switch and the "Not implemented"
+  section of `docs/bot-api.en.md`.
+- Re-read the "Not implemented" / "Not yet built" / "Deliberate non-goals"
+  sections of docs: `bot-api.en.md`, `collectible-gifts.md`,
+  `custom-fragment.md`, `donations.md`, `payment-providers.md`,
+  `premium-stars.md`, `push-notifications.md`, `serverless.md`,
+  `ton-network.md`, and `bot-widgets.md`.
+- For channel statistics parity, audit `internal/rpc/stats.go` against the TL
+  constructors (`tg.StatsBroadcastStats`, `tg.StatsMegagroupStats`,
+  `tg.StatsMessageStats`, `tg.StatsStoryStats`, `tg.StatsPollStats`), check
+  `statsGraphUnavailable()` call sites, and verify the store methods in
+  `internal/domain/stats.go`, `internal/store/postgres/channel_stats.go`, and
+  `internal/store/memory/channel_stats.go` as slices from section 2 land.

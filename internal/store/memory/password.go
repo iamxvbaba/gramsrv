@@ -18,6 +18,10 @@ type PasswordStore struct {
 	stickerCollections             map[stickerCollectionKey][]domain.StickerCollectionItem
 	userStickerSets                map[int64]map[int64]domain.UserStickerSet
 	savedMusic                     map[int64][]domain.Document
+	ringtones                      map[int64][]int64
+	savedWallPapers                map[int64][]domain.SavedWallPaper
+	customWallPapers               map[int64]domain.CustomWallPaper
+	customWallPaperSlugs           map[string]int64
 	businessProfiles               map[int64]domain.BusinessProfile
 	businessChatLinks              map[string]domain.BusinessChatLink
 	businessChatLinkSlugs          map[int64][]string
@@ -53,6 +57,10 @@ func NewPasswordStore() *PasswordStore {
 		stickerCollections:             make(map[stickerCollectionKey][]domain.StickerCollectionItem),
 		userStickerSets:                make(map[int64]map[int64]domain.UserStickerSet),
 		savedMusic:                     make(map[int64][]domain.Document),
+		ringtones:                      make(map[int64][]int64),
+		savedWallPapers:                make(map[int64][]domain.SavedWallPaper),
+		customWallPapers:               make(map[int64]domain.CustomWallPaper),
+		customWallPaperSlugs:           make(map[string]int64),
 		businessProfiles:               make(map[int64]domain.BusinessProfile),
 		businessChatLinks:              make(map[string]domain.BusinessChatLink),
 		businessChatLinkSlugs:          make(map[int64][]string),
@@ -573,6 +581,237 @@ func cloneDocuments(in []domain.Document) []domain.Document {
 	out := make([]domain.Document, 0, len(in))
 	for _, doc := range in {
 		out = append(out, cloneDocument(doc))
+	}
+	return out
+}
+
+func (s *PasswordStore) SaveRingtone(_ context.Context, userID, documentID int64, unsave bool) error {
+	if userID == 0 || documentID == 0 {
+		return domain.ErrDocumentInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current := s.ringtones[userID]
+	if unsave {
+		out := make([]int64, 0, len(current))
+		for _, id := range current {
+			if id != documentID {
+				out = append(out, id)
+			}
+		}
+		s.ringtones[userID] = out
+		return nil
+	}
+	next := make([]int64, 0, len(current)+1)
+	next = append(next, documentID)
+	for _, id := range current {
+		if id != documentID {
+			next = append(next, id)
+		}
+	}
+	if len(next) > domain.MaxSavedRingtones {
+		next = next[:domain.MaxSavedRingtones]
+	}
+	s.ringtones[userID] = next
+	return nil
+}
+
+func (s *PasswordStore) ListRingtoneIDs(_ context.Context, userID int64, limit int) ([]int64, error) {
+	s.mu.RLock()
+	current := append([]int64(nil), s.ringtones[userID]...)
+	s.mu.RUnlock()
+	if limit <= 0 || limit > domain.MaxSavedRingtones {
+		limit = domain.MaxSavedRingtones
+	}
+	if len(current) > limit {
+		current = current[:limit]
+	}
+	return current, nil
+}
+
+func (s *PasswordStore) SaveWallPaper(_ context.Context, userID int64, ref domain.AccountWallPaperRef, settings domain.AccountWallPaperSettings, unsave bool) error {
+	if userID == 0 || (ref.ID == 0 && ref.Slug == "") {
+		return domain.ErrWallPaperInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current := s.savedWallPapers[userID]
+	if unsave {
+		out := make([]domain.SavedWallPaper, 0, len(current))
+		for _, item := range current {
+			if !domain.SameAccountWallPaper(item.Ref, ref) {
+				out = append(out, item)
+			}
+		}
+		s.savedWallPapers[userID] = out
+		return nil
+	}
+	out := make([]domain.SavedWallPaper, 0, len(current)+1)
+	replaced := false
+	for _, item := range current {
+		if domain.SameAccountWallPaper(item.Ref, ref) {
+			if !replaced {
+				installed := item.Installed
+				out = append(out, domain.SavedWallPaper{Ref: ref, Settings: cloneWallPaperSettings(settings), Installed: installed})
+				replaced = true
+			}
+			continue
+		}
+		out = append(out, item)
+	}
+	if !replaced {
+		out = append([]domain.SavedWallPaper{{Ref: ref, Settings: cloneWallPaperSettings(settings)}}, out...)
+	}
+	s.savedWallPapers[userID] = out
+	return nil
+}
+
+func (s *PasswordStore) RemoveSavedWallPaper(_ context.Context, userID int64, ref domain.AccountWallPaperRef) error {
+	if userID == 0 || (ref.ID == 0 && ref.Slug == "") {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current := s.savedWallPapers[userID]
+	out := make([]domain.SavedWallPaper, 0, len(current))
+	for _, item := range current {
+		if !domain.SameAccountWallPaper(item.Ref, ref) {
+			out = append(out, item)
+		}
+	}
+	s.savedWallPapers[userID] = out
+	return nil
+}
+
+func (s *PasswordStore) InstallWallPaper(_ context.Context, userID int64, ref domain.AccountWallPaperRef, settings domain.AccountWallPaperSettings) error {
+	if userID == 0 || (ref.ID == 0 && ref.Slug == "") {
+		return domain.ErrWallPaperInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current := s.savedWallPapers[userID]
+	out := make([]domain.SavedWallPaper, 0, len(current)+1)
+	replaced := false
+	for _, item := range current {
+		item.Installed = false
+		if domain.SameAccountWallPaper(item.Ref, ref) {
+			if !replaced {
+				out = append(out, domain.SavedWallPaper{Ref: ref, Settings: cloneWallPaperSettings(settings), Installed: true})
+				replaced = true
+			}
+			continue
+		}
+		out = append(out, item)
+	}
+	if !replaced {
+		out = append([]domain.SavedWallPaper{{Ref: ref, Settings: cloneWallPaperSettings(settings), Installed: true}}, out...)
+	}
+	s.savedWallPapers[userID] = out
+	return nil
+}
+
+func (s *PasswordStore) ResetWallPapers(_ context.Context, userID int64) error {
+	s.mu.Lock()
+	delete(s.savedWallPapers, userID)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *PasswordStore) ListSavedWallPapers(_ context.Context, userID int64) ([]domain.SavedWallPaper, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]domain.SavedWallPaper, 0, len(s.savedWallPapers[userID]))
+	for _, item := range s.savedWallPapers[userID] {
+		item.Settings = cloneWallPaperSettings(item.Settings)
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+func (s *PasswordStore) CreateCustomWallPaper(_ context.Context, wallpaper domain.CustomWallPaper) error {
+	if wallpaper.ID == 0 || wallpaper.DocumentID == 0 || wallpaper.CreatorUserID == 0 || wallpaper.Slug == "" {
+		return domain.ErrWallPaperInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.customWallPapers[wallpaper.ID]; exists {
+		return domain.ErrWallPaperInvalid
+	}
+	if _, exists := s.customWallPaperSlugs[wallpaper.Slug]; exists {
+		return domain.ErrWallPaperInvalid
+	}
+	wallpaper.Settings = cloneWallPaperSettings(wallpaper.Settings)
+	s.customWallPapers[wallpaper.ID] = wallpaper
+	s.customWallPaperSlugs[wallpaper.Slug] = wallpaper.ID
+	return nil
+}
+
+func (s *PasswordStore) GetCustomWallPaper(_ context.Context, id, accessHash int64) (domain.CustomWallPaper, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	wallpaper, ok := s.customWallPapers[id]
+	if !ok || accessHash == 0 || wallpaper.AccessHash != accessHash {
+		return domain.CustomWallPaper{}, false, nil
+	}
+	wallpaper.Settings = cloneWallPaperSettings(wallpaper.Settings)
+	return wallpaper, true, nil
+}
+
+func (s *PasswordStore) GetCustomWallPaperBySlug(_ context.Context, slug string) (domain.CustomWallPaper, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	id, ok := s.customWallPaperSlugs[slug]
+	if !ok {
+		return domain.CustomWallPaper{}, false, nil
+	}
+	wallpaper, ok := s.customWallPapers[id]
+	if !ok {
+		return domain.CustomWallPaper{}, false, nil
+	}
+	wallpaper.Settings = cloneWallPaperSettings(wallpaper.Settings)
+	return wallpaper, true, nil
+}
+
+func (s *PasswordStore) ListCustomWallPapersByCreator(_ context.Context, userID int64) ([]domain.CustomWallPaper, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]domain.CustomWallPaper, 0)
+	for _, wallpaper := range s.customWallPapers {
+		if wallpaper.CreatorUserID != userID {
+			continue
+		}
+		wallpaper.Settings = cloneWallPaperSettings(wallpaper.Settings)
+		out = append(out, wallpaper)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	return out, nil
+}
+
+func cloneWallPaperSettings(in domain.AccountWallPaperSettings) domain.AccountWallPaperSettings {
+	out := in
+	if in.BackgroundColor != nil {
+		v := *in.BackgroundColor
+		out.BackgroundColor = &v
+	}
+	if in.SecondBackgroundColor != nil {
+		v := *in.SecondBackgroundColor
+		out.SecondBackgroundColor = &v
+	}
+	if in.ThirdBackgroundColor != nil {
+		v := *in.ThirdBackgroundColor
+		out.ThirdBackgroundColor = &v
+	}
+	if in.FourthBackgroundColor != nil {
+		v := *in.FourthBackgroundColor
+		out.FourthBackgroundColor = &v
+	}
+	if in.Intensity != nil {
+		v := *in.Intensity
+		out.Intensity = &v
+	}
+	if in.Rotation != nil {
+		v := *in.Rotation
+		out.Rotation = &v
 	}
 	return out
 }

@@ -43,6 +43,7 @@ type Service struct {
 	stickers    store.StickerCollectionStore
 	stickerSets store.UserStickerSetStore
 	savedMusic  store.SavedMusicStore
+	appearance  store.AccountAppearanceStore
 	business    store.BusinessAutomationStore
 	// users is used only for login-email phone->user resolution (sendCode detection / login-setup / reset go through phone).
 	users                     store.UserStore
@@ -106,6 +107,14 @@ func WithUserStickerSets(stickerSets store.UserStickerSetStore) ServiceOption {
 func WithSavedMusic(savedMusic store.SavedMusicStore) ServiceOption {
 	return func(s *Service) {
 		s.savedMusic = savedMusic
+	}
+}
+
+// WithAccountAppearance injects saved ringtones, wallpapers and custom
+// wallpaper persistence.
+func WithAccountAppearance(appearance store.AccountAppearanceStore) ServiceOption {
+	return func(s *Service) {
+		s.appearance = appearance
 	}
 }
 
@@ -234,6 +243,103 @@ func (s *Service) GetSavedMusicByIDs(ctx context.Context, userID int64, ids []in
 		return domain.SavedMusicList{UserID: userID}, nil
 	}
 	return s.savedMusic.GetSavedMusicByIDs(ctx, userID, ids)
+}
+
+// SaveRingtone saves or removes one notification sound document.
+func (s *Service) SaveRingtone(ctx context.Context, userID, documentID int64, unsave bool) error {
+	if userID == 0 || documentID == 0 {
+		return domain.ErrDocumentInvalid
+	}
+	if s == nil || s.appearance == nil {
+		return nil
+	}
+	return s.appearance.SaveRingtone(ctx, userID, documentID, unsave)
+}
+
+// ListRingtoneIDs returns the account's saved notification sound document ids.
+func (s *Service) ListRingtoneIDs(ctx context.Context, userID int64, limit int) ([]int64, error) {
+	if s == nil || s.appearance == nil || userID == 0 {
+		return nil, nil
+	}
+	return s.appearance.ListRingtoneIDs(ctx, userID, limit)
+}
+
+// SaveWallPaper saves a wallpaper to the account (or removes it when unsave).
+func (s *Service) SaveWallPaper(ctx context.Context, userID int64, ref domain.AccountWallPaperRef, settings domain.AccountWallPaperSettings, unsave bool) error {
+	if userID == 0 || ref.ID == 0 && ref.Slug == "" {
+		return domain.ErrWallPaperInvalid
+	}
+	if s == nil || s.appearance == nil {
+		return nil
+	}
+	return s.appearance.SaveWallPaper(ctx, userID, ref, settings, unsave)
+}
+
+// RemoveSavedWallPaper removes a saved wallpaper matching ref.
+func (s *Service) RemoveSavedWallPaper(ctx context.Context, userID int64, ref domain.AccountWallPaperRef) error {
+	if s == nil || s.appearance == nil || userID == 0 {
+		return nil
+	}
+	return s.appearance.RemoveSavedWallPaper(ctx, userID, ref)
+}
+
+// InstallWallPaper sets the account's installed cloud wallpaper.
+func (s *Service) InstallWallPaper(ctx context.Context, userID int64, ref domain.AccountWallPaperRef, settings domain.AccountWallPaperSettings) error {
+	if userID == 0 || ref.ID == 0 && ref.Slug == "" {
+		return domain.ErrWallPaperInvalid
+	}
+	if s == nil || s.appearance == nil {
+		return nil
+	}
+	return s.appearance.InstallWallPaper(ctx, userID, ref, settings)
+}
+
+// ResetWallPapers clears all saved/installed wallpapers for the account.
+func (s *Service) ResetWallPapers(ctx context.Context, userID int64) error {
+	if s == nil || s.appearance == nil || userID == 0 {
+		return nil
+	}
+	return s.appearance.ResetWallPapers(ctx, userID)
+}
+
+// ListSavedWallPapers returns the account's saved/installed wallpapers.
+func (s *Service) ListSavedWallPapers(ctx context.Context, userID int64) ([]domain.SavedWallPaper, error) {
+	if s == nil || s.appearance == nil || userID == 0 {
+		return nil, nil
+	}
+	return s.appearance.ListSavedWallPapers(ctx, userID)
+}
+
+// CreateCustomWallPaper persists an uploaded wallpaper.
+func (s *Service) CreateCustomWallPaper(ctx context.Context, wallpaper domain.CustomWallPaper) error {
+	if s == nil || s.appearance == nil {
+		return domain.ErrWallPaperInvalid
+	}
+	return s.appearance.CreateCustomWallPaper(ctx, wallpaper)
+}
+
+// GetCustomWallPaperByID resolves an uploaded wallpaper by id and access hash.
+func (s *Service) GetCustomWallPaper(ctx context.Context, id, accessHash int64) (domain.CustomWallPaper, bool, error) {
+	if s == nil || s.appearance == nil || id == 0 {
+		return domain.CustomWallPaper{}, false, nil
+	}
+	return s.appearance.GetCustomWallPaper(ctx, id, accessHash)
+}
+
+// GetCustomWallPaperBySlug resolves an uploaded wallpaper by slug.
+func (s *Service) GetCustomWallPaperBySlug(ctx context.Context, slug string) (domain.CustomWallPaper, bool, error) {
+	if s == nil || s.appearance == nil || slug == "" {
+		return domain.CustomWallPaper{}, false, nil
+	}
+	return s.appearance.GetCustomWallPaperBySlug(ctx, slug)
+}
+
+// ListCustomWallPapersByCreator lists wallpapers uploaded by the account.
+func (s *Service) ListCustomWallPapersByCreator(ctx context.Context, userID int64) ([]domain.CustomWallPaper, error) {
+	if s == nil || s.appearance == nil || userID == 0 {
+		return nil, nil
+	}
+	return s.appearance.ListCustomWallPapersByCreator(ctx, userID)
 }
 
 // GetPassword returns the current account's 2FA configuration. When not logged in or with no record,
@@ -1177,6 +1283,7 @@ func (s *Service) GetAccountSettings(ctx context.Context, userID int64) (domain.
 		return domain.DefaultAccountSettings(), nil
 	}
 	settings.AccountTTLDays = settings.NormalizedTTLDays()
+	settings.AutoSave = domain.NormalizeAutoSaveSettings(settings.AutoSave)
 	return settings, nil
 }
 
@@ -1256,6 +1363,87 @@ func (s *Service) SetContactSignUpSilent(ctx context.Context, userID int64, sile
 		return domain.AccountSettings{}, err
 	}
 	settings.ContactSignUpSilent = silent
+	return s.saveAccountSettings(ctx, userID, settings)
+}
+
+// SaveAutoDownloadSettings persists one or more auto-download presets. low/high
+// select the non-default presets; when neither flag is set the medium preset is
+// updated (matching the TL flags semantics).
+func (s *Service) SaveAutoDownloadSettings(ctx context.Context, userID int64, low, high bool, preset domain.AutoDownloadPreset) (domain.AccountSettings, error) {
+	settings, err := s.GetAccountSettings(ctx, userID)
+	if err != nil {
+		return domain.AccountSettings{}, err
+	}
+	switch {
+	case low && high:
+		settings.AutoDownload.Low = preset
+		settings.AutoDownload.High = preset
+	case low:
+		settings.AutoDownload.Low = preset
+	case high:
+		settings.AutoDownload.High = preset
+	default:
+		settings.AutoDownload.Medium = preset
+	}
+	return s.saveAccountSettings(ctx, userID, settings)
+}
+
+// SaveAutoSaveSettings persists media autosave defaults for the selected
+// scopes and/or one peer-specific exception. Selecting no scope and no peer is
+// a no-op that still returns the current settings.
+func (s *Service) SaveAutoSaveSettings(ctx context.Context, userID int64, users, chats, broadcasts bool, peer *domain.Peer, settings domain.AutoSaveSettings) (domain.AccountSettings, error) {
+	account, err := s.GetAccountSettings(ctx, userID)
+	if err != nil {
+		return domain.AccountSettings{}, err
+	}
+	settings = settings.Normalize()
+	if users {
+		account.AutoSave.Users = settings
+	}
+	if chats {
+		account.AutoSave.Chats = settings
+	}
+	if broadcasts {
+		account.AutoSave.Broadcasts = settings
+	}
+	if peer != nil {
+		if peer.ID <= 0 || (peer.Type != domain.PeerTypeUser && peer.Type != domain.PeerTypeChannel) {
+			return domain.AccountSettings{}, domain.ErrAutoSavePeerInvalid
+		}
+		replaced := false
+		for i := range account.AutoSave.Exceptions {
+			if account.AutoSave.Exceptions[i].Peer == *peer {
+				account.AutoSave.Exceptions[i].Settings = settings
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			account.AutoSave.Exceptions = append(account.AutoSave.Exceptions, domain.AutoSaveException{Peer: *peer, Settings: settings})
+		}
+	}
+	account.AutoSave = domain.NormalizeAutoSaveSettings(account.AutoSave)
+	return s.saveAccountSettings(ctx, userID, account)
+}
+
+// DeleteAutoSaveExceptions clears every peer-specific autosave exception while
+// keeping the default scope settings.
+func (s *Service) DeleteAutoSaveExceptions(ctx context.Context, userID int64) (domain.AccountSettings, error) {
+	account, err := s.GetAccountSettings(ctx, userID)
+	if err != nil {
+		return domain.AccountSettings{}, err
+	}
+	account.AutoSave.Exceptions = nil
+	return s.saveAccountSettings(ctx, userID, account)
+}
+
+// SetAuthorizationTTL persists the current-session authorization TTL in days.
+func (s *Service) SetAuthorizationTTL(ctx context.Context, userID int64, days int) (domain.AccountSettings, error) {
+	settings, err := s.GetAccountSettings(ctx, userID)
+	if err != nil {
+		return domain.AccountSettings{}, err
+	}
+	settings.AuthorizationTTLDays = days
 	return s.saveAccountSettings(ctx, userID, settings)
 }
 

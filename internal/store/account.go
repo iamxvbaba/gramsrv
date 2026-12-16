@@ -84,6 +84,22 @@ type UserStickerSetStore interface {
 	ListUserStickerSets(ctx context.Context, userID int64, kind domain.StickerSetKind, archived *bool, offsetID int64, limit int) ([]domain.UserStickerSet, int, error)
 }
 
+// AccountAppearanceStore persists saved notification sounds, wallpapers and
+// user-uploaded custom wallpapers.
+type AccountAppearanceStore interface {
+	SaveRingtone(ctx context.Context, userID, documentID int64, unsave bool) error
+	ListRingtoneIDs(ctx context.Context, userID int64, limit int) ([]int64, error)
+	SaveWallPaper(ctx context.Context, userID int64, ref domain.AccountWallPaperRef, settings domain.AccountWallPaperSettings, unsave bool) error
+	RemoveSavedWallPaper(ctx context.Context, userID int64, ref domain.AccountWallPaperRef) error
+	InstallWallPaper(ctx context.Context, userID int64, ref domain.AccountWallPaperRef, settings domain.AccountWallPaperSettings) error
+	ResetWallPapers(ctx context.Context, userID int64) error
+	ListSavedWallPapers(ctx context.Context, userID int64) ([]domain.SavedWallPaper, error)
+	CreateCustomWallPaper(ctx context.Context, wallpaper domain.CustomWallPaper) error
+	GetCustomWallPaper(ctx context.Context, id, accessHash int64) (domain.CustomWallPaper, bool, error)
+	GetCustomWallPaperBySlug(ctx context.Context, slug string) (domain.CustomWallPaper, bool, error)
+	ListCustomWallPapersByCreator(ctx context.Context, userID int64) ([]domain.CustomWallPaper, error)
+}
+
 // SavedMusicStore persists one account's ordered profile music list.
 type SavedMusicStore interface {
 	SaveMusic(ctx context.Context, req domain.SaveMusicRequest) error

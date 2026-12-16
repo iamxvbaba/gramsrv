@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"telesrv/internal/domain"
@@ -44,6 +45,15 @@ func TestAccountSettingsRoundTripPostgres(t *testing.T) {
 		AccountTTLDays:          30,
 		SensitiveContentEnabled: true,
 		ContactSignUpSilent:     true,
+		AutoSave: domain.AutoSaveSettingsSet{
+			Users:      domain.AutoSaveSettings{Photos: true, Videos: true, VideoMaxSize: 2048},
+			Chats:      domain.AutoSaveSettings{Photos: true},
+			Broadcasts: domain.AutoSaveSettings{Videos: true},
+			Exceptions: []domain.AutoSaveException{
+				{Peer: domain.Peer{Type: domain.PeerTypeUser, ID: 7}, Settings: domain.AutoSaveSettings{Photos: true}},
+				{Peer: domain.Peer{Type: domain.PeerTypeChannel, ID: 8}, Settings: domain.AutoSaveSettings{Videos: true}},
+			},
+		},
 	}
 	if err := store.SaveAccountSettings(ctx, u.ID, want); err != nil {
 		t.Fatalf("save account settings: %v", err)
@@ -52,7 +62,7 @@ func TestAccountSettingsRoundTripPostgres(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("get after save = found %v err %v", found, err)
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("account settings round-trip = %+v, want %+v", got, want)
 	}
 
@@ -67,7 +77,7 @@ func TestAccountSettingsRoundTripPostgres(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("get after re-save = found %v err %v", found, err)
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("account settings after upsert = %+v, want %+v", got, want)
 	}
 }

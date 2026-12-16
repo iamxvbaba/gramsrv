@@ -1,0 +1,280 @@
+package memory
+
+import (
+	"context"
+	"testing"
+
+	"telesrv/internal/domain"
+)
+
+func TestChannelStatsMemoryEventDatesHalfOpenAndPreviousRange(t *testing.T) {
+	ctx := context.Background()
+	store := NewChannelStore()
+	const owner, viewer int64 = 1, 2
+	period := domain.StatsPeriod{MinDate: 1_700_006_400, MaxDate: 1_700_006_400 + 7*86400}
+	created, err := store.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner, Title: "event dates", Broadcast: true,
+		MemberUserIDs: []int64{viewer}, Date: period.MinDate - 100,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channel := created.Channel
+	msgPrev, err := store.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+		UserID: owner, ChannelID: channel.ID, RandomID: 1, Message: "prev", Date: period.MinDate - 1,
+	})
+	if err != nil {
+		t.Fatalf("send prev: %v", err)
+	}
+	msgCurrent, err := store.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+		UserID: owner, ChannelID: channel.ID, RandomID: 2, Message: "current", Date: period.MinDate,
+	})
+	if err != nil {
+		t.Fatalf("send current: %v", err)
+	}
+	if _, err := store.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+		UserID: owner, ChannelID: channel.ID, RandomID: 3, Message: "max edge", Date: period.MaxDate - 1,
+	}); err != nil {
+		t.Fatalf("send max edge: %v", err)
+	}
+	if _, err := store.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+		UserID: owner, ChannelID: channel.ID, RandomID: 4, Message: "outside", Date: period.MaxDate,
+	}); err != nil {
+		t.Fatalf("send outside: %v", err)
+	}
+	_ = msgPrev
+	reactionDay := period.MinDate + 2*86400 + 100
+	if _, err := store.SetChannelMessageReactions(ctx, domain.SetChannelMessageReactionsRequest{
+		UserID: viewer, ChannelID: channel.ID, MessageID: msgCurrent.Message.ID,
+		Reactions: []domain.MessageReaction{{Type: domain.MessageReactionEmoji, Emoticon: "👍"}}, Date: reactionDay,
+	}); err != nil {
+		t.Fatalf("react: %v", err)
+	}
+	destCreated, err := store.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner, Title: "public dest", Broadcast: true, Date: period.MinDate,
+	})
+	if err != nil {
+		t.Fatalf("create dest: %v", err)
+	}
+	dest, err := store.UpdateUsername(ctx, domain.UpdateChannelUsernameRequest{
+		UserID: owner, ChannelID: destCreated.Channel.ID, Username: "memory_stage_a_forward",
+	})
+	if err != nil {
+		t.Fatalf("make dest public: %v", err)
+	}
+	shareDay := period.MinDate + 3*86400 + 100
+	if _, err := store.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+		UserID: owner, ChannelID: dest.ID, RandomID: 5, Message: "forward", Date: shareDay,
+		Forward: &domain.MessageForward{
+			From: domain.Peer{Type: domain.PeerTypeChannel, ID: channel.ID}, Date: msgCurrent.Message.Date, ChannelPost: msgCurrent.Message.ID,
+		},
+	}); err != nil {
+		t.Fatalf("send forward: %v", err)
+	}
+	stats, err := store.GetChannelStats(ctx, domain.ChannelStatsRequest{
+		ViewerUserID: owner, ChannelID: channel.ID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("get stats: %v", err)
+	}
+	if stats.Messages.Current != 2 || stats.Messages.Previous != 1 {
+		t.Fatalf("messages current/previous = %+v, want half-open 2/1", stats.Messages)
+	}
+	if stats.ReactionsPerPost.Current != 0.5 || stats.SharesPerPost.Current != 0.5 {
+		t.Fatalf("reactions/shares per post = %+v / %+v", stats.ReactionsPerPost, stats.SharesPerPost)
+	}
+	days := newMemoryStatsDayLookup(stats.Days)
+	if got := days[memoryStatsDay(reactionDay)].Reactions; got != 1 {
+		t.Fatalf("reaction event day reactions = %d, want 1", got)
+	}
+	if got := days[memoryStatsDay(msgCurrent.Message.Date)].Reactions; got != 0 {
+		t.Fatalf("post day reactions = %d, want 0", got)
+	}
+	if got := days[memoryStatsDay(shareDay)].Shares; got != 1 {
+		t.Fatalf("share event day shares = %d, want 1", got)
+	}
+	if got := days[memoryStatsDay(msgCurrent.Message.Date)].Shares; got != 0 {
+		t.Fatalf("post day shares = %d, want 0", got)
+	}
+}
+
+func newMemoryStatsDayLookup(days []domain.ChannelStatsDay) map[int]domain.ChannelStatsDay {
+	out := make(map[int]domain.ChannelStatsDay, len(days))
+	for _, day := range days {
+		out[day.Date] = day
+	}
+	return out
+}
+
+func TestChannelStatsMemoryNotifyStoriesAdminAndHours(t *testing.T) {
+	ctx := context.Background()
+	const owner, member, invitee int64 = 10, 11, 12
+	period := domain.StatsPeriod{MinDate: 1_700_006_400, MaxDate: 1_700_006_400 + 7*86400}
+	channels := NewChannelStore()
+	passwords := NewPasswordStore()
+	channels.AttachNotifySettingsStore(passwords)
+	stories := NewStoryStore(channels)
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner, Title: "memory enrich", Megagroup: true,
+		MemberUserIDs: []int64{member}, Date: period.MinDate - 100,
+	})
+	if err != nil {
+		t.Fatalf("create megagroup: %v", err)
+	}
+	group := created.Channel
+	peer := domain.Peer{Type: domain.PeerTypeChannel, ID: group.ID}
+	muteUntil := period.MaxDate + 3600
+	if err := passwords.SaveNotifySettings(ctx, member, domain.NotifyScope{Kind: domain.NotifyScopeChats}, domain.PeerNotifySettings{MuteUntil: &muteUntil}); err != nil {
+		t.Fatalf("save category mute: %v", err)
+	}
+	msg, err := channels.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+		UserID: owner, ChannelID: group.ID, RandomID: 1, Message: "text", Date: period.MinDate + 3600,
+	})
+	if err != nil {
+		t.Fatalf("send text: %v", err)
+	}
+	if _, err := channels.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+		UserID: owner, ChannelID: group.ID, RandomID: 2, Message: "photo", Date: period.MinDate + 86400 + 2*3600,
+		Media: &domain.MessageMedia{Kind: domain.MessageMediaKindPhoto},
+	}); err != nil {
+		t.Fatalf("send photo: %v", err)
+	}
+	if _, err := channels.InviteToChannel(ctx, group.ID, owner, []int64{invitee}, period.MinDate+86400+3*3600); err != nil {
+		t.Fatalf("invite: %v", err)
+	}
+	if _, err := channels.EditChannelMessage(ctx, domain.EditChannelMessageRequest{
+		UserID: owner, ChannelID: group.ID, ID: msg.Message.ID, Message: "edited", EditDate: period.MinDate + 2*86400,
+	}); err != nil {
+		t.Fatalf("edit: %v", err)
+	}
+	if _, err := channels.DeleteChannelMessages(ctx, domain.DeleteChannelMessagesRequest{
+		UserID: owner, ChannelID: group.ID, IDs: []int{msg.Message.ID}, Date: period.MinDate + 90100,
+	}); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if _, err := stories.CreateStory(ctx, domain.StoryCreateRequest{
+		Owner: peer, RandomID: 1, Date: period.MinDate + 3*86400, Period: 7 * 86400,
+		Media: &domain.MessageMedia{Kind: domain.MessageMediaKindPhoto},
+	}); err != nil {
+		t.Fatalf("create channel story: %v", err)
+	}
+	stats, err := channels.GetChannelStats(ctx, domain.ChannelStatsRequest{
+		ViewerUserID: owner, ChannelID: group.ID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("get stats: %v", err)
+	}
+	total := stats.EnabledNotifications.Total
+	if total != 3 || stats.EnabledNotifications.Part != 2 {
+		t.Fatalf("enabled notifications = %+v, want owner enabled and member muted (2/3)", stats.EnabledNotifications)
+	}
+	if stats.TopHours[2] != 1 {
+		t.Fatalf("top hours = %v, want the surviving photo at hour 2", stats.TopHours)
+	}
+	if len(stats.TopAdmins) == 0 || stats.TopAdmins[0].UserID != owner || stats.TopAdmins[0].Deleted != 1 {
+		t.Fatalf("top admins = %+v", stats.TopAdmins)
+	}
+	if len(stats.TopInviters) == 0 || stats.TopInviters[0].UserID != owner || stats.TopInviters[0].Invitations != 1 {
+		t.Fatalf("top inviters = %+v", stats.TopInviters)
+	}
+	if len(stats.RecentStories) != 1 || stats.RecentStories[0].StoryID != 1 {
+		t.Fatalf("recent stories = %+v", stats.RecentStories)
+	}
+	dayIndex := newMemoryStatsDayLookup(stats.Days)
+	if got := dayIndex[memoryStatsDay(period.MinDate+86400+3600)].ActionsEdited; got != 0 {
+		t.Fatalf("edit action on wrong day = %d", got)
+	}
+	if got := dayIndex[memoryStatsDay(period.MinDate+2*86400)].ActionsEdited; got != 1 {
+		t.Fatalf("edited action day = %d, want 1", got)
+	}
+	if got := dayIndex[memoryStatsDay(period.MinDate+90100)].ActionsDeleted; got != 1 {
+		t.Fatalf("deleted action day = %d, want 1", got)
+	}
+}
+
+func TestPollStatsMemoryVoteDateAndReVoteOverwrite(t *testing.T) {
+	ctx := context.Background()
+	store := NewPollStore()
+	const pollID int64 = 9
+	if err := store.CreatePoll(ctx, domain.PollDefinition{
+		ID: pollID, CreatorUserID: 1, Options: [][]byte{[]byte("a"), []byte("b")},
+	}); err != nil {
+		t.Fatalf("create poll: %v", err)
+	}
+	period := domain.StatsPeriod{MinDate: 1_700_006_400, MaxDate: 1_700_006_400 + 7*86400}
+	if err := store.Vote(pollID, 2, [][]byte{[]byte("a")}, period.MinDate+100); err != nil {
+		t.Fatalf("vote u2: %v", err)
+	}
+	if err := store.Vote(pollID, 3, [][]byte{[]byte("a")}, period.MinDate+86400+100); err != nil {
+		t.Fatalf("vote u3: %v", err)
+	}
+	if err := store.Vote(pollID, 2, [][]byte{[]byte("b")}, period.MinDate+2*86400+100); err != nil {
+		t.Fatalf("re-vote u2: %v", err)
+	}
+	if err := store.Vote(pollID, 3, nil, period.MinDate+3*86400+100); err != nil {
+		t.Fatalf("retract u3: %v", err)
+	}
+	stats, err := store.GetPollStats(ctx, domain.PollStatsRequest{PollID: pollID, Period: period})
+	if err != nil {
+		t.Fatalf("get poll stats: %v", err)
+	}
+	days := newMemoryStatsDayLookup(stats.Days)
+	if got := days[memoryStatsDay(period.MinDate+100)].Votes; got != 0 {
+		t.Fatalf("original vote day votes = %d, want 0 after re-vote", got)
+	}
+	if got := days[memoryStatsDay(period.MinDate+86400+100)].Votes; got != 0 {
+		t.Fatalf("retracted vote day votes = %d, want 0", got)
+	}
+	if got := days[memoryStatsDay(period.MinDate+2*86400+100)].Votes; got != 1 {
+		t.Fatalf("latest vote day votes = %d, want 1", got)
+	}
+}
+
+func TestStoryStatsMemoryEventTimeSharesAndEmotion(t *testing.T) {
+	ctx := context.Background()
+	channels := NewChannelStore()
+	stories := NewStoryStore(channels)
+	period := domain.StatsPeriod{MinDate: 1_700_006_400, MaxDate: 1_700_006_400 + 7*86400}
+	owner := domain.Peer{Type: domain.PeerTypeUser, ID: 20}
+	created, err := stories.CreateStory(ctx, domain.StoryCreateRequest{
+		Owner: owner, RandomID: 1, Date: period.MinDate, Period: 7 * 86400, Public: true,
+		Media: &domain.MessageMedia{Kind: domain.MessageMediaKindPhoto},
+	})
+	if err != nil {
+		t.Fatalf("create story: %v", err)
+	}
+	if _, err := stories.IncrementViews(ctx, 21, owner, []int{created.Story.ID}, period.MinDate+100); err != nil {
+		t.Fatalf("view: %v", err)
+	}
+	if _, err := stories.SetReaction(ctx, 22, owner, created.Story.ID,
+		&domain.MessageReaction{Type: domain.MessageReactionEmoji, Emoticon: "👎"}, period.MinDate+86400+100); err != nil {
+		t.Fatalf("react: %v", err)
+	}
+	if _, err := stories.CreateStory(ctx, domain.StoryCreateRequest{
+		Owner: domain.Peer{Type: domain.PeerTypeUser, ID: 23}, RandomID: 2, Date: period.MinDate + 2*86400,
+		Period: 7 * 86400, Public: true, Media: &domain.MessageMedia{Kind: domain.MessageMediaKindPhoto},
+		Forward: &domain.StoryForward{Source: owner, From: owner, StoryID: created.Story.ID},
+	}); err != nil {
+		t.Fatalf("repost: %v", err)
+	}
+	stats, err := stories.GetStoryStats(ctx, domain.StoryStatsRequest{
+		ViewerUserID: 20, Owner: owner, StoryID: created.Story.ID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("get story stats: %v", err)
+	}
+	days := newMemoryStatsDayLookup(stats.Days)
+	if got := days[memoryStatsDay(period.MinDate+100)].Views; got != 1 {
+		t.Fatalf("story view day views = %d, want 1", got)
+	}
+	reactionDay := days[memoryStatsDay(period.MinDate+86400+100)]
+	if reactionDay.Views != 1 || reactionDay.Reactions != 1 {
+		t.Fatalf("story reaction day = %+v, want view+reaction best effort", reactionDay)
+	}
+	if reactionDay.ByReaction[0].Reaction.Emoticon != "👎" {
+		t.Fatalf("story reaction value = %+v", reactionDay.ByReaction)
+	}
+	if got := days[memoryStatsDay(period.MinDate+2*86400)].Shares; got != 1 {
+		t.Fatalf("story share day shares = %d, want 1", got)
+	}
+}

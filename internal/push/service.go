@@ -77,6 +77,7 @@ func (n Notification) webPushPayload(userID int64) ([]byte, error) {
 // dispatching by token type (FCM, web push, Bark or ntfy).
 type Service struct {
 	fcm      Sender
+	apns     APNsClient
 	webPush  *WebPushSender
 	bark     *BarkSender
 	ntfy     *NtfySender
@@ -91,6 +92,12 @@ func NewService(fcm Sender, webPush *WebPushSender, log *zap.Logger) *Service {
 		log = zap.NewNop()
 	}
 	return &Service{fcm: fcm, webPush: webPush, log: log}
+}
+
+// WithAPNs attaches the APNs sender; nil is ignored.
+func (s *Service) WithAPNs(apns APNsClient) *Service {
+	s.apns = apns
+	return s
 }
 
 // WithBark attaches the Bark sender; nil is ignored.
@@ -143,6 +150,15 @@ func (s *Service) Send(ctx context.Context, token domain.PushToken, n Notificati
 			return err
 		}
 		return s.fcm.Send(ctx, token.Token, map[string]string{"p": sealed})
+	case domain.PushTokenTypeAPNs:
+		if s.apns == nil {
+			return errors.New("push: no APNs sender configured")
+		}
+		payload, err := APNsPayload(token.Secret, n)
+		if err != nil {
+			return err
+		}
+		return s.apns.Send(ctx, token, payload)
 	case domain.PushTokenTypeWebPush:
 		if s.webPush == nil {
 			return errNoWebPush

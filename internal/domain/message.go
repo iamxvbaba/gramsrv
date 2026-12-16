@@ -298,9 +298,13 @@ type MessageFilter struct {
 	CountOnly bool
 	// PinnedOnly returns only pinned messages (the query path of messages.search filterPinned and
 	// userFull.pinned_msg_id).
-	PinnedOnly     bool
-	MusicOnly      bool
-	PhoneCallsOnly bool
+	PinnedOnly bool
+	// MediaCategories restricts a global search to messages belonging to any of
+	// these shared-media categories. Empty means no media filter; MusicOnly is
+	// kept as the legacy single-category form.
+	MediaCategories []MediaCategory
+	MusicOnly       bool
+	PhoneCallsOnly  bool
 	// MissedPhoneCallsOnly narrows PhoneCallsOnly to incoming calls that ended
 	// with the protocol-level "missed" reason.
 	MissedPhoneCallsOnly bool

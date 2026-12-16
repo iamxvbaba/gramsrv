@@ -776,6 +776,16 @@ type Config struct {
 	PushNtfyServer string
 	// PushNtfyToken is an optional bearer token for a protected ntfy server.
 	PushNtfyToken string
+	// PushAPNsKeyFile is the Apple token-auth .p8 private key path. Empty
+	// disables native APNs (Bark/ntfy remain available for iOS).
+	PushAPNsKeyFile string
+	// PushAPNsKeyID/TeamID/Topic are the APNs key id, Apple team id and app
+	// bundle id (apns-topic).
+	PushAPNsKeyID  string
+	PushAPNsTeamID string
+	PushAPNsTopic  string
+	// PushAPNsBaseURL overrides https://api.push.apple.com (tests/proxies).
+	PushAPNsBaseURL string
 	// SendRateLimit is the number of messages allowed per account-level send window; <=0 disables send rate limiting.
 	SendRateLimit int
 	// SendRateWindow is the send rate-limit window.
@@ -1603,6 +1613,11 @@ func Load() (Config, error) {
 		PushBarkGroup:              envOr("TELESRV_PUSH_BARK_GROUP", ""),
 		PushNtfyServer:             envOr("TELESRV_PUSH_NTFY_SERVER", ""),
 		PushNtfyToken:              envOr("TELESRV_PUSH_NTFY_TOKEN", ""),
+		PushAPNsKeyFile:            envOr("TELESRV_PUSH_APNS_KEY_FILE", ""),
+		PushAPNsKeyID:              envOr("TELESRV_PUSH_APNS_KEY_ID", ""),
+		PushAPNsTeamID:             envOr("TELESRV_PUSH_APNS_TEAM_ID", ""),
+		PushAPNsTopic:              envOr("TELESRV_PUSH_APNS_TOPIC", ""),
+		PushAPNsBaseURL:            envOr("TELESRV_PUSH_APNS_BASE_URL", ""),
 		SendRateLimit:              envIntOr("TELESRV_SEND_RATE_LIMIT", 30),
 		SendRateWindow:             envDurationOr("TELESRV_SEND_RATE_WINDOW", time.Minute),
 		CatchupRateLimit:           envIntOr("TELESRV_CATCHUP_RATE_LIMIT", 0),

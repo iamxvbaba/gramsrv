@@ -539,6 +539,11 @@ func TestPhoneCallRPCHappyPath(t *testing.T) {
 	}); err != nil || !ok {
 		t.Fatalf("saveCallDebug = %v err=%v", ok, err)
 	}
+	if ok, err := f.router.onPhoneSaveCallLog(f.callerCtx(), &tg.PhoneSaveCallLogRequest{
+		Peer: tg.InputPhoneCall{ID: callID, AccessHash: accessHash}, File: &tg.InputFile{ID: 1},
+	}); err != nil || !ok {
+		t.Fatalf("saveCallLog = %v err=%v", ok, err)
+	}
 }
 
 func TestPhoneReceivedCallDevicePushFailureDoesNotBroadcast(t *testing.T) {

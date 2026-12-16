@@ -92,10 +92,11 @@ func (r *Router) onMessagesEditMessage(ctx context.Context, req *tg.MessagesEdit
 		}
 	}
 	_, hasMediaForContent := req.GetMedia()
-	if !hasMessage && !hasRichMessage && !hasMediaForContent {
+	markupOnlyCandidate := req.ReplyMarkup != nil && !hasMessage && !hasRichMessage && !hasMediaForContent
+	if !hasMessage && !hasRichMessage && !hasMediaForContent && !markupOnlyCandidate {
 		return nil, messageEmptyErr()
 	}
-	if message == "" && richMessage == nil {
+	if message == "" && richMessage == nil && !markupOnlyCandidate {
 		// When editing a media message, message="" is a valid caption clear; the
 		// current text-only edit model validates the target message in the store
 		// layer (clearing a media-less plain-text message still yields
@@ -121,6 +122,9 @@ func (r *Router) onMessagesEditMessage(ctx context.Context, req *tg.MessagesEdit
 		if _, isInline := req.ReplyMarkup.(*tg.ReplyInlineMarkup); isInline && isBot {
 			setReplyMarkup = true
 		}
+	}
+	if markupOnlyCandidate && !setReplyMarkup {
+		return nil, messageEmptyErr()
 	}
 	if setReplyMarkup {
 		if err := r.validateReplyMarkupForPeer(ctx, userID, peer, replyMarkup); err != nil {

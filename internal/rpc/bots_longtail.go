@@ -64,18 +64,30 @@ func (r *Router) onBotsAnswerWebhookJSONQuery(ctx context.Context, req *tg.BotsA
 	return false, queryIDInvalidErr()
 }
 
-func (r *Router) onBotsSetBotBroadcastDefaultAdminRights(ctx context.Context, _ tg.ChatAdminRights) (bool, error) {
-	if _, err := r.callerBotID(ctx); err != nil {
-		return false, err
-	}
-	return false, rightsNotModifiedErr()
+func (r *Router) onBotsSetBotBroadcastDefaultAdminRights(ctx context.Context, rights tg.ChatAdminRights) (bool, error) {
+	return r.setBotDefaultAdminRights(ctx, true, rights)
 }
 
-func (r *Router) onBotsSetBotGroupDefaultAdminRights(ctx context.Context, _ tg.ChatAdminRights) (bool, error) {
-	if _, err := r.callerBotID(ctx); err != nil {
+func (r *Router) onBotsSetBotGroupDefaultAdminRights(ctx context.Context, rights tg.ChatAdminRights) (bool, error) {
+	return r.setBotDefaultAdminRights(ctx, false, rights)
+}
+
+// setBotDefaultAdminRights persists the default administrator rights a bot
+// requests for channels (broadcast) or groups through the same service/store
+// as the Bot API setMyDefaultAdministratorRights method.
+func (r *Router) setBotDefaultAdminRights(ctx context.Context, forChannels bool, rights tg.ChatAdminRights) (bool, error) {
+	botID, err := r.callerBotID(ctx)
+	if err != nil {
 		return false, err
 	}
-	return false, rightsNotModifiedErr()
+	service, ok := r.deps.Bots.(BotDefaultAdminRightsService)
+	if !ok {
+		return false, rightsNotModifiedErr()
+	}
+	if err := service.SetBotDefaultAdminRights(ctx, botID, forChannels, domainChannelAdminRights(rights)); err != nil {
+		return false, internalErr()
+	}
+	return true, nil
 }
 
 // onBotsReorderUsernames reorders a bot's collectible usernames. A bot is a user

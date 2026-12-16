@@ -10,6 +10,7 @@ import (
 	"go.uber.org/zap/zaptest"
 
 	appaccount "telesrv/internal/app/account"
+	appusers "telesrv/internal/app/users"
 	"telesrv/internal/domain"
 	"telesrv/internal/store/memory"
 )
@@ -102,6 +103,93 @@ func TestAccountSettingsRoundTrip(t *testing.T) {
 	// No cross-talk: after writing contactSignUp, globalPrivacy still holds the previously written value.
 	if got, err := r.onAccountGetGlobalPrivacySettings(ctx); err != nil || !got.ArchiveAndMuteNewNoncontactPeers {
 		t.Fatalf("global privacy must survive other settings writes, got %+v err %v", got, err)
+	}
+}
+
+func TestAccountAutoSaveSettingsRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	passwordStore := memory.NewPasswordStore()
+	userStore := memory.NewUserStore()
+	peer, err := userStore.Create(ctx, domain.User{AccessHash: 44, Phone: "15550004444", FirstName: "Peer"})
+	if err != nil {
+		t.Fatalf("create peer: %v", err)
+	}
+	r := New(Config{}, Deps{
+		Users:   appusers.NewService(userStore),
+		Account: appaccount.NewService(passwordStore, appaccount.WithAccountSettings(passwordStore)),
+	}, zaptest.NewLogger(t), clock.System)
+	userCtx := WithUserID(ctx, 1000000001)
+
+	initial, err := r.onAccountGetAutoSaveSettings(userCtx)
+	if err != nil {
+		t.Fatalf("get default auto save settings: %v", err)
+	}
+	if initial.UsersSettings.Photos || initial.UsersSettings.Videos || len(initial.Exceptions) != 0 {
+		t.Fatalf("default auto save settings = %+v, want empty", initial)
+	}
+
+	usersReq := &tg.AccountSaveAutoSaveSettingsRequest{
+		Users:    true,
+		Settings: tg.AutoSaveSettings{Photos: true, Videos: true},
+	}
+	usersReq.Settings.SetVideoMaxSize(2048)
+	if ok, err := r.onAccountSaveAutoSaveSettings(userCtx, usersReq); err != nil || !ok {
+		t.Fatalf("save users auto save = %v err=%v", ok, err)
+	}
+	if ok, err := r.onAccountSaveAutoSaveSettings(userCtx, &tg.AccountSaveAutoSaveSettingsRequest{
+		Chats:      true,
+		Broadcasts: true,
+		Settings:   tg.AutoSaveSettings{Photos: true},
+	}); err != nil || !ok {
+		t.Fatalf("save chats/broadcasts auto save = %v err=%v", ok, err)
+	}
+	peerReq := &tg.AccountSaveAutoSaveSettingsRequest{
+		Settings: tg.AutoSaveSettings{Videos: true},
+	}
+	peerReq.SetPeer(&tg.InputPeerUser{UserID: peer.ID, AccessHash: peer.AccessHash})
+	peerReq.Settings.SetVideoMaxSize(-5) // normalized away
+	if ok, err := r.onAccountSaveAutoSaveSettings(userCtx, peerReq); err != nil || !ok {
+		t.Fatalf("save peer auto save = %v err=%v", ok, err)
+	}
+
+	got, err := r.onAccountGetAutoSaveSettings(userCtx)
+	if err != nil {
+		t.Fatalf("get auto save settings: %v", err)
+	}
+	if !got.UsersSettings.Photos || !got.UsersSettings.Videos {
+		t.Fatalf("users settings = %+v, want photos+videos", got.UsersSettings)
+	}
+	if maxSize, ok := got.UsersSettings.GetVideoMaxSize(); !ok || maxSize != 2048 {
+		t.Fatalf("users video max size = %d (%v), want 2048", maxSize, ok)
+	}
+	if !got.ChatsSettings.Photos || got.ChatsSettings.Videos || !got.BroadcastsSettings.Photos {
+		t.Fatalf("chats/broadcasts settings = %+v / %+v", got.ChatsSettings, got.BroadcastsSettings)
+	}
+	if len(got.Exceptions) != 1 || got.Exceptions[0].Settings.Photos || !got.Exceptions[0].Settings.Videos {
+		t.Fatalf("exceptions = %+v, want one videos-only exception", got.Exceptions)
+	}
+	if peerOut, ok := got.Exceptions[0].Peer.(*tg.PeerUser); !ok || peerOut.UserID != peer.ID {
+		t.Fatalf("exception peer = %T %+v, want PeerUser %d", got.Exceptions[0].Peer, got.Exceptions[0].Peer, peer.ID)
+	}
+	if _, ok := got.Exceptions[0].Settings.GetVideoMaxSize(); ok {
+		t.Fatalf("negative video max size must normalize to unset")
+	}
+	if len(got.Users) != 1 {
+		t.Fatalf("exception users = %d, want 1", len(got.Users))
+	}
+	if u, ok := got.Users[0].(*tg.User); !ok || u.ID != peer.ID {
+		t.Fatalf("exception user = %T %+v, want user %d", got.Users[0], got.Users[0], peer.ID)
+	}
+
+	if ok, err := r.onAccountDeleteAutoSaveExceptions(userCtx); err != nil || !ok {
+		t.Fatalf("delete auto save exceptions = %v err=%v", ok, err)
+	}
+	after, err := r.onAccountGetAutoSaveSettings(userCtx)
+	if err != nil {
+		t.Fatalf("get after delete: %v", err)
+	}
+	if len(after.Exceptions) != 0 || !after.UsersSettings.Photos {
+		t.Fatalf("after delete = %+v, want defaults kept and no exceptions", after)
 	}
 }
 

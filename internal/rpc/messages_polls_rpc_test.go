@@ -183,6 +183,7 @@ func TestSendVoteQuizRevealsAndLocks(t *testing.T) {
 		in.SetCorrectAnswers([]int{1})
 		in.SetSolution("blue is correct")
 		in.SetSolutionEntities([]tg.MessageEntityClass{})
+		in.SetSolutionMedia(&tg.InputMediaDocument{ID: &tg.InputDocument{ID: 555, AccessHash: 5}})
 	})
 	friendCtx := WithUserID(ctx, friend.ID)
 
@@ -198,6 +199,9 @@ func TestSendVoteQuizRevealsAndLocks(t *testing.T) {
 	_, preResults := pollFromUpdates(t, preUpdates)
 	if _, has := preResults.GetSolution(); has {
 		t.Fatal("solution must not leak before voting/closing")
+	}
+	if _, has := preResults.GetSolutionMedia(); has {
+		t.Fatal("solution media must not leak before voting/closing")
 	}
 	for _, v := range votersByOption(t, preResults) {
 		if v.Correct {
@@ -224,6 +228,17 @@ func TestSendVoteQuizRevealsAndLocks(t *testing.T) {
 	}
 	if solution, has := results.GetSolution(); !has || solution != "blue is correct" {
 		t.Fatalf("solution = %q (%v), want revealed after voting", solution, has)
+	}
+	solutionMedia, has := results.GetSolutionMedia()
+	if !has {
+		t.Fatal("solution media missing after voting")
+	}
+	docMedia, ok := solutionMedia.(*tg.MessageMediaDocument)
+	if !ok {
+		t.Fatalf("solution media = %T, want document", solutionMedia)
+	}
+	if doc, ok := docMedia.Document.(*tg.Document); !ok || doc.ID != 555 {
+		t.Fatalf("solution media document = %#v, want id 555", docMedia.Document)
 	}
 
 	// A quiz cannot be re-voted or retracted.
@@ -403,5 +418,63 @@ func TestSendMediaPollValidation(t *testing.T) {
 		in.SetCorrectAnswers([]int{0})
 	}); err == nil || !tgerr.Is(err, "MEDIA_INVALID") {
 		t.Fatalf("non-quiz with correct err = %v, want MEDIA_INVALID", err)
+	}
+}
+
+func TestGetUnreadPollVotesAndReadBoundary(t *testing.T) {
+	ctx := context.Background()
+	r, owner, friend := newMediaTestRouter(t)
+	ownerPeer := &tg.InputPeerUser{UserID: friend.ID, AccessHash: friend.AccessHash}
+	friendPeer := &tg.InputPeerUser{UserID: owner.ID, AccessHash: owner.AccessHash}
+	ownerCtx := WithUserID(ctx, owner.ID)
+	friendCtx := WithUserID(ctx, friend.ID)
+
+	msg := sendTestPoll(t, r, owner.ID, ownerPeer, 4099, nil)
+	if _, err := r.onMessagesSendVote(friendCtx, &tg.MessagesSendVoteRequest{
+		Peer:    friendPeer,
+		MsgID:   msg.ID,
+		Options: [][]byte{{1}},
+	}); err != nil {
+		t.Fatalf("sendVote: %v", err)
+	}
+	unread, err := r.onMessagesGetUnreadPollVotes(ownerCtx, &tg.MessagesGetUnreadPollVotesRequest{
+		Peer:  ownerPeer,
+		Limit: 10,
+	})
+	if err != nil {
+		t.Fatalf("getUnreadPollVotes: %v", err)
+	}
+	page, ok := unread.(*tg.MessagesMessages)
+	if !ok {
+		t.Fatalf("getUnreadPollVotes = %T, want *tg.MessagesMessages", unread)
+	}
+	if len(page.Messages) != 1 {
+		t.Fatalf("unread poll messages = %d, want 1", len(page.Messages))
+	}
+	if got, ok := page.Messages[0].(*tg.Message); !ok || got.ID != msg.ID {
+		t.Fatalf("unread poll message = %#v, want id %d", page.Messages[0], msg.ID)
+	}
+	nonCreator, err := r.onMessagesGetUnreadPollVotes(friendCtx, &tg.MessagesGetUnreadPollVotesRequest{
+		Peer:  friendPeer,
+		Limit: 10,
+	})
+	if err != nil {
+		t.Fatalf("non-creator getUnreadPollVotes: %v", err)
+	}
+	if len(nonCreator.(*tg.MessagesMessages).Messages) != 0 {
+		t.Fatalf("non-creator unread poll messages = %+v, want empty", nonCreator)
+	}
+	if _, err := r.onMessagesReadPollVotes(ownerCtx, &tg.MessagesReadPollVotesRequest{Peer: ownerPeer}); err != nil {
+		t.Fatalf("readPollVotes: %v", err)
+	}
+	after, err := r.onMessagesGetUnreadPollVotes(ownerCtx, &tg.MessagesGetUnreadPollVotesRequest{
+		Peer:  ownerPeer,
+		Limit: 10,
+	})
+	if err != nil {
+		t.Fatalf("getUnreadPollVotes after read: %v", err)
+	}
+	if len(after.(*tg.MessagesMessages).Messages) != 0 {
+		t.Fatalf("unread poll messages after read = %+v, want empty", after)
 	}
 }

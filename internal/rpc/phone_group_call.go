@@ -171,6 +171,62 @@ func (r *Router) onPhoneGetGroupCallJoinAs(ctx context.Context, peer tg.InputPee
 	return finish(), nil
 }
 
+// onPhoneSaveDefaultSendAs stores the caller's default send-as identity for
+// the group call's channel. The identity is validated through the same
+// channel send-as rules as messages.saveDefaultSendAs, so a member can select
+// themselves and an admin can select the channel (or an eligible owned
+// channel), while another user's identity is rejected.
+func (r *Router) onPhoneSaveDefaultSendAs(ctx context.Context, req *tg.PhoneSaveDefaultSendAsRequest) (bool, error) {
+	if req == nil {
+		return false, inputRequestInvalidErr()
+	}
+	scope, err := r.groupCallScopeFrom(ctx, req.Call)
+	if err != nil {
+		return false, err
+	}
+	if scope.call.Conference() || scope.channel.ID == 0 {
+		return false, groupCallInvalidErr()
+	}
+	if r.deps.Channels == nil || req.SendAs == nil {
+		return false, sendAsPeerInvalidErr()
+	}
+	channelPeer := domain.Peer{Type: domain.PeerTypeChannel, ID: scope.channel.ID}
+	sendAs, err := r.sendAsPeerFromInput(ctx, scope.userID, channelPeer, req.SendAs)
+	if err != nil {
+		return false, err
+	}
+	if sendAs == nil {
+		sendAs = &domain.Peer{Type: domain.PeerTypeUser, ID: scope.userID}
+	}
+	if _, err := r.deps.Channels.SaveDefaultSendAs(ctx, scope.userID, domain.SaveChannelDefaultSendAsRequest{
+		UserID:    scope.userID,
+		ChannelID: scope.channel.ID,
+		SendAs:    sendAs,
+	}); err != nil {
+		return false, channelInvalidErr(err)
+	}
+	r.invalidateRPCProjectionForPeer(scope.userID, channelPeer)
+	return true, nil
+}
+
+// onPhoneGetGroupCallStars answers the group-call Stars donor panel. telesrv
+// does not implement paid group-call messages or Stars donations to calls, so
+// there is no donor ledger to report: an empty, zero total is the truthful
+// state rather than a fabricated donor list.
+func (r *Router) onPhoneGetGroupCallStars(ctx context.Context, req *tg.PhoneGetGroupCallStarsRequest) (*tg.PhoneGroupCallStars, error) {
+	if req == nil {
+		return nil, inputRequestInvalidErr()
+	}
+	if _, err := r.groupCallScopeFrom(ctx, req.Call); err != nil {
+		return nil, err
+	}
+	return &tg.PhoneGroupCallStars{
+		TopDonors: []tg.GroupCallDonor{},
+		Chats:     []tg.ChatClass{},
+		Users:     []tg.UserClass{},
+	}, nil
+}
+
 func (r *Router) conferenceCallCanAccess(ctx context.Context, callID, userID int64) (bool, error) {
 	recipients, err := r.deps.GroupCalls.ConferenceRecipients(ctx, callID)
 	if err != nil {

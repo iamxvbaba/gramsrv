@@ -20,7 +20,17 @@ type depositChainReader interface {
 // Verify the transfer immediately before ledger credit. Confirmation counts
 // alone do not establish success or canonical-chain membership after a reorg.
 func verifyDeposit(ctx context.Context, client depositChainReader, d domain.DonationDeposit, address string, token domain.DonationToken, latest uint64, depth int) (bool, error) {
-	if d.BlockNumber < 0 || depth <= 0 || uint64(d.BlockNumber) > latest || latest-uint64(d.BlockNumber)+1 < uint64(depth) || !common.IsHexAddress(address) {
+	if d.BlockNumber < 0 || depth <= 0 || uint64(d.BlockNumber) > latest || latest-uint64(d.BlockNumber)+1 < uint64(depth) {
+		return false, nil
+	}
+	return verifyDepositCanonical(ctx, client, d, address, token)
+}
+
+// verifyDepositCanonical checks receipt/header/transfer facts without the
+// confirmation-depth gate, so the watcher can detect a reorg while a deposit
+// is still pending as well as after it becomes confirmed.
+func verifyDepositCanonical(ctx context.Context, client depositChainReader, d domain.DonationDeposit, address string, token domain.DonationToken) (bool, error) {
+	if d.BlockNumber < 0 || !common.IsHexAddress(address) {
 		return false, nil
 	}
 	hash := common.HexToHash(d.TxHash)

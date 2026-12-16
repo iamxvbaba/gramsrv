@@ -138,7 +138,7 @@ credential, ровно как на официальном шлюзе.
 
 ## Сводка методов
 
-Реализовано (99 методов + 1 файловый маршрут):
+Реализовано (101 метод + 1 файловый маршрут):
 
 | Группа | Методы |
 |---|---|
@@ -152,7 +152,8 @@ credential, ровно как на официальном шлюзе.
 | Гео | `sendContact`, `sendLocation`, `sendVenue` |
 | Правка/удаление | `editMessageText`, `editMessageMedia`, `editMessageLiveLocation`, `stopMessageLiveLocation`, `editMessageCaption`, `editMessageReplyMarkup`, `deleteMessage` |
 | Действия в чате | `sendChatAction` |
-| Информация о чате | `getChat`, `getChatAdministrators`, `getChatMember`, `getChatMemberCount`, `getUserChatBoosts` |
+| Реакции | `setMessageReaction` |
+| Информация о чате | `getChat`, `getChatAdministrators`, `getChatMember`, `getChatMemberCount`, `getUserChatBoosts`, `getUserProfilePhotos` |
 | Администрирование чата | `setChatTitle`, `setChatDescription`, `setChatPhoto`, `deleteChatPhoto`, `pinChatMessage`, `unpinChatMessage`, `unpinAllChatMessages`, `banChatMember`, `unbanChatMember`, `restrictChatMember`, `promoteChatMember`, `setChatPermissions`, `leaveChat` |
 | Темы форума | `getForumTopicIconStickers`, `createForumTopic`, `editForumTopic`, `closeForumTopic`, `reopenForumTopic`, `deleteForumTopic`, `editGeneralForumTopic`, `closeGeneralForumTopic`, `reopenGeneralForumTopic`, `hideGeneralForumTopic`, `unhideGeneralForumTopic` |
 | Правка/удаление ephemeral | `editEphemeralMessageText`, `editEphemeralMessageMedia`, `editEphemeralMessageCaption`, `editEphemeralMessageReplyMarkup`, `deleteEphemeralMessage` |
@@ -434,25 +435,28 @@ Ephemeral-сообщения (Bot API 10.2) видны только получа
 
 | Параметр | Тип | Комментарий |
 |---|---|---|
-| `chat_id` + `message_id` | | обязательно; `inline_message_id` пока не поддерживается (`INLINE_MESSAGE_ID_UNSUPPORTED`) |
+| `chat_id` + `message_id` | | один способ адресации |
+| `inline_message_id` | строка | другой способ; нельзя смешивать с первым |
 | `caption` | строка | до 1024 символов; отсутствие или пустая строка убирает подпись |
 | `parse_mode`, `caption_entities` | | как в `sendPhoto` |
 | `reply_markup` | объект | только inline; отсутствие сохраняет клавиатуру, пустое значение снимает |
 
 Подпись есть только у сообщения с фото или документом (фото, видео, анимация,
 аудио, голосовое, файл); для текстового сообщения возвращается
-`MESSAGE_HAS_NO_CAPTION`. Возвращает обновлённый `Message`. Работает в личных
-чатах и в каналах/супергруппах.
+`MESSAGE_HAS_NO_CAPTION`. Для `inline_message_id` результат — булево значение;
+для сообщения чата — обновлённый `Message`. Работает в личных чатах и в
+каналах/супергруппах.
 
 ### `editMessageReplyMarkup`
 
-`chat_id` + `message_id` (без `inline_message_id`) и необязательный inline
+`chat_id` + `message_id` или `inline_message_id` и необязательный inline
 `reply_markup`. Меняется только клавиатура; отсутствие `reply_markup` её
-убирает. Возвращает обновлённый `Message`.
+убирает. Для `inline_message_id` результат — булево значение; для сообщения
+чата — обновлённый `Message`.
 
-Методов `editMessageMedia`, `editMessageLiveLocation` и
-`stopMessageLiveLocation` нет — используйте `editMessageText` (или
-ephemeral-варианты).
+Методы `editMessageMedia`, `editMessageLiveLocation` и
+`stopMessageLiveLocation` описаны в разделе
+[Методы: правка медиа и live-location](#методы-правка-медиа-и-live-location).
 
 ### `sendChatAction`
 
@@ -716,6 +720,15 @@ Message entities (для `entities` / `caption_entities`, а также entity
 `add_date`, `expiration_date` и источником `premium`. Требуются права
 администратора.
 
+### `getUserProfilePhotos`
+
+`user_id`, необязательные `offset` (с нуля, по умолчанию 0) и `limit` (1–100,
+по умолчанию 100) возвращают `{"total_count": N, "photos": [[PhotoSize, ...], ...]}`
+из альбома фото профиля пользователя. Полученные `file_id` работают с `getFile`
+и `/file/bot<TOKEN>/<file_path>`. Некорректные аргументы возвращают
+`USER_ID_INVALID`, `OFFSET_INVALID` или `LIMIT_INVALID`; у удалённого аккаунта
+альбом пуст.
+
 ### `setChatTitle` / `setChatDescription`
 
 `title` — 1–128 символов, `description` — до 255. Оба возвращают `true` и
@@ -808,9 +821,23 @@ ChatPermissions (`permissions`, опционально `until_date`),
 `type`, `media`, `caption`, `parse_mode`, `caption_entities`, опционально
 `reply_markup`). `editMessageLiveLocation` принимает координаты и опциональные
 `horizontal_accuracy`, `heading`, `proximity_alert_radius`, `reply_markup`;
-`stopMessageLiveLocation` завершает трансляцию. `inline_message_id` для этих
-трёх не принимается. `editMessageCaption` и `editMessageReplyMarkup`
-**принимают** `inline_message_id` (возвращают `true`).
+`stopMessageLiveLocation` завершает трансляцию. Все три метода также принимают
+`inline_message_id` вместо `chat_id` + `message_id` и возвращают `true`.
+`editMessageCaption` и `editMessageReplyMarkup` также **принимают**
+`inline_message_id` (возвращают `true`).
+
+## Методы: реакции
+
+### `setMessageReaction`
+
+Устанавливает или снимает реакцию бота на сообщение: `chat_id`, `message_id` и
+опциональный массив `reaction` из объектов
+`{"type":"emoji","emoji":"👍"}` или
+`{"type":"custom_emoji","custom_emoji_id":"<id документа>"}`. Пустой или
+отсутствующий `reaction` снимает реакцию; `is_big` запрашивает большую анимацию.
+Возвращает `true`. Платные реакции через этот метод не принимаются; путь
+проверки прав, политики и рассылки обновлений тот же, что у MTProto
+`messages.sendReaction`.
 
 ## Методы: платежи
 
@@ -844,10 +871,11 @@ charge id в этой проекции пустые строки, потому �
 всего до них доходят:
 
 - `sendGame` и остальной набор игр (`getGameHighScores`, `setGameScore`, …);
-- `getUserProfilePhotos` и прочие помощники рядом с `getFile`;
-- `inline_message_id` для `editMessageMedia`, `editMessageLiveLocation` и
-  `stopMessageLiveLocation`;
-- реакции и методы business-аккаунтов.
+- inline-помощники для медиа рядом с `getFile`;
+- методы business-аккаунтов.
+
+`answerShippingQuery` по замыслу возвращает `501 METHOD_NOT_FOUND`: telesrv
+рассчитывает только XTR, поэтому шага доставки, на который нужно ответить, нет.
 
 MTProto-клиенты это не затрагивает: всё, что реализовано для официальных
 клиентов Android/iOS/Desktop, доступно по MTProto, а не по HTTP. Общие

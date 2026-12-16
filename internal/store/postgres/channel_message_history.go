@@ -350,7 +350,7 @@ func (s *ChannelStore) channelHistoryClearAnchor(
 
 func (s *ChannelStore) SearchJoinedMessages(ctx context.Context, viewerUserID int64, req domain.ChannelGlobalSearchRequest) (domain.ChannelHistory, error) {
 	query := strings.TrimSpace(req.Query)
-	if viewerUserID == 0 || (query == "" && !req.MusicOnly) {
+	if viewerUserID == 0 || (query == "" && !req.MusicOnly && len(req.MediaCategories) == 0) {
 		return domain.ChannelHistory{}, domain.ErrChannelInvalid
 	}
 	limit := req.Limit
@@ -378,6 +378,17 @@ AND EXISTS (
   WHERE attr->>'kind' = 'audio'
     AND COALESCE((attr->>'voice')::boolean, false) = false
 )`
+	}
+	if len(req.MediaCategories) > 0 {
+		args = append(args, mediaCategoriesToInt16(req.MediaCategories))
+		where += fmt.Sprintf(`
+AND EXISTS (
+  SELECT 1
+  FROM channel_message_media media_idx
+  WHERE media_idx.channel_id = channel_messages.channel_id
+    AND media_idx.id = channel_messages.id
+    AND media_idx.category = ANY($%d::smallint[])
+)`, len(args))
 	}
 	where += `
 AND EXISTS (

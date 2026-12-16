@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -234,11 +235,13 @@ SELECT archive_and_mute_new_noncontact_peers, keep_archived_unmuted, keep_archiv
        hide_read_marks, new_noncontact_peers_require_premium, display_gifts_button,
        noncontact_peers_paid_stars, disallow_unlimited_stargifts, disallow_limited_stargifts,
        disallow_unique_stargifts, disallow_premium_gifts, disallow_stargifts_from_channels,
-       account_ttl_days, sensitive_content_enabled, contact_signup_silent
+       account_ttl_days, sensitive_content_enabled, contact_signup_silent,
+       auto_download_json, auto_save_json, authorization_ttl_days
 FROM account_settings
 WHERE user_id = $1`, userID)
 	settings := domain.DefaultAccountSettings()
 	gp := &settings.GlobalPrivacy
+	var autoDownloadJSON, autoSaveJSON string
 	if err := row.Scan(
 		&gp.ArchiveAndMuteNewNoncontactPeers, &gp.KeepArchivedUnmuted, &gp.KeepArchivedFolders,
 		&gp.HideReadMarks, &gp.NewNoncontactPeersRequirePremium, &gp.DisplayGiftsButton,
@@ -247,11 +250,26 @@ WHERE user_id = $1`, userID)
 		&gp.DisallowedGifts.UniqueStargifts, &gp.DisallowedGifts.PremiumGifts,
 		&gp.DisallowedGifts.StargiftsFromChannel,
 		&settings.AccountTTLDays, &settings.SensitiveContentEnabled, &settings.ContactSignUpSilent,
+		&autoDownloadJSON, &autoSaveJSON, &settings.AuthorizationTTLDays,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.AccountSettings{}, false, nil
 		}
 		return domain.AccountSettings{}, false, fmt.Errorf("get account settings: %w", err)
+	}
+	if autoDownloadJSON != "" {
+		var autoDownload domain.AutoDownloadPresets
+		if err := json.Unmarshal([]byte(autoDownloadJSON), &autoDownload); err != nil {
+			return domain.AccountSettings{}, false, fmt.Errorf("decode account auto download settings: %w", err)
+		}
+		settings.AutoDownload = autoDownload
+	}
+	if autoSaveJSON != "" {
+		var autoSave domain.AutoSaveSettingsSet
+		if err := json.Unmarshal([]byte(autoSaveJSON), &autoSave); err != nil {
+			return domain.AccountSettings{}, false, fmt.Errorf("decode account auto save settings: %w", err)
+		}
+		settings.AutoSave = autoSave
 	}
 	return settings, true, nil
 }
@@ -266,7 +284,8 @@ SELECT user_id, archive_and_mute_new_noncontact_peers, keep_archived_unmuted, ke
        hide_read_marks, new_noncontact_peers_require_premium, display_gifts_button,
        noncontact_peers_paid_stars, disallow_unlimited_stargifts, disallow_limited_stargifts,
        disallow_unique_stargifts, disallow_premium_gifts, disallow_stargifts_from_channels,
-       account_ttl_days, sensitive_content_enabled, contact_signup_silent
+       account_ttl_days, sensitive_content_enabled, contact_signup_silent,
+       auto_download_json, auto_save_json, authorization_ttl_days
 FROM account_settings
 WHERE user_id = ANY($1::bigint[])`, userIDs)
 	if err != nil {
@@ -275,6 +294,7 @@ WHERE user_id = ANY($1::bigint[])`, userIDs)
 	defer rows.Close()
 	for rows.Next() {
 		var userID int64
+		var autoDownloadJSON, autoSaveJSON string
 		settings := domain.DefaultAccountSettings()
 		gp := &settings.GlobalPrivacy
 		if err := rows.Scan(
@@ -286,8 +306,23 @@ WHERE user_id = ANY($1::bigint[])`, userIDs)
 			&gp.DisallowedGifts.UniqueStargifts, &gp.DisallowedGifts.PremiumGifts,
 			&gp.DisallowedGifts.StargiftsFromChannel,
 			&settings.AccountTTLDays, &settings.SensitiveContentEnabled, &settings.ContactSignUpSilent,
+			&autoDownloadJSON, &autoSaveJSON, &settings.AuthorizationTTLDays,
 		); err != nil {
 			return nil, fmt.Errorf("scan account settings batch: %w", err)
+		}
+		if autoDownloadJSON != "" {
+			var autoDownload domain.AutoDownloadPresets
+			if err := json.Unmarshal([]byte(autoDownloadJSON), &autoDownload); err != nil {
+				return nil, fmt.Errorf("decode account auto download settings batch: %w", err)
+			}
+			settings.AutoDownload = autoDownload
+		}
+		if autoSaveJSON != "" {
+			var autoSave domain.AutoSaveSettingsSet
+			if err := json.Unmarshal([]byte(autoSaveJSON), &autoSave); err != nil {
+				return nil, fmt.Errorf("decode account auto save settings batch: %w", err)
+			}
+			settings.AutoSave = autoSave
 		}
 		out[userID] = settings
 	}
@@ -299,14 +334,23 @@ WHERE user_id = ANY($1::bigint[])`, userIDs)
 
 func (s *PasswordStore) SaveAccountSettings(ctx context.Context, userID int64, settings domain.AccountSettings) error {
 	gp := settings.GlobalPrivacy
+	autoDownloadJSON, err := json.Marshal(settings.AutoDownload)
+	if err != nil {
+		return fmt.Errorf("encode account auto download settings: %w", err)
+	}
+	autoSaveJSON, err := json.Marshal(settings.AutoSave)
+	if err != nil {
+		return fmt.Errorf("encode account auto save settings: %w", err)
+	}
 	if _, err := s.db.Exec(ctx, `
 INSERT INTO account_settings (
     user_id, archive_and_mute_new_noncontact_peers, keep_archived_unmuted, keep_archived_folders,
     hide_read_marks, new_noncontact_peers_require_premium, display_gifts_button,
     noncontact_peers_paid_stars, disallow_unlimited_stargifts, disallow_limited_stargifts,
     disallow_unique_stargifts, disallow_premium_gifts, disallow_stargifts_from_channels,
-    account_ttl_days, sensitive_content_enabled, contact_signup_silent
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+    account_ttl_days, sensitive_content_enabled, contact_signup_silent,
+    auto_download_json, auto_save_json, authorization_ttl_days
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
 ON CONFLICT (user_id) DO UPDATE SET
     archive_and_mute_new_noncontact_peers = EXCLUDED.archive_and_mute_new_noncontact_peers,
     keep_archived_unmuted = EXCLUDED.keep_archived_unmuted,
@@ -323,6 +367,9 @@ ON CONFLICT (user_id) DO UPDATE SET
     account_ttl_days = EXCLUDED.account_ttl_days,
     sensitive_content_enabled = EXCLUDED.sensitive_content_enabled,
     contact_signup_silent = EXCLUDED.contact_signup_silent,
+    auto_download_json = EXCLUDED.auto_download_json,
+    auto_save_json = EXCLUDED.auto_save_json,
+    authorization_ttl_days = EXCLUDED.authorization_ttl_days,
     updated_at = now()`,
 		userID,
 		gp.ArchiveAndMuteNewNoncontactPeers, gp.KeepArchivedUnmuted, gp.KeepArchivedFolders,
@@ -332,6 +379,7 @@ ON CONFLICT (user_id) DO UPDATE SET
 		gp.DisallowedGifts.UniqueStargifts, gp.DisallowedGifts.PremiumGifts,
 		gp.DisallowedGifts.StargiftsFromChannel,
 		settings.NormalizedTTLDays(), settings.SensitiveContentEnabled, settings.ContactSignUpSilent,
+		string(autoDownloadJSON), string(autoSaveJSON), settings.AuthorizationTTLDays,
 	); err != nil {
 		return fmt.Errorf("save account settings: %w", err)
 	}
@@ -1023,4 +1071,312 @@ func (s *PasswordStore) querySavedMusicDocuments(ctx context.Context, sql string
 		return nil, fmt.Errorf("scan saved music documents: %w", err)
 	}
 	return docs, nil
+}
+
+func (s *PasswordStore) SaveRingtone(ctx context.Context, userID, documentID int64, unsave bool) error {
+	if userID == 0 || documentID == 0 {
+		return domain.ErrDocumentInvalid
+	}
+	return withTx(ctx, s.db, "save account ringtone", func(tx pgx.Tx) error {
+		if unsave {
+			if _, err := tx.Exec(ctx, `DELETE FROM account_ringtones WHERE user_id = $1 AND document_id = $2`, userID, documentID); err != nil {
+				return fmt.Errorf("delete account ringtone: %w", err)
+			}
+			return nil
+		}
+		var maxOrder int
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(sort_order), 0) FROM account_ringtones WHERE user_id = $1`, userID).Scan(&maxOrder); err != nil {
+			return fmt.Errorf("load account ringtone order: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+INSERT INTO account_ringtones (user_id, document_id, sort_order)
+VALUES ($1, $2, $3)
+ON CONFLICT (user_id, document_id) DO UPDATE SET sort_order = EXCLUDED.sort_order`, userID, documentID, maxOrder+1); err != nil {
+			return fmt.Errorf("upsert account ringtone: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+DELETE FROM account_ringtones
+WHERE user_id = $1 AND document_id NOT IN (
+    SELECT document_id FROM account_ringtones
+    WHERE user_id = $1 ORDER BY sort_order DESC, document_id DESC LIMIT $2
+)`, userID, domain.MaxSavedRingtones); err != nil {
+			return fmt.Errorf("trim account ringtones: %w", err)
+		}
+		return nil
+	})
+}
+
+func (s *PasswordStore) ListRingtoneIDs(ctx context.Context, userID int64, limit int) ([]int64, error) {
+	if userID == 0 {
+		return nil, nil
+	}
+	if limit <= 0 || limit > domain.MaxSavedRingtones {
+		limit = domain.MaxSavedRingtones
+	}
+	rows, err := s.db.Query(ctx, `
+SELECT document_id FROM account_ringtones
+WHERE user_id = $1
+ORDER BY sort_order DESC, document_id DESC
+LIMIT $2`, userID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list account ringtones: %w", err)
+	}
+	defer rows.Close()
+	out := make([]int64, 0, limit)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan account ringtone: %w", err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate account ringtones: %w", err)
+	}
+	return out, nil
+}
+
+func encodeWallPaperSettings(settings domain.AccountWallPaperSettings) (string, error) {
+	raw, err := json.Marshal(settings)
+	if err != nil {
+		return "", fmt.Errorf("encode wallpaper settings: %w", err)
+	}
+	return string(raw), nil
+}
+
+func decodeWallPaperSettings(raw string) (domain.AccountWallPaperSettings, error) {
+	if raw == "" {
+		return domain.AccountWallPaperSettings{}, nil
+	}
+	var settings domain.AccountWallPaperSettings
+	if err := json.Unmarshal([]byte(raw), &settings); err != nil {
+		return domain.AccountWallPaperSettings{}, fmt.Errorf("decode wallpaper settings: %w", err)
+	}
+	return settings, nil
+}
+
+func (s *PasswordStore) SaveWallPaper(ctx context.Context, userID int64, ref domain.AccountWallPaperRef, settings domain.AccountWallPaperSettings, unsave bool) error {
+	if userID == 0 || (ref.ID == 0 && ref.Slug == "") {
+		return domain.ErrWallPaperInvalid
+	}
+	if unsave {
+		return s.RemoveSavedWallPaper(ctx, userID, ref)
+	}
+	encoded, err := encodeWallPaperSettings(settings)
+	if err != nil {
+		return err
+	}
+	return withTx(ctx, s.db, "save account wallpaper", func(tx pgx.Tx) error {
+		var order int
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(sort_order), 0) + 1 FROM account_saved_wallpapers WHERE user_id = $1`, userID).Scan(&order); err != nil {
+			return fmt.Errorf("load account wallpaper order: %w", err)
+		}
+		_, err := tx.Exec(ctx, `
+INSERT INTO account_saved_wallpapers (user_id, ref_kind, ref_id, ref_access_hash, ref_slug, settings_json, installed, sort_order)
+VALUES ($1, $2, $3, $4, $5, $6, FALSE, $7)
+ON CONFLICT (user_id, ref_kind, ref_id, ref_slug) DO UPDATE SET
+    ref_access_hash = EXCLUDED.ref_access_hash,
+    settings_json = EXCLUDED.settings_json,
+    sort_order = EXCLUDED.sort_order,
+    updated_at = now()`, userID, ref.Kind, ref.ID, ref.AccessHash, ref.Slug, encoded, order)
+		if err != nil {
+			return fmt.Errorf("upsert account wallpaper: %w", err)
+		}
+		return nil
+	})
+}
+
+func (s *PasswordStore) RemoveSavedWallPaper(ctx context.Context, userID int64, ref domain.AccountWallPaperRef) error {
+	if userID == 0 || (ref.ID == 0 && ref.Slug == "") {
+		return nil
+	}
+	return withTx(ctx, s.db, "remove account wallpaper", func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+SELECT ref_kind, ref_id, ref_access_hash, ref_slug
+FROM account_saved_wallpapers
+WHERE user_id = $1
+FOR UPDATE`, userID)
+		if err != nil {
+			return fmt.Errorf("lock account wallpapers: %w", err)
+		}
+		var matches []domain.AccountWallPaperRef
+		for rows.Next() {
+			var item domain.AccountWallPaperRef
+			if err := rows.Scan(&item.Kind, &item.ID, &item.AccessHash, &item.Slug); err != nil {
+				rows.Close()
+				return fmt.Errorf("scan account wallpaper ref: %w", err)
+			}
+			if domain.SameAccountWallPaper(item, ref) {
+				matches = append(matches, item)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("iterate account wallpaper refs: %w", err)
+		}
+		rows.Close()
+		for _, item := range matches {
+			if _, err := tx.Exec(ctx, `
+DELETE FROM account_saved_wallpapers
+WHERE user_id = $1 AND ref_kind = $2 AND ref_id = $3 AND ref_slug = $4`, userID, item.Kind, item.ID, item.Slug); err != nil {
+				return fmt.Errorf("delete account wallpaper: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+func (s *PasswordStore) InstallWallPaper(ctx context.Context, userID int64, ref domain.AccountWallPaperRef, settings domain.AccountWallPaperSettings) error {
+	if userID == 0 || (ref.ID == 0 && ref.Slug == "") {
+		return domain.ErrWallPaperInvalid
+	}
+	encoded, err := encodeWallPaperSettings(settings)
+	if err != nil {
+		return err
+	}
+	return withTx(ctx, s.db, "install account wallpaper", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE account_saved_wallpapers SET installed = FALSE, updated_at = now() WHERE user_id = $1 AND installed`, userID); err != nil {
+			return fmt.Errorf("clear installed account wallpaper: %w", err)
+		}
+		var order int
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(sort_order), 0) + 1 FROM account_saved_wallpapers WHERE user_id = $1`, userID).Scan(&order); err != nil {
+			return fmt.Errorf("load installed wallpaper order: %w", err)
+		}
+		_, err := tx.Exec(ctx, `
+INSERT INTO account_saved_wallpapers (user_id, ref_kind, ref_id, ref_access_hash, ref_slug, settings_json, installed, sort_order)
+VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7)
+ON CONFLICT (user_id, ref_kind, ref_id, ref_slug) DO UPDATE SET
+    ref_access_hash = EXCLUDED.ref_access_hash,
+    settings_json = EXCLUDED.settings_json,
+    installed = TRUE,
+    sort_order = EXCLUDED.sort_order,
+    updated_at = now()`, userID, ref.Kind, ref.ID, ref.AccessHash, ref.Slug, encoded, order)
+		if err != nil {
+			return fmt.Errorf("upsert installed account wallpaper: %w", err)
+		}
+		return nil
+	})
+}
+
+func (s *PasswordStore) ResetWallPapers(ctx context.Context, userID int64) error {
+	if userID == 0 {
+		return nil
+	}
+	if _, err := s.db.Exec(ctx, `DELETE FROM account_saved_wallpapers WHERE user_id = $1`, userID); err != nil {
+		return fmt.Errorf("reset account wallpapers: %w", err)
+	}
+	return nil
+}
+
+func (s *PasswordStore) ListSavedWallPapers(ctx context.Context, userID int64) ([]domain.SavedWallPaper, error) {
+	if userID == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(ctx, `
+SELECT ref_kind, ref_id, ref_access_hash, ref_slug, settings_json, installed, sort_order
+FROM account_saved_wallpapers
+WHERE user_id = $1
+ORDER BY sort_order DESC, ref_id DESC`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list account wallpapers: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.SavedWallPaper, 0)
+	for rows.Next() {
+		var item domain.SavedWallPaper
+		var kind, settingsJSON string
+		if err := rows.Scan(&kind, &item.Ref.ID, &item.Ref.AccessHash, &item.Ref.Slug, &settingsJSON, &item.Installed, &item.Order); err != nil {
+			return nil, fmt.Errorf("scan account wallpaper: %w", err)
+		}
+		item.Ref.Kind = kind
+		if item.Settings, err = decodeWallPaperSettings(settingsJSON); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate account wallpapers: %w", err)
+	}
+	return out, nil
+}
+
+func (s *PasswordStore) CreateCustomWallPaper(ctx context.Context, wallpaper domain.CustomWallPaper) error {
+	if wallpaper.ID <= 0 || wallpaper.CreatorUserID == 0 || wallpaper.DocumentID == 0 || strings.TrimSpace(wallpaper.Slug) == "" {
+		return domain.ErrWallPaperInvalid
+	}
+	encoded, err := encodeWallPaperSettings(wallpaper.Settings)
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(ctx, `
+INSERT INTO account_custom_wallpapers (
+    wallpaper_id, access_hash, slug, creator_user_id, document_id, for_chat, settings_json
+) VALUES ($1, $2, $3, $4, $5, $6, $7)`, wallpaper.ID, wallpaper.AccessHash, wallpaper.Slug, wallpaper.CreatorUserID, wallpaper.DocumentID, wallpaper.ForChat, encoded); err != nil {
+		return fmt.Errorf("insert custom wallpaper: %w", err)
+	}
+	return nil
+}
+
+func (s *PasswordStore) scanCustomWallPaper(row pgx.Row) (domain.CustomWallPaper, bool, error) {
+	var wallpaper domain.CustomWallPaper
+	var encoded string
+	if err := row.Scan(&wallpaper.ID, &wallpaper.AccessHash, &wallpaper.Slug, &wallpaper.CreatorUserID, &wallpaper.DocumentID, &wallpaper.ForChat, &encoded); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.CustomWallPaper{}, false, nil
+		}
+		return domain.CustomWallPaper{}, false, fmt.Errorf("get custom wallpaper: %w", err)
+	}
+	settings, err := decodeWallPaperSettings(encoded)
+	if err != nil {
+		return domain.CustomWallPaper{}, false, err
+	}
+	wallpaper.Settings = settings
+	return wallpaper, true, nil
+}
+
+func (s *PasswordStore) GetCustomWallPaper(ctx context.Context, id, accessHash int64) (domain.CustomWallPaper, bool, error) {
+	if id == 0 || accessHash == 0 {
+		return domain.CustomWallPaper{}, false, nil
+	}
+	return s.scanCustomWallPaper(s.db.QueryRow(ctx, `
+SELECT wallpaper_id, access_hash, slug, creator_user_id, document_id, for_chat, settings_json
+FROM account_custom_wallpapers
+WHERE wallpaper_id = $1 AND access_hash = $2`, id, accessHash))
+}
+
+func (s *PasswordStore) GetCustomWallPaperBySlug(ctx context.Context, slug string) (domain.CustomWallPaper, bool, error) {
+	if slug == "" {
+		return domain.CustomWallPaper{}, false, nil
+	}
+	return s.scanCustomWallPaper(s.db.QueryRow(ctx, `
+SELECT wallpaper_id, access_hash, slug, creator_user_id, document_id, for_chat, settings_json
+FROM account_custom_wallpapers
+WHERE slug = $1`, slug))
+}
+
+func (s *PasswordStore) ListCustomWallPapersByCreator(ctx context.Context, userID int64) ([]domain.CustomWallPaper, error) {
+	if userID == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(ctx, `
+SELECT wallpaper_id, access_hash, slug, creator_user_id, document_id, for_chat, settings_json
+FROM account_custom_wallpapers
+WHERE creator_user_id = $1
+ORDER BY created_at DESC, wallpaper_id DESC`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list custom wallpapers: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.CustomWallPaper, 0)
+	for rows.Next() {
+		wallpaper, _, err := s.scanCustomWallPaper(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, wallpaper)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate custom wallpapers: %w", err)
+	}
+	return out, nil
 }

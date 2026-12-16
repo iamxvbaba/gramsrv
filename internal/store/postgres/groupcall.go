@@ -28,7 +28,8 @@ func NewGroupCallStore(db sqlcgen.DBTX) *GroupCallStore {
 
 const groupCallColumns = `call_id, access_hash, channel_id, creator_user_id, kind, state, title, join_muted,
 version, participants_count, created_at, discarded_at, duration, started_msg_id,
-invite_slug, invite_link, random_id, migrated_from_phone_call_id, rtmp_stream, schedule_date`
+invite_slug, invite_link, random_id, migrated_from_phone_call_id, rtmp_stream, schedule_date,
+record_start_date, record_video_active`
 
 const groupCallParticipantColumns = `call_id, user_id, join_as_channel_id, ssrc, join_date, active_date, muted, muted_by_admin,
 volume_by_admin, raise_hand_rating, video_json, presentation_json, public_key, join_block, left_call, last_check_date`
@@ -40,6 +41,7 @@ func scanGroupCall(row rowScanner) (domain.GroupCall, error) {
 		&c.ID, &c.AccessHash, &c.ChannelID, &c.CreatorUserID, &kind, &state, &c.Title, &c.JoinMuted,
 		&c.Version, &c.ParticipantsCount, &c.CreatedAt, &c.DiscardedAt, &c.Duration, &c.StartedMsgID,
 		&c.InviteSlug, &c.InviteLink, &c.RandomID, &c.MigratedFromPhoneCallID, &c.RtmpStream, &c.ScheduleDate,
+		&c.RecordStartDate, &c.RecordVideoActive,
 	); err != nil {
 		return domain.GroupCall{}, err
 	}
@@ -75,6 +77,7 @@ func scanGroupCallInviteJoined(row rowScanner) (domain.GroupCall, domain.GroupCa
 		&c.ID, &c.AccessHash, &c.ChannelID, &c.CreatorUserID, &kind, &state, &c.Title, &c.JoinMuted,
 		&c.Version, &c.ParticipantsCount, &c.CreatedAt, &c.DiscardedAt, &c.Duration, &c.StartedMsgID,
 		&c.InviteSlug, &c.InviteLink, &c.RandomID, &c.MigratedFromPhoneCallID, &c.RtmpStream, &c.ScheduleDate,
+		&c.RecordStartDate, &c.RecordVideoActive,
 		&inv.CallID, &inv.InviterUserID, &inv.InviteeUserID, &inv.MessageID, &status, &inv.Video, &inv.CreatedAt, &inv.UpdatedAt,
 	); err != nil {
 		return domain.GroupCall{}, domain.GroupCallInvite{}, err
@@ -761,6 +764,19 @@ UPDATE group_calls SET join_muted = $2 WHERE call_id = $1 RETURNING `+groupCallC
 	}
 	if err != nil {
 		return domain.GroupCall{}, false, fmt.Errorf("set group call join muted: %w", err)
+	}
+	return call, true, nil
+}
+
+func (s *GroupCallStore) SetGroupCallRecording(ctx context.Context, callID int64, recordStartDate int, videoActive bool) (domain.GroupCall, bool, error) {
+	call, err := scanGroupCall(s.db.QueryRow(ctx, `
+UPDATE group_calls SET record_start_date = $2, record_video_active = $3 WHERE call_id = $1 RETURNING `+groupCallColumns,
+		callID, recordStartDate, videoActive))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.GroupCall{}, false, domain.ErrGroupCallInvalid
+	}
+	if err != nil {
+		return domain.GroupCall{}, false, fmt.Errorf("set group call recording: %w", err)
 	}
 	return call, true, nil
 }

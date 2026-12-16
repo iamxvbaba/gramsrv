@@ -222,6 +222,24 @@ func (s *Service) recordDeposit(ctx context.Context, chain domain.DonationChain,
 // Stars for anything that has just reached (or previously reached, e.g.
 // after a restart) the chain's required depth.
 func (s *Service) refreshConfirmationsAndCredit(ctx context.Context, client depositChainReader, chain domain.DonationChain, latest uint64, log *zap.Logger) error {
+	tokensByChain, err := s.store.DonationTokens(ctx, chain.Key)
+	if err != nil {
+		return err
+	}
+	tokenBySymbol := make(map[string]domain.DonationToken, len(tokensByChain))
+	for _, t := range tokensByChain {
+		tokenBySymbol[t.Symbol] = t
+	}
+	orphanDeposit := func(d domain.DonationDeposit) error {
+		orphaned, err := s.store.OrphanDonationDeposit(ctx, d.ID)
+		if err != nil {
+			return err
+		}
+		if orphaned {
+			log.Warn("donation deposit orphaned after reorg", zap.Int64("deposit_id", d.ID), zap.String("tx_hash", d.TxHash))
+		}
+		return nil
+	}
 	pending, err := s.store.PendingDonationDeposits(ctx, chain.Key)
 	if err != nil {
 		return err
@@ -229,6 +247,23 @@ func (s *Service) refreshConfirmationsAndCredit(ctx context.Context, client depo
 	for _, d := range pending {
 		if d.BlockNumber > int64(latest) {
 			continue // a log/tx from a block this pass hasn't fully confirmed as latest yet
+		}
+		address, found, err := s.store.DonationAddressForUser(ctx, d.UserID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("donation deposit %d has no assigned address", d.ID)
+		}
+		canonical, err := verifyDepositCanonical(ctx, client, d, address.Address, tokenBySymbol[d.TokenSymbol])
+		if err != nil {
+			return err
+		}
+		if !canonical {
+			if err := orphanDeposit(d); err != nil {
+				return err
+			}
+			continue
 		}
 		confirmations := int(int64(latest) - d.BlockNumber + 1)
 		if _, err := s.store.UpdateDonationDepositConfirmations(ctx, chain.Key, d.TxHash, d.LogIndex, confirmations); err != nil {
@@ -242,14 +277,6 @@ func (s *Service) refreshConfirmationsAndCredit(ctx context.Context, client depo
 	}
 	if len(confirmed) == 0 {
 		return nil
-	}
-	tokensByChain, err := s.store.DonationTokens(ctx, chain.Key)
-	if err != nil {
-		return err
-	}
-	tokenBySymbol := make(map[string]domain.DonationToken, len(tokensByChain))
-	for _, t := range tokensByChain {
-		tokenBySymbol[t.Symbol] = t
 	}
 	for _, d := range confirmed {
 		decimals := chain.NativeDecimals
@@ -268,7 +295,9 @@ func (s *Service) refreshConfirmationsAndCredit(ctx context.Context, client depo
 			return err
 		}
 		if !verified {
-			log.Warn("donation deposit awaiting canonical successful transfer", zap.Int64("deposit_id", d.ID))
+			if err := orphanDeposit(d); err != nil {
+				return err
+			}
 			continue
 		}
 		amount, ok := new(big.Int).SetString(d.AmountRaw, 10)

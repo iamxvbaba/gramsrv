@@ -226,11 +226,15 @@ func (s *ChannelStore) ListChannelHistory(_ context.Context, viewerUserID int64,
 
 func (s *ChannelStore) SearchJoinedMessages(_ context.Context, viewerUserID int64, req domain.ChannelGlobalSearchRequest) (domain.ChannelHistory, error) {
 	query := strings.ToLower(strings.TrimSpace(req.Query))
-	if viewerUserID == 0 || (query == "" && !req.MusicOnly) {
+	if viewerUserID == 0 || (query == "" && !req.MusicOnly && len(req.MediaCategories) == 0) {
 		return domain.ChannelHistory{}, domain.ErrChannelInvalid
 	}
 	if req.Limit <= 0 || req.Limit > domain.MaxChannelGlobalSearchLimit {
 		req.Limit = domain.MaxChannelGlobalSearchLimit
+	}
+	var mediaCategories map[domain.MediaCategory]bool
+	if len(req.MediaCategories) > 0 {
+		mediaCategories = mediaCategorySet(req.MediaCategories)
 	}
 	type hit struct {
 		channel domain.Channel
@@ -275,7 +279,7 @@ func (s *ChannelStore) SearchJoinedMessages(_ context.Context, viewerUserID int6
 			if msg.Deleted {
 				continue
 			}
-			if query == "" && !req.MusicOnly || query != "" && strings.TrimSpace(msg.Body) == "" {
+			if query == "" && !req.MusicOnly && len(mediaCategories) == 0 || query != "" && strings.TrimSpace(msg.Body) == "" {
 				continue
 			}
 			if joined && member.AvailableMinID > 0 && msg.ID <= member.AvailableMinID {
@@ -291,6 +295,9 @@ func (s *ChannelStore) SearchJoinedMessages(_ context.Context, viewerUserID int6
 				continue
 			}
 			if req.MusicOnly && !msg.Media.IsMusic() {
+				continue
+			}
+			if len(mediaCategories) > 0 && !mediaCategoryMatches(msg.Media, msg.Entities, mediaCategories) {
 				continue
 			}
 			if query != "" && !strings.Contains(strings.ToLower(msg.Body), query) {

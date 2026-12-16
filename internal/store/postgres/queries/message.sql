@@ -581,6 +581,16 @@ base AS NOT MATERIALIZED (
       )
     )
     AND (
+      cardinality(COALESCE(sqlc.arg(media_categories)::smallint[], ARRAY[]::smallint[])) = 0
+      OR EXISTS (
+        SELECT 1
+        FROM message_box_media media_idx
+        WHERE media_idx.owner_user_id = m.owner_user_id
+          AND media_idx.box_id = m.box_id
+          AND media_idx.category = ANY(sqlc.arg(media_categories)::smallint[])
+      )
+    )
+    AND (
       NOT sqlc.arg(phone_calls_only)::boolean
       OR m.media #>> '{service_action,kind}' = 'phone_call'
     )
@@ -872,6 +882,16 @@ WHERE m.owner_user_id = sqlc.arg(owner_user_id)::bigint
     )
   )
   AND (
+    cardinality(COALESCE(sqlc.arg(media_categories)::smallint[], ARRAY[]::smallint[])) = 0
+    OR EXISTS (
+      SELECT 1
+      FROM message_box_media media_idx
+      WHERE media_idx.owner_user_id = m.owner_user_id
+        AND media_idx.box_id = m.box_id
+        AND media_idx.category = ANY(sqlc.arg(media_categories)::smallint[])
+    )
+  )
+  AND (
     NOT sqlc.arg(phone_calls_only)::boolean
     OR m.media #>> '{service_action,kind}' = 'phone_call'
   )
@@ -942,6 +962,16 @@ WHERE m.owner_user_id = sqlc.arg(owner_user_id)::bigint
         WHERE attr->>'kind' = 'audio'
           AND COALESCE((attr->>'voice')::boolean, false) = false
       )
+    )
+  )
+  AND (
+    cardinality(COALESCE(sqlc.arg(media_categories)::smallint[], ARRAY[]::smallint[])) = 0
+    OR EXISTS (
+      SELECT 1
+      FROM message_box_media media_idx
+      WHERE media_idx.owner_user_id = m.owner_user_id
+        AND media_idx.box_id = m.box_id
+        AND media_idx.category = ANY(sqlc.arg(media_categories)::smallint[])
     )
   )
   AND (

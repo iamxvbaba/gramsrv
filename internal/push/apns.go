@@ -1,0 +1,235 @@
+package push
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"telesrv/internal/domain"
+)
+
+const (
+	defaultAPNsBaseURL        = "https://api.push.apple.com"
+	defaultAPNsProviderTTL    = 50 * time.Minute
+	defaultAPNsRequestTimeout = 10 * time.Second
+)
+
+// APNsSender delivers encrypted notifications through Apple's HTTP/2 provider
+// API using token-based (.p8 ES256) authentication.
+//
+// The payload is a mutable-content notification carrying the same MTProto-v2
+// encrypted `p` blob as FCM, so a notification service extension can decrypt
+// it client-side. Apple credentials are operator-supplied and optional.
+type APNsSender struct {
+	key       *ecdsa.PrivateKey
+	keyID     string
+	teamID    string
+	topic     string
+	baseURL   string
+	timeout   time.Duration
+	client    *http.Client
+	now       func() time.Time
+	tokenMu   sync.Mutex
+	jwt       string
+	jwtExpiry time.Time
+}
+
+// APNsClient is the narrow interface the push Service uses for APNs delivery.
+type APNsClient interface {
+	Send(ctx context.Context, token domain.PushToken, payload []byte) error
+}
+
+// NewAPNsSender builds an APNs sender from a PEM-encoded PKCS#8 P-256 key,
+// key id, team id and app bundle id (apns-topic). baseURL defaults to the
+// production Apple endpoint; tests/proxies may override it.
+func NewAPNsSender(keyPEM []byte, keyID, teamID, topic, baseURL string, timeout time.Duration) (*APNsSender, error) {
+	keyID = strings.TrimSpace(keyID)
+	teamID = strings.TrimSpace(teamID)
+	topic = strings.TrimSpace(topic)
+	if keyID == "" || teamID == "" || topic == "" {
+		return nil, errors.New("apns: key id, team id and topic are required")
+	}
+	key, err := parseAPNsPrivateKey(keyPEM)
+	if err != nil {
+		return nil, err
+	}
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		baseURL = defaultAPNsBaseURL
+	}
+	if timeout <= 0 {
+		timeout = defaultAPNsRequestTimeout
+	}
+	transport := &http.Transport{
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          16,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   timeout,
+		ResponseHeaderTimeout: timeout,
+	}
+	return &APNsSender{
+		key:     key,
+		keyID:   keyID,
+		teamID:  teamID,
+		topic:   topic,
+		baseURL: baseURL,
+		timeout: timeout,
+		client:  &http.Client{Timeout: timeout, Transport: transport, CheckRedirect: noRedirect},
+		now:     time.Now,
+	}, nil
+}
+
+func parseAPNsPrivateKey(raw []byte) (*ecdsa.PrivateKey, error) {
+	block, _ := pem.Decode(bytes.TrimSpace(raw))
+	if block == nil {
+		return nil, errors.New("apns: private key is not PEM")
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("apns: parse PKCS#8 private key: %w", err)
+	}
+	key, ok := parsed.(*ecdsa.PrivateKey)
+	if !ok || key.Curve != elliptic.P256() {
+		return nil, errors.New("apns: private key must be an ECDSA P-256 key")
+	}
+	return key, nil
+}
+
+func (s *APNsSender) providerToken() (string, error) {
+	s.tokenMu.Lock()
+	defer s.tokenMu.Unlock()
+	now := time.Now()
+	if s.now != nil {
+		now = s.now()
+	}
+	if s.jwt != "" && now.Before(s.jwtExpiry) {
+		return s.jwt, nil
+	}
+	header, _ := json.Marshal(map[string]any{"alg": "ES256", "kid": s.keyID})
+	claims, _ := json.Marshal(map[string]any{"iss": s.teamID, "iat": now.Unix()})
+	signingInput := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(claims)
+	digest := sha256.Sum256([]byte(signingInput))
+	r, sig, err := ecdsa.Sign(rand.Reader, s.key, digest[:])
+	if err != nil {
+		return "", fmt.Errorf("apns: sign provider token: %w", err)
+	}
+	raw := make([]byte, 64)
+	r.FillBytes(raw[:32])
+	sig.FillBytes(raw[32:])
+	token := signingInput + "." + base64.RawURLEncoding.EncodeToString(raw)
+	s.jwt = token
+	s.jwtExpiry = now.Add(defaultAPNsProviderTTL)
+	return token, nil
+}
+
+// Send posts one notification payload to Apple's device endpoint.
+func (s *APNsSender) Send(ctx context.Context, token domain.PushToken, payload []byte) error {
+	deviceToken := strings.TrimSpace(token.Token)
+	if deviceToken == "" {
+		return errors.New("apns: empty device token")
+	}
+	providerToken, err := s.providerToken()
+	if err != nil {
+		return err
+	}
+	endpoint := s.baseURL + "/3/device/" + deviceToken
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("authorization", "bearer "+providerToken)
+	req.Header.Set("apns-topic", s.topic)
+	req.Header.Set("apns-push-type", "alert")
+	req.Header.Set("apns-priority", "10")
+	req.Header.Set("content-type", "application/json")
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return nil
+	}
+	var parsed struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.Unmarshal(body, &parsed)
+	switch {
+	case resp.StatusCode == http.StatusGone:
+		return ErrTokenUnregistered
+	case resp.StatusCode == http.StatusBadRequest && isUnregisteredAPNsReason(parsed.Reason):
+		return ErrTokenUnregistered
+	}
+	reason := strings.TrimSpace(string(body))
+	if parsed.Reason != "" {
+		reason = parsed.Reason
+	}
+	return fmt.Errorf("apns send: status %d: %s", resp.StatusCode, reason)
+}
+
+func isUnregisteredAPNsReason(reason string) bool {
+	switch strings.TrimSpace(reason) {
+	case "BadDeviceToken", "Unregistered", "DeviceTokenNotForTopic":
+		return true
+	default:
+		return false
+	}
+}
+
+// APNsPayload builds the mutable-content APNs payload for one notification:
+// the aps dictionary carries the alert fallback and the root `p` field is the
+// same sealed MTProto-v2 blob FCM sends.
+func APNsPayload(secret []byte, n Notification) ([]byte, error) {
+	if len(secret) < 128 {
+		return nil, errSecretTooShort
+	}
+	plaintext, err := n.plaintext()
+	if err != nil {
+		return nil, err
+	}
+	sealed, err := encryptPushPayload(secret, plaintext)
+	if err != nil {
+		return nil, err
+	}
+	aps := map[string]any{"mutable-content": 1}
+	if n.Muted {
+		aps["content-available"] = 1
+	} else {
+		alert := map[string]any{}
+		if n.Title != "" || n.Description != "" {
+			if n.Title != "" {
+				alert["title"] = n.Title
+			}
+			if n.Description != "" {
+				alert["body"] = n.Description
+			}
+		} else {
+			alert["loc-key"] = n.LocKey
+			if len(n.LocArgs) > 0 {
+				alert["loc-args"] = n.LocArgs
+			}
+		}
+		aps["alert"] = alert
+		if n.Sound != "" {
+			aps["sound"] = n.Sound
+		} else {
+			aps["sound"] = "default"
+		}
+	}
+	return json.Marshal(map[string]any{"aps": aps, "p": sealed})
+}

@@ -302,3 +302,16 @@ func (r *Router) onPhoneSaveCallDebug(ctx context.Context, req *tg.PhoneSaveCall
 	// reports it on its own.
 	return true, nil
 }
+
+// onPhoneSaveCallLog acknowledges the deprecated libtgvoip debug log upload. Like
+// saveCallDebug telesrv stores no call debug payloads; the request is accepted
+// and discarded so legacy clients do not fail the call cleanup path.
+func (r *Router) onPhoneSaveCallLog(ctx context.Context, req *tg.PhoneSaveCallLogRequest) (bool, error) {
+	if req == nil {
+		return false, inputRequestInvalidErr()
+	}
+	if _, err := r.phoneRequireUser(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}

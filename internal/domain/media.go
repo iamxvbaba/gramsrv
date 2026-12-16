@@ -605,6 +605,10 @@ const MessageServiceActionGramTransfer MessageServiceActionKind = "gram_transfer
 
 const (
 	MessageServiceActionSuggestProfilePhoto MessageServiceActionKind = "suggest_profile_photo"
+	// MessageServiceActionScreenshotTaken maps messageActionScreenshotTaken.
+	MessageServiceActionScreenshotTaken MessageServiceActionKind = "screenshot_taken"
+	// MessageServiceActionSuggestBirthday maps messageActionSuggestBirthday.
+	MessageServiceActionSuggestBirthday MessageServiceActionKind = "suggest_birthday"
 	// MessageServiceActionHistoryClear maps messageActionHistoryClear. A private-chat
 	// messages.deleteHistory(just_clear) reuses the top box id at the start of the clear and
 	// converts it in place into an owner-local service message, so getDialogs/getHistory can
@@ -731,6 +735,7 @@ type MessageServiceAction struct {
 	GramTransfer          *MessageGramTransferAction          `json:"gram_transfer,omitempty"`
 	Kind                  MessageServiceActionKind            `json:"kind"`
 	Photo                 *Photo                              `json:"photo,omitempty"`
+	Birthday              *Birthday                           `json:"birthday,omitempty"`
 	Call                  *MessagePhoneCallAction             `json:"call,omitempty"`
 	ConferenceCall        *MessageConferenceCallAction        `json:"conference_call,omitempty"`
 	BotAllowed            *MessageBotAllowedAction            `json:"bot_allowed,omitempty"`

@@ -42,7 +42,7 @@ func augmentAutoEntities(message string, entities []tg.MessageEntityClass, appLi
 	// detection it still performs TLD/boundary validation; a bank card number only triggers at 13+
 	// digits (TDLib does not recognize card numbers in received messages; the official server sends
 	// messageEntityBankCard); email/phone are unimplemented and therefore not in the trigger set.
-	if message == "" || (!strings.ContainsAny(message, "@#$/.") && !domain.MayContainBankCardNumber(message)) {
+	if message == "" || (!strings.ContainsAny(message, "@#$/+.") && !domain.MayContainBankCardNumber(message)) {
 		return entities
 	}
 	type interval struct{ start, end int }

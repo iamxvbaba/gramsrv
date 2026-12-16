@@ -16,19 +16,7 @@ func (r *Router) onMessagesGetSearchResultsCalendar(ctx context.Context, req *tg
 	if err := r.validateSearchResultsPeer(ctx, req.Peer, req.GetSavedPeerID); err != nil {
 		return nil, err
 	}
-	minDate := req.OffsetDate
-	if minDate == 0 {
-		minDate = int(r.clock.Now().Unix())
-	}
-	return &tg.MessagesSearchResultsCalendar{
-		Count:    0,
-		MinDate:  minDate,
-		MinMsgID: req.OffsetID,
-		Periods:  []tg.SearchResultsCalendarPeriod{},
-		Messages: []tg.MessageClass{},
-		Chats:    []tg.ChatClass{},
-		Users:    []tg.UserClass{},
-	}, nil
+	return r.onMessagesExpandSearchResultsCalendar(ctx, req)
 }
 
 func (r *Router) onMessagesGetSearchResultsPositions(ctx context.Context, req *tg.MessagesGetSearchResultsPositionsRequest) (*tg.MessagesSearchResultsPositions, error) {
@@ -38,10 +26,7 @@ func (r *Router) onMessagesGetSearchResultsPositions(ctx context.Context, req *t
 	if err := r.validateSearchResultsPeer(ctx, req.Peer, req.GetSavedPeerID); err != nil {
 		return nil, err
 	}
-	return &tg.MessagesSearchResultsPositions{
-		Count:     0,
-		Positions: []tg.SearchResultPosition{},
-	}, nil
+	return r.onMessagesSearchResultsPositions(ctx, req)
 }
 
 func (r *Router) validateSearchResultsPeer(ctx context.Context, peer tg.InputPeerClass, savedPeer func() (tg.InputPeerClass, bool)) error {
@@ -482,8 +467,35 @@ func (r *Router) onMessagesGetRichMessage(ctx context.Context, req *tg.MessagesG
 		return nil, err
 	}
 	if peer.Type == domain.PeerTypeChannel {
-		// Channel rich text left to Phase 2 (the channel_message rich-text column
-		// is prepared but not wired).
+		if r.deps.Channels == nil {
+			return &tg.MessagesMessages{}, nil
+		}
+		history, err := r.deps.Channels.GetMessages(ctx, userID, peer.ID, []int{req.ID})
+		if err != nil {
+			return nil, channelInvalidErr(err)
+		}
+		history = r.enrichChannelHistory(ctx, userID, history)
+		out := make([]tg.MessageClass, 0, 1)
+		found := make([]domain.ChannelMessage, 0, 1)
+		for _, msg := range history.Messages {
+			if msg.ID != req.ID {
+				continue
+			}
+			found = append(found, msg)
+			out = append(out, tgChannelMessage(userID, msg))
+		}
+		if len(out) == 0 {
+			out = append(out, &tg.MessageEmpty{ID: req.ID})
+		}
+		result := &tg.MessagesMessages{
+			Messages: out,
+			Chats:    tgChannels(userID, []domain.Channel{history.Channel}),
+			Users:    r.tgUsersForViewer(userID, history.Users),
+		}
+		r.applyPeerReadModelsToMessages(ctx, userID, result)
+		return result, nil
+	}
+	if r.deps.Messages == nil {
 		return &tg.MessagesMessages{}, nil
 	}
 	list, err := r.deps.Messages.GetMessages(ctx, userID, []int{req.ID})
@@ -517,18 +529,23 @@ func (r *Router) onMessagesSearchGlobal(ctx context.Context, req *tg.MessagesSea
 	}
 	query := normalizeSearchQuery(req.Q)
 	musicOnly := messagesSearchFilterMusic(req.Filter)
+	mediaCategories := mediaCategoriesForFilter(req.Filter)
+	mediaOnly := len(mediaCategories) > 0
 	communityInput, hasCommunity := req.GetCommunity()
 	if !hasCommunity && req.Community != nil {
 		communityInput, hasCommunity = req.Community, true
 	}
-	emptyCommunitySearch := query == "" && !musicOnly && hasCommunity && messagesSearchFilterEmpty(req.Filter)
-	if query == "" && !musicOnly && !emptyCommunitySearch {
+	emptyCommunitySearch := query == "" && !mediaOnly && hasCommunity && messagesSearchFilterEmpty(req.Filter)
+	if messagesSearchFilterChatPhotos(req.Filter) {
+		return &tg.MessagesMessages{}, nil
+	}
+	if query == "" && !mediaOnly && !emptyCommunitySearch {
 		return nil, searchQueryEmptyErr()
 	}
 	if utf8.RuneCountInString(query) > maxMessageSearchQLength {
 		return nil, limitInvalidErr()
 	}
-	if !musicOnly && searchFilterNeedsMediaStore(req.Filter) {
+	if !mediaOnly && searchFilterNeedsMediaStore(req.Filter) {
 		return &tg.MessagesMessages{}, nil
 	}
 	userID, _, err := r.currentUserID(ctx)
@@ -568,11 +585,12 @@ func (r *Router) onMessagesSearchGlobal(ctx context.Context, req *tg.MessagesSea
 	var private domain.MessageList
 	if !req.BroadcastsOnly && !req.GroupsOnly && r.deps.Messages != nil {
 		filter := domain.MessageFilter{
-			Query:      query,
-			OffsetID:   req.OffsetID,
-			OffsetDate: req.OffsetRate,
-			Limit:      limit + 1,
-			MusicOnly:  musicOnly,
+			Query:           query,
+			OffsetID:        req.OffsetID,
+			OffsetDate:      req.OffsetRate,
+			Limit:           limit + 1,
+			MusicOnly:       musicOnly,
+			MediaCategories: mediaCategories,
 		}
 		if communityView != nil {
 			filter.RestrictPeerIDs = true
@@ -601,6 +619,7 @@ func (r *Router) onMessagesSearchGlobal(ctx context.Context, req *tg.MessagesSea
 		BroadcastsOnly:     req.BroadcastsOnly,
 		GroupsOnly:         req.GroupsOnly,
 		MusicOnly:          musicOnly,
+		MediaCategories:    mediaCategories,
 		HasFolderID:        hasFolderID,
 		FolderID:           folderID,
 		OffsetRate:         req.OffsetRate,

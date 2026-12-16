@@ -1331,10 +1331,23 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 			}
 			ntfySender = sender
 		}
-		if fcmSender != nil || webPushSender != nil || barkSender != nil || ntfySender != nil {
+		var apnsSender *push.APNsSender
+		if strings.TrimSpace(cfg.PushAPNsKeyFile) != "" {
+			keyData, readErr := os.ReadFile(cfg.PushAPNsKeyFile)
+			if readErr != nil {
+				return fmt.Errorf("read APNs key: %w", readErr)
+			}
+			sender, senderErr := push.NewAPNsSender(keyData, cfg.PushAPNsKeyID, cfg.PushAPNsTeamID, cfg.PushAPNsTopic, cfg.PushAPNsBaseURL, cfg.PushSendTimeout)
+			if senderErr != nil {
+				return fmt.Errorf("initialize APNs sender: %w", senderErr)
+			}
+			apnsSender = sender
+		}
+		if fcmSender != nil || apnsSender != nil || webPushSender != nil || barkSender != nil || ntfySender != nil {
 			offlinePushBridge = rpc.NewOfflinePushBridge(
 				pushTokenStore,
 				push.NewService(fcmSender, webPushSender, logger.Named("push")).
+					WithAPNs(apnsSender).
 					WithBark(barkSender).
 					WithNtfy(ntfySender).
 					WithHideText(cfg.PushHideText),
@@ -1422,6 +1435,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		account.WithStickerCollections(passwordStore),
 		account.WithUserStickerSets(passwordStore),
 		account.WithSavedMusic(passwordStore),
+		account.WithAccountAppearance(passwordStore),
 		account.WithBusinessAutomation(passwordStore),
 		account.WithUsers(userStore),
 		account.WithPhoneChange(phoneChangeStore, authzStore, codeStore, userCache, cfg.DevAuthCode, cfg.AuthCodeTTL, cfg.AuthCodeMaxAttempts),

@@ -241,10 +241,81 @@ func (r *Router) onMessagesAddPollAnswer(ctx context.Context, req *tg.MessagesAd
 	if err := validatePollAnswer(req.Answer); err != nil {
 		return nil, err
 	}
-	if _, _, err := r.reactionPeer(ctx, req.Peer, nil); err != nil {
+	userID, peer, err := r.reactionPeer(ctx, req.Peer, nil)
+	if err != nil {
 		return nil, err
 	}
-	return nil, messageIDInvalidErr()
+	poll, _, found := r.loadMessagePoll(ctx, userID, peer, req.MsgID)
+	if !found || poll == nil {
+		return nil, messageIDInvalidErr()
+	}
+	if !poll.OpenAnswers {
+		return nil, tgerr400("POLL_OPEN_ANSWERS_NOT_ALLOWED")
+	}
+	service, ok := r.deps.Polls.(PollOpenAnswersService)
+	if !ok || r.deps.Polls == nil {
+		return nil, tgerr400("POLL_OPEN_ANSWERS_NOT_ALLOWED")
+	}
+	def, found, err := r.deps.Polls.GetPollDefinition(ctx, poll.ID)
+	if err != nil {
+		return nil, pollMutationErr(err)
+	}
+	if !found {
+		return nil, messageIDInvalidErr()
+	}
+	text := req.Answer.GetText()
+	var option []byte
+	switch answer := req.Answer.(type) {
+	case *tg.PollAnswer:
+		option = append([]byte(nil), answer.Option...)
+	case *tg.InputPollAnswer:
+		option = nextOpenPollOption(def.Options, text.Text)
+	}
+	if len(option) == 0 {
+		return nil, pollOptionInvalidErr()
+	}
+	if _, err := service.AddPollOption(ctx, poll.ID, option); err != nil {
+		return nil, pollMutationErr(err)
+	}
+	updated := *poll
+	updated.Answers = append(append([]domain.MessagePollAnswer(nil), poll.Answers...), domain.MessagePollAnswer{
+		Text:     text.Text,
+		Entities: domainMessageEntities(text.Entities),
+		Option:   option,
+	})
+	update := tgUpdateMessagePoll(peer, req.MsgID, &updated)
+	if update == nil {
+		return tgEmptyUpdates(int(r.clock.Now().Unix())), nil
+	}
+	users, chats := r.pollUpdateRefs(ctx, userID, peer, &updated, domain.Channel{})
+	return &tg.Updates{
+		Updates: []tg.UpdateClass{update},
+		Users:   users,
+		Chats:   chats,
+		Date:    int(r.clock.Now().Unix()),
+	}, nil
+}
+
+func nextOpenPollOption(existing [][]byte, text string) []byte {
+	used := make(map[byte]struct{}, len(existing))
+	for _, option := range existing {
+		if len(option) == 1 {
+			used[option[0]] = struct{}{}
+		}
+	}
+	for i := 0; i <= 0xFF; i++ {
+		if _, taken := used[byte(i)]; !taken {
+			return []byte{byte(i)}
+		}
+	}
+	// Fall back to a deterministic hash byte when every single-byte option is used.
+	for i := 0; i <= 0xFF; i++ {
+		candidate := byte(len(existing) + i)
+		if _, taken := used[candidate]; !taken {
+			return []byte{candidate}
+		}
+	}
+	return nil
 }
 
 func (r *Router) onMessagesDeletePollAnswer(ctx context.Context, req *tg.MessagesDeletePollAnswerRequest) (tg.UpdatesClass, error) {
@@ -254,31 +325,182 @@ func (r *Router) onMessagesDeletePollAnswer(ctx context.Context, req *tg.Message
 	if err := validatePollOption(req.Option); err != nil {
 		return nil, err
 	}
-	if _, _, err := r.reactionPeer(ctx, req.Peer, nil); err != nil {
+	userID, peer, err := r.reactionPeer(ctx, req.Peer, nil)
+	if err != nil {
 		return nil, err
 	}
-	return nil, messageIDInvalidErr()
+	poll, _, found := r.loadMessagePoll(ctx, userID, peer, req.MsgID)
+	if !found || poll == nil {
+		return nil, messageIDInvalidErr()
+	}
+	if !poll.OpenAnswers {
+		return nil, tgerr400("POLL_OPEN_ANSWERS_NOT_ALLOWED")
+	}
+	service, ok := r.deps.Polls.(PollOpenAnswersService)
+	if !ok || r.deps.Polls == nil {
+		return nil, tgerr400("POLL_OPEN_ANSWERS_NOT_ALLOWED")
+	}
+	if _, err := service.RemovePollOption(ctx, poll.ID, req.Option); err != nil {
+		return nil, pollMutationErr(err)
+	}
+	updated := *poll
+	updated.Answers = make([]domain.MessagePollAnswer, 0, len(poll.Answers))
+	for _, answer := range poll.Answers {
+		if string(answer.Option) == string(req.Option) {
+			continue
+		}
+		updated.Answers = append(updated.Answers, answer)
+	}
+	update := tgUpdateMessagePoll(peer, req.MsgID, &updated)
+	if update == nil {
+		return tgEmptyUpdates(int(r.clock.Now().Unix())), nil
+	}
+	users, chats := r.pollUpdateRefs(ctx, userID, peer, &updated, domain.Channel{})
+	return &tg.Updates{
+		Updates: []tg.UpdateClass{update},
+		Users:   users,
+		Chats:   chats,
+		Date:    int(r.clock.Now().Unix()),
+	}, nil
 }
 
 func (r *Router) onMessagesGetUnreadPollVotes(ctx context.Context, req *tg.MessagesGetUnreadPollVotesRequest) (tg.MessagesMessagesClass, error) {
 	if err := validateHistoryBounds(req.OffsetID, req.AddOffset, req.Limit, req.MaxID, req.MinID); err != nil {
 		return nil, err
 	}
-	userID, _, err := r.reactionPeer(ctx, req.Peer, nil)
+	userID, peer, err := r.reactionPeer(ctx, req.Peer, nil)
 	if err != nil {
 		return nil, err
 	}
-	if topMsgID, ok := req.GetTopMsgID(); ok && (topMsgID < 0 || topMsgID > domain.MaxMessageBoxID) {
+	topMsgID, hasTopMsgID := req.GetTopMsgID()
+	if hasTopMsgID && (topMsgID < 0 || topMsgID > domain.MaxMessageBoxID) {
 		return nil, messageIDInvalidErr()
 	}
-	result := &tg.MessagesMessages{
-		Messages: []tg.MessageClass{},
-		Topics:   []tg.ForumTopicClass{},
-		Chats:    r.chatsForInputPeer(ctx, userID, req.Peer),
-		Users:    []tg.UserClass{},
+	unread, hasUnread := r.deps.Polls.(PollUnreadVotesService)
+	if !hasUnread || r.deps.Polls == nil {
+		result := &tg.MessagesMessages{
+			Messages: []tg.MessageClass{},
+			Topics:   []tg.ForumTopicClass{},
+			Chats:    r.chatsForInputPeer(ctx, userID, req.Peer),
+			Users:    []tg.UserClass{},
+		}
+		r.applyPeerReadModelsToMessages(ctx, userID, result)
+		return result, nil
 	}
-	r.applyPeerReadModelsToMessages(ctx, userID, result)
-	return result, nil
+	readDate, err := unread.GetPollVotesReadDate(ctx, userID, peer, topMsgID)
+	if err != nil {
+		return nil, internalErr()
+	}
+	limit := req.Limit
+	if limit <= 0 || limit > maxSearchResultsLimit {
+		limit = 50
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	filterPollMessages := func(ids []int64) (map[int64]bool, error) {
+		if len(ids) == 0 {
+			return map[int64]bool{}, nil
+		}
+		polls := make([]int64, 0, len(ids))
+		for _, pollID := range ids {
+			def, found, err := r.deps.Polls.GetPollDefinition(ctx, pollID)
+			if err != nil {
+				return nil, err
+			}
+			if !found || def.CreatorUserID != userID {
+				continue
+			}
+			polls = append(polls, pollID)
+		}
+		counts, err := unread.PollVoteCountAfter(ctx, polls, readDate)
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[int64]bool, len(counts))
+		for pollID, count := range counts {
+			if count > 0 {
+				out[pollID] = true
+			}
+		}
+		return out, nil
+	}
+	switch peer.Type {
+	case domain.PeerTypeChannel:
+		if r.deps.Channels == nil {
+			return &tg.MessagesMessages{Chats: r.chatsForInputPeer(ctx, userID, req.Peer)}, nil
+		}
+		history, err := r.deps.Channels.GetHistory(ctx, userID, domain.ChannelHistoryFilter{
+			ChannelID:                 peer.ID,
+			OffsetID:                  req.OffsetID,
+			AddOffset:                 domain.ClampMessageHistoryAddOffset(req.AddOffset),
+			Limit:                     limit,
+			MaxID:                     req.MaxID,
+			MinID:                     req.MinID,
+			IncludeHistoryClearAnchor: true,
+		})
+		if err != nil {
+			return nil, channelInvalidErr(err)
+		}
+		history = r.enrichChannelHistory(ctx, userID, history)
+		ids := make([]int64, 0, len(history.Messages))
+		for _, msg := range history.Messages {
+			if msg.Media != nil && msg.Media.Kind == domain.MessageMediaKindPoll && msg.Media.Poll != nil {
+				ids = append(ids, msg.Media.Poll.ID)
+			}
+		}
+		matched, err := filterPollMessages(ids)
+		if err != nil {
+			return nil, internalErr()
+		}
+		filtered := history
+		filtered.Messages = filtered.Messages[:0]
+		for _, msg := range history.Messages {
+			if msg.Media != nil && msg.Media.Kind == domain.MessageMediaKindPoll && msg.Media.Poll != nil && matched[msg.Media.Poll.ID] {
+				filtered.Messages = append(filtered.Messages, msg)
+			}
+		}
+		filtered.Count = len(filtered.Messages)
+		return r.tgChannelHistoryMessages(ctx, userID, filtered), nil
+	case domain.PeerTypeUser:
+		if r.deps.Messages == nil {
+			return &tg.MessagesMessages{Chats: r.chatsForInputPeer(ctx, userID, req.Peer)}, nil
+		}
+		list, err := r.deps.Messages.GetHistory(ctx, userID, domain.MessageFilter{
+			HasPeer:   true,
+			Peer:      peer,
+			OffsetID:  req.OffsetID,
+			AddOffset: domain.ClampMessageHistoryAddOffset(req.AddOffset),
+			Limit:     limit,
+			MaxID:     req.MaxID,
+			MinID:     req.MinID,
+		})
+		if err != nil {
+			return nil, internalErr()
+		}
+		list = r.enrichMessageList(ctx, userID, list)
+		ids := make([]int64, 0, len(list.Messages))
+		for _, msg := range list.Messages {
+			if msg.Media != nil && msg.Media.Kind == domain.MessageMediaKindPoll && msg.Media.Poll != nil {
+				ids = append(ids, msg.Media.Poll.ID)
+			}
+		}
+		matched, err := filterPollMessages(ids)
+		if err != nil {
+			return nil, internalErr()
+		}
+		filtered := list
+		filtered.Messages = filtered.Messages[:0]
+		for _, msg := range list.Messages {
+			if msg.Media != nil && msg.Media.Kind == domain.MessageMediaKindPoll && msg.Media.Poll != nil && matched[msg.Media.Poll.ID] {
+				filtered.Messages = append(filtered.Messages, msg)
+			}
+		}
+		filtered.Count = len(filtered.Messages)
+		return r.tgMessagesMessages(ctx, userID, filtered), nil
+	default:
+		return nil, peerIDInvalidErr()
+	}
 }
 
 func (r *Router) onMessagesReadPollVotes(ctx context.Context, req *tg.MessagesReadPollVotesRequest) (*tg.MessagesAffectedHistory, error) {
@@ -287,11 +509,18 @@ func (r *Router) onMessagesReadPollVotes(ctx context.Context, req *tg.MessagesRe
 	if err != nil {
 		return nil, internalErr()
 	}
-	if _, err := r.checkedDomainPeerFromInputPeer(ctx, userID, req.Peer); err != nil {
+	peer, err := r.checkedDomainPeerFromInputPeer(ctx, userID, req.Peer)
+	if err != nil {
 		return nil, err
 	}
-	if topMsgID, ok := req.GetTopMsgID(); ok && (topMsgID < 0 || topMsgID > domain.MaxMessageBoxID) {
+	topMsgID, hasTopMsgID := req.GetTopMsgID()
+	if hasTopMsgID && (topMsgID < 0 || topMsgID > domain.MaxMessageBoxID) {
 		return nil, messageIDInvalidErr()
+	}
+	if unread, ok := r.deps.Polls.(PollUnreadVotesService); ok && r.deps.Polls != nil {
+		if err := unread.SetPollVotesReadDate(ctx, userID, peer, topMsgID, int(r.clock.Now().Unix())); err != nil {
+			return nil, internalErr()
+		}
 	}
 	return r.affectedHistory(ctx, authKeyID, userID, 0)
 }

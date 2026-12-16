@@ -423,6 +423,14 @@ type BotsService interface {
 	PutWebViewCustomMethodQuery(ctx context.Context, botUserID, userID int64, method, paramsJSON string) (domain.BotWebViewCustomMethodQuery, error)
 }
 
+// BotDefaultAdminRightsService is the optional extension capability of
+// BotsService backing bots.setBot{Broadcast,Group}DefaultAdminRights (the same
+// stored defaults as Bot API setMyDefaultAdministratorRights/getMy...).
+type BotDefaultAdminRightsService interface {
+	SetBotDefaultAdminRights(ctx context.Context, botUserID int64, forChannels bool, rights domain.ChannelAdminRights) error
+	GetBotDefaultAdminRights(ctx context.Context, botUserID int64, forChannels bool) (domain.ChannelAdminRights, bool, error)
+}
+
 // ServiceBotCallbacks answers inline-button clicks for the built-in bots that run
 // inside this process (@verifybot and friends); app/bots implements it.
 //
@@ -523,6 +531,22 @@ type AccountService interface {
 	ListSavedMusicIDs(ctx context.Context, userID int64, limit int) ([]int64, error)
 	ListSavedMusic(ctx context.Context, userID int64, offset, limit int) (domain.SavedMusicList, error)
 	GetSavedMusicByIDs(ctx context.Context, userID int64, ids []int64) (domain.SavedMusicList, error)
+}
+
+// AccountAppearanceService is an optional AccountService extension for saved
+// notification sounds, saved/installed wallpapers and custom wallpaper uploads.
+type AccountAppearanceService interface {
+	SaveRingtone(ctx context.Context, userID, documentID int64, unsave bool) error
+	ListRingtoneIDs(ctx context.Context, userID int64, limit int) ([]int64, error)
+	SaveWallPaper(ctx context.Context, userID int64, ref domain.AccountWallPaperRef, settings domain.AccountWallPaperSettings, unsave bool) error
+	RemoveSavedWallPaper(ctx context.Context, userID int64, ref domain.AccountWallPaperRef) error
+	InstallWallPaper(ctx context.Context, userID int64, ref domain.AccountWallPaperRef, settings domain.AccountWallPaperSettings) error
+	ResetWallPapers(ctx context.Context, userID int64) error
+	ListSavedWallPapers(ctx context.Context, userID int64) ([]domain.SavedWallPaper, error)
+	CreateCustomWallPaper(ctx context.Context, wallpaper domain.CustomWallPaper) error
+	GetCustomWallPaper(ctx context.Context, id, accessHash int64) (domain.CustomWallPaper, bool, error)
+	GetCustomWallPaperBySlug(ctx context.Context, slug string) (domain.CustomWallPaper, bool, error)
+	ListCustomWallPapersByCreator(ctx context.Context, userID int64) ([]domain.CustomWallPaper, error)
 }
 
 // AccountBusinessAutomationService is an optional extension for account business
@@ -798,6 +822,13 @@ type StoriesService interface {
 	TogglePinned(ctx context.Context, userID int64, peer domain.Peer, ids []int, pinned bool, date int) (domain.StoryMutationResult, error)
 	TogglePinnedToTop(ctx context.Context, userID int64, peer domain.Peer, ids []int) error
 	TogglePeerStoriesHidden(ctx context.Context, viewerUserID int64, peer domain.Peer, hidden bool) error
+	ToggleAllStoriesHidden(ctx context.Context, viewerUserID int64, hidden bool, now int) error
+	ListStoryAlbums(ctx context.Context, owner domain.Peer) ([]domain.StoryAlbum, error)
+	GetAlbumStories(ctx context.Context, viewerUserID int64, owner domain.Peer, albumID, offset, limit, now int) (domain.StoryList, error)
+	CreateStoryAlbum(ctx context.Context, userID int64, req domain.StoryAlbumCreateRequest) (domain.StoryAlbum, error)
+	UpdateStoryAlbum(ctx context.Context, userID int64, req domain.StoryAlbumUpdateRequest) (domain.StoryAlbum, error)
+	ReorderStoryAlbums(ctx context.Context, userID int64, owner domain.Peer, order []int) error
+	DeleteStoryAlbum(ctx context.Context, userID int64, owner domain.Peer, albumID int) error
 	CanSendStory(ctx context.Context, viewerUserID int64, peer domain.Peer) (int, error)
 }
 
@@ -1627,6 +1658,21 @@ type PollsService interface {
 	CreatePoll(ctx context.Context, def domain.PollDefinition) error
 	GetPollDefinition(ctx context.Context, pollID int64) (domain.PollDefinition, bool, error)
 	ListPollVotes(ctx context.Context, req domain.PollVotesListRequest) (domain.PollVotesList, error)
+}
+
+// PollOpenAnswersService is the optional PollsService capability for
+// addPollAnswer/deletePollAnswer on polls created with open_answers.
+type PollOpenAnswersService interface {
+	AddPollOption(ctx context.Context, pollID int64, option []byte) (domain.PollDefinition, error)
+	RemovePollOption(ctx context.Context, pollID int64, option []byte) (domain.PollDefinition, error)
+}
+
+// PollUnreadVotesService is the optional PollsService capability for
+// messages.getUnreadPollVotes / messages.readPollVotes.
+type PollUnreadVotesService interface {
+	GetPollVotesReadDate(ctx context.Context, userID int64, peer domain.Peer, topMsgID int) (int, error)
+	SetPollVotesReadDate(ctx context.Context, userID int64, peer domain.Peer, topMsgID, date int) error
+	PollVoteCountAfter(ctx context.Context, pollIDs []int64, after int) (map[int64]int, error)
 }
 
 type LocalWalletCardStore interface {

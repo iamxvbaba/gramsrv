@@ -81,6 +81,10 @@ type DonationStore interface {
 	// ConfirmedUncreditedDeposits lists deposits sitting in
 	// DonationDepositConfirmed, ready to be priced and credited.
 	ConfirmedUncreditedDeposits(ctx context.Context, chainKey string, limit int) ([]domain.DonationDeposit, error)
+	// OrphanDonationDeposit marks a pending or confirmed deposit as orphaned
+	// after a reorg removes or replaces its transaction. It returns true when
+	// the state transition happened; credited deposits are never changed.
+	OrphanDonationDeposit(ctx context.Context, depositID int64) (orphaned bool, err error)
 	// CreditDonationDeposit atomically credits the deposit's user with
 	// stars (via the Stars ledger, in the same transaction) and marks the
 	// deposit DonationDepositCredited. Idempotent: if the deposit is not in

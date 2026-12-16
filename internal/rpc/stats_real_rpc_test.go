@@ -94,7 +94,7 @@ func TestStatsRPCProjectsRealGraphsAndPublicForwardPages(t *testing.T) {
 	if err := json.Unmarshal([]byte(graph.JSON.Data), &payload); err != nil {
 		t.Fatalf("decode interactions graph: %v (%s)", err, graph.JSON.Data)
 	}
-	if len(payload.Columns) != 3 || payload.Colors["y0"] != "#4A90E2" {
+	if len(payload.Columns) != 4 || payload.Colors["y0"] != "#4A90E2" || payload.Colors["y2"] != "#F5A623" {
 		t.Fatalf("interactions graph payload = %+v", payload)
 	}
 	if _, ok := broadcast.LanguagesGraph.(*tg.StatsGraphError); !ok {

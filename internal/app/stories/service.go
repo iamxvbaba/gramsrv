@@ -57,7 +57,18 @@ func (s *Service) CreateStory(ctx context.Context, userID int64, req domain.Stor
 	if s == nil || s.stories == nil {
 		return domain.StoryCreateResult{}, domain.ErrStoryNotFound
 	}
-	return s.stories.CreateStory(ctx, req)
+	res, err := s.stories.CreateStory(ctx, req)
+	if err != nil {
+		return domain.StoryCreateResult{}, err
+	}
+	if len(req.Albums) > 0 {
+		story, err := s.stories.AttachStoryToAlbums(ctx, req.Owner, res.Story.ID, req.Albums)
+		if err != nil {
+			return domain.StoryCreateResult{}, err
+		}
+		res.Story = story
+	}
+	return res, nil
 }
 
 // UpsertStory stores a story snapshot. It is used by tests now and by the
@@ -316,6 +327,44 @@ func (s *Service) CanViewStoryStats(ctx context.Context, userID int64, peer doma
 	return s.authorizeStoryOwner(ctx, userID, peer, storyOwnerEdit)
 }
 
+// GetStats returns event-time story statistics from existing story_views and
+// public-forward rows. Story reaction dates are best-effort view-row dates
+// until Stats-B separates view and reaction timestamps.
+func (s *Service) GetStats(ctx context.Context, viewerUserID int64, req domain.StoryStatsRequest) (domain.StoryStats, error) {
+	if req.StoryID <= 0 || req.StoryID > domain.MaxStoryID || !req.Period.Valid() {
+		return domain.StoryStats{}, domain.ErrStoryIDInvalid
+	}
+	if err := s.CanViewStoryStats(ctx, viewerUserID, req.Owner); err != nil {
+		return domain.StoryStats{}, err
+	}
+	if s == nil || s.stories == nil {
+		return domain.StoryStats{}, domain.ErrStoryNotFound
+	}
+	provider, ok := s.stories.(store.StoryStatsStore)
+	if !ok {
+		return domain.StoryStats{}, domain.ErrStoryNotFound
+	}
+	req.ViewerUserID = viewerUserID
+	return provider.GetStoryStats(ctx, req)
+}
+
+// GetChannelStoryStats returns channel-owned story metrics/interactions used
+// by broadcast statistics when the channel store does not read stories itself.
+func (s *Service) GetChannelStoryStats(ctx context.Context, viewerUserID int64, req domain.ChannelStoryStatsRequest) (domain.ChannelStoryStats, error) {
+	if req.Owner.Type != domain.PeerTypeChannel || req.Owner.ID <= 0 || !req.Period.Valid() {
+		return domain.ChannelStoryStats{}, domain.ErrStoryPeerInvalid
+	}
+	if s == nil || s.stories == nil {
+		return domain.ChannelStoryStats{}, nil
+	}
+	provider, ok := s.stories.(store.ChannelStoryStatsStore)
+	if !ok {
+		return domain.ChannelStoryStats{}, nil
+	}
+	req.ViewerUserID = viewerUserID
+	return provider.GetChannelStoryStats(ctx, req)
+}
+
 func (s *Service) ListStoryViewerIDs(ctx context.Context, userID int64, owner domain.Peer, storyID, limit int) ([]int64, error) {
 	if err := validateStoryOwner(userID, owner); err != nil {
 		return nil, err
@@ -336,7 +385,7 @@ func (s *Service) EditStory(ctx context.Context, userID int64, req domain.StoryE
 	if req.ID <= 0 || req.ID > domain.MaxStoryID {
 		return domain.StoryEditResult{}, domain.ErrStoryIDInvalid
 	}
-	if !req.UpdateMedia && !req.UpdateCaption && !req.UpdatePrivacy && !req.UpdateMediaAreas {
+	if !req.UpdateMedia && !req.UpdateCaption && !req.UpdatePrivacy && !req.UpdateMediaAreas && !req.UpdateMusic {
 		return domain.StoryEditResult{}, domain.ErrStoryNotModified
 	}
 	if req.UpdateMedia && req.Media == nil {
@@ -395,6 +444,107 @@ func (s *Service) TogglePeerStoriesHidden(ctx context.Context, viewerUserID int6
 		return nil
 	}
 	return s.stories.SetPeerHidden(ctx, viewerUserID, peer, hidden)
+}
+
+func (s *Service) ToggleAllStoriesHidden(ctx context.Context, viewerUserID int64, hidden bool, now int) error {
+	if viewerUserID == 0 {
+		return domain.ErrStoryPeerInvalid
+	}
+	if s == nil || s.stories == nil {
+		return nil
+	}
+	return s.stories.SetAllStoriesHidden(ctx, viewerUserID, hidden, now)
+}
+
+func (s *Service) ListStoryAlbums(ctx context.Context, owner domain.Peer) ([]domain.StoryAlbum, error) {
+	if err := validateStoryOwnerPeer(owner); err != nil {
+		return nil, err
+	}
+	if s == nil || s.stories == nil {
+		return []domain.StoryAlbum{}, nil
+	}
+	return s.stories.ListStoryAlbums(ctx, owner)
+}
+
+func (s *Service) GetAlbumStories(ctx context.Context, viewerUserID int64, owner domain.Peer, albumID, offset, limit, now int) (domain.StoryList, error) {
+	if err := validateStoryOwnerPeer(owner); err != nil {
+		return domain.StoryList{}, err
+	}
+	if albumID <= 0 || albumID > domain.MaxStoryID {
+		return domain.StoryList{}, domain.ErrStoryIDInvalid
+	}
+	if offset < 0 || offset > domain.MaxStoryAlbumOffset {
+		return domain.StoryList{}, domain.ErrStoryOffsetInvalid
+	}
+	if limit < 0 || limit > domain.MaxStoryListLimit {
+		return domain.StoryList{}, domain.ErrStoryIDInvalid
+	}
+	if s == nil || s.stories == nil || viewerUserID == 0 {
+		return domain.StoryList{}, nil
+	}
+	return s.stories.GetStoryAlbumStories(ctx, viewerUserID, owner, albumID, offset, clampStoryLimit(limit), now)
+}
+
+func (s *Service) CreateStoryAlbum(ctx context.Context, userID int64, req domain.StoryAlbumCreateRequest) (domain.StoryAlbum, error) {
+	if err := s.authorizeStoryOwner(ctx, userID, req.Owner, storyOwnerEdit); err != nil {
+		return domain.StoryAlbum{}, err
+	}
+	if strings.TrimSpace(req.Title) == "" || len(req.Stories) > domain.MaxStoryIDs {
+		return domain.StoryAlbum{}, domain.ErrStoryIDInvalid
+	}
+	if s == nil || s.stories == nil {
+		return domain.StoryAlbum{}, domain.ErrStoryAlbumNotFound
+	}
+	return s.stories.CreateStoryAlbum(ctx, req)
+}
+
+func (s *Service) UpdateStoryAlbum(ctx context.Context, userID int64, req domain.StoryAlbumUpdateRequest) (domain.StoryAlbum, error) {
+	if err := s.authorizeStoryOwner(ctx, userID, req.Owner, storyOwnerEdit); err != nil {
+		return domain.StoryAlbum{}, err
+	}
+	if req.ID <= 0 || req.ID > domain.MaxStoryID {
+		return domain.StoryAlbum{}, domain.ErrStoryIDInvalid
+	}
+	if s == nil || s.stories == nil {
+		return domain.StoryAlbum{}, domain.ErrStoryAlbumNotFound
+	}
+	return s.stories.UpdateStoryAlbum(ctx, req)
+}
+
+func (s *Service) ReorderStoryAlbums(ctx context.Context, userID int64, owner domain.Peer, order []int) error {
+	if err := s.authorizeStoryOwner(ctx, userID, owner, storyOwnerEdit); err != nil {
+		return err
+	}
+	if len(order) > domain.MaxStoryAlbums {
+		return domain.ErrStoryIDInvalid
+	}
+	if s == nil || s.stories == nil {
+		return nil
+	}
+	return s.stories.ReorderStoryAlbums(ctx, owner, order)
+}
+
+func (s *Service) DeleteStoryAlbum(ctx context.Context, userID int64, owner domain.Peer, albumID int) error {
+	if err := s.authorizeStoryOwner(ctx, userID, owner, storyOwnerEdit); err != nil {
+		return err
+	}
+	if albumID <= 0 || albumID > domain.MaxStoryID {
+		return domain.ErrStoryIDInvalid
+	}
+	if s == nil || s.stories == nil {
+		return nil
+	}
+	return s.stories.DeleteStoryAlbum(ctx, owner, albumID)
+}
+
+func validateStoryOwnerPeer(owner domain.Peer) error {
+	switch owner.Type {
+	case domain.PeerTypeUser, domain.PeerTypeChannel:
+		if owner.ID > 0 {
+			return nil
+		}
+	}
+	return domain.ErrStoryPeerInvalid
 }
 
 func (s *Service) CanSendStory(ctx context.Context, viewerUserID int64, peer domain.Peer) (int, error) {

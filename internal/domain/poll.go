@@ -65,6 +65,7 @@ type MessagePoll struct {
 	PublicVoters          bool `json:"public_voters,omitempty"`
 	MultipleChoice        bool `json:"multiple_choice,omitempty"`
 	Quiz                  bool `json:"quiz,omitempty"`
+	OpenAnswers           bool `json:"open_answers,omitempty"`
 	RevotingDisabled      bool `json:"revoting_disabled,omitempty"`
 	ShuffleAnswers        bool `json:"shuffle_answers,omitempty"`
 	HideResultsUntilClose bool `json:"hide_results_until_close,omitempty"`
@@ -94,6 +95,7 @@ type MessagePollResults struct {
 	ViewerVoted      bool
 	Solution         string // sent only for a quiz and (viewer voted || closed)
 	SolutionEntities []MessageEntity
+	SolutionMedia    *MessageMedia
 }
 
 // PollDefinition is a polls authoritative table row: mutable state (closed) + server secrets + the option set needed for validation.
@@ -104,6 +106,7 @@ type PollDefinition struct {
 	PublicVoters          bool
 	MultipleChoice        bool
 	Quiz                  bool
+	OpenAnswers           bool
 	RevotingDisabled      bool
 	HideResultsUntilClose bool
 	Closed                bool
@@ -112,6 +115,7 @@ type PollDefinition struct {
 	CorrectOptions        [][]byte
 	Solution              string
 	SolutionEntities      []MessageEntity
+	SolutionMedia         *MessageMedia
 }
 
 // ClosedAt returns whether the poll should be considered closed at time now (explicitly closed or close_date passed).
@@ -233,6 +237,7 @@ func ResolvePollResults(def PollDefinition, agg PollAggregates, viewerUserID int
 	if reveal {
 		out.Solution = def.Solution
 		out.SolutionEntities = append([]MessageEntity(nil), def.SolutionEntities...)
+		out.SolutionMedia = def.SolutionMedia
 	}
 	return out
 }

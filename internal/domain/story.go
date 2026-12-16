@@ -27,6 +27,8 @@ const (
 	// MaxStoryPinnedToTop bounds stories.togglePinnedToTop. It matches the
 	// client default stories_pinned_to_top_count_max used by TDesktop/DrKLO.
 	MaxStoryPinnedToTop = 3
+	// MaxStoryAlbums bounds the number of story albums one owner may create.
+	MaxStoryAlbums = MaxStoryIDs
 	// MaxStoryPrivacyFanoutTargets bounds one privacy-change fanout candidate set.
 	MaxStoryPrivacyFanoutTargets = 5000
 	// MaxStorySendAsChannels bounds stories.getChatsToSend channel candidates.
@@ -63,6 +65,7 @@ var (
 	ErrStoryNotModified   = errors.New("story not modified")
 	ErrStoryOffsetInvalid = errors.New("story offset invalid")
 	ErrStoryPeriodInvalid = errors.New("story period invalid")
+	ErrStoryAlbumNotFound = errors.New("story album not found")
 )
 
 // ValidateStoryInteractionOffset validates stories.getStoryViewsList and
@@ -131,6 +134,8 @@ type Story struct {
 	Media            *MessageMedia
 	MediaAreas       []StoryMediaArea
 	Forward          *StoryForward
+	Albums           []int
+	Music            *Document
 	Views            StoryViews
 	SentReaction     *MessageReaction
 }
@@ -508,6 +513,8 @@ type StoryCreateRequest struct {
 	Media            *MessageMedia
 	MediaAreas       []StoryMediaArea
 	Forward          *StoryForward
+	Albums           []int
+	Music            *Document
 }
 
 // StoryCreateResult describes a sendStory mutation.
@@ -535,6 +542,38 @@ type StoryEditRequest struct {
 	UpdatePrivacy    bool
 	MediaAreas       []StoryMediaArea
 	UpdateMediaAreas bool
+	Music            *Document
+	UpdateMusic      bool
+}
+
+// StoryAlbum is one owner-scoped story album with ordered story membership.
+type StoryAlbum struct {
+	Owner     Peer
+	ID        int
+	Title     string
+	SortOrder int
+	StoryIDs  []int
+	IconPhoto *Photo
+	IconVideo *Document
+}
+
+// StoryAlbumCreateRequest creates an album for one owned peer.
+type StoryAlbumCreateRequest struct {
+	Owner   Peer
+	Title   string
+	Stories []int
+}
+
+// StoryAlbumUpdateRequest applies a partial story album mutation.
+type StoryAlbumUpdateRequest struct {
+	Owner         Peer
+	ID            int
+	Title         string
+	UpdateTitle   bool
+	DeleteStories []int
+	AddStories    []int
+	Order         []int
+	UpdateOrder   bool
 }
 
 // StoryEditResult describes a story edit and its previous visible facts.

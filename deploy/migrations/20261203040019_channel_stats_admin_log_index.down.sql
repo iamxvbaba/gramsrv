@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS public.channel_admin_log_events_stats_period_idx;

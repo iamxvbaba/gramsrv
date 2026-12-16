@@ -124,6 +124,10 @@ type ChannelStore struct {
 	// polls is the shared poll authority (the same instance as MessageStore); when nil the poll path is treated as not wired up.
 	polls            *PollStore
 	usernameRegistry *CollectibleUsernameStore
+	// storyStore/notifyStore are optional stats enrichments (story metrics and
+	// EnabledNotifications). Production PostgreSQL reads the same tables directly.
+	storyStore  *StoryStore
+	notifyStore *PasswordStore
 }
 
 // AttachPollStore injects the shared poll authority.
@@ -136,6 +140,23 @@ func (s *ChannelStore) AttachPollStore(polls *PollStore) {
 func (s *ChannelStore) AttachUsernameRegistry(registry *CollectibleUsernameStore) {
 	s.mu.Lock()
 	s.usernameRegistry = registry
+	s.mu.Unlock()
+}
+
+// AttachStoryStore enables broadcast stats story metrics and story pumps from
+// the memory StoryStore. PostgreSQL reads the shared stories tables directly.
+func (s *ChannelStore) AttachStoryStore(stories *StoryStore) {
+	s.mu.Lock()
+	s.storyStore = stories
+	s.mu.Unlock()
+}
+
+// AttachNotifySettingsStore enables EnabledNotifications resolution from the
+// memory PasswordStore's notify_settings map. When not attached, memory stats
+// resolve every active member as enabled, matching default unmuted semantics.
+func (s *ChannelStore) AttachNotifySettingsStore(notify *PasswordStore) {
+	s.mu.Lock()
+	s.notifyStore = notify
 	s.mu.Unlock()
 }
 

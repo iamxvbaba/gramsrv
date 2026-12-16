@@ -2026,6 +2026,121 @@ func TestStoryStorePinnedToTopOrder(t *testing.T) {
 	}
 }
 
+func TestStoryStoreAlbumsHiddenAllAndMusic(t *testing.T) {
+	ctx := context.Background()
+	store := NewStoryStore()
+	owner := domain.Peer{Type: domain.PeerTypeUser, ID: 1001}
+	viewerID := int64(2001)
+	photo := &domain.Photo{ID: 55, AccessHash: 5, Sizes: []domain.PhotoSize{{Kind: domain.PhotoSizeKindDefault, Type: "m", W: 100, H: 100, Size: 10}}}
+	video := &domain.Document{ID: 66, AccessHash: 6, MimeType: "video/mp4", Attributes: []domain.DocumentAttribute{{Kind: domain.DocAttrVideo, W: 100, H: 100, Duration: 10}}}
+	music := &domain.Document{ID: 77, AccessHash: 7, MimeType: "audio/mpeg", Attributes: []domain.DocumentAttribute{{Kind: domain.DocAttrAudio, Title: "Song"}}}
+	for _, story := range []domain.Story{
+		{Owner: owner, ID: 1, Date: 100, ExpireDate: 1000, Public: true, Media: &domain.MessageMedia{Kind: domain.MessageMediaKindPhoto, Photo: photo}},
+		{Owner: owner, ID: 2, Date: 101, ExpireDate: 1000, Public: true, Media: &domain.MessageMedia{Kind: domain.MessageMediaKindDocument, Document: video}, Music: music},
+	} {
+		if _, err := store.UpsertStory(ctx, domain.UpsertStoryRequest{Story: story}); err != nil {
+			t.Fatalf("upsert story %d: %v", story.ID, err)
+		}
+	}
+	album, err := store.CreateStoryAlbum(ctx, domain.StoryAlbumCreateRequest{Owner: owner, Title: "Fav", Stories: []int{1, 2}})
+	if err != nil {
+		t.Fatalf("create album: %v", err)
+	}
+	if album.ID != 1 || album.Title != "Fav" || !sameStoryIDs(album.StoryIDs, []int{1, 2}) || album.IconPhoto == nil || album.IconPhoto.ID != 55 {
+		t.Fatalf("created album = %+v, want id 1 fav stories 1,2 photo icon", album)
+	}
+	stories, err := store.GetStoriesByID(ctx, viewerID, owner, []int{1, 2}, 200)
+	if err != nil {
+		t.Fatalf("get stories by id: %v", err)
+	}
+	for _, story := range stories.Stories {
+		if !sameStoryIDs(story.Albums, []int{1}) {
+			t.Fatalf("story %d albums = %v, want [1]", story.ID, story.Albums)
+		}
+		if story.ID == 2 && (story.Music == nil || story.Music.ID != 77) {
+			t.Fatalf("story 2 music = %+v, want 77", story.Music)
+		}
+	}
+	page, err := store.GetStoryAlbumStories(ctx, viewerID, owner, 1, 0, 1, 200)
+	if err != nil {
+		t.Fatalf("get album stories page: %v", err)
+	}
+	if page.Count != 2 || !sameStoryIDs(storyIDs(page.Stories), []int{1}) {
+		t.Fatalf("album stories page = count %d %v, want count 2 [1]", page.Count, storyIDs(page.Stories))
+	}
+	page, err = store.GetStoryAlbumStories(ctx, viewerID, owner, 1, 1, 10, 200)
+	if err != nil {
+		t.Fatalf("get album stories second page: %v", err)
+	}
+	if page.Count != 2 || !sameStoryIDs(storyIDs(page.Stories), []int{2}) {
+		t.Fatalf("album stories second page = count %d %v, want count 2 [2]", page.Count, storyIDs(page.Stories))
+	}
+
+	update := domain.StoryAlbumUpdateRequest{Owner: owner, ID: 1, UpdateTitle: true, Title: "Travel", DeleteStories: []int{1}, AddStories: []int{1}, UpdateOrder: true, Order: []int{2, 1}}
+	album, err = store.UpdateStoryAlbum(ctx, update)
+	if err != nil {
+		t.Fatalf("update album: %v", err)
+	}
+	if album.Title != "Travel" || !sameStoryIDs(album.StoryIDs, []int{2, 1}) || album.IconVideo == nil || album.IconVideo.ID != 66 {
+		t.Fatalf("updated album = %+v, want title Travel stories 2,1 video icon", album)
+	}
+	second, err := store.CreateStoryAlbum(ctx, domain.StoryAlbumCreateRequest{Owner: owner, Title: "Second", Stories: []int{1}})
+	if err != nil {
+		t.Fatalf("create second album: %v", err)
+	}
+	if err := store.ReorderStoryAlbums(ctx, owner, []int{second.ID, album.ID}); err != nil {
+		t.Fatalf("reorder albums: %v", err)
+	}
+	albums, err := store.ListStoryAlbums(ctx, owner)
+	if err != nil {
+		t.Fatalf("list albums: %v", err)
+	}
+	if len(albums) != 2 || albums[0].ID != second.ID || albums[1].ID != album.ID {
+		t.Fatalf("albums after reorder = %+v, want second then first", albums)
+	}
+	if err := store.DeleteStoryAlbum(ctx, owner, album.ID); err != nil {
+		t.Fatalf("delete album: %v", err)
+	}
+	story, err := store.GetStoriesByID(ctx, viewerID, owner, []int{2}, 200)
+	if err != nil || len(story.Stories) != 1 || len(story.Stories[0].Albums) != 0 {
+		t.Fatalf("story after album delete = %+v, %v; want no albums", story, err)
+	}
+	if _, err := store.GetStoryAlbumStories(ctx, viewerID, owner, album.ID, 0, 10, 200); !errors.Is(err, domain.ErrStoryAlbumNotFound) {
+		t.Fatalf("deleted album stories err = %v, want ErrStoryAlbumNotFound", err)
+	}
+
+	edited, err := store.EditStory(ctx, domain.StoryEditRequest{Owner: owner, ID: 2, UpdateMusic: true, Music: nil})
+	if err != nil {
+		t.Fatalf("clear story music: %v", err)
+	}
+	if edited.Story.Music != nil || edited.Previous.Music == nil || edited.Previous.Music.ID != 77 || !edited.Story.Edited {
+		t.Fatalf("cleared music edit = %+v, want previous music and nil current", edited)
+	}
+
+	visible, err := store.ListActiveStories(ctx, viewerID, false, 200, 100)
+	if err != nil || visible.Count != 1 {
+		t.Fatalf("visible stories before hide all = %+v, %v; want count 1", visible, err)
+	}
+	if err := store.SetAllStoriesHidden(ctx, viewerID, true, 200); err != nil {
+		t.Fatalf("hide all stories: %v", err)
+	}
+	visible, err = store.ListActiveStories(ctx, viewerID, false, 200, 100)
+	if err != nil || visible.Count != 0 {
+		t.Fatalf("visible stories after hide all = %+v, %v; want empty", visible, err)
+	}
+	hidden, err := store.ListActiveStories(ctx, viewerID, true, 200, 100)
+	if err != nil || hidden.Count != 1 {
+		t.Fatalf("hidden stories after hide all = %+v, %v; want count 1", hidden, err)
+	}
+	if err := store.SetAllStoriesHidden(ctx, viewerID, false, 200); err != nil {
+		t.Fatalf("unhide all stories: %v", err)
+	}
+	visible, err = store.ListActiveStories(ctx, viewerID, false, 200, 100)
+	if err != nil || visible.Count != 1 {
+		t.Fatalf("visible stories after unhide all = %+v, %v; want count 1", visible, err)
+	}
+}
+
 func storyIDs(stories []domain.Story) []int {
 	out := make([]int, 0, len(stories))
 	for _, story := range stories {

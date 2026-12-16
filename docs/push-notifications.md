@@ -1,8 +1,8 @@
 # Push notifications (FCM / APNs)
 
-Status: **FCM, web push, Bark and ntfy implemented, pending upstream validation**;
-APNs designed but deliberately deferred (Bark/ntfy cover iOS without an operator
-Apple certificate). Tracking issue:
+Status: **FCM, native APNs, web push, Bark and ntfy implemented, pending
+upstream validation**; APNs requires operator-supplied Apple credentials and an
+iOS client rebuilt against the operator's bundle id. Tracking issue:
 [#98](https://github.com/iamxvbaba/gramsrv/issues/98). This document is the
 scoped design the issue owner asked for before a PR, kept in sync with the
 implementation.
@@ -17,6 +17,7 @@ Implementation map:
   `onAccountUnregisterDevice`), `internal/rpc/deps.go` (`Deps.PushTokens`).
 - Cipher: `internal/push/cipher.go` (MTProto-v2 push encryption).
 - FCM sender: `internal/push/fcm.go` (HTTP v1 + service-account OAuth2).
+- APNs sender: `internal/push/apns.go` (HTTP/2 + `.p8` ES256 provider JWT).
 - Web push sender: `internal/push/webpush.go` (RFC 8291/8188 aes128gcm +
   RFC 8292 VAPID).
 - Bark sender: `internal/push/bark.go`; ntfy sender: `internal/push/ntfy.go`.
@@ -56,13 +57,14 @@ In scope (this plan):
 - `account.registerDevice` / `unregisterDevice` semantics.
 - Config, docs, tests, and a fork-first validation rollout.
 
-Out of scope (documented, not built):
+Out of scope for the original plan (now implemented separately where noted):
 
-- APNs sender. It needs its own `apns.*` config, an Apple auth key/cert, and a
-  distinct payload/rebuild story. The sender interface is designed so APNs is a
-  second implementation later.
-- Web push, WebSocket push (`updateWebBrowserSettings` area).
-- iOS VoIP / `account.registerDevice` VoIP pushes.
+- APNs sender is implemented in `internal/push/apns.go` and enabled by the
+  `TELESRV_PUSH_APNS_*` settings below; it still needs an Apple key and an iOS
+  rebuild against the operator's bundle id.
+- Web push is implemented; WebSocket push (`updateWebBrowserSettings` area) is
+  not.
+- iOS VoIP / `account.registerDevice` VoIP pushes are not.
 
 ## 3. What exists in the code today
 
@@ -281,25 +283,27 @@ In `OutboxDispatcher` / `OfflinePushBridge`:
 - A push failure never blocks, fails, or retries the update row (delivery
   correctness stays with the durable outbox + `getDifference`).
 
-Not yet done: APNs.
-
 ## 9. APNs and the iOS alternatives
 
-A native APNs sender would use token-based auth (`.p8` key + key id + team id),
-`api.push.apple.com` HTTP/2, an `apns-topic`, and a `mutable-content` notification
-so the client's notification service extension can decrypt the same `p`. It
-requires an Apple key and an iOS rebuild, so it is left as a follow-up.
+Native APNs (token_type 1) is implemented in `internal/push/apns.go`: it signs
+an ES256 provider JWT from the operator's `.p8` key (`TELESRV_PUSH_APNS_KEY_FILE`,
+`_KEY_ID`, `_TEAM_ID`), posts over HTTP/2 to `api.push.apple.com` with
+`apns-topic` set to `TELESRV_PUSH_APNS_TOPIC`, and sends a `mutable-content`
+payload carrying the same MTProto-v2 encrypted `p` blob plus an `aps` alert
+fallback. `410` and `BadDeviceToken`/`Unregistered` responses map to
+`ErrTokenUnregistered` so the token row is removed. It still requires an Apple
+key and an iOS rebuild against the operator's bundle id.
 
-In the meantime iOS is covered **without an Apple certificate** by the Bark and
-ntfy senders (§7): the notification is shown by the Bark/ntfy app (which already
+iOS is also covered **without an Apple certificate** by the Bark and ntfy
+senders (§7): the notification is shown by the Bark/ntfy app (which already
 holds its own APNs entitlement), and its tap `url` can deep-link back into the
-patched client. Choose whichever app the operator prefers; both are configured
-independently.
+patched client. Choose whichever app the operator prefers; all three are
+configured independently.
 
 ## 10. Security and privacy
 
 - The service-account JSON is file-backed and never echoed or logged.
-- **FCM and web push** carry no plaintext server-side: the notification JSON is
+- **FCM, APNs and web push** carry no plaintext server-side: the notification JSON is
   sealed with the device `secret` (MTProto v2) or RFC 8291-encrypted, and only
   the client decrypts it.
 - **Bark and ntfy are plaintext relays.** Their payload carries the notification

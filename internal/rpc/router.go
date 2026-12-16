@@ -283,6 +283,12 @@ type Router struct {
 	// current session after a photo change (see photos.go
 	// pushSelfPhotoUpdateToCurrentSession); <=0 pushes synchronously (for tests).
 	selfPhotoEchoPushDelay time.Duration
+	// supportInfo stores per-support-user help.editUserInfo content. The zero
+	// value sync.Map is usable without constructor initialization.
+	supportInfo sync.Map // userID(int64) -> tg.HelpUserInfo values (stored as domain.HelpUserInfo value)
+	// callJoinAs stores per-channel phone.saveDefaultGroupCallJoinAs choices as
+	// domain.Peer values (zero value usable).
+	callJoinAs sync.Map // channelID(int64) -> domain.Peer
 }
 
 type clientInfoSessionKey struct {
@@ -416,6 +422,7 @@ func New(cfg Config, deps Deps, log *zap.Logger, clk clock.Clock) *Router {
 	r.registerLayer235(d)
 	r.registerLayer236(d)
 	r.registerLayer237(d)
+	r.registerStage1Handlers(d)
 
 	r.dispatcher = d
 	return r

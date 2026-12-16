@@ -45,11 +45,21 @@ WHERE m.owner_user_id = $1::bigint
     )
   )
   AND (
-    NOT $15::boolean
-    OR m.media #>> '{service_action,kind}' = 'phone_call'
+    cardinality(COALESCE($15::smallint[], ARRAY[]::smallint[])) = 0
+    OR EXISTS (
+      SELECT 1
+      FROM message_box_media media_idx
+      WHERE media_idx.owner_user_id = m.owner_user_id
+        AND media_idx.box_id = m.box_id
+        AND media_idx.category = ANY($15::smallint[])
+    )
   )
   AND (
     NOT $16::boolean
+    OR m.media #>> '{service_action,kind}' = 'phone_call'
+  )
+  AND (
+    NOT $17::boolean
     OR (
       NOT m.outgoing
       AND m.media #>> '{service_action,kind}' = 'phone_call'
@@ -57,18 +67,18 @@ WHERE m.owner_user_id = $1::bigint
     )
   )
   AND (
-    $17::text = ''
-    OR (m.saved_peer_type = $17::text AND m.saved_peer_id = $18::bigint)
+    $18::text = ''
+    OR (m.saved_peer_type = $18::text AND m.saved_peer_id = $19::bigint)
   )
   AND (
-    cardinality($19::text[]) = 0
+    cardinality($20::text[]) = 0
     OR EXISTS (
       SELECT 1
       FROM saved_message_reaction_tags tag
       WHERE tag.user_id = m.owner_user_id
         AND tag.message_box_id = m.box_id
         AND (tag.reaction_type || ':' || tag.reaction_value)
-            = ANY($19::text[])
+            = ANY($20::text[])
     )
   )
 `
@@ -88,6 +98,7 @@ type CountMessagesByUserParams struct {
 	MinID                int32
 	PinnedOnly           bool
 	MusicOnly            bool
+	MediaCategories      []int16
 	PhoneCallsOnly       bool
 	MissedPhoneCallsOnly bool
 	SavedPeerType        string
@@ -114,6 +125,7 @@ func (q *Queries) CountMessagesByUser(ctx context.Context, arg CountMessagesByUs
 		arg.MinID,
 		arg.PinnedOnly,
 		arg.MusicOnly,
+		arg.MediaCategories,
 		arg.PhoneCallsOnly,
 		arg.MissedPhoneCallsOnly,
 		arg.SavedPeerType,
@@ -2419,11 +2431,21 @@ WHERE m.owner_user_id = $1::bigint
     )
   )
   AND (
-    NOT $15::boolean
-    OR m.media #>> '{service_action,kind}' = 'phone_call'
+    cardinality(COALESCE($15::smallint[], ARRAY[]::smallint[])) = 0
+    OR EXISTS (
+      SELECT 1
+      FROM message_box_media media_idx
+      WHERE media_idx.owner_user_id = m.owner_user_id
+        AND media_idx.box_id = m.box_id
+        AND media_idx.category = ANY($15::smallint[])
+    )
   )
   AND (
     NOT $16::boolean
+    OR m.media #>> '{service_action,kind}' = 'phone_call'
+  )
+  AND (
+    NOT $17::boolean
     OR (
       NOT m.outgoing
       AND m.media #>> '{service_action,kind}' = 'phone_call'
@@ -2431,27 +2453,27 @@ WHERE m.owner_user_id = $1::bigint
     )
   )
   AND (
-    $17::text = ''
-    OR (m.saved_peer_type = $17::text AND m.saved_peer_id = $18::bigint)
+    $18::text = ''
+    OR (m.saved_peer_type = $18::text AND m.saved_peer_id = $19::bigint)
   )
   AND (
-    cardinality($19::text[]) = 0
+    cardinality($20::text[]) = 0
     OR EXISTS (
       SELECT 1
       FROM saved_message_reaction_tags tag
       WHERE tag.user_id = m.owner_user_id
         AND tag.message_box_id = m.box_id
         AND (tag.reaction_type || ':' || tag.reaction_value)
-            = ANY($19::text[])
+            = ANY($20::text[])
     )
   )
   AND (
-    ($20::int > 0 AND m.message_date < $20::int)
-    OR ($20::int <= 0 AND ($21::int <= 0 OR m.box_id < $21::int))
+    ($21::int > 0 AND m.message_date < $21::int)
+    OR ($21::int <= 0 AND ($22::int <= 0 OR m.box_id < $22::int))
   )
 ORDER BY m.box_id DESC
-OFFSET GREATEST($22::int, 0)
-LIMIT $23::int
+OFFSET GREATEST($23::int, 0)
+LIMIT $24::int
 `
 
 type ListMessagesBackwardParams struct {
@@ -2469,6 +2491,7 @@ type ListMessagesBackwardParams struct {
 	MinID                int32
 	PinnedOnly           bool
 	MusicOnly            bool
+	MediaCategories      []int16
 	PhoneCallsOnly       bool
 	MissedPhoneCallsOnly bool
 	SavedPeerType        string
@@ -2581,6 +2604,7 @@ func (q *Queries) ListMessagesBackward(ctx context.Context, arg ListMessagesBack
 		arg.MinID,
 		arg.PinnedOnly,
 		arg.MusicOnly,
+		arg.MediaCategories,
 		arg.PhoneCallsOnly,
 		arg.MissedPhoneCallsOnly,
 		arg.SavedPeerType,
@@ -2811,11 +2835,21 @@ base AS NOT MATERIALIZED (
       )
     )
     AND (
-      NOT $19::boolean
-      OR m.media #>> '{service_action,kind}' = 'phone_call'
+      cardinality(COALESCE($19::smallint[], ARRAY[]::smallint[])) = 0
+      OR EXISTS (
+        SELECT 1
+        FROM message_box_media media_idx
+        WHERE media_idx.owner_user_id = m.owner_user_id
+          AND media_idx.box_id = m.box_id
+          AND media_idx.category = ANY($19::smallint[])
+      )
     )
     AND (
       NOT $20::boolean
+      OR m.media #>> '{service_action,kind}' = 'phone_call'
+    )
+    AND (
+      NOT $21::boolean
       OR (
         NOT m.outgoing
         AND m.media #>> '{service_action,kind}' = 'phone_call'
@@ -2823,18 +2857,18 @@ base AS NOT MATERIALIZED (
       )
     )
     AND (
-      $21::text = ''
-      OR (m.saved_peer_type = $21::text AND m.saved_peer_id = $22::bigint)
+      $22::text = ''
+      OR (m.saved_peer_type = $22::text AND m.saved_peer_id = $23::bigint)
     )
     AND (
-      cardinality($23::text[]) = 0
+      cardinality($24::text[]) = 0
       OR EXISTS (
         SELECT 1
         FROM saved_message_reaction_tags tag
         WHERE tag.user_id = m.owner_user_id
           AND tag.message_box_id = m.box_id
           AND (tag.reaction_type || ':' || tag.reaction_value)
-              = ANY($23::text[])
+              = ANY($24::text[])
       )
     )
 ),
@@ -3002,6 +3036,7 @@ type ListMessagesByUserParams struct {
 	MinID                int32
 	PinnedOnly           bool
 	MusicOnly            bool
+	MediaCategories      []int16
 	PhoneCallsOnly       bool
 	MissedPhoneCallsOnly bool
 	SavedPeerType        string
@@ -3107,6 +3142,7 @@ func (q *Queries) ListMessagesByUser(ctx context.Context, arg ListMessagesByUser
 		arg.MinID,
 		arg.PinnedOnly,
 		arg.MusicOnly,
+		arg.MediaCategories,
 		arg.PhoneCallsOnly,
 		arg.MissedPhoneCallsOnly,
 		arg.SavedPeerType,

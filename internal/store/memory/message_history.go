@@ -303,6 +303,10 @@ func filterMessageList(messages []domain.Message, filter domain.MessageFilter) d
 	for _, id := range filter.PeerIDs {
 		peerIDs[id] = struct{}{}
 	}
+	var mediaCategories map[domain.MediaCategory]bool
+	if len(filter.MediaCategories) > 0 {
+		mediaCategories = mediaCategorySet(filter.MediaCategories)
+	}
 	base := make([]domain.Message, 0, len(messages))
 	for _, msg := range messages {
 		if filter.HasPeer && msg.Peer != filter.Peer {
@@ -340,6 +344,12 @@ func filterMessageList(messages []domain.Message, filter domain.MessageFilter) d
 		if filter.MusicOnly && !msg.Media.IsMusic() {
 			continue
 		}
+		if filter.PhoneCallsOnly && !messageIsPhoneCall(msg, filter.MissedPhoneCallsOnly) {
+			continue
+		}
+		if len(mediaCategories) > 0 && !mediaCategoryMatches(msg.Media, msg.Entities, mediaCategories) {
+			continue
+		}
 		if filter.SavedPeer.ID != 0 && msg.SavedPeer != filter.SavedPeer {
 			continue
 		}
@@ -366,6 +376,18 @@ func filterMessageList(messages []domain.Message, filter domain.MessageFilter) d
 		Count:    len(base),
 		Hash:     messageListHash(base),
 	}
+}
+
+func messageIsPhoneCall(msg domain.Message, missedOnly bool) bool {
+	if msg.Media == nil || msg.Media.ServiceAction == nil ||
+		msg.Media.ServiceAction.Kind != domain.MessageServiceActionPhoneCall {
+		return false
+	}
+	if !missedOnly {
+		return true
+	}
+	call := msg.Media.ServiceAction.Call
+	return !msg.Out && call != nil && call.Reason == string(domain.PhoneCallDiscardReasonMissed)
 }
 
 func messageHasAnySavedTag(msg domain.Message, wanted []domain.MessageReaction) bool {

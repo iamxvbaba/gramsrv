@@ -318,6 +318,22 @@ FROM donation_deposits WHERE chain_key = $1 AND status = 'confirmed' ORDER BY id
 	return scanDonationDeposits(rows)
 }
 
+// OrphanDonationDeposit makes the reorg transition terminal without ever
+// touching a credited row, so Stars can never be credited for a reorged-out
+// transaction or double-credited after the transition.
+func (s *DonationStore) OrphanDonationDeposit(ctx context.Context, depositID int64) (bool, error) {
+	if depositID <= 0 {
+		return false, domain.ErrDonationDepositInvalid
+	}
+	result, err := s.db.Exec(ctx, `
+UPDATE donation_deposits SET status = 'orphaned'
+WHERE id = $1 AND status IN ('pending', 'confirmed')`, depositID)
+	if err != nil {
+		return false, fmt.Errorf("orphan donation deposit: %w", err)
+	}
+	return result.RowsAffected() > 0, nil
+}
+
 // CreditDonationDeposit is the only place a deposit's stars_credited is ever
 // written, guarded by the WHERE status='confirmed' below: a deposit already
 // credited (or somehow orphaned) matches zero rows, so a duplicate watcher

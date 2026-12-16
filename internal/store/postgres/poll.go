@@ -48,13 +48,21 @@ func (s *PollStore) CreatePoll(ctx context.Context, def domain.PollDefinition) e
 	if err != nil {
 		return fmt.Errorf("marshal poll solution entities: %w", err)
 	}
+	solutionMedia := "{}"
+	if def.SolutionMedia != nil {
+		raw, err := json.Marshal(def.SolutionMedia)
+		if err != nil {
+			return fmt.Errorf("marshal poll solution media: %w", err)
+		}
+		solutionMedia = string(raw)
+	}
 	if _, err := s.db.Exec(ctx, `
 INSERT INTO polls (
-  poll_id, creator_user_id, multiple_choice, quiz, public_voters, revoting_disabled, hide_results,
-  closed, close_period, close_date, options, correct_options, solution, solution_entities
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-		def.ID, def.CreatorUserID, def.MultipleChoice, def.Quiz, def.PublicVoters, def.RevotingDisabled, def.HideResultsUntilClose,
-		def.Closed, int32(def.ClosePeriod), int32(def.CloseDate), options, correct, def.Solution, solutionEntities,
+  poll_id, creator_user_id, multiple_choice, quiz, open_answers, public_voters, revoting_disabled, hide_results,
+  closed, close_period, close_date, options, correct_options, solution, solution_entities, solution_media
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+		def.ID, def.CreatorUserID, def.MultipleChoice, def.Quiz, def.OpenAnswers, def.PublicVoters, def.RevotingDisabled, def.HideResultsUntilClose,
+		def.Closed, int32(def.ClosePeriod), int32(def.CloseDate), options, correct, def.Solution, solutionEntities, solutionMedia,
 	); err != nil {
 		return fmt.Errorf("insert poll: %w", err)
 	}
@@ -132,6 +140,78 @@ LIMIT $%d`, optionFilter, offsetFilter, len(args)), args...)
 	return out, nil
 }
 
+// AddPollOption appends an option to an open-answers poll definition.
+func (s *PollStore) AddPollOption(ctx context.Context, pollID int64, option []byte) (domain.PollDefinition, error) {
+	return s.updateOpenAnswerOptions(ctx, pollID, option, true)
+}
+
+// RemovePollOption removes an option from an open-answers poll definition.
+func (s *PollStore) RemovePollOption(ctx context.Context, pollID int64, option []byte) (domain.PollDefinition, error) {
+	return s.updateOpenAnswerOptions(ctx, pollID, option, false)
+}
+
+func (s *PollStore) updateOpenAnswerOptions(ctx context.Context, pollID int64, option []byte, add bool) (domain.PollDefinition, error) {
+	if pollID == 0 || len(option) == 0 {
+		return domain.PollDefinition{}, domain.ErrPollInvalid
+	}
+	var out domain.PollDefinition
+	err := withTx(ctx, s.db, "update poll open options", func(tx pgx.Tx) error {
+		defs, err := loadPollDefinitions(ctx, tx, []int64{pollID}, true)
+		if err != nil {
+			return err
+		}
+		def, ok := defs[pollID]
+		if !ok {
+			return domain.ErrPollNotFound
+		}
+		if !def.OpenAnswers {
+			return domain.ErrPollInvalid
+		}
+		if def.Closed {
+			return domain.ErrPollClosed
+		}
+		if add {
+			if def.HasOption(option) || len(def.Options) >= domain.MaxPollAnswers {
+				return domain.ErrPollOptionInvalid
+			}
+			def.Options = append(def.Options, append([]byte(nil), option...))
+		} else {
+			found := false
+			options := make([][]byte, 0, len(def.Options))
+			for _, existing := range def.Options {
+				if string(existing) == string(option) {
+					found = true
+					continue
+				}
+				options = append(options, existing)
+			}
+			if !found {
+				return domain.ErrPollOptionInvalid
+			}
+			def.Options = options
+		}
+		encoded, err := json.Marshal(def.Options)
+		if err != nil {
+			return fmt.Errorf("marshal poll options: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE polls SET options = $2 WHERE poll_id = $1`, pollID, encoded); err != nil {
+			return fmt.Errorf("update poll open options: %w", err)
+		}
+		if !add {
+			encodedOption := base64.StdEncoding.EncodeToString(option)
+			if _, err := tx.Exec(ctx, `DELETE FROM poll_votes WHERE poll_id = $1 AND options ? $2`, pollID, encodedOption); err != nil {
+				return fmt.Errorf("delete poll votes for removed option: %w", err)
+			}
+		}
+		out = def
+		return nil
+	})
+	if err != nil {
+		return domain.PollDefinition{}, err
+	}
+	return out, nil
+}
+
 // loadPollDefinitions loads authoritative definitions in bulk; locks rows when forUpdate (used by the vote/close transactions).
 func loadPollDefinitions(ctx context.Context, db sqlcgen.DBTX, pollIDs []int64, forUpdate bool) (map[int64]domain.PollDefinition, error) {
 	if len(pollIDs) == 0 {
@@ -142,8 +222,8 @@ func loadPollDefinitions(ctx context.Context, db sqlcgen.DBTX, pollIDs []int64, 
 		suffix = " FOR UPDATE"
 	}
 	rows, err := db.Query(ctx, `
-SELECT poll_id, creator_user_id, multiple_choice, quiz, public_voters, revoting_disabled, hide_results,
-       closed, close_period, close_date, options::text, correct_options::text, solution, solution_entities::text
+SELECT poll_id, creator_user_id, multiple_choice, quiz, open_answers, public_voters, revoting_disabled, hide_results,
+       closed, close_period, close_date, options::text, correct_options::text, solution, solution_entities::text, solution_media::text
 FROM polls
 WHERE poll_id = ANY($1)`+suffix, pollIDs)
 	if err != nil {
@@ -154,9 +234,9 @@ WHERE poll_id = ANY($1)`+suffix, pollIDs)
 	for rows.Next() {
 		var def domain.PollDefinition
 		var closePeriod, closeDate int32
-		var optionsJSON, correctJSON, solutionEntitiesJSON string
-		if err := rows.Scan(&def.ID, &def.CreatorUserID, &def.MultipleChoice, &def.Quiz, &def.PublicVoters, &def.RevotingDisabled, &def.HideResultsUntilClose,
-			&def.Closed, &closePeriod, &closeDate, &optionsJSON, &correctJSON, &def.Solution, &solutionEntitiesJSON); err != nil {
+		var optionsJSON, correctJSON, solutionEntitiesJSON, solutionMediaJSON string
+		if err := rows.Scan(&def.ID, &def.CreatorUserID, &def.MultipleChoice, &def.Quiz, &def.OpenAnswers, &def.PublicVoters, &def.RevotingDisabled, &def.HideResultsUntilClose,
+			&def.Closed, &closePeriod, &closeDate, &optionsJSON, &correctJSON, &def.Solution, &solutionEntitiesJSON, &solutionMediaJSON); err != nil {
 			return nil, fmt.Errorf("scan poll definition: %w", err)
 		}
 		def.ClosePeriod = int(closePeriod)
@@ -169,6 +249,15 @@ WHERE poll_id = ANY($1)`+suffix, pollIDs)
 		}
 		if def.SolutionEntities, err = decodeMessageEntities(solutionEntitiesJSON); err != nil {
 			return nil, fmt.Errorf("decode poll solution entities: %w", err)
+		}
+		if solutionMediaJSON != "" && solutionMediaJSON != "{}" && solutionMediaJSON != "null" {
+			var media domain.MessageMedia
+			if err := json.Unmarshal([]byte(solutionMediaJSON), &media); err != nil {
+				return nil, fmt.Errorf("decode poll solution media: %w", err)
+			}
+			if !media.IsZero() {
+				def.SolutionMedia = &media
+			}
 		}
 		out[def.ID] = def
 	}
@@ -414,6 +503,73 @@ func decodePollOptions(raw string) ([][]byte, error) {
 	var out [][]byte
 	if err := json.Unmarshal([]byte(raw), &out); err != nil {
 		return nil, fmt.Errorf("decode poll options: %w", err)
+	}
+	return out, nil
+}
+
+func (s *PollStore) GetPollVotesReadDate(ctx context.Context, userID int64, peer domain.Peer, topMsgID int) (int, error) {
+	if userID == 0 || peer.ID == 0 {
+		return 0, nil
+	}
+	var readUntil int32
+	err := s.db.QueryRow(ctx, `
+SELECT read_until FROM poll_vote_reads
+WHERE user_id = $1 AND peer_type = $2 AND peer_id = $3 AND top_msg_id = $4`,
+		userID, string(peer.Type), peer.ID, int32(topMsgID)).Scan(&readUntil)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("get poll votes read date: %w", err)
+	}
+	return int(readUntil), nil
+}
+
+func (s *PollStore) SetPollVotesReadDate(ctx context.Context, userID int64, peer domain.Peer, topMsgID, date int) error {
+	if userID == 0 || peer.ID == 0 {
+		return nil
+	}
+	if date < 0 {
+		date = 0
+	}
+	if _, err := s.db.Exec(ctx, `
+INSERT INTO poll_vote_reads (user_id, peer_type, peer_id, top_msg_id, read_until)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (user_id, peer_type, peer_id, top_msg_id) DO UPDATE SET
+    read_until = GREATEST(poll_vote_reads.read_until, EXCLUDED.read_until),
+    updated_at = now()`,
+		userID, string(peer.Type), peer.ID, int32(topMsgID), int32(date)); err != nil {
+		return fmt.Errorf("set poll votes read date: %w", err)
+	}
+	return nil
+}
+
+func (s *PollStore) PollVoteCountAfter(ctx context.Context, pollIDs []int64, after int) (map[int64]int, error) {
+	out := make(map[int64]int, len(pollIDs))
+	if len(pollIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.Query(ctx, `
+SELECT poll_id, COUNT(*)::int
+FROM poll_votes
+WHERE poll_id = ANY($1) AND vote_date > $2
+GROUP BY poll_id`, pollIDs, int32(after))
+	if err != nil {
+		return nil, fmt.Errorf("count unread poll votes: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pollID int64
+		var count int32
+		if err := rows.Scan(&pollID, &count); err != nil {
+			return nil, fmt.Errorf("scan unread poll votes: %w", err)
+		}
+		if count > 0 {
+			out[pollID] = int(count)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate unread poll votes: %w", err)
 	}
 	return out, nil
 }

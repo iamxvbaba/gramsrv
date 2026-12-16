@@ -28,6 +28,15 @@ type MediaEditGatewayService interface {
 	BotAPIStopMessageLiveLocation(ctx context.Context, botID, chatID int64, messageID int, setReplyMarkup bool, markup *domain.MessageReplyMarkup) (domain.Message, error)
 }
 
+// InlineMediaEditGatewayService exposes media and live-location edits for an
+// inline message addressed by inline_message_id. The production Router edits
+// the same private/channel inline message as messages.editInlineBotMessage.
+type InlineMediaEditGatewayService interface {
+	BotAPIEditInlineMessageMedia(ctx context.Context, botID int64, inlineMessageID domain.BotInlineMessageID, kind string, file domain.BotAPIFileInput, caption string, entities []domain.MessageEntity, setReplyMarkup bool, markup *domain.MessageReplyMarkup) (bool, error)
+	BotAPIEditInlineMessageLiveLocation(ctx context.Context, botID int64, inlineMessageID domain.BotInlineMessageID, lat, long, horizontalAccuracy float64, heading, proximityRadius int, setReplyMarkup bool, markup *domain.MessageReplyMarkup) (bool, error)
+	BotAPIStopInlineMessageLiveLocation(ctx context.Context, botID int64, inlineMessageID domain.BotInlineMessageID, setReplyMarkup bool, markup *domain.MessageReplyMarkup) (bool, error)
+}
+
 type apiEditMediaEntry struct {
 	Type            string          `json:"type"`
 	Media           string          `json:"media"`
@@ -43,29 +52,33 @@ type apiEditMediaEntry struct {
 }
 
 func (h *handler) editMessageMedia(w http.ResponseWriter, r *http.Request, botID int64) {
-	gateway, ok := h.gateway.(MediaEditGatewayService)
-	if !ok {
-		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
-		return
-	}
 	values, files, err := requestValuesWithFiles(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, apiErrorDescription(err))
 		return
 	}
-	if strings.TrimSpace(values["inline_message_id"]) != "" {
-		writeAPIError(w, http.StatusBadRequest, "INLINE_MESSAGE_ID_UNSUPPORTED")
+	inline, isInline, inlineOK := inlineEditTarget(w, values)
+	if isInline && !inlineOK {
 		return
 	}
-	chatID, ok := parsePositiveOrNegativeID(values["chat_id"])
-	if !ok {
-		writeAPIError(w, http.StatusBadRequest, "CHAT_ID_INVALID")
-		return
-	}
-	messageID := apiInt(values["message_id"], 0)
-	if messageID <= 0 {
-		writeAPIError(w, http.StatusBadRequest, "MESSAGE_ID_INVALID")
-		return
+	var chatID int64
+	var messageID int
+	if !isInline {
+		if strings.TrimSpace(values["business_connection_id"]) != "" {
+			writeAPIError(w, http.StatusBadRequest, "BUSINESS_CONNECTION_INVALID")
+			return
+		}
+		var ok bool
+		chatID, ok = parsePositiveOrNegativeID(values["chat_id"])
+		if !ok {
+			writeAPIError(w, http.StatusBadRequest, "CHAT_ID_INVALID")
+			return
+		}
+		messageID = apiInt(values["message_id"], 0)
+		if messageID <= 0 {
+			writeAPIError(w, http.StatusBadRequest, "MESSAGE_ID_INVALID")
+			return
+		}
 	}
 	var entry apiEditMediaEntry
 	if err := json.Unmarshal([]byte(values["media"]), &entry); err != nil {
@@ -94,6 +107,25 @@ func (h *handler) editMessageMedia(w http.ResponseWriter, r *http.Request, botID
 		writeAPIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if isInline {
+		gateway, ok := h.gateway.(InlineMediaEditGatewayService)
+		if !ok {
+			writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
+			return
+		}
+		changed, err := gateway.BotAPIEditInlineMessageMedia(r.Context(), botID, inline, kind, file, caption, entities, setMarkup, markup)
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, apiErrorDescription(err))
+			return
+		}
+		writeAPIOK(w, changed)
+		return
+	}
+	gateway, ok := h.gateway.(MediaEditGatewayService)
+	if !ok {
+		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
+		return
+	}
 	msg, err := gateway.BotAPIEditMessageMedia(r.Context(), botID, chatID, messageID, kind, file, caption, entities, setMarkup, markup)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, apiErrorDescription(err))
@@ -103,19 +135,23 @@ func (h *handler) editMessageMedia(w http.ResponseWriter, r *http.Request, botID
 }
 
 func (h *handler) editMessageLiveLocation(w http.ResponseWriter, r *http.Request, botID int64) {
-	gateway, ok := h.gateway.(MediaEditGatewayService)
-	if !ok {
-		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
-		return
-	}
 	values, err := requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
 	}
-	chatID, messageID, ok := messageActionTarget(w, values)
-	if !ok {
+	inline, isInline, inlineOK := inlineEditTarget(w, values)
+	if isInline && !inlineOK {
 		return
+	}
+	var chatID int64
+	var messageID int
+	if !isInline {
+		var ok bool
+		chatID, messageID, ok = messageActionTarget(w, values)
+		if !ok {
+			return
+		}
 	}
 	lat, ok := botAPIFloat(values["latitude"])
 	if !ok {
@@ -150,6 +186,25 @@ func (h *handler) editMessageLiveLocation(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if isInline {
+		gateway, ok := h.gateway.(InlineMediaEditGatewayService)
+		if !ok {
+			writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
+			return
+		}
+		changed, err := gateway.BotAPIEditInlineMessageLiveLocation(r.Context(), botID, inline, lat, long, accuracy, heading, proximityRadius, setMarkup, markup)
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, apiErrorDescription(err))
+			return
+		}
+		writeAPIOK(w, changed)
+		return
+	}
+	gateway, ok := h.gateway.(MediaEditGatewayService)
+	if !ok {
+		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
+		return
+	}
 	msg, err := gateway.BotAPIEditMessageLiveLocation(r.Context(), botID, chatID, messageID, lat, long, accuracy, heading, proximityRadius, setMarkup, markup)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, apiErrorDescription(err))
@@ -159,23 +214,46 @@ func (h *handler) editMessageLiveLocation(w http.ResponseWriter, r *http.Request
 }
 
 func (h *handler) stopMessageLiveLocation(w http.ResponseWriter, r *http.Request, botID int64) {
-	gateway, ok := h.gateway.(MediaEditGatewayService)
-	if !ok {
-		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
-		return
-	}
 	values, err := requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
 	}
-	chatID, messageID, ok := messageActionTarget(w, values)
-	if !ok {
+	inline, isInline, inlineOK := inlineEditTarget(w, values)
+	if isInline && !inlineOK {
 		return
+	}
+	var chatID int64
+	var messageID int
+	if !isInline {
+		var ok bool
+		chatID, messageID, ok = messageActionTarget(w, values)
+		if !ok {
+			return
+		}
 	}
 	markup, setMarkup, err := optionalInlineReplyMarkup(values)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if isInline {
+		gateway, ok := h.gateway.(InlineMediaEditGatewayService)
+		if !ok {
+			writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
+			return
+		}
+		changed, err := gateway.BotAPIStopInlineMessageLiveLocation(r.Context(), botID, inline, setMarkup, markup)
+		if err != nil {
+			writeAPIError(w, http.StatusBadRequest, apiErrorDescription(err))
+			return
+		}
+		writeAPIOK(w, changed)
+		return
+	}
+	gateway, ok := h.gateway.(MediaEditGatewayService)
+	if !ok {
+		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
 	msg, err := gateway.BotAPIStopMessageLiveLocation(r.Context(), botID, chatID, messageID, setMarkup, markup)
