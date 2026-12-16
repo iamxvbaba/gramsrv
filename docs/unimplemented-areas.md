@@ -197,9 +197,12 @@ point-in-time baseline, and the method-gap guard test in
   additive period aggregates (`Members`, `Messages`, `ReactionsPerPost`) and
   the rollup `EnabledNotifications`/mute-history snapshot
   (`domain.AggregateChannelStatsRollupPeriod`), and PostgreSQL skips the
-  reaction-total, notification-history metadata, and notification-state
-  queries. Distinct/cohort period metrics, top/recent lists, partial boundary
-  days, and unavailable rollup days still use bounded direct queries.
+  reaction-total, notification-history metadata, notification-state, and
+  membership-replay queries when the rollup notification snapshot and mute
+  history are complete; languages are then aggregated directly from the active
+  membership ledger in SQL instead of materializing every member ID. Distinct/
+  cohort period metrics, top/recent lists, partial boundary days, and
+  unavailable rollup days still use bounded direct queries.
   Stats-only history retention is bounded by `TELESRV_STATS_RETENTION`
   (`62d..365d`, default 90 days): the retention worker prunes old
   `channel_stats_daily` rollups, expired `channel_stats_rollup_leases`, and old
@@ -859,7 +862,7 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 | Dark theme | Light/dark palette selection based on the `dark` flag and signed token bit | Palette selection based on `dark` flag | A (implemented 2026-12-16) |
 | `loadAsyncGraph` / `zoom_token` | Signed/bounded token encoding query parameters + zoom `X`, ownership/channel checks on every load, and a shared bounded-TTL `stats_graph_cache` result cache (`TELESRV_STATS_TOKEN_SECRET` enables cross-instance token validation; expired entries reclaimed by retention) | Signed/bounded token, validated ownership, DB-backed bounded cache; `statsGraphAsync` only if generation becomes asynchronous | B (implemented 2026-12-16) |
 | Period/zoom bounds | Official fixed 7-day window with equal previous period; max 31-day domain horizon; signed/expiring zoom tokens bound reloads to one UTC day and reject out-of-range/tampered/foreign/expired loads | Client-compatible period/zoom with bounded horizon and query budgets | A/B (implemented 2026-12-16) |
-| Large-channel scaling | Complete UTC-day buckets are served from `channel_stats_daily` rollups written by a lease-protected worker/explicit backfill; fully-covered day-aligned PostgreSQL periods skip direct day-bucket queries, and fully-covered current+previous aligned periods serve additive period aggregates (`Members`, `Messages`, `ReactionsPerPost`) plus the rollup notification snapshot from both stores while skipping reaction-total, notification-history metadata, and notification-state queries (verified by query-count delta). Distinct/cohort period metrics, top/recent lists, and partial boundary days still run bounded direct queries | Remaining cohort/distinct/top/recent period-level metrics and broader large-channel load/query budgets | B (day + additive-period fast path implemented 2026-12-16; partial) |
+| Large-channel scaling | Complete UTC-day buckets are served from `channel_stats_daily` rollups written by a lease-protected worker/explicit backfill; fully-covered day-aligned PostgreSQL periods skip direct day-bucket queries, and fully-covered current+previous aligned periods serve additive period aggregates (`Members`, `Messages`, `ReactionsPerPost`) plus the rollup notification snapshot from both stores while skipping reaction-total, notification-history metadata, notification-state, and (when snapshot+mute metadata are complete) membership-replay queries, with languages aggregated from the active ledger in SQL (verified by query-count delta). Distinct/cohort period metrics, top/recent lists, and partial boundary days still run bounded direct queries | Remaining cohort/distinct/top/recent period-level metrics and broader large-channel load/query budgets | B (day + additive-period fast path implemented 2026-12-16; partial) |
 | Retention/backfill | Explicit `RefreshChannelStatsRollups` backfill + worker refresh of recent days; async graph cache cleanup wired; `TELESRV_STATS_RETENTION` (`62d..365d`, default 90 days) drives bounded retention-worker cleanup of old `channel_stats_daily` rollups, expired `channel_stats_rollup_leases`, and old `poll_vote_events`; product source tables remain under owning feature retention rules | Stats-only horizon and safe bounded pruning (backfill API and cleanup implemented 2026-12-16) | B/C (implemented 2026-12-16) |
 
 ### 2.3 Required data model and telemetry changes (Stats-B)

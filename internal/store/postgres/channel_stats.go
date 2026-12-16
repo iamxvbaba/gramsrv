@@ -47,6 +47,9 @@ func (s *ChannelStore) GetChannelStats(ctx context.Context, req domain.ChannelSt
 					options.SkipNotifications = true
 					value := *aggregate.EnabledNotifications
 					options.EnabledNotifications = &value
+					if aggregate.MuteHistoryComplete {
+						options.SkipMembershipReplay = true
+					}
 				}
 			}
 		}
@@ -66,6 +69,7 @@ type channelStatsBuildOptions struct {
 	SkipDayBuckets       bool
 	SkipReactionTotals   bool
 	SkipNotifications    bool
+	SkipMembershipReplay bool
 	MuteHistoryComplete  bool
 	EnabledNotifications *domain.StatsPercentValue
 }
@@ -80,28 +84,34 @@ func (s *ChannelStore) buildChannelStats(ctx context.Context, channel domain.Cha
 	days, dayIndex := newPGStatsDays(req.Period)
 	previousMin := req.Period.PreviousMinDate()
 
-	membership, err := s.loadPGChannelMembershipStats(ctx, req, days)
-	if err != nil {
-		return domain.ChannelStats{}, err
-	}
-	stats.Members = domain.StatsValueAndPrev{
-		Current:  float64(membership.Current),
-		Previous: float64(membership.Previous),
-	}
-	activeMemberIDs := membership.ActiveUserIDs
-	for i := range days {
-		days[i].Members = membership.DayMembers[i]
-		days[i].NewMembers = membership.DayNew[i]
-		days[i].NewSources = membership.DaySources[i]
+	var activeMemberIDs []int64
+	var membership domain.ChannelMembershipReplay
+	if !options.SkipMembershipReplay {
+		var err error
+		membership, err = s.loadPGChannelMembershipStats(ctx, req, days)
+		if err != nil {
+			return domain.ChannelStats{}, err
+		}
+		stats.Members = domain.StatsValueAndPrev{
+			Current:  float64(membership.Current),
+			Previous: float64(membership.Previous),
+		}
+		activeMemberIDs = membership.ActiveUserIDs
+		for i := range days {
+			days[i].Members = membership.DayMembers[i]
+			days[i].NewMembers = membership.DayNew[i]
+			days[i].NewSources = membership.DaySources[i]
+		}
 	}
 	category := domain.ChannelNotifyScopeKind(channel)
 	var notifyUsers []int64
-	if !skipDayBuckets {
+	if !skipDayBuckets && !options.SkipMembershipReplay {
 		notifyUsers = membership.ActiveUserUnion()
 	}
 	muteComplete := options.MuteHistoryComplete
 	var muteEvents []domain.NotifySettingEvent
 	if !muteComplete {
+		var err error
 		muteComplete, muteEvents, err = s.loadPGNotifyHistory(ctx, req, channel.ID, category, notifyUsers)
 		if err != nil {
 			return domain.ChannelStats{}, err
@@ -132,7 +142,37 @@ func (s *ChannelStore) buildChannelStats(ctx context.Context, channel domain.Cha
 	}
 
 	languageCounts := make(map[string]int)
-	if len(activeMemberIDs) > 0 {
+	if options.SkipMembershipReplay {
+		languageRows, err := s.db.Query(ctx, `
+WITH latest AS (
+  SELECT DISTINCT ON (user_id) user_id, event_type
+  FROM channel_member_events
+  WHERE channel_id = $1 AND event_date < $2
+  ORDER BY user_id, event_date DESC, id DESC
+)
+SELECT COALESCE(u.language_code, ''), count(*)::int
+FROM latest
+LEFT JOIN users u ON u.id = latest.user_id
+WHERE latest.event_type = 'join'
+GROUP BY COALESCE(u.language_code, '')`, req.ChannelID, req.Period.MaxDate)
+		if err != nil {
+			return domain.ChannelStats{}, fmt.Errorf("query channel stats languages from membership ledger: %w", err)
+		}
+		for languageRows.Next() {
+			var language string
+			var count int
+			if err := languageRows.Scan(&language, &count); err != nil {
+				languageRows.Close()
+				return domain.ChannelStats{}, err
+			}
+			languageCounts[language] += count
+		}
+		if err := languageRows.Err(); err != nil {
+			languageRows.Close()
+			return domain.ChannelStats{}, err
+		}
+		languageRows.Close()
+	} else if len(activeMemberIDs) > 0 {
 		languageRows, err := s.db.Query(ctx, `
 SELECT COALESCE(u.language_code, ''), count(*)::int
 FROM unnest($1::bigint[]) AS active(user_id)

@@ -268,16 +268,24 @@ func TestChannelStatsRollupsPostgresPeriodAggregatesFastPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create owner: %v", err)
 	}
+	member, err := users.Create(ctx, domain.User{AccessHash: 99732, Phone: "+1888" + suffix + "56", FirstName: "RollupPeriodMember"})
+	if err != nil {
+		t.Fatalf("create member: %v", err)
+	}
+	if err := users.UpdateUserLanguage(ctx, member.ID, "RU-ru"); err != nil {
+		t.Fatalf("set member language: %v", err)
+	}
 	channels := NewChannelStore(pool)
 	channelIDs := make([]int64, 0, 1)
 	leasePrefix := "stats_rollup_period_test_" + suffix
 	t.Cleanup(func() {
 		_, _ = pool.Exec(ctx, `DELETE FROM channel_stats_rollup_leases WHERE owner LIKE $1`, leasePrefix+"%")
 		_, _ = pool.Exec(ctx, `DELETE FROM channels WHERE id = ANY($1::bigint[])`, channelIDs)
-		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, owner.ID)
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = ANY($1::bigint[])`, []int64{owner.ID, member.ID})
 	})
 	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
-		CreatorUserID: owner.ID, Title: "PG rollup period " + suffix, Broadcast: true, Date: previousStart - 100,
+		CreatorUserID: owner.ID, Title: "PG rollup period " + suffix, Broadcast: true,
+		MemberUserIDs: []int64{member.ID}, Date: previousStart - 100,
 	})
 	if err != nil {
 		t.Fatalf("create channel: %v", err)
@@ -319,7 +327,9 @@ func TestChannelStatsRollupsPostgresPeriodAggregatesFastPath(t *testing.T) {
 	directQueries := directTrace.Snapshot().Queries
 	if directStats.Messages.Current != 1 || directStats.Messages.Previous != 1 ||
 		directStats.ReactionsPerPost.Current != 1 || directStats.ReactionsPerPost.Previous != 1 ||
-		directStats.EnabledNotifications.Part != 1 || directStats.EnabledNotifications.Total != 1 {
+		directStats.EnabledNotifications.Part != 2 || directStats.EnabledNotifications.Total != 2 ||
+		len(directStats.Languages) != 2 || directStats.Languages[0].Language != "ru" ||
+		directStats.Languages[0].Count != 1 || directStats.Languages[1].Language != domain.UnknownStatsLanguage {
 		t.Fatalf("direct stats = %+v", directStats)
 	}
 	for i, refreshPeriod := range []domain.StatsPeriod{
@@ -336,7 +346,7 @@ func TestChannelStatsRollupsPostgresPeriodAggregatesFastPath(t *testing.T) {
 	}
 	rollups, err := channels.GetChannelStatsRollups(ctx, channelID, period)
 	if err != nil || len(rollups) != 1 || !rollups[0].MuteHistoryComplete ||
-		rollups[0].EnabledNotifications == nil || rollups[0].EnabledNotifications.Total != 1 {
+		rollups[0].EnabledNotifications == nil || rollups[0].EnabledNotifications.Total != 2 {
 		t.Fatalf("current rollups = %+v/%v, want notification metadata", rollups, err)
 	}
 	fastCtx, fastTrace := dbtrace.WithStats(ctx)
@@ -353,6 +363,9 @@ func TestChannelStatsRollupsPostgresPeriodAggregatesFastPath(t *testing.T) {
 	if fastStats.Members != directStats.Members || fastStats.Messages != directStats.Messages ||
 		fastStats.ReactionsPerPost != directStats.ReactionsPerPost ||
 		fastStats.EnabledNotifications != directStats.EnabledNotifications ||
+		len(fastStats.Languages) != len(directStats.Languages) ||
+		fastStats.Languages[0] != directStats.Languages[0] ||
+		fastStats.Languages[1] != directStats.Languages[1] ||
 		!fastStats.MuteHistoryComplete || len(fastStats.Days) != 1 ||
 		fastStats.Days[0].Messages != 1 || fastStats.Days[0].Reactions != 1 {
 		t.Fatalf("rollup stats = %+v, direct = %+v", fastStats, directStats)
