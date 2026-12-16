@@ -230,10 +230,20 @@ func (s *ChannelStore) getChannelStats(ctx context.Context, req domain.ChannelSt
 		stats.TopPosters = stats.TopPosters[:domain.MaxChannelStatsTopPosters]
 	}
 
-	// Admin-log actions/top admins/top inviters over the same half-open period.
+	// Admin-log actions/top admins over the same half-open period; TopInviters
+	// comes from the durable join ledger so invite-link and join-request
+	// creators are attributed consistently with PostgreSQL.
 	adminEvents := append([]domain.ChannelAdminLogEvent(nil), s.adminLogs[req.ChannelID]...)
 	admins := make(map[int64]*domain.ChannelStatsTopAdmin)
 	inviters := make(map[int64]int)
+	for _, event := range s.memberEvents[req.ChannelID] {
+		if event.Type != domain.ChannelMemberEventJoin ||
+			event.Date < req.Period.MinDate || event.Date >= req.Period.MaxDate ||
+			event.InviterUserID == 0 || event.InviterUserID == event.UserID {
+			continue
+		}
+		inviters[event.InviterUserID]++
+	}
 	for _, event := range adminEvents {
 		if event.Date < req.Period.MinDate || event.Date >= req.Period.MaxDate || event.UserID == 0 {
 			continue
@@ -262,12 +272,6 @@ func (s *ChannelStore) getChannelStats(ctx context.Context, req domain.ChannelSt
 			}
 			admin := ensureMemoryTopAdmin(admins, event.UserID)
 			admin.Kicked++
-		case domain.ChannelAdminLogParticipantInvite:
-			inviters[event.UserID]++
-		case domain.ChannelAdminLogParticipantJoin:
-			if event.Participant != nil && event.Participant.UserID != 0 && event.Participant.UserID != event.UserID {
-				inviters[event.UserID]++
-			}
 		}
 	}
 	for _, admin := range admins {

@@ -665,12 +665,13 @@ LIMIT $4`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate, domain.MaxChan
 	adminRows.Close()
 
 	inviterRows, err := s.db.Query(ctx, `
-SELECT actor_user_id, count(*)::int
-FROM channel_admin_log_events
-WHERE channel_id = $1 AND event_date >= $2 AND event_date < $3 AND actor_user_id <> 0
-  AND event_type = 'participant_invite'
-GROUP BY actor_user_id
-ORDER BY count(*) DESC, actor_user_id ASC
+SELECT inviter_user_id, count(*)::int
+FROM channel_member_events
+WHERE channel_id = $1 AND event_type = 'join'
+  AND event_date >= $2 AND event_date < $3
+  AND inviter_user_id <> 0 AND inviter_user_id <> user_id
+GROUP BY inviter_user_id
+ORDER BY count(*) DESC, inviter_user_id ASC
 LIMIT $4`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate, domain.MaxChannelStatsTopInviters)
 	if err != nil {
 		return fmt.Errorf("query channel stats top inviters: %w", err)

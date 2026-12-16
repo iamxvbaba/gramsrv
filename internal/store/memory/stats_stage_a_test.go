@@ -250,6 +250,9 @@ func TestChannelStatsMemoryJoinSources(t *testing.T) {
 			t.Fatalf("day %d new sources = %+v, want [%+v]", day, got, expected)
 		}
 	}
+	if len(stats.TopInviters) != 1 || stats.TopInviters[0].UserID != owner || stats.TopInviters[0].Invitations != 3 {
+		t.Fatalf("top inviters = %+v, want owner with 3 attributed joins (admin add, invite link, join request)", stats.TopInviters)
+	}
 }
 
 func TestChannelStatsMemoryMembershipExitAndRejoinLedger(t *testing.T) {

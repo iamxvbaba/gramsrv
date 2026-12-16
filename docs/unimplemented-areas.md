@@ -209,7 +209,10 @@ point-in-time baseline, and the method-gap guard test in
   at the period-end boundary (and rollup days snapshot that historical state)
   instead of reading current settings; periods predating history retain the
   explicit current-state fallback. Remaining Stats-B/C dimensions are the
-  remaining cohort/distinct/top/recent period-level metrics.
+  remaining cohort/distinct/top/recent period-level metrics. `TopInviters` is
+  now derived from the durable membership join ledger (admin adds, invite-link
+  creators, and join-request creators) in both stores rather than only
+  admin-log invite rows.
 - **Still open**: story live/startLive, poll subscribers-only/country vote
   restrictions (product policy), TON proof (already verified in app/wallet;
   OAuth session path uses the session
@@ -788,30 +791,31 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 > their owning feature retention rules. `EnabledNotifications` now replays
 > notification-change events at the period-end boundary when history covers the
 > period, with historical rollup snapshots and a current-state fallback only for
-> periods predating history. Remaining Stage-B/C rows stay open: IV telemetry
-> and remaining cohort/distinct/top/recent period queries.
+> periods predating history. `TopInviters` is derived from the durable join
+> ledger. Remaining Stage-B/C rows stay open: product-gated IV telemetry and
+> remaining cohort/distinct/top/recent period queries.
 
 #### `stats.broadcastStats`
 
 | TL field | Current | Required for parity | Stage |
 |---|---|---|---|
-| `Period` | Fixed 7 days | Client-compatible period/zoom semantics with bounded max horizon; previous period equal length | A |
-| `Followers` | Current/previous active snapshots replayed from `channel_member_events` (legacy rows backfill final interval; earlier pre-ledger churn unknown) | Exact boundary snapshots from join/leave event history | B (implemented 2026-12-16) |
-| `ViewsPerPost` / `SharesPerPost` / `ReactionsPerPost` | Present; reactions event-dated by post date; shares limited to public-channel forwards | Correct event-time/cohort definitions, public shares, previous period | A |
-| `ViewsPerStory` / `SharesPerStory` / `ReactionsPerStory` | Zero | Aggregate channel stories over current/previous period from `stories`, `story_views`, story shares/reposts | A/B |
+| `Period` | Fixed 7-day half-open UTC window with equal-length previous period and bounded 31-day domain horizon; zoomed reloads resolve to a bounded day | Client-compatible period/zoom semantics with bounded max horizon; previous period equal length | A (implemented 2026-12-16) |
+| `Followers` | Current/previous active snapshots replayed from `channel_member_events` (legacy rows backfill final interval; earlier pre-ledger churn unknown); additive Members period values are rollup-backed when aligned coverage exists | Exact boundary snapshots from join/leave event history | B (implemented 2026-12-16) |
+| `ViewsPerPost` / `SharesPerPost` / `ReactionsPerPost` | Present from event-time/cohort definitions (reactions event-dated, public-channel share forwards, equal previous period); ReactionsPerPost is also served from aligned rollups when covered | Correct event-time/cohort definitions, public shares, previous period | A (implemented 2026-12-16) |
+| `ViewsPerStory` / `SharesPerStory` / `ReactionsPerStory` | Current/previous averages from channel stories, views/reactions on story cohorts, public repost stories, and public message story forwards | Aggregate channel stories over current/previous period from `stories`, `story_views`, story shares/reposts | A/B (implemented 2026-12-16) |
 | `EnabledNotifications` | Present from active-member snapshots; when notification history covers the period, active members' effective peer/category mute state is replayed at the period-end boundary (historical rollup days snapshot it); periods predating history fall back to current-state notify settings | Active members with effective notifications enabled (resolve peer/category/global notify defaults) | A/B (historical event replay + rollup snapshot implemented 2026-12-16; pre-history fallback documented) |
 | `GrowthGraph` / `FollowersGraph` | Line graphs from event-replayed daily active member counts and daily join events | Joins/leaves per day, correct relative follower growth | B (implemented 2026-12-16) |
 | `MuteGraph` | Line graph of daily muted active-member counts replayed from `notify_setting_events` at day-end boundaries; unavailable when the period predates legacy notification history | Muted share/count per day from notification-state snapshots/events | B (implemented 2026-12-16) |
-| `TopHoursGraph` | `GRAPH_NOT_AVAILABLE` | Activity distribution by hour (defined activity metric) | A |
-| `InteractionsGraph` | Views + shares lines | Full interactions series (views, shares, reactions; client graph shape) | A |
+| `TopHoursGraph` | Bar graph of UTC hourly activity (view hours for broadcast channels, message hours for megagroups), rollup-backed for covered aligned periods | Activity distribution by hour (defined activity metric) | A (implemented 2026-12-16) |
+| `InteractionsGraph` | Line series for views, shares, and reactions | Full interactions series (views, shares, reactions; client graph shape) | A (implemented 2026-12-16) |
 | `IvInteractionsGraph` | `GRAPH_NOT_AVAILABLE` | Requires Instant View telemetry; instrument if IV product exists, otherwise keep explicit unavailable (do not fabricate) | C / product decision |
 | `ViewsBySourceGraph` | Event-time stacked bar of daily first-time views by persisted `channel_message_viewers.source_kind` (RPC requests without a derivable source record the honest `unknown` bucket; legacy rows backfilled to unknown) | View source attribution plus per-day/source counts | B (implemented 2026-12-16) |
 | `NewFollowersBySourceGraph` | Event-time stacked bar from `channel_member_events` join sources (search, invite link, join request, admin add, other/unknown; legacy rows backfilled as unknown) | Join source attribution (search, invite link, join request, admin add/import, other/unknown) | B (implemented 2026-12-16) |
 | `LanguagesGraph` | Active-member language pie from persisted normalized `users.language_code`, with `unknown` for never-observed/invalid languages | Persisted normalized user language, aggregated over active members | B (implemented 2026-12-16) |
-| `ReactionsByEmotionGraph` | Per-emoji series | Official emotion buckets (positive/negative/other mapping) over event dates | A |
-| `StoryInteractionsGraph` | `GRAPH_NOT_AVAILABLE` | Story views + shares per day | A/B |
-| `StoryReactionsByEmotionGraph` | `GRAPH_NOT_AVAILABLE` | Story reactions grouped by emotion, event-time | A/B |
-| `RecentPostsInteractions` | Message counters only | Include `PostInteractionCountersStory` for recent stories plus messages | A |
+| `ReactionsByEmotionGraph` | Stacked bar positive/negative/other emotion buckets over event dates | Official emotion buckets (positive/negative/other mapping) over event dates | A (implemented 2026-12-16) |
+| `StoryInteractionsGraph` | Line series for event-time story views and shares (public reposts + public message story forwards) | Story views + shares per day | A/B (implemented 2026-12-16) |
+| `StoryReactionsByEmotionGraph` | Stacked emotion buckets from separated story reaction dates | Story reactions grouped by emotion, event-time | A/B (implemented 2026-12-16) |
+| `RecentPostsInteractions` | Merged recent message and story interaction counters sorted by date | Include `PostInteractionCountersStory` for recent stories plus messages | A (implemented 2026-12-16) |
 
 #### `stats.megagroupStats`
 
@@ -821,35 +825,35 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 | `GrowthGraph` / `MembersGraph` | Line graphs from event-replayed daily active member counts and daily join events | Joins/leaves per day with correct relative/absolute values | B (implemented 2026-12-16) |
 | `NewMembersBySourceGraph` | Event-time stacked bar from `channel_member_events` join sources (legacy rows in unknown) | Join source attribution/event ledger | B (implemented 2026-12-16) |
 | `LanguagesGraph` | Active-member language pie from persisted normalized `users.language_code`, with `unknown` for never-observed/invalid languages | Persisted language aggregation | B (implemented 2026-12-16) |
-| `MessagesGraph` | Single line | Stacked bar by message type (text, media category, service/action; existing `channel_message_media`/media JSON) | A |
-| `ActionsGraph` | `GRAPH_NOT_AVAILABLE` | Deleted/edited messages and blocked/kicked users per day from admin log or stats events | A/B |
-| `TopHoursGraph` / `WeekdaysGraph` | `GRAPH_NOT_AVAILABLE` | Activity by hour and weekday (defined event metric) | A |
-| `TopPosters` | Present | Keep; ensure UTF-8 char average and bounded top N | A |
-| `TopAdmins` | Empty | Deleted/kicked/banned counts per admin over period from admin-log actor/events | A/B |
-| `TopInviters` | Empty | Invitations per inviter over period from join/invite event history | A/B |
-| `Users` | Hydrated only for top posters | Hydrate all referenced users (posters, admins, inviters) | A |
+| `MessagesGraph` | Stacked bar by message type (text, media categories, poll/story/sticker, service/action) | Stacked bar by message type (text, media category, service/action; existing `channel_message_media`/media JSON) | A (implemented 2026-12-16) |
+| `ActionsGraph` | Stacked bar of daily deleted/edited messages and blocked/kicked users from `channel_admin_log_events` (indexed by channel/date/actor/type) | Deleted/edited messages and blocked/kicked users per day from admin log or stats events | A/B (implemented 2026-12-16) |
+| `TopHoursGraph` / `WeekdaysGraph` | Bar graphs of UTC message activity by hour and weekday, rollup-backed for covered aligned periods | Activity by hour and weekday (defined event metric) | A (implemented 2026-12-16) |
+| `TopPosters` | Bounded top N by messages with UTF-8 character average | Keep; ensure UTF-8 char average and bounded top N | A (implemented 2026-12-16) |
+| `TopAdmins` | Deleted/kicked/banned counts per admin over period from indexed admin-log actor/events | Deleted/kicked/banned counts per admin over period from admin-log actor/events | A/B (implemented 2026-12-16) |
+| `TopInviters` | Invitations per inviter over period from durable `channel_member_events` join ledger (admin adds, invite-link creators, join-request creators; self-joins excluded) | Invitations per inviter over period from join/invite event history | A/B (implemented 2026-12-16) |
+| `Users` | Hydrated for all referenced posters, admins, and inviters | Hydrate all referenced users (posters, admins, inviters) | A (implemented 2026-12-16) |
 
 #### Message, story, poll stats
 
 | Method/field | Current | Required for parity | Stage |
 |---|---|---|---|
-| `stats.getMessageStats` `ViewsGraph` | Event-time viewer rows (unique first-time viewers) | Defined view metric with event-time day buckets and per-message semantics | A |
-| `stats.getMessageStats` `ReactionsByEmotionGraph` | Per-emoji series | Emotion-bucketed event-time series | A |
+| `stats.getMessageStats` `ViewsGraph` | Event-time viewer rows (unique first-time viewers) with bounded day buckets | Defined view metric with event-time day buckets and per-message semantics | A (implemented 2026-12-16) |
+| `stats.getMessageStats` `ReactionsByEmotionGraph` | Stacked emotion-bucketed event-time series from event-dated reactions | Emotion-bucketed event-time series | A (implemented 2026-12-16) |
 | `stats.getStoryStats` `ViewsGraph` | Event-time view days from the preserved `story_views.date` plus story/message shares (two-point fallback only when a lightweight story store has no view rows) | Event-time views and shares per day | A/B (view dates preserved 2026-12-16) |
 | `stats.getStoryStats` `ReactionsByEmotionGraph` | Event-time reactions from separated `story_views.reaction_date`, emotion-bucketed per day (fallback snapshot only without view rows) | Event-time reactions grouped by emotion; preserve reaction event date | B (implemented 2026-12-16) |
 | `stats.getPollStats` `VotesGraph` | Event-time daily series from durable `poll_vote_events`; every accepted vote submission (including re-votes) counts on its UTC event day, retractions are recorded but not counted; legacy rows backfilled from latest stored `vote_date` | Votes over time from durable vote-event history | B (implemented 2026-12-16) |
 | `stats.getMessagePublicForwards` | Implemented with `cmf1` cursor | Keep; verify parity edge cases | done |
-| `stats.getStoryPublicForwards` | Implemented (story/message forwards merged) | Keep; ensure story forward counts/series align | A |
+| `stats.getStoryPublicForwards` | Implemented (story/message forwards merged with stable cursors) | Keep; ensure story forward counts/series align | A (implemented 2026-12-16) |
 
 #### Graph/model infrastructure
 
 | Item | Current | Required | Stage |
 |---|---|---|---|
-| Graph JSON emitter | Line charts only | Line, bar, stacked bar, pie shapes matching official client expectations; deterministic golden fixtures | A |
-| Dark theme | Ignored | Palette selection based on `dark` flag | A |
+| Graph JSON emitter | Line, bar, stacked bar, and pie/percentage-area shapes matching official client expectations; deterministic golden fixtures | Line, bar, stacked bar, pie shapes matching official client expectations; deterministic golden fixtures | A (implemented 2026-12-16) |
+| Dark theme | Light/dark palette selection based on the `dark` flag and signed token bit | Palette selection based on `dark` flag | A (implemented 2026-12-16) |
 | `loadAsyncGraph` / `zoom_token` | Signed/bounded token encoding query parameters + zoom `X`, ownership/channel checks on every load, and a shared bounded-TTL `stats_graph_cache` result cache (`TELESRV_STATS_TOKEN_SECRET` enables cross-instance token validation; expired entries reclaimed by retention) | Signed/bounded token, validated ownership, DB-backed bounded cache; `statsGraphAsync` only if generation becomes asynchronous | B (implemented 2026-12-16) |
-| Period/zoom bounds | Fixed 7 days / max 31 | Client-compatible period/zoom with bounded horizon and query budgets | A/B |
-| Large-channel scaling | Complete UTC-day buckets are served from `channel_stats_daily` rollups written by a lease-protected worker/explicit backfill; fully-covered day-aligned PostgreSQL periods skip direct day-bucket queries, and fully-covered current+previous aligned periods serve additive period aggregates (`Members`, `Messages`, `ReactionsPerPost`) plus the rollup notification snapshot from both stores while skipping reaction-total, notification-history metadata, and notification-state queries (verified by query-count delta). Distinct/cohort period metrics, top/recent lists, and partial boundary days still run bounded direct queries | Remaining period-level metrics, historical notification replay, and broader large-channel load/query budgets | B (day + additive-period fast path implemented 2026-12-16; partial) |
+| Period/zoom bounds | Official fixed 7-day window with equal previous period; max 31-day domain horizon; signed/expiring zoom tokens bound reloads to one UTC day and reject out-of-range/tampered/foreign/expired loads | Client-compatible period/zoom with bounded horizon and query budgets | A/B (implemented 2026-12-16) |
+| Large-channel scaling | Complete UTC-day buckets are served from `channel_stats_daily` rollups written by a lease-protected worker/explicit backfill; fully-covered day-aligned PostgreSQL periods skip direct day-bucket queries, and fully-covered current+previous aligned periods serve additive period aggregates (`Members`, `Messages`, `ReactionsPerPost`) plus the rollup notification snapshot from both stores while skipping reaction-total, notification-history metadata, and notification-state queries (verified by query-count delta). Distinct/cohort period metrics, top/recent lists, and partial boundary days still run bounded direct queries | Remaining cohort/distinct/top/recent period-level metrics and broader large-channel load/query budgets | B (day + additive-period fast path implemented 2026-12-16; partial) |
 | Retention/backfill | Explicit `RefreshChannelStatsRollups` backfill + worker refresh of recent days; async graph cache cleanup wired; `TELESRV_STATS_RETENTION` (`62d..365d`, default 90 days) drives bounded retention-worker cleanup of old `channel_stats_daily` rollups, expired `channel_stats_rollup_leases`, and old `poll_vote_events`; product source tables remain under owning feature retention rules | Stats-only horizon and safe bounded pruning (backfill API and cleanup implemented 2026-12-16) | B/C (implemented 2026-12-16) |
 
 ### 2.3 Required data model and telemetry changes (Stats-B)
