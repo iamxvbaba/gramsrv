@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"telesrv/internal/domain"
 	"telesrv/internal/store"
@@ -23,13 +24,14 @@ func NewMessageTranscriptionStore(db sqlcgen.DBTX) *MessageTranscriptionStore {
 var _ store.TranscriptionStore = (*MessageTranscriptionStore)(nil)
 
 const messageTranscriptionColumns = `document_id, transcription_id, status, text,
-       requested_by, peer_type, peer_id, msg_id, failure, created_at, updated_at`
+       requested_by, peer_type, peer_id, msg_id, failure, feedback_good, created_at, updated_at`
 
 func scanMessageTranscription(row pgx.Row) (domain.MessageTranscription, error) {
 	var out domain.MessageTranscription
 	var status, peerType, text string
+	var feedbackGood pgtype.Bool
 	err := row.Scan(&out.DocumentID, &out.TranscriptionID, &status, &text,
-		&out.RequestedBy, &peerType, &out.Peer.ID, &out.MsgID, &out.Failure,
+		&out.RequestedBy, &peerType, &out.Peer.ID, &out.MsgID, &out.Failure, &feedbackGood,
 		&out.CreatedAt, &out.UpdatedAt)
 	if err != nil {
 		return domain.MessageTranscription{}, err
@@ -37,7 +39,28 @@ func scanMessageTranscription(row pgx.Row) (domain.MessageTranscription, error) 
 	out.Status = domain.TranscriptionStatus(status)
 	out.Peer.Type = domain.PeerType(peerType)
 	out.Text = text
+	if feedbackGood.Valid {
+		v := feedbackGood.Bool
+		out.FeedbackGood = &v
+	}
 	return out, nil
+}
+
+func (s *MessageTranscriptionStore) RateTranscription(ctx context.Context, transcriptionID int64, good bool) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, fmt.Errorf("message transcription store is not configured")
+	}
+	if transcriptionID <= 0 {
+		return false, nil
+	}
+	tag, err := s.db.Exec(ctx, `
+UPDATE message_transcriptions
+SET feedback_good = $2, updated_at = now()
+WHERE transcription_id = $1 AND status = 'done'`, transcriptionID, good)
+	if err != nil {
+		return false, fmt.Errorf("rate message transcription: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 func (s *MessageTranscriptionStore) GetTranscription(ctx context.Context, documentID int64) (domain.MessageTranscription, bool, error) {

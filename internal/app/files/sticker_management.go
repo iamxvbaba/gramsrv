@@ -666,13 +666,38 @@ func replaceDocumentByID(docs []domain.Document, oldID int64, newDoc domain.Docu
 }
 
 func applyStickerMaskCoords(doc domain.Document, set domain.StickerSet, coords *domain.StickerMaskCoords) (domain.Document, error) {
+	if set.Kind != domain.StickerSetKindMasks && !set.Masks {
+		if coords != nil {
+			return domain.Document{}, domain.ErrStickerSetMaskCoordsInvalid
+		}
+		return clearStickerMaskCoords(doc), nil
+	}
 	if coords == nil {
 		return doc, nil
 	}
-	if (set.Kind != domain.StickerSetKindMasks && !set.Masks) || !coords.Valid() {
+	if !coords.Valid() {
 		return domain.Document{}, domain.ErrStickerSetMaskCoordsInvalid
 	}
 	return setStickerMaskCoords(doc, coords), nil
+}
+
+func clearStickerMaskCoords(doc domain.Document) domain.Document {
+	attrs := append([]domain.DocumentAttribute(nil), doc.Attributes...)
+	changed := false
+	for i := range attrs {
+		if attrs[i].Kind != domain.DocAttrSticker && attrs[i].Kind != domain.DocAttrCustomEmoji {
+			continue
+		}
+		if attrs[i].Mask || attrs[i].MaskCoords != nil {
+			attrs[i].Mask = false
+			attrs[i].MaskCoords = nil
+			changed = true
+		}
+	}
+	if changed {
+		doc.Attributes = attrs
+	}
+	return doc
 }
 
 func setStickerMaskCoords(doc domain.Document, coords *domain.StickerMaskCoords) domain.Document {

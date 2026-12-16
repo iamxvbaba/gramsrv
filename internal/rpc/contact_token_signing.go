@@ -3,14 +3,14 @@ package rpc
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
+
+	"telesrv/internal/domain"
 )
 
 const (
@@ -19,46 +19,44 @@ const (
 	maxContactTokenLength       = 512
 )
 
-var (
-	errContactTokenInvalid = errors.New("contact token invalid")
-	contactTokenSigningKey = initContactTokenSigningKey()
-)
+var errContactTokenInvalid = errors.New("contact token invalid")
 
-func initContactTokenSigningKey() []byte {
-	if secret := strings.TrimSpace(os.Getenv("TELESRV_CONTACT_TOKEN_SECRET")); secret != "" {
-		sum := sha256.Sum256([]byte(secret))
-		return sum[:]
-	}
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		return nil
-	}
-	return key
-}
-
-func signContactToken(userID, expires int64) (string, error) {
-	if userID <= 0 || len(contactTokenSigningKey) == 0 {
+func (r *Router) signContactToken(userID, expires int64) (string, error) {
+	if r == nil || userID <= 0 || len(r.contactTokenSigningKey) == 0 {
 		return "", errContactTokenInvalid
 	}
 	payload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("contact:%d:%d", userID, expires)))
-	mac := hmac.New(sha256.New, contactTokenSigningKey)
+	mac := hmac.New(sha256.New, r.contactTokenSigningKey)
 	mac.Write([]byte(payload))
 	signature := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	return payload + "." + signature, nil
 }
 
+type adminUserByIDResolver interface {
+	AdminUser(ctx context.Context, userID int64) (domain.User, bool, error)
+}
+
 // ResolveContactToken verifies an exported contact token and returns its
 // target user ID when the user still exists. It backs the public
-// /contact/{token} landing page.
+// /contact/{token} landing page and uses a viewer-independent base-user lookup
+// so anonymous requests never project the target through a zero viewer.
 func (r *Router) ResolveContactToken(ctx context.Context, token string) (int64, bool, error) {
-	targetID, err := verifyContactToken(token, r.clock.Now().Unix())
+	targetID, err := r.verifyContactToken(token, r.clock.Now().Unix())
 	if err != nil {
 		return 0, false, nil
 	}
 	if r.deps.Users == nil {
 		return 0, false, nil
 	}
-	u, found, err := r.deps.Users.ByID(ctx, 0, targetID)
+	var (
+		u     domain.User
+		found bool
+	)
+	if resolver, ok := r.deps.Users.(adminUserByIDResolver); ok {
+		u, found, err = resolver.AdminUser(ctx, targetID)
+	} else {
+		u, found, err = r.deps.Users.ByID(ctx, targetID, targetID)
+	}
 	if err != nil {
 		return 0, false, err
 	}
@@ -68,9 +66,9 @@ func (r *Router) ResolveContactToken(ctx context.Context, token string) (int64, 
 	return u.ID, true, nil
 }
 
-func verifyContactToken(token string, now int64) (int64, error) {
+func (r *Router) verifyContactToken(token string, now int64) (int64, error) {
 	token = strings.TrimSpace(token)
-	if token == "" || len(token) > maxContactTokenLength || len(contactTokenSigningKey) == 0 {
+	if r == nil || token == "" || len(token) > maxContactTokenLength || len(r.contactTokenSigningKey) == 0 {
 		return 0, errContactTokenInvalid
 	}
 	parts := strings.Split(token, ".")
@@ -81,7 +79,7 @@ func verifyContactToken(token string, now int64) (int64, error) {
 	if err != nil {
 		return 0, errContactTokenInvalid
 	}
-	mac := hmac.New(sha256.New, contactTokenSigningKey)
+	mac := hmac.New(sha256.New, r.contactTokenSigningKey)
 	mac.Write([]byte(parts[0]))
 	if !hmac.Equal(signature, mac.Sum(nil)) {
 		return 0, errContactTokenInvalid

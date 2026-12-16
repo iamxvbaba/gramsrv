@@ -234,6 +234,9 @@ func (s *PollStore) RemovePollOption(_ context.Context, pollID int64, option []b
 	if !found {
 		return domain.PollDefinition{}, domain.ErrPollOptionInvalid
 	}
+	if len(options) < domain.MinPollAnswers {
+		return domain.PollDefinition{}, domain.ErrPollOptionInvalid
+	}
 	def.Options = options
 	def.Answers = domain.NormalizePollAnswers(def.Options, def.Answers)
 	s.polls[pollID] = def

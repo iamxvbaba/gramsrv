@@ -177,4 +177,10 @@ Reorg/orphan handling is implemented: pending and confirmed non-canonical
 transfers transition to `orphaned` and are never credited. If the same
 transaction/log is later detected again as canonical, `RecordDonationDeposit`
 revives the orphaned row to `pending` so the normal confirmation/verification
-path can credit it.
+path can credit it. Verification checks the canonical receipt height rather
+than requiring the original block number, and a shallow reorg that re-includes
+the transaction at a different height updates the stored block number and
+confirmation count instead of orphaning a valid transfer. Transient lookup
+misses, a removed/unconfigured donation token row, or a missing per-user
+deposit address assignment defer that deposit without orphaning it or blocking
+other deposits on the chain.

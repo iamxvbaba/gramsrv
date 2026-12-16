@@ -99,6 +99,26 @@ func (s *Service) SetFileCompletionHandler(handler func(ctx context.Context, use
 	s.fileCompleted = handler
 }
 
+// RateTranscription persists thumbs-up/down feedback for a completed
+// transcription identified by its public transcription id.
+func (s *Service) RateTranscription(ctx context.Context, userID int64, transcriptionID int64, good bool) error {
+	if s == nil || s.store == nil || userID <= 0 || transcriptionID <= 0 {
+		return ErrDocument
+	}
+	feedback, ok := s.store.(store.TranscriptionFeedbackStore)
+	if !ok {
+		return ErrUnavailable
+	}
+	found, err := feedback.RateTranscription(ctx, transcriptionID, good)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return ErrDocument
+	}
+	return nil
+}
+
 // Transcribe returns the currently known state: if done it returns the text directly, otherwise it ensures the background task is running and returns pending.
 func (s *Service) Transcribe(
 	ctx context.Context,

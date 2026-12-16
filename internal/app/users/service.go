@@ -47,6 +47,15 @@ type moderationFlagAudienceStore interface {
 	ModerationFlagAudience(ctx context.Context, userID int64, limit int) ([]int64, error)
 }
 
+// BaseUserStore returns the underlying user persistence store so sibling
+// services built on the in-memory backend can share it for query lookups.
+func (s *Service) BaseUserStore() store.UserStore {
+	if s == nil {
+		return nil
+	}
+	return s.users
+}
+
 // Option adjusts the user service's optional dependencies.
 type Option func(*Service)
 

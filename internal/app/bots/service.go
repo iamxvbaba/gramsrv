@@ -801,6 +801,9 @@ func (s *Service) SetBotCommandsForScope(ctx context.Context, botUserID int64, s
 	if err != nil {
 		return 0, err
 	}
+	if err := s.validateBotCommandScopePeer(ctx, botUserID, normalized); err != nil {
+		return 0, err
+	}
 	profile, found, err := s.botProfile(ctx, botUserID)
 	if err != nil {
 		return 0, err
@@ -837,6 +840,56 @@ func (s *Service) SetBotCommandsForScope(ctx context.Context, botUserID int64, s
 		}
 	}
 	return version, nil
+}
+
+type botCommandScopeChannelResolver interface {
+	ResolveChannel(ctx context.Context, userID, channelID int64) (domain.ChannelView, error)
+}
+
+func (s *Service) validateBotCommandScopePeer(ctx context.Context, botUserID int64, scope domain.BotCommandScope) error {
+	switch scope.Kind {
+	case domain.BotCommandScopeKindPeer, domain.BotCommandScopeKindPeerAdmins, domain.BotCommandScopeKindPeerUser:
+	default:
+		return nil
+	}
+	if scope.Peer.ID <= 0 {
+		return domain.ErrBotCommandInvalid
+	}
+	switch scope.Peer.Type {
+	case domain.PeerTypeUser:
+		if s.users != nil {
+			u, found, err := s.users.ByID(ctx, scope.Peer.ID)
+			if err != nil {
+				return err
+			}
+			if !found || u.ID == 0 || u.Deleted {
+				return domain.ErrBotCommandInvalid
+			}
+		}
+	case domain.PeerTypeChannel:
+		if resolver, ok := s.channels.(botCommandScopeChannelResolver); ok && resolver != nil {
+			if _, err := resolver.ResolveChannel(ctx, botUserID, scope.Peer.ID); err != nil {
+				return domain.ErrBotCommandInvalid
+			}
+		}
+	default:
+		return domain.ErrBotCommandInvalid
+	}
+	if scope.Kind == domain.BotCommandScopeKindPeerUser {
+		if scope.UserID <= 0 {
+			return domain.ErrBotCommandInvalid
+		}
+		if s.users != nil {
+			u, found, err := s.users.ByID(ctx, scope.UserID)
+			if err != nil {
+				return err
+			}
+			if !found || u.ID == 0 || u.Deleted {
+				return domain.ErrBotCommandInvalid
+			}
+		}
+	}
+	return nil
 }
 
 func validateBotCommands(commands []domain.BotCommand) ([]domain.BotCommand, error) {

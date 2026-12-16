@@ -20,8 +20,29 @@ type orphanTestStore struct {
 	tokens    []domain.DonationToken
 	address   domain.DonationAddress
 	updated   map[string]int
+	blocks    map[int64]int64
 	orphaned  []int64
 	credits   []int64
+}
+
+func (s *orphanTestStore) UpdateDonationDepositBlockNumber(_ context.Context, depositID, blockNumber int64) (domain.DonationDeposit, error) {
+	if s.blocks == nil {
+		s.blocks = make(map[int64]int64)
+	}
+	s.blocks[depositID] = blockNumber
+	for i := range s.pending {
+		if s.pending[i].ID == depositID {
+			s.pending[i].BlockNumber = blockNumber
+			return s.pending[i], nil
+		}
+	}
+	for i := range s.confirmed {
+		if s.confirmed[i].ID == depositID {
+			s.confirmed[i].BlockNumber = blockNumber
+			return s.confirmed[i], nil
+		}
+	}
+	return domain.DonationDeposit{}, nil
 }
 
 func (s *orphanTestStore) PendingDonationDeposits(context.Context, string) ([]domain.DonationDeposit, error) {
@@ -94,19 +115,31 @@ func TestRefreshConfirmationsOrphansReorgedDeposits(t *testing.T) {
 	}
 	svc := &Service{store: store}
 	chain := domain.DonationChain{Key: "test", NativeDecimals: 18, ConfirmationsRequired: 3}
-	for pass := 1; pass <= depositMissingOrphanThreshold; pass++ {
+	for pass := 1; pass <= 6; pass++ {
 		if err := svc.refreshConfirmationsAndCredit(context.Background(), reorgedChain, chain, 12, zaptest.NewLogger(t)); err != nil {
 			t.Fatalf("reorg pass %d: %v", pass, err)
 		}
-		if pass < depositMissingOrphanThreshold && len(store.orphaned) != 0 {
-			t.Fatalf("pass %d orphaned=%v, want transient NotFound deferred", pass, store.orphaned)
-		}
 	}
-	if len(store.orphaned) != 3 || len(store.credits) != 0 {
-		t.Fatalf("reorg pass orphaned=%v credits=%v, want all three deposits orphaned and nothing credited", store.orphaned, store.credits)
+	if len(store.orphaned) != 0 || len(store.credits) != 0 {
+		t.Fatalf("transient NotFound orphaned=%v credits=%v, want deferred without mutation", store.orphaned, store.credits)
 	}
 	if len(store.updated) != 0 {
-		t.Fatalf("reorg pass confirmations updates = %v, want none for non-canonical deposits", store.updated)
+		t.Fatalf("transient NotFound confirmations updates = %v, want none", store.updated)
+	}
+	// Explicit invalid evidence (failed receipt) still orphans.
+	failedChain := verificationChain{
+		tx:     tx,
+		header: &types.Header{Number: big.NewInt(10)},
+		receipt: &types.Receipt{
+			Status: types.ReceiptStatusFailed, TxHash: tx.Hash(), BlockNumber: big.NewInt(10),
+		},
+	}
+	failedChain.receipt.BlockHash = failedChain.header.Hash()
+	if err := svc.refreshConfirmationsAndCredit(context.Background(), failedChain, chain, 12, zaptest.NewLogger(t)); err != nil {
+		t.Fatalf("invalid pass: %v", err)
+	}
+	if len(store.orphaned) != 3 || len(store.credits) != 0 {
+		t.Fatalf("invalid pass orphaned=%v credits=%v, want structurally invalid rows orphaned without credit", store.orphaned, store.credits)
 	}
 
 	// A still-canonical pending transfer advances confirmations and is not orphaned.
@@ -122,6 +155,36 @@ func TestRefreshConfirmationsOrphansReorgedDeposits(t *testing.T) {
 	}
 	if len(store.orphaned) != 0 || store.updated[tx.Hash().Hex()] != 3 {
 		t.Fatalf("canonical pass orphaned=%v updated=%v, want no orphan and 3 confirmations", store.orphaned, store.updated)
+	}
+}
+
+func TestRefreshConfirmationsCreditsDepositMovedToNewBlock(t *testing.T) {
+	address := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	tx := types.NewTx(&types.LegacyTx{To: &address, Value: big.NewInt(100)})
+	header := &types.Header{Number: big.NewInt(11)}
+	movedChain := verificationChain{
+		tx:     tx,
+		header: header,
+		receipt: &types.Receipt{
+			Status: types.ReceiptStatusSuccessful, TxHash: tx.Hash(), BlockNumber: big.NewInt(11), BlockHash: header.Hash(),
+		},
+	}
+	store := &orphanTestStore{
+		address: domain.DonationAddress{UserID: 7, Address: address.Hex()},
+		pending: []domain.DonationDeposit{
+			{ID: 1, UserID: 7, ChainKey: "test", TxHash: tx.Hash().Hex(), LogIndex: -1, BlockNumber: 10, AmountRaw: "100", Status: domain.DonationDepositPending},
+		},
+	}
+	svc := &Service{store: store}
+	chain := domain.DonationChain{Key: "test", NativeDecimals: 18, ConfirmationsRequired: 3}
+	if err := svc.refreshConfirmationsAndCredit(context.Background(), movedChain, chain, 13, zaptest.NewLogger(t)); err != nil {
+		t.Fatalf("moved-block pass: %v", err)
+	}
+	if len(store.orphaned) != 0 {
+		t.Fatalf("moved-block pass orphaned=%v, want none", store.orphaned)
+	}
+	if store.blocks[1] != 11 || store.updated[tx.Hash().Hex()] != 3 {
+		t.Fatalf("moved-block pass blocks=%v updated=%v, want block 11 and 3 confirmations", store.blocks, store.updated)
 	}
 }
 

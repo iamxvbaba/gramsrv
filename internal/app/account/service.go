@@ -1419,10 +1419,17 @@ func (s *Service) SaveAutoSaveSettings(ctx context.Context, userID int64, users,
 			}
 		}
 		if !replaced {
+			account.AutoSave = domain.NormalizeAutoSaveSettings(account.AutoSave)
+			if len(account.AutoSave.Exceptions) >= domain.MaxAutoSaveExceptions {
+				return domain.AccountSettings{}, domain.ErrAutoSaveLimit
+			}
 			account.AutoSave.Exceptions = append(account.AutoSave.Exceptions, domain.AutoSaveException{Peer: *peer, Settings: settings})
 		}
 	}
 	account.AutoSave = domain.NormalizeAutoSaveSettings(account.AutoSave)
+	if len(account.AutoSave.Exceptions) > domain.MaxAutoSaveExceptions {
+		return domain.AccountSettings{}, domain.ErrAutoSaveLimit
+	}
 	return s.saveAccountSettings(ctx, userID, account)
 }
 

@@ -466,6 +466,10 @@ func (r *Router) onAccountRegisterDevice(ctx context.Context, req *tg.AccountReg
 	if token == "" {
 		return false, tgerr400("TOKEN_EMPTY")
 	}
+	if (req.TokenType == domain.PushTokenTypeAPNs || req.TokenType == domain.PushTokenTypeAPNsVoIP) &&
+		!domain.ValidAPNsDeviceToken(token) {
+		return false, tgerr400("TOKEN_INVALID")
+	}
 	if err := r.deps.PushTokens.UpsertPushToken(ctx, domain.PushToken{
 		UserID:     userID,
 		TokenType:  req.TokenType,

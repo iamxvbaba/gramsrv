@@ -457,7 +457,11 @@ func (w *RetentionWorker) runRetentionOnce(ctx context.Context) {
 	if w.statsRollups != nil || w.pollVoteEvents != nil || w.statsMemberEvents != nil || w.statsNotifyEvents != nil {
 		now := time.Now()
 		cutoff := int(now.Add(-w.statsRetention).Unix())
-		rollupCutoff := cutoff - cutoff%86400
+		// Floor every stats-retention cutoff to a UTC day. Event ledgers and
+		// daily rollups must expire on the same boundary so a surviving rollup
+		// day is never left without its source events.
+		cutoff -= cutoff % 86400
+		rollupCutoff := cutoff
 		if w.statsMemberEvents != nil {
 			deleted, err := w.statsMemberEvents.CompactExpiredChannelMemberEvents(ctx, cutoff, w.batch)
 			if err != nil {

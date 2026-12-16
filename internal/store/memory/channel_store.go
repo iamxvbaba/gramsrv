@@ -131,9 +131,10 @@ type ChannelStore struct {
 	// storyStore/notifyStore/userStore are optional stats enrichments (story
 	// metrics, EnabledNotifications and LanguagesGraph). Production PostgreSQL
 	// reads the same tables directly.
-	storyStore  *StoryStore
-	notifyStore *PasswordStore
-	userStore   *UserStore
+	storyStore    *StoryStore
+	notifyStore   *PasswordStore
+	userStore     *UserStore
+	userDirectory store.UserStore
 	// statsRollups materializes complete UTC-day channel stats snapshots;
 	// statsRollupLeases mirrors the PostgreSQL lease table used by the worker.
 	statsRollups      map[int64]map[int]domain.ChannelStatsRollupDay
@@ -192,6 +193,20 @@ func (s *ChannelStore) AttachNotifySettingsStore(notify *PasswordStore) {
 func (s *ChannelStore) AttachUserStore(users *UserStore) {
 	s.mu.Lock()
 	s.userStore = users
+	if users != nil {
+		s.userDirectory = users
+	} else {
+		s.userDirectory = nil
+	}
+	s.mu.Unlock()
+}
+
+// AttachUserDirectory wires invite-importer query search to the shared user
+// store through the generic store.UserStore interface. NewChannelStore also
+// accepts a UserStore directly; Router wiring uses this generic hook.
+func (s *ChannelStore) AttachUserDirectory(users store.UserStore) {
+	s.mu.Lock()
+	s.userDirectory = users
 	s.mu.Unlock()
 }
 
@@ -205,9 +220,21 @@ func (s *ChannelStore) AttachStarsLedger(ledger store.StarsStore) {
 	s.mu.Unlock()
 }
 
-// NewChannelStore creates an in-memory ChannelStore.
-func NewChannelStore() *ChannelStore {
+// NewChannelStore creates an in-memory ChannelStore. Optional user stores are
+// attached immediately for invite-importer query search and stats language
+// aggregation; callers may also attach one later with AttachUserStore.
+func NewChannelStore(users ...*UserStore) *ChannelStore {
+	var userStore *UserStore
+	if len(users) > 0 {
+		userStore = users[0]
+	}
+	var userDirectory store.UserStore
+	if userStore != nil {
+		userDirectory = userStore
+	}
 	return &ChannelStore{
+		userStore:              userStore,
+		userDirectory:          userDirectory,
 		nextID:                 firstMemoryChannelID,
 		nextHash:               900000000000,
 		channels:               make(map[int64]domain.Channel),

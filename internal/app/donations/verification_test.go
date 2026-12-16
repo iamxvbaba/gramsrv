@@ -46,8 +46,13 @@ func TestVerifyDepositRequiresCanonicalSuccessfulTransfer(t *testing.T) {
 		}, false},
 		{"missing", func(c *verificationChain, _ *domain.DonationDeposit, _ *domain.DonationToken) { c.missing = true }, false},
 		{"changed amount", func(_ *verificationChain, d *domain.DonationDeposit, _ *domain.DonationToken) { d.AmountRaw = "200" }, false},
-		{"wrong block", func(_ *verificationChain, d *domain.DonationDeposit, _ *domain.DonationToken) { d.BlockNumber = 8 }, false},
-		{"too shallow", func(_ *verificationChain, d *domain.DonationDeposit, _ *domain.DonationToken) { d.BlockNumber = 12 }, false},
+		{"moved to new block", func(_ *verificationChain, d *domain.DonationDeposit, _ *domain.DonationToken) { d.BlockNumber = 8 }, true},
+		{"too shallow", func(c *verificationChain, d *domain.DonationDeposit, _ *domain.DonationToken) {
+			c.header.Number = big.NewInt(11)
+			c.receipt.BlockNumber = big.NewInt(11)
+			c.receipt.BlockHash = c.header.Hash()
+			d.BlockNumber = 11
+		}, false},
 		{"token", func(c *verificationChain, d *domain.DonationDeposit, token *domain.DonationToken) {
 			d.TokenSymbol = "USDT"
 			d.LogIndex = 3

@@ -278,6 +278,9 @@ func attachStickerSetToDocument(doc domain.Document, set domain.StickerSet, emoj
 		attrs[i].StickerSetID = set.ID
 		attrs[i].StickerSetAccessHash = set.AccessHash
 		attrs[i].Mask = set.Kind == domain.StickerSetKindMasks || set.Masks
+		if !attrs[i].Mask {
+			attrs[i].MaskCoords = nil
+		}
 		attrs[i].TextColor = set.TextColor
 		replaced = true
 		break

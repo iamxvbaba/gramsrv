@@ -3,6 +3,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -19,6 +20,7 @@ import (
 	"telesrv/internal/branding"
 	"telesrv/internal/domain"
 	"telesrv/internal/links"
+	"telesrv/internal/seed/catalog"
 )
 
 type Config struct {
@@ -256,6 +258,8 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 	mux.HandleFunc("GET /addlist/{slug}", h.addList)
 	mux.HandleFunc("GET /joinchat/{hash}", h.joinChatLink)
 	mux.HandleFunc("GET /contact/{token}", h.contactToken)
+	mux.HandleFunc("GET /no-paid-messages/{token}", h.noPaidMessagesToken)
+	mux.HandleFunc("GET /emoji/{file}", h.emojiKeywords)
 	mux.HandleFunc("GET /nft/{slug}", h.uniqueGift)
 	mux.HandleFunc("GET /nft/{slug}/{$}", h.uniqueGift)
 	registerBearerCapabilityRoute(mux, "GET", publicRoutePrefix+"/gift-withdrawal/{requestID}", h.starGiftWithdrawal)
@@ -785,12 +789,52 @@ func (h *handler) contactToken(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	appURL := "tg://user?id=" + strconv.FormatInt(userID, 10)
+	appURL := h.appLinks.BuildUser(userID)
+	legacyTg := "tg://user?id=" + strconv.FormatInt(userID, 10)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	_, _ = fmt.Fprintf(w, `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s Contact</title></head><body><h1>%s Contact</h1><p><a href="%s">Open contact in Telegram</a></p></body></html>`,
-		template.HTMLEscapeString(h.appName), template.HTMLEscapeString(h.appName), appURL)
+	appName := template.HTMLEscapeString(h.appName)
+	_, _ = fmt.Fprintf(w, `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s Contact</title></head><body><h1>%s Contact</h1><p><a href="%s">Open contact in %s</a></p><p><a href="%s">Open with tg://</a></p></body></html>`,
+		appName, appName, template.HTMLEscapeString(appURL), appName, template.HTMLEscapeString(legacyTg))
+}
+
+// emojiKeywords serves the seeded emoji keyword dictionary referenced by
+// messages.getEmojiURL (`/emoji/<lang>.json`).
+func (h *handler) emojiKeywords(w http.ResponseWriter, r *http.Request) {
+	file := strings.TrimSpace(r.PathValue("file"))
+	lang, ok := strings.CutSuffix(file, ".json")
+	if !ok || lang == "" || len(lang) > 32 {
+		http.NotFound(w, r)
+		return
+	}
+	set, found := catalog.EmojiKeywords(lang)
+	if !found {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	_ = json.NewEncoder(w).Encode(set)
+}
+
+// noPaidMessagesToken renders a minimal landing page for exported
+// contacts.exportNoPaidMessagesToken URLs so shared links do not 404. The token
+// is displayed for the recipient to paste/import in the app; the page is
+// uncached and never refers the token to third parties.
+func (h *handler) noPaidMessagesToken(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimSpace(r.PathValue("token"))
+	if token == "" || len(token) > domain.MaxNoPaidMessagesTokenLength || !utf8.ValidString(token) {
+		http.NotFound(w, r)
+		return
+	}
+	appName := template.HTMLEscapeString(h.appName)
+	escapedToken := template.HTMLEscapeString(token)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	_, _ = fmt.Fprintf(w, `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s No-Paid-Messages Token</title></head><body><h1>%s No-Paid-Messages Token</h1><p>Open this link in %s or import the token below in the app.</p><p><code>%s</code></p></body></html>`,
+		appName, appName, appName, escapedToken)
 }
 
 func (h *handler) uniqueGift(w http.ResponseWriter, r *http.Request) {

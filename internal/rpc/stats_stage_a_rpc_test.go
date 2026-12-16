@@ -379,11 +379,11 @@ func TestStatsBroadcastStageAFieldsStoryNotifyDarkAndZoom(t *testing.T) {
 	}() {
 		t.Fatalf("foreign token = %T, want *tg.StatsGraphError", got)
 	}
-	claim, ok := parseStatsGraphToken(token, now)
+	claim, ok := router.parseStatsGraphToken(token, now)
 	if !ok {
 		t.Fatalf("parse issued token failed")
 	}
-	expired := signStatsGraphToken(claim, now-1)
+	expired := router.signStatsGraphToken(claim, now-1)
 	if got, _ := router.onStatsLoadAsyncGraph(ctxOwner, &tg.StatsLoadAsyncGraphRequest{Token: expired}); func() bool {
 		_, ok := got.(*tg.StatsGraphError)
 		return !ok

@@ -136,6 +136,22 @@ func (s *Service) GetPhotos(ctx context.Context, ids []int64) ([]domain.Photo, e
 }
 
 // GetDocument returns the stored document by id (sticker / file).
+// GetDocumentByHash resolves a previously stored document by its content
+// SHA-256, size and MIME type (messages.getDocumentByHash). Backends that do
+// not index blobs by digest return found=false without error.
+func (s *Service) GetDocumentByHash(ctx context.Context, digest []byte, size int64, mimeType string) (domain.Document, bool, error) {
+	if s == nil || s.media == nil || len(digest) != sha256.Size || size <= 0 || strings.TrimSpace(mimeType) == "" {
+		return domain.Document{}, false, nil
+	}
+	lookup, ok := s.media.(interface {
+		GetDocumentByHash(context.Context, []byte, int64, string) (domain.Document, bool, error)
+	})
+	if !ok {
+		return domain.Document{}, false, nil
+	}
+	return lookup.GetDocumentByHash(ctx, digest, size, mimeType)
+}
+
 func (s *Service) GetDocument(ctx context.Context, id int64) (domain.Document, bool, error) {
 	return s.media.GetDocument(ctx, id)
 }

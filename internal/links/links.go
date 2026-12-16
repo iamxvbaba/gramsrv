@@ -3,6 +3,7 @@ package links
 import (
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -132,6 +133,13 @@ func (b AppLinkBuilder) BuildUsername(username string, query url.Values) string 
 	}
 	query.Set("domain", username)
 	return b.Build("resolve", query)
+}
+
+// BuildUser links a numeric user ID. The legacy shape matches the Telegram
+// tg://user?id= form under the configured app scheme; host-based clients get
+// /user?id=... under the configured host root.
+func (b AppLinkBuilder) BuildUser(userID int64) string {
+	return b.Build("user", url.Values{"id": []string{strconv.FormatInt(userID, 10)}})
 }
 
 // BuildInvite links a chat invite hash. Host-based multi-server clients get the

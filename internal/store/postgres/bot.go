@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -307,6 +308,12 @@ func (s *BotStore) withBumpTx(ctx context.Context, botUserID int64, fn func(q *s
 		return 0, fmt.Errorf("bot update: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// Serialize per-bot updates so bounded child tables (command scopes, menu
+	// overrides) cannot exceed their row caps under concurrent writers.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+		"bot-update:"+strconv.FormatInt(botUserID, 10)); err != nil {
+		return 0, fmt.Errorf("bot update: lock: %w", err)
+	}
 	q := s.q.WithTx(tx)
 	if err := fn(q); err != nil {
 		return 0, err
@@ -380,6 +387,25 @@ func (s *BotStore) UpdateBotScopedCommands(ctx context.Context, botUserID int64,
 				return fmt.Errorf("delete bot scoped commands: %w", err)
 			}
 			return nil
+		}
+		if _, err := q.GetBotCommandScopeRow(ctx, sqlcgen.GetBotCommandScopeRowParams{
+			BotUserID:    botUserID,
+			ScopeType:    params.ScopeType,
+			PeerType:     params.PeerType,
+			PeerID:       params.PeerID,
+			ViewerUserID: params.ViewerUserID,
+			LangCode:     params.LangCode,
+		}); err != nil {
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("check bot command scope: %w", err)
+			}
+			count, countErr := q.CountBotCommandScopes(ctx, botUserID)
+			if countErr != nil {
+				return fmt.Errorf("count bot command scopes: %w", countErr)
+			}
+			if int(count) >= domain.MaxBotCommandScopesPerBot {
+				return domain.ErrBotCommandInvalid
+			}
 		}
 		if _, err := q.UpsertBotCommandScopeRow(ctx, params); err != nil {
 			return fmt.Errorf("upsert bot scoped commands: %w", err)

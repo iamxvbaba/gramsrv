@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"strings"
 	"sync"
@@ -165,11 +166,22 @@ func cloneAccountReactionSettings(in domain.AccountReactionSettings) domain.Acco
 	return out
 }
 
+func cloneAccountSettings(in domain.AccountSettings) domain.AccountSettings {
+	out := in
+	if len(in.AutoSave.Exceptions) > 0 {
+		out.AutoSave.Exceptions = append([]domain.AutoSaveException(nil), in.AutoSave.Exceptions...)
+	}
+	return out
+}
+
 func (s *PasswordStore) GetAccountSettings(_ context.Context, userID int64) (domain.AccountSettings, bool, error) {
 	s.mu.RLock()
 	settings, ok := s.accountSettings[userID]
 	s.mu.RUnlock()
-	return settings, ok, nil // AccountSettings are all value types, so no deep copy is needed
+	if !ok {
+		return domain.AccountSettings{}, false, nil
+	}
+	return cloneAccountSettings(settings), true, nil
 }
 
 func (s *PasswordStore) GetAccountSettingsBatch(_ context.Context, userIDs []int64) (map[int64]domain.AccountSettings, error) {
@@ -177,7 +189,7 @@ func (s *PasswordStore) GetAccountSettingsBatch(_ context.Context, userIDs []int
 	s.mu.RLock()
 	for _, userID := range userIDs {
 		if settings, ok := s.accountSettings[userID]; ok {
-			out[userID] = settings
+			out[userID] = cloneAccountSettings(settings)
 		}
 	}
 	s.mu.RUnlock()
@@ -185,8 +197,15 @@ func (s *PasswordStore) GetAccountSettingsBatch(_ context.Context, userIDs []int
 }
 
 func (s *PasswordStore) SaveAccountSettings(_ context.Context, userID int64, settings domain.AccountSettings) error {
+	encoded, err := json.Marshal(settings.AutoSave)
+	if err != nil {
+		return err
+	}
+	if len(encoded) > domain.MaxAutoSaveJSONBytes {
+		return domain.ErrAutoSaveLimit
+	}
 	s.mu.Lock()
-	s.accountSettings[userID] = settings
+	s.accountSettings[userID] = cloneAccountSettings(settings)
 	s.mu.Unlock()
 	return nil
 }

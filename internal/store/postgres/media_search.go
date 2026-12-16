@@ -213,7 +213,7 @@ WHERE mi.channel_id = $1 AND mi.category = ANY($2::smallint[])
 	}
 	if req.TopMsgID > 0 {
 		args = append(args, pgInt32NonNegative(req.TopMsgID))
-		where += fmt.Sprintf(" AND (m.id = $%d OR m.reply_to_top_id = $%d)", len(args), len(args))
+		where += " AND " + pgChannelTopicMatch("m", fmt.Sprintf("$%d", len(args)))
 	}
 	return where, args
 }

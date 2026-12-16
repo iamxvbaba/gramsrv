@@ -145,6 +145,9 @@ WHERE bot_user_id = $1
   AND viewer_user_id = $5
   AND lang_code = $6;
 
+-- name: CountBotCommandScopes :one
+SELECT count(*)::int FROM bot_command_scopes WHERE bot_user_id = $1;
+
 -- name: UpsertBotMenuButtonOverrideRow :execrows
 INSERT INTO bot_menu_button_overrides (
     bot_user_id, user_id, menu_button_type, menu_button_text, menu_button_url, updated_at

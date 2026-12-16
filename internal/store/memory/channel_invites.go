@@ -540,7 +540,7 @@ func (s *ChannelStore) ListAdminsWithInvites(_ context.Context, userID, channelI
 	return out, nil
 }
 
-func (s *ChannelStore) ListInviteImporters(_ context.Context, req domain.ChannelInviteImportersRequest) (domain.ChannelInviteImporterList, error) {
+func (s *ChannelStore) ListInviteImporters(ctx context.Context, req domain.ChannelInviteImportersRequest) (domain.ChannelInviteImporterList, error) {
 	if req.UserID == 0 || req.ChannelID == 0 {
 		return domain.ChannelInviteImporterList{}, domain.ErrChannelInvalid
 	}
@@ -562,12 +562,9 @@ func (s *ChannelStore) ListInviteImporters(_ context.Context, req domain.Channel
 		inviteID = invite.InviteID
 	}
 	query := strings.ToLower(req.Query)
-	if query != "" {
-		if s.userStore == nil {
-			return domain.ChannelInviteImporterList{}, nil
-		}
-		s.userStore.mu.RLock()
-		defer s.userStore.mu.RUnlock()
+	userDirectory := s.userDirectory
+	if query != "" && userDirectory == nil {
+		return domain.ChannelInviteImporterList{}, nil
 	}
 	all := make([]domain.ChannelInviteImporter, 0)
 	for _, importer := range s.importers[req.ChannelID] {
@@ -578,7 +575,10 @@ func (s *ChannelStore) ListInviteImporters(_ context.Context, req domain.Channel
 			continue
 		}
 		if query != "" {
-			user, ok := s.userStore.byID[importer.UserID]
+			user, ok, err := userDirectory.ByID(ctx, importer.UserID)
+			if err != nil {
+				return domain.ChannelInviteImporterList{}, err
+			}
 			if !ok {
 				continue
 			}

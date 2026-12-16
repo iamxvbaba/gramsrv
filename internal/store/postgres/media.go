@@ -504,6 +504,32 @@ func (s *MediaStore) GetDocument(ctx context.Context, id int64) (domain.Document
 	return doc, true, nil
 }
 
+// GetDocumentByHash resolves a document by its content digest/size/mime as
+// required by messages.getDocumentByHash. Document blobs are indexed under the
+// exact location key doc:<id>.
+func (s *MediaStore) GetDocumentByHash(ctx context.Context, digest []byte, size int64, mimeType string) (domain.Document, bool, error) {
+	if len(digest) != sha256.Size || size <= 0 || mimeType == "" {
+		return domain.Document{}, false, nil
+	}
+	var docID int64
+	err := s.db.QueryRow(ctx, `
+SELECT substring(location_key FROM 5)::bigint
+FROM file_blobs
+WHERE sha256 = $1
+  AND size = $2
+  AND mime_type = $3
+  AND location_key ~ '^doc:[0-9]+$'
+ORDER BY location_key
+LIMIT 1`, digest, size, mimeType).Scan(&docID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Document{}, false, nil
+	}
+	if err != nil {
+		return domain.Document{}, false, fmt.Errorf("get document by hash: %w", err)
+	}
+	return s.GetDocument(ctx, docID)
+}
+
 func (s *MediaStore) GetDocuments(ctx context.Context, ids []int64) ([]domain.Document, error) {
 	if len(ids) == 0 {
 		return nil, nil

@@ -43,6 +43,8 @@ const (
 	MaxBotInlineFeedback = 1<<31 - 1
 	// MaxBotCallbackModeLen bounds bots.setBotSettings callback_mode.
 	MaxBotCallbackModeLen = 64
+	// MaxBotCommandScopesPerBot bounds persisted non-default command scopes per bot.
+	MaxBotCommandScopesPerBot = 1000
 )
 
 // Bot business errors.
@@ -153,6 +155,13 @@ func (s BotCommandScope) IsDefault() bool {
 func NormalizeBotCommandScope(s BotCommandScope) (BotCommandScope, bool) {
 	s.LangCode = strings.ToLower(strings.TrimSpace(s.LangCode))
 	if len(s.LangCode) > MaxBotLanguageCodeLen {
+		return BotCommandScope{}, false
+	}
+	for i := 0; i < len(s.LangCode); i++ {
+		c := s.LangCode[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			continue
+		}
 		return BotCommandScope{}, false
 	}
 	if s.Kind == "" {

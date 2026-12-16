@@ -474,6 +474,9 @@ func (r *Router) onMessagesGetRichMessage(ctx context.Context, req *tg.MessagesG
 		if r.deps.Channels == nil {
 			return &tg.MessagesMessages{}, nil
 		}
+		if err := r.checkFrozenChannelParticipants(ctx, userID, peer.ID); err != nil {
+			return nil, err
+		}
 		history, err := r.deps.Channels.GetMessages(ctx, userID, peer.ID, []int{req.ID})
 		if err != nil {
 			return nil, channelInvalidErr(err)

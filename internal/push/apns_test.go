@@ -168,6 +168,7 @@ func TestAPNsSenderTokenInvalidation(t *testing.T) {
 		{http.StatusGone, `{}`, ErrTokenUnregistered},
 		{http.StatusBadRequest, `{"reason":"BadDeviceToken"}`, ErrTokenUnregistered},
 		{http.StatusBadRequest, `{"reason":"Unregistered"}`, ErrTokenUnregistered},
+		{http.StatusBadRequest, `{"reason":"DeviceTokenNotForTopic"}`, nil},
 		{http.StatusBadRequest, `{"reason":"BadTopic"}`, nil},
 		{http.StatusTooManyRequests, `{"reason":"TooManyRequests"}`, nil},
 	}
@@ -190,6 +191,84 @@ func TestAPNsSenderTokenInvalidation(t *testing.T) {
 		} else if err == nil || err == ErrTokenUnregistered {
 			t.Fatalf("status %d body %s err = %v, want ordinary error", tc.status, tc.body, err)
 		}
+	}
+}
+
+func TestAPNsSenderUsesSandboxEndpointForSandboxTokens(t *testing.T) {
+	var productionHits, sandboxHits int
+	prod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		productionHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer prod.Close()
+	sandbox := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sandboxHits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer sandbox.Close()
+	sender, err := NewAPNsSenderWithSandboxURL(testAPNsKeyPEM(t), "kid", "team", "topic", prod.URL, sandbox.URL, time.Second)
+	if err != nil {
+		t.Fatalf("NewAPNsSenderWithSandboxURL: %v", err)
+	}
+	payload := []byte(`{"aps":{"alert":{"loc-key":"MESSAGE_TEXT"}}}`)
+	if err := sender.Send(context.Background(), domain.PushToken{Token: "prod-token", AppSandbox: false}, payload); err != nil {
+		t.Fatalf("production send: %v", err)
+	}
+	if err := sender.Send(context.Background(), domain.PushToken{Token: "sandbox-token", AppSandbox: true}, payload); err != nil {
+		t.Fatalf("sandbox send: %v", err)
+	}
+	if productionHits != 1 || sandboxHits != 1 {
+		t.Fatalf("hits production=%d sandbox=%d, want 1/1", productionHits, sandboxHits)
+	}
+	if sender.baseURL != prod.URL || sender.sandboxBaseURL != sandbox.URL {
+		t.Fatalf("base URLs = %q/%q, want %q/%q", sender.baseURL, sender.sandboxBaseURL, prod.URL, sandbox.URL)
+	}
+}
+
+func TestAPNsSenderRejectsUnsafeDeviceTokens(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	sender, err := NewAPNsSender(testAPNsKeyPEM(t), "kid", "team", "topic", srv.URL, time.Second)
+	if err != nil {
+		t.Fatalf("NewAPNsSender: %v", err)
+	}
+	for _, token := range []string{"bad/token", "bad?token", "bad#token", "bad token", "bad%2f", strings.Repeat("a", domain.MaxAPNsDeviceTokenLength+1)} {
+		if err := sender.Send(context.Background(), domain.PushToken{Token: token}, []byte(`{}`)); err == nil {
+			t.Fatalf("token %q: expected rejection", token)
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("unsafe tokens reached server %d times", hits)
+	}
+}
+
+func TestAPNsSenderRetriesOnceWithFreshProviderToken(t *testing.T) {
+	var calls int
+	var auths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		auths = append(auths, r.Header.Get("authorization"))
+		if calls == 1 {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"reason":"ExpiredProviderToken"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	sender, err := NewAPNsSender(testAPNsKeyPEM(t), "kid", "team", "topic", srv.URL, time.Second)
+	if err != nil {
+		t.Fatalf("NewAPNsSender: %v", err)
+	}
+	if err := sender.Send(context.Background(), domain.PushToken{Token: "device-token"}, []byte(`{}`)); err != nil {
+		t.Fatalf("send after provider-token rejection: %v", err)
+	}
+	if calls != 2 || len(auths) != 2 || auths[0] == auths[1] {
+		t.Fatalf("calls=%d auths=%v, want retry with a fresh provider token", calls, auths)
 	}
 }
 

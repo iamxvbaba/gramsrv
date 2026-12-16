@@ -823,7 +823,7 @@ type StoriesService interface {
 	TogglePinnedToTop(ctx context.Context, userID int64, peer domain.Peer, ids []int) error
 	TogglePeerStoriesHidden(ctx context.Context, viewerUserID int64, peer domain.Peer, hidden bool) error
 	ToggleAllStoriesHidden(ctx context.Context, viewerUserID int64, hidden bool, now int) error
-	ListStoryAlbums(ctx context.Context, owner domain.Peer) ([]domain.StoryAlbum, error)
+	ListStoryAlbums(ctx context.Context, viewerUserID int64, owner domain.Peer) ([]domain.StoryAlbum, error)
 	GetAlbumStories(ctx context.Context, viewerUserID int64, owner domain.Peer, albumID, offset, limit, now int) (domain.StoryList, error)
 	CreateStoryAlbum(ctx context.Context, userID int64, req domain.StoryAlbumCreateRequest) (domain.StoryAlbum, error)
 	UpdateStoryAlbum(ctx context.Context, userID int64, req domain.StoryAlbumUpdateRequest) (domain.StoryAlbum, error)

@@ -2070,6 +2070,7 @@ type MessageTranscription struct {
 	Failure         string
 	CreatedAt       pgtype.Timestamptz
 	UpdatedAt       pgtype.Timestamptz
+	FeedbackGood    *bool
 }
 
 type ModerationAction struct {

@@ -2307,7 +2307,7 @@ func TestStoryStoreAlbumsHiddenAllAndMusicPostgres(t *testing.T) {
 	if err := store.ReorderStoryAlbums(ctx, ownerPeer, []int{second.ID, album.ID}); err != nil {
 		t.Fatalf("reorder story albums: %v", err)
 	}
-	albums, err := store.ListStoryAlbums(ctx, ownerPeer)
+	albums, err := store.ListStoryAlbums(ctx, owner.ID, ownerPeer)
 	if err != nil || len(albums) != 2 || albums[0].ID != second.ID {
 		t.Fatalf("listed story albums = %+v, %v; want second first", albums, err)
 	}

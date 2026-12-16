@@ -2128,7 +2128,7 @@ func TestStoryStoreAlbumsHiddenAllAndMusic(t *testing.T) {
 	if err := store.ReorderStoryAlbums(ctx, owner, []int{second.ID, album.ID}); err != nil {
 		t.Fatalf("reorder albums: %v", err)
 	}
-	albums, err := store.ListStoryAlbums(ctx, owner)
+	albums, err := store.ListStoryAlbums(ctx, owner.ID, owner)
 	if err != nil {
 		t.Fatalf("list albums: %v", err)
 	}

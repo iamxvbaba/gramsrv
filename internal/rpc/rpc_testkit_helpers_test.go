@@ -39,7 +39,7 @@ func newRPCChannelFixture(t *testing.T) *rpcChannelFixture {
 	t.Helper()
 	ctx := context.Background()
 	userStore := memory.NewUserStore()
-	channelStore := memory.NewChannelStore()
+	channelStore := memory.NewChannelStore(userStore)
 	return &rpcChannelFixture{
 		t:        t,
 		ctx:      ctx,

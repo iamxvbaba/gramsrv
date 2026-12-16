@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgerrcode"
@@ -341,6 +342,9 @@ func (s *PasswordStore) SaveAccountSettings(ctx context.Context, userID int64, s
 	autoSaveJSON, err := json.Marshal(settings.AutoSave)
 	if err != nil {
 		return fmt.Errorf("encode account auto save settings: %w", err)
+	}
+	if len(autoSaveJSON) > domain.MaxAutoSaveJSONBytes {
+		return domain.ErrAutoSaveLimit
 	}
 	if _, err := s.db.Exec(ctx, `
 INSERT INTO account_settings (
@@ -1377,20 +1381,30 @@ func (s *PasswordStore) CreateCustomWallPaper(ctx context.Context, wallpaper dom
 	if err != nil {
 		return err
 	}
-	var owned int
-	if err := s.db.QueryRow(ctx, `SELECT COUNT(*)::int FROM account_custom_wallpapers WHERE creator_user_id = $1`, wallpaper.CreatorUserID).Scan(&owned); err != nil {
-		return fmt.Errorf("count custom wallpapers: %w", err)
-	}
-	if owned >= domain.MaxCustomWallPapersPerCreator {
-		return domain.ErrWallPaperInvalid
-	}
-	if _, err := s.db.Exec(ctx, `
+	return withTx(ctx, s.db, "create custom wallpaper", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+			"custom-wallpapers:"+strconv.FormatInt(wallpaper.CreatorUserID, 10)); err != nil {
+			return fmt.Errorf("lock custom wallpaper creator: %w", err)
+		}
+		var owned int
+		if err := tx.QueryRow(ctx, `SELECT COUNT(*)::int FROM account_custom_wallpapers WHERE creator_user_id = $1`, wallpaper.CreatorUserID).Scan(&owned); err != nil {
+			return fmt.Errorf("count custom wallpapers: %w", err)
+		}
+		if owned >= domain.MaxCustomWallPapersPerCreator {
+			return domain.ErrWallPaperInvalid
+		}
+		if _, err := tx.Exec(ctx, `
 INSERT INTO account_custom_wallpapers (
     wallpaper_id, access_hash, slug, creator_user_id, document_id, for_chat, settings_json
 ) VALUES ($1, $2, $3, $4, $5, $6, $7)`, wallpaper.ID, wallpaper.AccessHash, wallpaper.Slug, wallpaper.CreatorUserID, wallpaper.DocumentID, wallpaper.ForChat, encoded); err != nil {
-		return fmt.Errorf("insert custom wallpaper: %w", err)
-	}
-	return nil
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return domain.ErrWallPaperInvalid
+			}
+			return fmt.Errorf("insert custom wallpaper: %w", err)
+		}
+		return nil
+	})
 }
 
 func (s *PasswordStore) scanCustomWallPaper(row pgx.Row) (domain.CustomWallPaper, bool, error) {

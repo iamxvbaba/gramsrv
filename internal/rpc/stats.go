@@ -3,12 +3,10 @@ package rpc
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -212,7 +210,7 @@ func (r *Router) onStatsLoadAsyncGraph(ctx context.Context, req *tg.StatsLoadAsy
 		return statsGraphError("GRAPH_INVALID_RELOAD"), nil
 	}
 	now := int(r.clock.Now().Unix())
-	claim, ok := parseStatsGraphToken(req.Token, now)
+	claim, ok := r.parseStatsGraphToken(req.Token, now)
 	if !ok {
 		return statsGraphError("GRAPH_INVALID_RELOAD"), nil
 	}
@@ -776,7 +774,7 @@ func (r *Router) statsGraphClass(claim statsGraphTokenClaim, shape statsGraphSha
 func (r *Router) statsGraphFromJSON(claim statsGraphTokenClaim, data string) tg.StatsGraphClass {
 	out := &tg.StatsGraph{JSON: tg.DataJSON{Data: data}}
 	if claim.Graph != "" && claim.Kind != "" {
-		if token := signStatsGraphToken(claim, int(r.clock.Now().Unix())+statsGraphTokenTTLSeconds); token != "" {
+		if token := r.signStatsGraphToken(claim, int(r.clock.Now().Unix())+statsGraphTokenTTLSeconds); token != "" {
 			out.SetZoomToken(token)
 		}
 	}
@@ -1508,36 +1506,22 @@ type statsGraphTokenEnvelope struct {
 	Expires int64                `json:"e"`
 }
 
-var statsTokenSigningKey = initStatsTokenSigningKey()
-
-func initStatsTokenSigningKey() []byte {
-	if secret := strings.TrimSpace(os.Getenv("TELESRV_STATS_TOKEN_SECRET")); secret != "" {
-		sum := sha256.Sum256([]byte(secret))
-		return sum[:]
-	}
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		return nil
-	}
-	return key
-}
-
-func signStatsGraphToken(claim statsGraphTokenClaim, expires int) string {
-	if len(statsTokenSigningKey) == 0 {
+func (r *Router) signStatsGraphToken(claim statsGraphTokenClaim, expires int) string {
+	if r == nil || len(r.statsTokenSigningKey) == 0 {
 		return ""
 	}
 	payload, err := json.Marshal(statsGraphTokenEnvelope{Version: statsGraphTokenVersion, Claim: claim, Expires: int64(expires)})
 	if err != nil {
 		return ""
 	}
-	mac := hmac.New(sha256.New, statsTokenSigningKey)
+	mac := hmac.New(sha256.New, r.statsTokenSigningKey)
 	mac.Write(payload)
 	signature := mac.Sum(nil)
 	return base64.RawURLEncoding.EncodeToString(payload) + "." + base64.RawURLEncoding.EncodeToString(signature)
 }
 
-func parseStatsGraphToken(token string, now int) (statsGraphTokenClaim, bool) {
-	if len(statsTokenSigningKey) == 0 || len(token) == 0 || len(token) > maxStatsGraphTokenLength {
+func (r *Router) parseStatsGraphToken(token string, now int) (statsGraphTokenClaim, bool) {
+	if r == nil || len(r.statsTokenSigningKey) == 0 || len(token) == 0 || len(token) > maxStatsGraphTokenLength {
 		return statsGraphTokenClaim{}, false
 	}
 	parts := strings.Split(token, ".")
@@ -1552,7 +1536,7 @@ func parseStatsGraphToken(token string, now int) (statsGraphTokenClaim, bool) {
 	if err != nil {
 		return statsGraphTokenClaim{}, false
 	}
-	mac := hmac.New(sha256.New, statsTokenSigningKey)
+	mac := hmac.New(sha256.New, r.statsTokenSigningKey)
 	mac.Write(payload)
 	if !hmac.Equal(signature, mac.Sum(nil)) {
 		return statsGraphTokenClaim{}, false

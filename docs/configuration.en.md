@@ -43,6 +43,7 @@ About privacy hides the entire user About projection, including the warning. A u
 | `TELESRV_WEBSOCKET_ENABLE` | bool / `true` | Enables MTProto-over-WebSocket demultiplexing on the MTProto listener. The same HTTP side also serves the public `GET /owpengram/server-info` (RSA public key, home DC, Server identity name/description, `has_icon`) and `GET /owpengram/server-icon`, so OwpenGram-family clients can fill in "Add server" from `host:port`; with `false` both answer nothing. |
 | `TELESRV_WEBSOCKET_ALLOWED_ORIGINS` | list / `http://localhost:1234,http://127.0.0.1:1234` | Browser WebSocket origin allow-list. `*` is for temporary debugging only. |
 | `TELESRV_STATS_TOKEN_SECRET` | string / empty | HMAC secret for signed statistics zoom/async graph tokens. Set the same value on every instance so tokens issued by one node validate on another; empty uses a per-process random key (single-instance use only). |
+| `TELESRV_CONTACT_TOKEN_SECRET` | string / empty | HMAC secret for signed `contacts.exportContactToken` landing URLs. Set the same value on every instance so links issued by one node validate on another; empty uses a per-process random key (single-instance use only). |
 | `TELESRV_MTPROTO_MAX_CONNECTIONS` | int / `200000` | Global physical connection admission limit. Negative disables this gate. |
 | `TELESRV_MTPROTO_MAX_CONNECTIONS_PER_IP` | int / `4096` | Per-source-IP physical connection limit. Negative disables this gate. |
 | `TELESRV_MTPROTO_MAX_CONCURRENT_HANDSHAKES` | int / `256` | Concurrent expensive RSA/DH handshakes. Negative disables this gate. |
@@ -668,7 +669,7 @@ The following fallback keys are accepted from the **process environment only**. 
 | `TELESRV_ORPHAN_AUTH_KEY_RETENTION` | duration / `24h` | Minimum retention for handshake-created keys with no authorization/temp binding/active connection. |
 | `TELESRV_RETENTION_INTERVAL` | duration / `1h` | General retention worker interval. |
 | `TELESRV_RETENTION_BATCH` | int / `10000` | Maximum rows deleted by one general retention batch. |
-| `TELESRV_STATS_RETENTION` | duration / `2160h` (90d) | Stats-only history horizon (`62d..365d`): prunes old daily channel stats rollups, expired rollup leases, and poll vote events beyond this age, and compacts the stats-only membership/notification event ledgers while preserving the newest pre-cutoff event per channel/user and per owner/scope. Product source tables are not pruned here. |
+| `TELESRV_STATS_RETENTION` | duration / `2160h` (90d) | Stats-only history horizon (`62d..365d`): prunes old daily channel stats rollups, expired rollup leases, and poll vote events beyond this age, and compacts the stats-only membership/notification event ledgers while preserving the newest pre-cutoff event per channel/user and per owner/scope. Every cutoff is floored to a UTC day so rollups and source event ledgers expire together. Product source tables are not pruned here. |
 
 Moderation report/evidence/case/decision/action/appeal rows are durable audit facts and are not removed by the
 general retention worker. The same worker deletes expired sponsored impressions and appeal links in bounded seek

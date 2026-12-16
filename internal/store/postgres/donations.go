@@ -295,6 +295,27 @@ LIMIT 1`,
 	return d, created, nil
 }
 
+// UpdateDonationDepositBlockNumber rewrites a pending/confirmed deposit's
+// canonical block height after a shallow reorg re-includes the same tx at a
+// different height. Credited and orphaned rows are never modified.
+func (s *DonationStore) UpdateDonationDepositBlockNumber(ctx context.Context, depositID, blockNumber int64) (domain.DonationDeposit, error) {
+	if depositID <= 0 || blockNumber < 0 {
+		return domain.DonationDeposit{}, domain.ErrDonationDepositInvalid
+	}
+	row := s.db.QueryRow(ctx, `
+UPDATE donation_deposits SET block_number = $2
+WHERE id = $1 AND status IN ('pending', 'confirmed')
+RETURNING `+donationDepositColumns, depositID, blockNumber)
+	out, err := scanDonationDeposit(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.DonationDeposit{}, nil
+	}
+	if err != nil {
+		return domain.DonationDeposit{}, fmt.Errorf("update donation deposit block number: %w", err)
+	}
+	return out, nil
+}
+
 func (s *DonationStore) UpdateDonationDepositConfirmations(ctx context.Context, chainKey, txHash string, logIndex int, confirmations int) (domain.DonationDeposit, error) {
 	row := s.db.QueryRow(ctx, `
 UPDATE donation_deposits SET

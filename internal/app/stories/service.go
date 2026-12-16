@@ -347,6 +347,9 @@ func (s *Service) GetChannelStoryStats(ctx context.Context, viewerUserID int64, 
 	if req.Owner.Type != domain.PeerTypeChannel || req.Owner.ID <= 0 || !req.Period.Valid() {
 		return domain.ChannelStoryStats{}, domain.ErrStoryPeerInvalid
 	}
+	if err := s.CanViewStoryStats(ctx, viewerUserID, req.Owner); err != nil {
+		return domain.ChannelStoryStats{}, err
+	}
 	if s == nil || s.stories == nil {
 		return domain.ChannelStoryStats{}, nil
 	}
@@ -449,14 +452,14 @@ func (s *Service) ToggleAllStoriesHidden(ctx context.Context, viewerUserID int64
 	return s.stories.SetAllStoriesHidden(ctx, viewerUserID, hidden, now)
 }
 
-func (s *Service) ListStoryAlbums(ctx context.Context, owner domain.Peer) ([]domain.StoryAlbum, error) {
+func (s *Service) ListStoryAlbums(ctx context.Context, viewerUserID int64, owner domain.Peer) ([]domain.StoryAlbum, error) {
 	if err := validateStoryOwnerPeer(owner); err != nil {
 		return nil, err
 	}
 	if s == nil || s.stories == nil {
 		return []domain.StoryAlbum{}, nil
 	}
-	return s.stories.ListStoryAlbums(ctx, owner)
+	return s.stories.ListStoryAlbums(ctx, viewerUserID, owner)
 }
 
 func (s *Service) GetAlbumStories(ctx context.Context, viewerUserID int64, owner domain.Peer, albumID, offset, limit, now int) (domain.StoryList, error) {

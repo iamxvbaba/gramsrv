@@ -235,7 +235,7 @@ func (r *Router) onHelpEditUserInfo(ctx context.Context, req *tg.HelpEditUserInf
 	if !found || target.ID == 0 || !target.Support {
 		return nil, userIDInvalidErr()
 	}
-	message := strings.TrimSpace(req.Message)
+	message := req.Message
 	if utf8.RuneCountInString(message) > maxHelpUserInfoLength {
 		return nil, aboutTooLongErr()
 	}
@@ -367,7 +367,7 @@ func (r *Router) onContactsExportContactToken(ctx context.Context) (*tg.Exported
 		return nil, authKeyUnregisteredErr()
 	}
 	expires := int64(r.clock.Now().Unix()) + contactTokenLifetimeSeconds
-	token, err := signContactToken(userID, expires)
+	token, err := r.signContactToken(userID, expires)
 	if err != nil {
 		return nil, internalErr()
 	}
@@ -379,7 +379,7 @@ func (r *Router) onContactsImportContactToken(ctx context.Context, token string)
 	if err != nil {
 		return nil, internalErr()
 	}
-	targetID, err := verifyContactToken(token, int64(r.clock.Now().Unix()))
+	targetID, err := r.verifyContactToken(token, int64(r.clock.Now().Unix()))
 	if err != nil {
 		return nil, tgerr400("USER_TOKEN_INVALID")
 	}
@@ -572,10 +572,12 @@ func (r *Router) onMessagesRateTranscribedAudio(ctx context.Context, req *tg.Mes
 	if _, ok := r.voiceMessageDocument(ctx, userID, peer, req.MsgID); !ok {
 		return false, tgerr400("TRANSCRIPTION_FAILED")
 	}
-	if svc, ok := r.deps.Transcriptions.(transcriptionRatingService); ok {
-		if err := svc.RateTranscription(ctx, userID, req.TranscriptionID, req.Good); err != nil {
-			return false, internalErr()
-		}
+	svc, ok := r.deps.Transcriptions.(transcriptionRatingService)
+	if !ok || svc == nil {
+		return false, tgerr400("TRANSCRIPTION_FAILED")
+	}
+	if err := svc.RateTranscription(ctx, userID, req.TranscriptionID, req.Good); err != nil {
+		return false, tgerr400("TRANSCRIPTION_FAILED")
 	}
 	return true, nil
 }
@@ -610,17 +612,19 @@ func (r *Router) onMessagesSendScreenshotNotification(ctx context.Context, req *
 }
 
 func (r *Router) onMessagesReadFeaturedStickers(ctx context.Context, ids []int64) (bool, error) {
-	if _, _, err := r.currentUserID(ctx); err != nil {
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
 		return false, internalErr()
 	}
 	if len(ids) > 1000 {
 		return false, limitInvalidErr()
 	}
 	for _, id := range ids {
-		if id != 0 {
-			continue
+		if id <= 0 {
+			return false, inputRequestInvalidErr()
 		}
 	}
+	r.markFeaturedStickersRead(userID, ids)
 	return true, nil
 }
 
@@ -1156,8 +1160,7 @@ func (r *Router) onAccountSaveAutoDownloadSettings(ctx context.Context, req *tg.
 }
 
 func (r *Router) onAccountSetAuthorizationTTL(ctx context.Context, days int) (bool, error) {
-	userID, _, err := r.currentUserID(ctx)
-	if err != nil {
+	if _, _, err := r.currentUserID(ctx); err != nil {
 		return false, internalErr()
 	}
 	if days < 0 || days > 3650 {
@@ -1165,20 +1168,16 @@ func (r *Router) onAccountSetAuthorizationTTL(ctx context.Context, days int) (bo
 	}
 	if authKeyID, ok := AuthKeyIDFrom(ctx); ok {
 		if setting, ok := r.deps.Auth.(authorizationSessionSettingsService); ok {
-			if _, found, err := setting.SetAuthorizationTTL(ctx, authKeyID, days); err != nil {
+			updated, found, err := setting.SetAuthorizationTTL(ctx, authKeyID, days)
+			if err != nil {
 				return false, internalErr()
-			} else if found {
-				// Per-session TTL is now authoritative; keep the account-level
-				// default in sync for session bindings without an explicit override.
+			}
+			if found {
+				// account.setAuthorizationTTL applies to the current session only;
+				// do not rewrite the account-wide default used by other sessions.
+				r.invalidateAuthUserCache(updated.AuthKeyID)
 			}
 		}
-	}
-	if svc, ok := r.accountSettingsSvc(); ok {
-		saved, err := svc.SetAuthorizationTTL(ctx, userID, days)
-		if err != nil {
-			return false, internalErr()
-		}
-		r.accountSettings.Store(userID, saved)
 	}
 	return true, nil
 }
@@ -1221,13 +1220,14 @@ func (r *Router) onAccountChangeAuthorizationSettings(ctx context.Context, req *
 		}
 	}
 	if setting, ok := r.deps.Auth.(authorizationSessionSettingsService); ok && hash != 0 {
-		_, found, err := setting.UpdateAuthorizationSettings(ctx, userID, hash, update)
+		updated, found, err := setting.UpdateAuthorizationSettings(ctx, userID, hash, update)
 		if err != nil {
 			return false, internalErr()
 		}
 		if !found {
-			return false, tgerr400("AUTH_KEY_INVALID")
+			return false, tgerr400("HASH_INVALID")
 		}
+		r.invalidateAuthUserCache(updated.AuthKeyID)
 		return true, nil
 	}
 	auths, err := r.deps.Auth.ListAuthorizations(ctx, userID)
@@ -1242,7 +1242,7 @@ func (r *Router) onAccountChangeAuthorizationSettings(ctx context.Context, req *
 		}
 	}
 	if !found {
-		return false, tgerr400("AUTH_KEY_INVALID")
+		return false, tgerr400("HASH_INVALID")
 	}
 	return true, nil
 }

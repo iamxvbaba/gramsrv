@@ -58,7 +58,7 @@ AND EXISTS (
 	if filter.TopMsgID > 0 {
 		baseArgs = append(baseArgs, filter.TopMsgID)
 		topIdx := len(baseArgs)
-		base += fmt.Sprintf(` AND (id = $%d OR COALESCE(NULLIF(reply_to_top_id, 0), NULLIF(reply_to_msg_id, 0), 0) = $%d OR ($%d = 1 AND COALESCE(NULLIF(reply_to_top_id, 0), NULLIF(reply_to_msg_id, 0), 0) = 0))`, topIdx, topIdx, topIdx)
+		base += " AND " + pgChannelTopicMatch("", fmt.Sprintf("$%d", topIdx))
 	}
 	if filter.ChatPhotosOnly {
 		base += ` AND action->>'Type' IN ('chat_edit_photo', 'chat_delete_photo')`
@@ -363,12 +363,16 @@ func (s *ChannelStore) SearchJoinedMessages(ctx context.Context, viewerUserID in
 	if viewerUserID == 0 || (query == "" && !req.MusicOnly && len(req.MediaCategories) == 0) {
 		return domain.ChannelHistory{}, domain.ErrChannelInvalid
 	}
+	limitCap := domain.MaxChannelGlobalSearchLimit
+	if req.SenderUserID > 0 {
+		limitCap = domain.MaxSearchSentMediaLimit
+	}
 	limit := req.Limit
 	if limit <= 0 {
-		limit = domain.MaxChannelGlobalSearchLimit
+		limit = limitCap
 	}
-	if limit > domain.MaxSearchSentMediaLimit {
-		limit = domain.MaxSearchSentMediaLimit
+	if limit > limitCap {
+		limit = limitCap
 	}
 	args := []any{viewerUserID, req.AllowPublicPreview}
 	where := `NOT deleted`

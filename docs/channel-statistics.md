@@ -87,13 +87,17 @@ per-user language, source, or mute list is exposed.
   a cache hit. Set the same `TELESRV_STATS_TOKEN_SECRET` on every instance so
   tokens validate cluster-wide; empty uses a per-process key.
 - `TELESRV_STATS_RETENTION` (`62d..365d`, default 90 days) bounds stats-only
-  history retention. The retention worker prunes old `channel_stats_daily`
-  rollups, expired `channel_stats_rollup_leases`, and old `poll_vote_events`,
-  and compacts the stats-only `channel_member_events` and
-  `notify_setting_events` ledgers by retaining the newest pre-cutoff event per
-  channel/user and per owner/scope respectively (so membership and mute
-  baselines remain exact within the supported horizon). Product source tables
-  remain under their owning feature retention rules.
+  history retention. All stats-retention cutoffs are floored to a UTC day so
+  event ledgers, poll vote events, and daily rollups expire on the same
+  boundary and a surviving rollup day never lacks its source events. The
+  retention worker prunes old `channel_stats_daily` rollups, expired
+  `channel_stats_rollup_leases`, and old `poll_vote_events`, and compacts the
+  stats-only `channel_member_events` and `notify_setting_events` ledgers by
+  retaining the newest pre-cutoff event per channel/user and per owner/scope
+  respectively (so membership and mute baselines remain exact within the
+  supported horizon). Rollup workers refresh the lease timestamp per channel
+  day and release a lease when a refresh fails after acquiring it. Product
+  source tables remain under their owning feature retention rules.
 - Prometheus metrics cover `stats.*` RPC outcomes/durations/database work via
   the generic method labels, plus `telesrv_stats_graph_cache_lookups_total` /
   `_stores_total` and `telesrv_stats_rollup_refresh_total` /

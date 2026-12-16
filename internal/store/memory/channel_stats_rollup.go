@@ -28,11 +28,8 @@ func (s *ChannelStore) RefreshChannelStatsRollups(ctx context.Context, req domai
 	}
 	key := fmt.Sprintf("stats_rollup:%d:%d:%d", req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
 	s.mu.Lock()
-	if existing, ok := s.statsRollupLeases[key]; ok && existing.expires > now {
-		s.mu.Unlock()
-		return domain.ChannelStatsRollupRefreshResult{Acquired: false}, nil
-	}
-	s.statsRollupLeases[key] = memoryStatsRollupLease{owner: req.Owner, expires: now + req.LeaseTTL}
+	// Validate the channel and admin viewer before acquiring the lease so invalid
+	// requests never leave an orphaned lease behind.
 	channel, exists := s.channels[req.ChannelID]
 	if exists && channel.Deleted {
 		exists = false
@@ -51,15 +48,34 @@ func (s *ChannelStore) RefreshChannelStatsRollups(ctx context.Context, req domai
 			}
 		}
 	}
-	s.mu.Unlock()
-	// Retain the lease until its TTL expiry to avoid recomputing the same day on
-	// every worker tick; retention reclaims expired lease rows bounded by batch.
 	if !exists {
+		s.mu.Unlock()
 		return domain.ChannelStatsRollupRefreshResult{}, domain.ErrChannelInvalid
 	}
 	if viewerID == 0 {
+		s.mu.Unlock()
 		return domain.ChannelStatsRollupRefreshResult{}, domain.ErrChannelAdminRequired
 	}
+	if existing, ok := s.statsRollupLeases[key]; ok && existing.expires > now {
+		s.mu.Unlock()
+		return domain.ChannelStatsRollupRefreshResult{Acquired: false}, nil
+	}
+	s.statsRollupLeases[key] = memoryStatsRollupLease{owner: req.Owner, expires: now + req.LeaseTTL}
+	s.mu.Unlock()
+	// Retain the lease until its TTL expiry on success to avoid recomputing the
+	// same day on every worker tick; retention reclaims expired leases bounded
+	// by batch. Errors release the lease immediately.
+	completed := false
+	defer func() {
+		if completed {
+			return
+		}
+		s.mu.Lock()
+		if lease, ok := s.statsRollupLeases[key]; ok && lease.owner == req.Owner {
+			delete(s.statsRollupLeases, key)
+		}
+		s.mu.Unlock()
+	}()
 	written := 0
 	for dayStart := req.Period.MinDate; dayStart < req.Period.MaxDate; dayStart += 86400 {
 		dayPeriod := domain.StatsPeriod{MinDate: dayStart, MaxDate: dayStart + 86400}
@@ -97,6 +113,7 @@ func (s *ChannelStore) RefreshChannelStatsRollups(ctx context.Context, req domai
 		s.mu.Unlock()
 		written++
 	}
+	completed = true
 	return domain.ChannelStatsRollupRefreshResult{Acquired: true, DaysWritten: written}, nil
 }
 

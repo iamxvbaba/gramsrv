@@ -45,6 +45,32 @@ func (s *PrivacyStore) SetPrivacyRules(_ context.Context, rules domain.PrivacyRu
 	return nil
 }
 
+func (s *PrivacyStore) MutatePrivacyRules(
+	_ context.Context,
+	ownerUserID int64,
+	key domain.PrivacyKey,
+	mutate func(domain.PrivacyRules) (domain.PrivacyRules, bool, error),
+) (domain.PrivacyRules, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	storeKey := privacyStoreKey{ownerUserID: ownerUserID, key: key}
+	current, ok := s.rules[storeKey]
+	if !ok {
+		current = domain.PrivacyRules{OwnerUserID: ownerUserID, Key: key}
+	}
+	current = clonePrivacyRules(current)
+	next, changed, err := mutate(current)
+	if err != nil {
+		return domain.PrivacyRules{}, false, err
+	}
+	next.OwnerUserID = ownerUserID
+	next.Key = key
+	if changed {
+		s.rules[storeKey] = clonePrivacyRules(next)
+	}
+	return clonePrivacyRules(next), changed, nil
+}
+
 func (s *PrivacyStore) ListPrivacyRules(_ context.Context, ownerUserIDs []int64, keys []domain.PrivacyKey) ([]domain.PrivacyRules, error) {
 	if len(ownerUserIDs) == 0 || len(keys) == 0 {
 		return nil, nil

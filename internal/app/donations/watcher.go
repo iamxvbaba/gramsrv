@@ -217,36 +217,8 @@ func (s *Service) recordDeposit(ctx context.Context, chain domain.DonationChain,
 	return nil
 }
 
-// depositMissingOrphanThreshold is the number of consecutive transient
-// NotFound lookups tolerated before a pending/confirmed deposit is treated as
-// a genuine reorg and orphaned. A lagging or load-balanced RPC node can
-// temporarily miss a transaction that is still canonical.
-const depositMissingOrphanThreshold = 3
-
-func (s *Service) recordDepositVerificationMiss(depositID int64) int {
-	if s == nil || depositID <= 0 {
-		return 0
-	}
-	s.depositMissMu.Lock()
-	defer s.depositMissMu.Unlock()
-	if s.depositMisses == nil {
-		s.depositMisses = make(map[int64]int)
-	}
-	s.depositMisses[depositID]++
-	count := s.depositMisses[depositID]
-	if count >= depositMissingOrphanThreshold {
-		delete(s.depositMisses, depositID)
-	}
-	return count
-}
-
-func (s *Service) clearDepositVerificationMiss(depositID int64) {
-	if s == nil || depositID <= 0 {
-		return
-	}
-	s.depositMissMu.Lock()
-	delete(s.depositMisses, depositID)
-	s.depositMissMu.Unlock()
+type donationDepositBlockUpdater interface {
+	UpdateDonationDepositBlockNumber(ctx context.Context, depositID, blockNumber int64) (domain.DonationDeposit, error)
 }
 
 // refreshConfirmationsAndCredit advances every still-pending deposit's
@@ -263,7 +235,6 @@ func (s *Service) refreshConfirmationsAndCredit(ctx context.Context, client depo
 		tokenBySymbol[t.Symbol] = t
 	}
 	orphanDeposit := func(d domain.DonationDeposit) error {
-		s.clearDepositVerificationMiss(d.ID)
 		orphaned, err := s.store.OrphanDonationDeposit(ctx, d.ID)
 		if err != nil {
 			return err
@@ -273,19 +244,29 @@ func (s *Service) refreshConfirmationsAndCredit(ctx context.Context, client depo
 		}
 		return nil
 	}
-	handleTransientMiss := func(d domain.DonationDeposit) error {
-		misses := s.recordDepositVerificationMiss(d.ID)
-		if misses < depositMissingOrphanThreshold {
+	applyCanonicalBlock := func(d *domain.DonationDeposit, canonicalBlock int64) error {
+		if d == nil || canonicalBlock < 0 || canonicalBlock == d.BlockNumber {
 			return nil
 		}
-		return orphanDeposit(d)
+		if updater, ok := s.store.(donationDepositBlockUpdater); ok {
+			updated, err := updater.UpdateDonationDepositBlockNumber(ctx, d.ID, canonicalBlock)
+			if err != nil {
+				return err
+			}
+			if updated.ID != 0 {
+				d.BlockNumber = updated.BlockNumber
+				return nil
+			}
+		}
+		d.BlockNumber = canonicalBlock
+		return nil
 	}
 	pending, err := s.store.PendingDonationDeposits(ctx, chain.Key)
 	if err != nil {
 		return err
 	}
 	for _, d := range pending {
-		if d.BlockNumber > int64(latest) {
+		if d.BlockNumber < 0 || d.BlockNumber > int64(latest) {
 			continue // a log/tx from a block this pass hasn't fully confirmed as latest yet
 		}
 		address, found, err := s.store.DonationAddressForUser(ctx, d.UserID)
@@ -293,17 +274,18 @@ func (s *Service) refreshConfirmationsAndCredit(ctx context.Context, client depo
 			return err
 		}
 		if !found {
-			return fmt.Errorf("donation deposit %d has no assigned address", d.ID)
+			log.Warn("donation deposit skipped: user has no assigned address", zap.Int64("deposit_id", d.ID), zap.Int64("user_id", d.UserID))
+			continue
 		}
-		status, err := verifyDepositCanonicalStatus(ctx, client, d, address.Address, tokenBySymbol[d.TokenSymbol])
+		status, canonicalBlock, err := verifyDepositCanonicalStatus(ctx, client, d, address.Address, tokenBySymbol[d.TokenSymbol])
 		if err != nil {
 			return err
 		}
 		switch status {
 		case depositVerificationMissing:
-			if err := handleTransientMiss(d); err != nil {
-				return err
-			}
+			// A NotFound receipt/tx or missing token configuration is
+			// transient (lagging node or operator drift), never proof of a
+			// reorg. Defer without mutating the deposit.
 			continue
 		case depositVerificationInvalid:
 			if err := orphanDeposit(d); err != nil {
@@ -311,7 +293,12 @@ func (s *Service) refreshConfirmationsAndCredit(ctx context.Context, client depo
 			}
 			continue
 		}
-		s.clearDepositVerificationMiss(d.ID)
+		if err := applyCanonicalBlock(&d, canonicalBlock); err != nil {
+			return err
+		}
+		if d.BlockNumber < 0 || uint64(d.BlockNumber) > latest {
+			continue
+		}
 		confirmations := int(int64(latest) - d.BlockNumber + 1)
 		if _, err := s.store.UpdateDonationDepositConfirmations(ctx, chain.Key, d.TxHash, d.LogIndex, confirmations); err != nil {
 			return err
@@ -326,14 +313,6 @@ func (s *Service) refreshConfirmationsAndCredit(ctx context.Context, client depo
 		return nil
 	}
 	for _, d := range confirmed {
-		// Confirmation-depth failures (including an operator raising the
-		// required depth, or a lagging RPC returning a lower head) must defer,
-		// never orphan.
-		if d.BlockNumber < 0 || chain.ConfirmationsRequired <= 0 ||
-			uint64(d.BlockNumber) > latest ||
-			latest-uint64(d.BlockNumber)+1 < uint64(chain.ConfirmationsRequired) {
-			continue
-		}
 		decimals := chain.NativeDecimals
 		if d.TokenSymbol != "" {
 			decimals = tokenBySymbol[d.TokenSymbol].Decimals
@@ -343,17 +322,15 @@ func (s *Service) refreshConfirmationsAndCredit(ctx context.Context, client depo
 			return err
 		}
 		if !found {
-			return fmt.Errorf("donation deposit %d has no assigned address", d.ID)
+			log.Warn("donation deposit skipped: user has no assigned address", zap.Int64("deposit_id", d.ID), zap.Int64("user_id", d.UserID))
+			continue
 		}
-		status, err := verifyDepositCanonicalStatus(ctx, client, d, address.Address, tokenBySymbol[d.TokenSymbol])
+		status, canonicalBlock, err := verifyDepositCanonicalStatus(ctx, client, d, address.Address, tokenBySymbol[d.TokenSymbol])
 		if err != nil {
 			return err
 		}
 		switch status {
 		case depositVerificationMissing:
-			if err := handleTransientMiss(d); err != nil {
-				return err
-			}
 			continue
 		case depositVerificationInvalid:
 			if err := orphanDeposit(d); err != nil {
@@ -361,7 +338,17 @@ func (s *Service) refreshConfirmationsAndCredit(ctx context.Context, client depo
 			}
 			continue
 		}
-		s.clearDepositVerificationMiss(d.ID)
+		if err := applyCanonicalBlock(&d, canonicalBlock); err != nil {
+			return err
+		}
+		// Confirmation-depth failures (including an operator raising the
+		// required depth, a lagging RPC returning a lower head, or a shallow
+		// reorg moving the tx to a newer block) must defer, never orphan.
+		if d.BlockNumber < 0 || chain.ConfirmationsRequired <= 0 ||
+			uint64(d.BlockNumber) > latest ||
+			latest-uint64(d.BlockNumber)+1 < uint64(chain.ConfirmationsRequired) {
+			continue
+		}
 		amount, ok := new(big.Int).SetString(d.AmountRaw, 10)
 		if !ok {
 			log.Error("donation deposit has unparseable amount, skipping credit", zap.Int64("deposit_id", d.ID), zap.String("amount_raw", d.AmountRaw))

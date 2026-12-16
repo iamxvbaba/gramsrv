@@ -797,7 +797,7 @@ func (r *Router) onStoriesGetAlbums(ctx context.Context, req *tg.StoriesGetAlbum
 	if r.deps.Stories == nil || userID == 0 {
 		return tdesktop.StoryAlbums(), nil
 	}
-	albums, err := r.deps.Stories.ListStoryAlbums(ctx, peer)
+	albums, err := r.deps.Stories.ListStoryAlbums(ctx, userID, peer)
 	if err != nil {
 		return nil, storyErr(err)
 	}
@@ -821,10 +821,10 @@ func storyAlbumsHash(albums []domain.StoryAlbum) int64 {
 	}
 	h := fnv.New64a()
 	for _, album := range albums {
+		// Hash only the fields exposed by storyAlbum TL. StoryIDs membership is
+		// deliberately excluded so hidden/private story membership cannot be
+		// inferred from the not-modified hash.
 		fmt.Fprintf(h, "a=%d:%d:%s:", album.ID, album.SortOrder, album.Title)
-		for _, storyID := range album.StoryIDs {
-			fmt.Fprintf(h, "%d,", storyID)
-		}
 		if album.IconPhoto != nil {
 			fmt.Fprintf(h, "p=%d;", album.IconPhoto.ID)
 		}

@@ -302,6 +302,17 @@ type AccountSettings struct {
 // ErrAutoSavePeerInvalid marks an auto-save exception peer that is neither a user nor a channel peer.
 var ErrAutoSavePeerInvalid = errors.New("auto save peer invalid")
 
+// ErrAutoSaveLimit marks an auto-save update that exceeds the bounded exception
+// count or serialized settings size.
+var ErrAutoSaveLimit = errors.New("auto save settings limit exceeded")
+
+const (
+	// MaxAutoSaveExceptions bounds peer-specific autosave overrides per account.
+	MaxAutoSaveExceptions = 100
+	// MaxAutoSaveJSONBytes bounds the persisted auto_save_json payload.
+	MaxAutoSaveJSONBytes = 64 << 10
+)
+
 // AutoSaveSettings is the protocol-neutral form of TL AutoSaveSettings.
 type AutoSaveSettings struct {
 	Photos       bool  `json:"photos,omitempty"`
@@ -355,6 +366,9 @@ func NormalizeAutoSaveSettings(s AutoSaveSettingsSet) AutoSaveSettingsSet {
 	if len(order) == 0 {
 		s.Exceptions = nil
 		return s
+	}
+	if len(order) > MaxAutoSaveExceptions {
+		order = order[len(order)-MaxAutoSaveExceptions:]
 	}
 	out := make([]AutoSaveException, 0, len(order))
 	for _, peer := range order {

@@ -43,6 +43,7 @@
 | `TELESRV_WEBSOCKET_ENABLE` | bool / `true` | 在 MTProto 监听端口启用 MTProto-over-WebSocket 分流。同一 HTTP 侧还公开提供 `GET /owpengram/server-info`（RSA 公钥、home DC、Server identity 名称/简介、`has_icon`）和 `GET /owpengram/server-icon`，OwpenGram 系客户端可凭 `host:port` 自动填写“添加服务器”；设为 `false` 时两者都不可用。 |
 | `TELESRV_WEBSOCKET_ALLOWED_ORIGINS` | list / `http://localhost:1234,http://127.0.0.1:1234` | 浏览器 WebSocket origin 白名单；`*` 只用于临时调试。 |
 | `TELESRV_STATS_TOKEN_SECRET` | string / 空 | 统计 zoom/async 图 token 的 HMAC 密钥。多实例部署必须在每个节点配置相同值，使一个节点签发的 token 可在其他节点校验；为空时使用进程级随机密钥（仅适用于单实例）。 |
+| `TELESRV_CONTACT_TOKEN_SECRET` | string / 空 | 签名 `contacts.exportContactToken` 落地页 URL 的 HMAC 密钥。多实例部署必须在每个节点配置相同值，使一个节点签发的链接可在其他节点校验；为空时使用进程级随机密钥（仅适用于单实例）。 |
 | `TELESRV_MTPROTO_MAX_CONNECTIONS` | int / `200000` | 全局物理连接 admission 上限；负数关闭该门禁。 |
 | `TELESRV_MTPROTO_MAX_CONNECTIONS_PER_IP` | int / `4096` | 单来源 IP 物理连接上限；负数关闭该门禁。 |
 | `TELESRV_MTPROTO_MAX_CONCURRENT_HANDSHAKES` | int / `256` | 高成本 RSA/DH 握手并发上限；负数关闭该门禁。 |
@@ -618,7 +619,7 @@ active key。不要手工编辑 manifest 或 PEM，不要在各实例上分别�
 | `TELESRV_ORPHAN_AUTH_KEY_RETENTION` | duration / `24h` | 没有 authorization/temp binding/活跃连接的握手 auth key 最短保留期。 |
 | `TELESRV_RETENTION_INTERVAL` | duration / `1h` | 通用 retention worker 周期。 |
 | `TELESRV_RETENTION_BATCH` | int / `10000` | 单次通用 retention 最大删除行数。 |
-| `TELESRV_STATS_RETENTION` | duration / `2160h` (90d) | 仅统计历史保留期（`62d..365d`）：清理超期的每日频道统计 rollup、过期 rollup 租约和投票事件，并压缩成员/通知事件账本（保留截止点前每个频道/用户与每个 owner/scope 的最新事件）；产品源表不在此处清理。 |
+| `TELESRV_STATS_RETENTION` | duration / `2160h` (90d) | 仅统计历史保留期（`62d..365d`）：清理超期的每日频道统计 rollup、过期 rollup 租约和投票事件，并压缩成员/通知事件账本（保留截止点前每个频道/用户与每个 owner/scope 的最新事件）；所有截止点按 UTC 日对齐，使 rollup 与事件账本同步过期；产品源表不在此处清理。 |
 
 ## 10. Premium 与 Stars 开发赠送
 

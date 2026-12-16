@@ -124,7 +124,7 @@ func TestStatsRollupWorkerRefreshesRecentCompleteDaysAndAdvancesCursor(t *testin
 		t.Fatalf("first refresh calls = %d, want 2 days for channel 101", len(store.refreshReqs))
 	}
 	for i, req := range store.refreshReqs {
-		if req.ChannelID != 101 || req.Owner != "worker-1" || req.LeaseTTL != 77 || req.Now != int(now) {
+		if req.ChannelID != 101 || req.Owner != "worker-1" || req.LeaseTTL != 77 || req.Now < int(now) || req.Now > int(time.Now().Unix())+1 {
 			t.Fatalf("refresh[%d] = %+v", i, req)
 		}
 		wantDay := int(currentDay - int64(i+1)*86400)

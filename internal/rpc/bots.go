@@ -321,6 +321,9 @@ func (r *Router) domainBotCommandScope(ctx context.Context, callerUserID int64, 
 		if err != nil {
 			return domain.BotCommandScope{}, err
 		}
+		if err := r.validateBotCommandScopePeer(ctx, callerUserID, peer); err != nil {
+			return domain.BotCommandScope{}, err
+		}
 		out.Kind, out.Peer = domain.BotCommandScopeKindPeer, peer
 	case *tg.BotCommandScopePeerAdmins:
 		if s == nil {
@@ -330,6 +333,9 @@ func (r *Router) domainBotCommandScope(ctx context.Context, callerUserID int64, 
 		if err != nil {
 			return domain.BotCommandScope{}, err
 		}
+		if err := r.validateBotCommandScopePeer(ctx, callerUserID, peer); err != nil {
+			return domain.BotCommandScope{}, err
+		}
 		out.Kind, out.Peer = domain.BotCommandScopeKindPeerAdmins, peer
 	case *tg.BotCommandScopePeerUser:
 		if s == nil {
@@ -337,6 +343,9 @@ func (r *Router) domainBotCommandScope(ctx context.Context, callerUserID int64, 
 		}
 		peer, err := r.checkedDomainPeerFromInputPeer(ctx, callerUserID, s.Peer)
 		if err != nil {
+			return domain.BotCommandScope{}, err
+		}
+		if err := r.validateBotCommandScopePeer(ctx, callerUserID, peer); err != nil {
 			return domain.BotCommandScope{}, err
 		}
 		target, found, err := r.userFromInput(ctx, callerUserID, s.UserID)
@@ -355,6 +364,33 @@ func (r *Router) domainBotCommandScope(ctx context.Context, callerUserID int64, 
 		return domain.BotCommandScope{}, botCommandInvalidErr()
 	}
 	return normalized, nil
+}
+
+func (r *Router) validateBotCommandScopePeer(ctx context.Context, callerUserID int64, peer domain.Peer) error {
+	switch peer.Type {
+	case domain.PeerTypeUser:
+		if peer.ID <= 0 || r.deps.Users == nil {
+			return peerIDInvalidErr()
+		}
+		u, found, err := r.deps.Users.ByID(ctx, callerUserID, peer.ID)
+		if err != nil {
+			return internalErr()
+		}
+		if !found || u.ID == 0 || u.Deleted {
+			return peerIDInvalidErr()
+		}
+		return nil
+	case domain.PeerTypeChannel:
+		if peer.ID <= 0 || r.deps.Channels == nil {
+			return peerIDInvalidErr()
+		}
+		if _, err := r.deps.Channels.ResolveChannel(ctx, callerUserID, peer.ID); err != nil {
+			return peerIDInvalidErr()
+		}
+		return nil
+	default:
+		return peerIDInvalidErr()
+	}
 }
 
 func (r *Router) setBotCommandsForScope(ctx context.Context, botID int64, scope domain.BotCommandScope, commands []domain.BotCommand) error {

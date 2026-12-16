@@ -62,6 +62,20 @@ func NewService(channels store.ChannelStore, opts ...Option) *Service {
 	return s
 }
 
+// AttachUserDirectory forwards the shared user store to backends that support
+// viewer-independent user lookups (memory invite-importer query search).
+// PostgreSQL stores already query users table rows directly.
+func (s *Service) AttachUserDirectory(users store.UserStore) {
+	if s == nil || users == nil {
+		return
+	}
+	if attacher, ok := s.channels.(interface {
+		AttachUserDirectory(store.UserStore)
+	}); ok {
+		attacher.AttachUserDirectory(users)
+	}
+}
+
 // AttachStarsLedger connects an optional in-memory channel store to the shared
 // Stars ledger used for paid-message revenue queries. PostgreSQL stores already
 // perform these ledger writes transactionally.
@@ -2097,10 +2111,14 @@ func (s *Service) SearchJoinedMessages(ctx context.Context, userID int64, req do
 	if utf8.RuneCountInString(req.Query) > domain.MaxChannelHistoryQueryLength {
 		return domain.ChannelHistory{}, domain.ErrChannelInvalid
 	}
-	if req.Limit <= 0 {
-		req.Limit = domain.MaxChannelGlobalSearchLimit
+	limitCap := domain.MaxChannelGlobalSearchLimit
+	if req.SenderUserID > 0 {
+		limitCap = domain.MaxSearchSentMediaLimit
 	}
-	req.Limit = capLimit(req.Limit, domain.MaxSearchSentMediaLimit)
+	if req.Limit <= 0 {
+		req.Limit = limitCap
+	}
+	req.Limit = capLimit(req.Limit, limitCap)
 	return s.channels.SearchJoinedMessages(ctx, userID, req)
 }
 

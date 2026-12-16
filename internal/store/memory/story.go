@@ -1101,7 +1101,7 @@ func (s *StoryStore) SetAllStoriesHidden(_ context.Context, viewerUserID int64, 
 	return nil
 }
 
-func (s *StoryStore) ListStoryAlbums(_ context.Context, owner domain.Peer) ([]domain.StoryAlbum, error) {
+func (s *StoryStore) ListStoryAlbums(_ context.Context, viewerUserID int64, owner domain.Peer) ([]domain.StoryAlbum, error) {
 	if err := validateStoryPeer(owner); err != nil {
 		return nil, err
 	}
@@ -1113,6 +1113,15 @@ func (s *StoryStore) ListStoryAlbums(_ context.Context, owner domain.Peer) ([]do
 			continue
 		}
 		cloned := cloneStoryAlbum(album)
+		visibleIDs := make([]int, 0, len(cloned.StoryIDs))
+		for _, storyID := range cloned.StoryIDs {
+			story, ok := s.stories[keyForStory(owner, storyID)]
+			if !ok || story.Deleted || !s.storyVisibleLocked(story, viewerUserID) {
+				continue
+			}
+			visibleIDs = append(visibleIDs, storyID)
+		}
+		cloned.StoryIDs = visibleIDs
 		s.populateStoryAlbumIconLocked(&cloned)
 		out = append(out, cloned)
 	}

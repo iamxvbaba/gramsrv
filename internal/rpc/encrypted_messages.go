@@ -232,9 +232,10 @@ func (r *Router) encryptedStateUpdates(ctx context.Context, userID int64) (updat
 				continue
 			}
 			if encryptedDisabled && ev.TargetAuthKeyID == 0 && chat.State == domain.SecretChatStateRequested {
-				// This device disabled receiving encrypted chats: leave the
-				// account-level invitation undelivered until the setting is
-				// re-enabled or the request is discarded/expired.
+				// This device disabled receiving encrypted chats: acknowledge the
+				// skipped invitation marker so it cannot head-of-line block later
+				// encrypted events on the same ordered page.
+				eventIDs = append(eventIDs, ev.ID)
 				continue
 			}
 			eventIDs = append(eventIDs, ev.ID)

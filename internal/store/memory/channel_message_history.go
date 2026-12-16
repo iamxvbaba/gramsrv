@@ -25,11 +25,15 @@ func channelMessageMatchesTopic(msg domain.ChannelMessage, topMsgID int) bool {
 	if msg.ID == topMsgID {
 		return true
 	}
-	topID := channelMentionTopID(msg)
-	if topID == topMsgID {
-		return true
+	if topMsgID == 1 {
+		// The General topic holds messages without an explicit topic placement.
+		// A non-zero reply_to_msg_id does not move a reply out of General.
+		if msg.ReplyTo == nil || msg.ReplyTo.TopMessageID == 0 || msg.ReplyTo.TopMessageID == 1 {
+			return true
+		}
+		return false
 	}
-	return topMsgID == 1 && topID == 0
+	return channelMentionTopID(msg) == topMsgID
 }
 
 func (s *ChannelStore) ListChannelHistory(_ context.Context, viewerUserID int64, filter domain.ChannelHistoryFilter) (domain.ChannelHistory, error) {
@@ -262,11 +266,15 @@ func (s *ChannelStore) SearchJoinedMessages(_ context.Context, viewerUserID int6
 	if viewerUserID == 0 || (query == "" && !req.MusicOnly && len(req.MediaCategories) == 0) {
 		return domain.ChannelHistory{}, domain.ErrChannelInvalid
 	}
-	if req.Limit <= 0 {
-		req.Limit = domain.MaxChannelGlobalSearchLimit
+	limitCap := domain.MaxChannelGlobalSearchLimit
+	if req.SenderUserID > 0 {
+		limitCap = domain.MaxSearchSentMediaLimit
 	}
-	if req.Limit > domain.MaxSearchSentMediaLimit {
-		req.Limit = domain.MaxSearchSentMediaLimit
+	if req.Limit <= 0 {
+		req.Limit = limitCap
+	}
+	if req.Limit > limitCap {
+		req.Limit = limitCap
 	}
 	var mediaCategories map[domain.MediaCategory]bool
 	if len(req.MediaCategories) > 0 {

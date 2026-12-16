@@ -305,6 +305,18 @@ func (s *BotStore) UpdateBotScopedCommands(ctx context.Context, botUserID int64,
 	if len(commands) == 0 {
 		delete(s.commandScopes, key)
 	} else {
+		if _, exists := s.commandScopes[key]; !exists {
+			count := 0
+			for existingKey := range s.commandScopes {
+				if existingKey.botUserID == botUserID {
+					count++
+				}
+			}
+			if count >= domain.MaxBotCommandScopesPerBot {
+				s.mu.Unlock()
+				return 0, domain.ErrBotCommandInvalid
+			}
+		}
 		s.commandScopes[key] = append([]domain.BotCommand(nil), commands...)
 	}
 	s.mu.Unlock()

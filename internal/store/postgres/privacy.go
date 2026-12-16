@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
@@ -70,6 +71,60 @@ ON CONFLICT (owner_user_id, privacy_key) DO UPDATE SET
 	return nil
 }
 
+func (s *PrivacyStore) MutatePrivacyRules(
+	ctx context.Context,
+	ownerUserID int64,
+	key domain.PrivacyKey,
+	mutate func(domain.PrivacyRules) (domain.PrivacyRules, bool, error),
+) (domain.PrivacyRules, bool, error) {
+	var (
+		out     domain.PrivacyRules
+		changed bool
+	)
+	err := withTx(ctx, s.db, "mutate privacy rules", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+			"privacy-rules:"+strconv.FormatInt(ownerUserID, 10)+":"+string(key)); err != nil {
+			return fmt.Errorf("lock privacy rules: %w", err)
+		}
+		current := domain.PrivacyRules{OwnerUserID: ownerUserID, Key: key}
+		row := tx.QueryRow(ctx, `
+SELECT rules::text
+FROM account_privacy_rules
+WHERE owner_user_id = $1
+  AND privacy_key = $2`, ownerUserID, string(key))
+		var raw string
+		if err := row.Scan(&raw); err != nil {
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("load privacy rules for mutation: %w", err)
+			}
+		} else {
+			decoded, err := decodePrivacyRulesJSON(raw)
+			if err != nil {
+				return err
+			}
+			current.Rules = decoded
+		}
+		next, didChange, err := mutate(current)
+		if err != nil {
+			return err
+		}
+		next.OwnerUserID = ownerUserID
+		next.Key = key
+		if didChange {
+			if err := setPrivacyRules(ctx, tx, next); err != nil {
+				return err
+			}
+		}
+		out = next
+		changed = didChange
+		return nil
+	})
+	if err != nil {
+		return domain.PrivacyRules{}, false, err
+	}
+	return out, changed, nil
+}
+
 func (s *PrivacyStore) ListPrivacyRules(ctx context.Context, ownerUserIDs []int64, keys []domain.PrivacyKey) ([]domain.PrivacyRules, error) {
 	if len(ownerUserIDs) == 0 || len(keys) == 0 {
 		return nil, nil
@@ -113,6 +168,10 @@ func (s *PrivacyStore) SaveNoPaidMessagesToken(ctx context.Context, token domain
 		return domain.ErrNoPaidMessagesTokenInvalid
 	}
 	return withTx(ctx, s.db, "save no paid messages token", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+			"no-paid-messages-tokens:"+strconv.FormatInt(token.OwnerUserID, 10)); err != nil {
+			return fmt.Errorf("lock no paid messages tokens: %w", err)
+		}
 		if revokeExisting {
 			if _, err := tx.Exec(ctx, `
 UPDATE no_paid_messages_tokens

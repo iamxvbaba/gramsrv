@@ -324,6 +324,7 @@ func ApplyPollState(poll *MessagePoll, def PollDefinition, results MessagePollRe
 	poll.Closed = def.ClosedAt(now)
 	poll.Results = &results
 	if len(def.Options) == 0 {
+		poll.Answers = nil
 		return
 	}
 	oldByOption := make(map[string]MessagePollAnswer, len(poll.Answers))

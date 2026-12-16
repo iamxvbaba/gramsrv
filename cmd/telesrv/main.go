@@ -2401,6 +2401,8 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		GroupCallMaxParticipants: cfg.GroupCallMaxParticipants,
 		RtmpIngestURL:            cfg.LiveStreamRtmpURL,
 		PublicBaseURL:            cfg.PublicBaseURL,
+		StatsTokenSecret:         cfg.StatsTokenSecret,
+		ContactTokenSecret:       cfg.ContactTokenSecret,
 		UpdatePublicURL:          cfg.UpdatePublicURL,
 		PublicAppScheme:          cfg.PublicAppScheme,
 		PublicAppLinkBase:        cfg.PublicAppLinkBase,

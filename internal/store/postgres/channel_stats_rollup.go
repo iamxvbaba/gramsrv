@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"telesrv/internal/domain"
 	"telesrv/internal/store"
@@ -26,6 +27,15 @@ func (s *ChannelStore) RefreshChannelStatsRollups(ctx context.Context, req domai
 	if now <= 0 {
 		now = nowUnix()
 	}
+	// Validate the channel before acquiring a lease so invalid/deleted channel
+	// ids never accumulate orphaned lease rows.
+	channel, err := s.GetChannelByID(ctx, req.ChannelID)
+	if err != nil {
+		return domain.ChannelStatsRollupRefreshResult{}, err
+	}
+	if channel.Deleted {
+		return domain.ChannelStatsRollupRefreshResult{}, domain.ErrChannelInvalid
+	}
 	key := fmt.Sprintf("stats_rollup:%d:%d:%d", req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
 	acquired, err := s.acquirePGStatsRollupLease(ctx, key, req.Owner, now, req.LeaseTTL)
 	if err != nil {
@@ -34,15 +44,19 @@ func (s *ChannelStore) RefreshChannelStatsRollups(ctx context.Context, req domai
 	if !acquired {
 		return domain.ChannelStatsRollupRefreshResult{Acquired: false}, nil
 	}
-	// Keep the lease until its TTL expires instead of deleting it on completion:
+	completed := false
+	defer func() {
+		if completed {
+			return
+		}
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_, _ = s.db.Exec(releaseCtx, `
+DELETE FROM channel_stats_rollup_leases
+WHERE lease_key = $1 AND owner = $2`, key, req.Owner)
+	}()
+	// Keep the lease until its TTL expires on success instead of deleting it:
 	// otherwise every worker tick would recompute the same day across instances.
-	channel, err := s.GetChannelByID(ctx, req.ChannelID)
-	if err != nil {
-		return domain.ChannelStatsRollupRefreshResult{}, err
-	}
-	if channel.Deleted {
-		return domain.ChannelStatsRollupRefreshResult{}, domain.ErrChannelInvalid
-	}
 	written := 0
 	for dayStart := req.Period.MinDate; dayStart < req.Period.MaxDate; dayStart += 86400 {
 		dayPeriod := domain.StatsPeriod{MinDate: dayStart, MaxDate: dayStart + 86400}
@@ -81,6 +95,7 @@ DO UPDATE SET rollup = EXCLUDED.rollup, updated_at = now()`,
 		}
 		written++
 	}
+	completed = true
 	return domain.ChannelStatsRollupRefreshResult{Acquired: true, DaysWritten: written}, nil
 }
 

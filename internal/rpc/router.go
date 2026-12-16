@@ -112,6 +112,10 @@ type Config struct {
 	RtmpIngestURL string
 	// PublicBaseURL is the public root URL of all client-visible telesrv links.
 	PublicBaseURL string
+	// StatsTokenSecret/ContactTokenSecret sign narrow bearer tokens exposed by
+	// statistics and contact-export RPCs. Empty uses a per-process random key.
+	StatsTokenSecret   string
+	ContactTokenSecret string
 	// AllowDevPayments serves the local dev/fiat checkout for Stars and Premium
 	// purchases. Denied by default; when false no dev payment form is issued and
 	// the telesrv_dev checkout path rejects, so production never mints Stars or
@@ -175,17 +179,19 @@ type Config struct {
 // initConnection / invokeWithoutUpdates / invokeAfter*, and falling back for
 // unregistered RPCs.
 type Router struct {
-	cfg               Config
-	appLinks          links.AppLinkBuilder
-	log               *zap.Logger
-	clock             clock.Clock
-	deps              Deps
-	dispatcher        *tlprofile.Dispatcher
-	clientInfoMu      sync.RWMutex
-	clientInfo        map[clientInfoSessionKey]clientSessionInfo
-	authInfo          map[[8]byte]clientSessionInfo
-	authLayerEvidence map[[8]byte]authLayerDefaultEvidence
-	authLayerCommit   [authLayerCommitStripes]sync.Mutex
+	cfg                    Config
+	appLinks               links.AppLinkBuilder
+	statsTokenSigningKey   []byte
+	contactTokenSigningKey []byte
+	log                    *zap.Logger
+	clock                  clock.Clock
+	deps                   Deps
+	dispatcher             *tlprofile.Dispatcher
+	clientInfoMu           sync.RWMutex
+	clientInfo             map[clientInfoSessionKey]clientSessionInfo
+	authInfo               map[[8]byte]clientSessionInfo
+	authLayerEvidence      map[[8]byte]authLayerDefaultEvidence
+	authLayerCommit        [authLayerCommitStripes]sync.Mutex
 	// authLayerSafeEvictionFloor is the monotonic lower bound supplied by the
 	// edge-owned exact admission tracker. Evidence below this sequence has no
 	// live owner that can still enter publication and is therefore capacity-
@@ -293,6 +299,11 @@ type Router struct {
 	supportInfoMu    sync.Mutex
 	supportInfo      map[int64]domain.HelpSupportInfo
 	supportInfoOrder []int64
+	// featuredRead tracks per-user read featured sticker/emoji set IDs so
+	// messages.getFeaturedStickers can report unread sets and readFeaturedStickers
+	// clears them.
+	featuredReadMu sync.Mutex
+	featuredRead   map[int64]map[int64]struct{}
 	// callJoinAs is the fallback for minimal/test channel services without a
 	// persistent ChannelDefaultJoinAsStore; keyed by (user, channel) so one
 	// viewer's choice never leaks to another account.
@@ -358,8 +369,15 @@ type authLayerDefaultEvidence struct {
 }
 
 type authUserCacheEntry struct {
-	userID int64
-	found  bool
+	userID    int64
+	found     bool
+	expiresAt time.Time
+}
+
+const maxAuthUserCacheTTL = 5 * time.Minute
+
+type authUserExpiryResolver interface {
+	UserIDWithExpiry(ctx context.Context, authKeyID [8]byte) (int64, bool, time.Time, error)
 }
 
 // New creates a Router; each business domain registers its own RPC handlers
@@ -374,7 +392,14 @@ func New(cfg Config, deps Deps, log *zap.Logger, clk clock.Clock) *Router {
 	if instanceID == "" {
 		instanceID = fmt.Sprintf("%016x", randomNonZeroInt64())
 	}
-	r := &Router{cfg: cfg, appLinks: appLinks, log: log, clock: clk, deps: deps, exactProfiles: make(map[clientInfoSessionKey]exactSessionProfileEntry), authLayerEvidence: make(map[[8]byte]authLayerDefaultEvidence), presence: newPresenceTracker(), callbacks: newCallbackRegistry(deps.BotCallbacks), preCheckouts: newPreCheckoutRegistry(), inlines: newInlineRegistry(botInlineQueryTTL, deps.Inline), webviews: newWebViewRegistry(webViewSessionTTL, deps.Inline), widgets: newWidgetRegistry(deps.WidgetQueries), loginTokens: newLoginTokenRegistry(), botAPIUpdates: newBotAPIUpdateNotifier(), tempKeyResolveCache: newTempKeyResolveCache(cfg.TempKeyResolveCacheMaxEntries), storyProjectionCache: newStoryProjectionCache(clk.Now), storySparseProjectionCache: newStorySparseProjectionCache(deps.ReadModelVersions, cfg.StoryActivePeerCacheMaxEntries, cfg.StoryHiddenListCacheMaxEntries, cfg.StoryHiddenListCacheMaxBytes), storyPinnedCache: newStoryPinnedAvailableCache(clk.Now), storyPinnedListCache: newStoryPinnedStoriesCache(clk.Now), channelFullBotCache: newChannelFullBotInfoCache(clk.Now), userFullProjectionCache: newUserFullProjectionCache(clk.Now), peerSettingsProjectionCache: newPeerSettingsProjectionCache(clk.Now), channelFullProjectionCache: newChannelFullProjectionCache(clk.Now), peerIdentityCache: newPeerIdentityCache(cfg.PeerIdentityCacheMaxEntries), emojiStickers: newEmojiStickerIndex(clk.Now), notifySettings: newNotifySettingsCache(clk.Now), stickerCatalog: newStickerCatalogCache(clk.Now), accountSettings: newAccountSettingsCache(clk.Now), accountFreezeWake: make(chan struct{}, 1), accountDeletionWake: make(chan struct{}, 1), instanceID: instanceID}
+	r := &Router{cfg: cfg, appLinks: appLinks, statsTokenSigningKey: newTokenSigningKey(cfg.StatsTokenSecret), contactTokenSigningKey: newTokenSigningKey(cfg.ContactTokenSecret), log: log, clock: clk, deps: deps, exactProfiles: make(map[clientInfoSessionKey]exactSessionProfileEntry), authLayerEvidence: make(map[[8]byte]authLayerDefaultEvidence), presence: newPresenceTracker(), callbacks: newCallbackRegistry(deps.BotCallbacks), preCheckouts: newPreCheckoutRegistry(), inlines: newInlineRegistry(botInlineQueryTTL, deps.Inline), webviews: newWebViewRegistry(webViewSessionTTL, deps.Inline), widgets: newWidgetRegistry(deps.WidgetQueries), loginTokens: newLoginTokenRegistry(), botAPIUpdates: newBotAPIUpdateNotifier(), tempKeyResolveCache: newTempKeyResolveCache(cfg.TempKeyResolveCacheMaxEntries), storyProjectionCache: newStoryProjectionCache(clk.Now), storySparseProjectionCache: newStorySparseProjectionCache(deps.ReadModelVersions, cfg.StoryActivePeerCacheMaxEntries, cfg.StoryHiddenListCacheMaxEntries, cfg.StoryHiddenListCacheMaxBytes), storyPinnedCache: newStoryPinnedAvailableCache(clk.Now), storyPinnedListCache: newStoryPinnedStoriesCache(clk.Now), channelFullBotCache: newChannelFullBotInfoCache(clk.Now), userFullProjectionCache: newUserFullProjectionCache(clk.Now), peerSettingsProjectionCache: newPeerSettingsProjectionCache(clk.Now), channelFullProjectionCache: newChannelFullProjectionCache(clk.Now), peerIdentityCache: newPeerIdentityCache(cfg.PeerIdentityCacheMaxEntries), emojiStickers: newEmojiStickerIndex(clk.Now), notifySettings: newNotifySettingsCache(clk.Now), stickerCatalog: newStickerCatalogCache(clk.Now), accountSettings: newAccountSettingsCache(clk.Now), accountFreezeWake: make(chan struct{}, 1), accountDeletionWake: make(chan struct{}, 1), instanceID: instanceID}
+	if userStores, ok := deps.Users.(interface{ BaseUserStore() store.UserStore }); ok {
+		if attacher, ok := deps.Channels.(interface{ AttachUserDirectory(store.UserStore) }); ok {
+			if users := userStores.BaseUserStore(); users != nil {
+				attacher.AttachUserDirectory(users)
+			}
+		}
+	}
 	r.channelFanout = newChannelFanoutDispatcher(r, defaultChannelFanoutShards, defaultChannelFanoutBuffer)
 	r.botAPIEnqueueQueue = newBotAPIEnqueueDispatcher(log, defaultBotAPIEnqueueBuffer)
 	// Zero-valued hand-built Router configs are used by focused unit tests and
@@ -682,67 +707,106 @@ func (r *Router) effectiveUserID(ctx context.Context, rawAuthKeyID, authKeyID [8
 		}
 		return userID, true, nil
 	}
-	if r.deps.Sessions != nil {
-		if userID, resolved := r.deps.Sessions.UserIDResolvedForAuthKey(rawAuthKeyID, sessionID); resolved {
-			if userID == 0 {
-				if cachedUserID, ok := r.positiveCachedAuthUser(authKeyID); ok {
-					r.deps.Sessions.BindUserForAuthKey(rawAuthKeyID, sessionID, cachedUserID)
-					r.announceSessionOnline(ctx, cachedUserID)
-					return cachedUserID, true, nil
-				}
-			}
-			return userID, userID != 0, nil
-		}
-	}
 	if r.deps.Auth == nil {
+		if r.deps.Sessions != nil {
+			if userID, resolved := r.deps.Sessions.UserIDResolvedForAuthKey(rawAuthKeyID, sessionID); resolved {
+				return userID, userID != 0, nil
+			}
+		}
 		return 0, false, nil
 	}
-	var (
-		userID int64
-		found  bool
-		err    error
-	)
-	userID, found, err = r.lookupAuthUser(ctx, authKeyID)
+	userID, found, err := r.lookupAuthUser(ctx, authKeyID)
 	if err != nil {
 		return 0, false, err
 	}
 	if r.deps.Sessions != nil {
-		if cachedUserID, resolved := r.deps.Sessions.UserIDResolvedForAuthKey(rawAuthKeyID, sessionID); resolved {
-			if cachedUserID != 0 || !found {
-				return cachedUserID, cachedUserID != 0, nil
-			}
+		sessionUserID, resolved := r.deps.Sessions.UserIDResolvedForAuthKey(rawAuthKeyID, sessionID)
+		if resolved && !found && sessionUserID != 0 {
+			// The edge session cache still remembers a positive identity, but
+			// the durable authorization is gone or expired. Fail closed and
+			// tear down the stale device session like an explicit revocation.
+			r.expireAuthorizationSession(ctx, authKeyID, sessionUserID)
 		}
 		if found {
-			r.deps.Sessions.BindUserForAuthKey(rawAuthKeyID, sessionID, userID)
-			r.announceSessionOnline(ctx, userID)
-		} else {
+			if !resolved || sessionUserID != userID {
+				r.deps.Sessions.BindUserForAuthKey(rawAuthKeyID, sessionID, userID)
+				r.announceSessionOnline(ctx, userID)
+			}
+		} else if resolved && sessionUserID != 0 {
+			r.deps.Sessions.BindUserForAuthKey(rawAuthKeyID, sessionID, 0)
+		} else if !resolved {
 			r.deps.Sessions.BindUserForAuthKey(rawAuthKeyID, sessionID, 0)
 		}
 	}
 	return userID, found, nil
 }
 
+func (r *Router) expireAuthorizationSession(ctx context.Context, authKeyID [8]byte, userID int64) {
+	r.revokeAuthKeySessions(authKeyID)
+	_ = r.clearAuthKeyState(ctx, authKeyID)
+	if userID != 0 {
+		r.discardSecretChatsForAuthKey(ctx, businessAuthKeyInt64(authKeyID), userID)
+	}
+}
+
 func (r *Router) lookupAuthUser(ctx context.Context, authKeyID [8]byte) (int64, bool, error) {
 	if userID, found, ok := r.cachedAuthUser(authKeyID); ok {
 		return userID, found, nil
 	}
+	expiredUserID := r.removeExpiredAuthUserCache(authKeyID)
 	key := string(authKeyID[:])
 	v, err, _ := r.authUserSF.Do(key, func() (any, error) {
 		if userID, found, ok := r.cachedAuthUser(authKeyID); ok {
 			return authUserCacheEntry{userID: userID, found: found}, nil
 		}
-		userID, found, err := r.deps.Auth.UserID(ctx, authKeyID)
+		now := r.clock.Now()
+		var (
+			userID    int64
+			found     bool
+			expiresAt time.Time
+			err       error
+		)
+		if resolver, ok := r.deps.Auth.(authUserExpiryResolver); ok {
+			userID, found, expiresAt, err = resolver.UserIDWithExpiry(ctx, authKeyID)
+		} else {
+			userID, found, err = r.deps.Auth.UserID(ctx, authKeyID)
+		}
 		if err != nil {
 			return authUserCacheEntry{}, err
 		}
-		r.setAuthUserCache(authKeyID, userID, found)
-		return authUserCacheEntry{userID: userID, found: found}, nil
+		cacheExpires := now.Add(maxAuthUserCacheTTL)
+		if found && !expiresAt.IsZero() && expiresAt.Before(cacheExpires) {
+			cacheExpires = expiresAt
+		}
+		if !found {
+			userID = 0
+			expiredUserID = 0
+		}
+		r.setAuthUserCacheWithExpiry(authKeyID, userID, found, cacheExpires)
+		return authUserCacheEntry{userID: userID, found: found, expiresAt: cacheExpires}, nil
 	})
 	if err != nil {
 		return 0, false, err
 	}
 	entry := v.(authUserCacheEntry)
+	if expiredUserID != 0 && !entry.found {
+		r.expireAuthorizationSession(ctx, authKeyID, expiredUserID)
+	}
 	return entry.userID, entry.found, nil
+}
+
+func (r *Router) removeExpiredAuthUserCache(authKeyID [8]byte) int64 {
+	r.authUserMu.Lock()
+	defer r.authUserMu.Unlock()
+	entry, ok := r.authUsers[authKeyID]
+	if !ok || entry.expiresAt.IsZero() || r.clock.Now().Before(entry.expiresAt) {
+		return 0
+	}
+	delete(r.authUsers, authKeyID)
+	if entry.found {
+		return entry.userID
+	}
+	return 0
 }
 
 func (r *Router) cachedAuthUser(authKeyID [8]byte) (int64, bool, bool) {
@@ -750,6 +814,9 @@ func (r *Router) cachedAuthUser(authKeyID [8]byte) (int64, bool, bool) {
 	defer r.authUserMu.RUnlock()
 	entry, ok := r.authUsers[authKeyID]
 	if !ok {
+		return 0, false, false
+	}
+	if !entry.expiresAt.IsZero() && !r.clock.Now().Before(entry.expiresAt) {
 		return 0, false, false
 	}
 	return entry.userID, entry.found, true
@@ -764,6 +831,10 @@ func (r *Router) positiveCachedAuthUser(authKeyID [8]byte) (int64, bool) {
 }
 
 func (r *Router) setAuthUserCache(authKeyID [8]byte, userID int64, found bool) {
+	r.setAuthUserCacheWithExpiry(authKeyID, userID, found, time.Time{})
+}
+
+func (r *Router) setAuthUserCacheWithExpiry(authKeyID [8]byte, userID int64, found bool, expiresAt time.Time) {
 	r.authUserMu.Lock()
 	defer r.authUserMu.Unlock()
 	if r.authUsers == nil {
@@ -772,7 +843,7 @@ func (r *Router) setAuthUserCache(authKeyID [8]byte, userID int64, found bool) {
 	if _, exists := r.authUsers[authKeyID]; !exists {
 		evictMapEntryIfFullLocked(r.authUsers, maxAuthUsersCached)
 	}
-	r.authUsers[authKeyID] = authUserCacheEntry{userID: userID, found: found}
+	r.authUsers[authKeyID] = authUserCacheEntry{userID: userID, found: found, expiresAt: expiresAt}
 }
 
 func (r *Router) invalidateAuthUserCache(authKeyID [8]byte) {

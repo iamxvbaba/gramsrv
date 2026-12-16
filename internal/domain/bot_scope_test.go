@@ -26,6 +26,9 @@ func TestNormalizeBotCommandScope(t *testing.T) {
 		{Kind: BotCommandScopeKindUsers, Peer: Peer{Type: PeerTypeUser, ID: 1}},
 		{Kind: "bogus"},
 		{Kind: BotCommandScopeKindDefault, LangCode: "123456789012345678901234567890123"},
+		{Kind: BotCommandScopeKindDefault, LangCode: "en/us"},
+		{Kind: BotCommandScopeKindDefault, LangCode: "en us"},
+		{Kind: BotCommandScopeKindDefault, LangCode: "../x"},
 	} {
 		if _, ok := NormalizeBotCommandScope(invalid); ok {
 			t.Fatalf("invalid scope accepted: %+v", invalid)

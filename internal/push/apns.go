@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,7 @@ import (
 
 const (
 	defaultAPNsBaseURL        = "https://api.push.apple.com"
+	defaultAPNsSandboxBaseURL = "https://api.sandbox.push.apple.com"
 	defaultAPNsProviderTTL    = 50 * time.Minute
 	defaultAPNsRequestTimeout = 10 * time.Second
 )
@@ -35,17 +37,18 @@ const (
 // encrypted `p` blob as FCM, so a notification service extension can decrypt
 // it client-side. Apple credentials are operator-supplied and optional.
 type APNsSender struct {
-	key       *ecdsa.PrivateKey
-	keyID     string
-	teamID    string
-	topic     string
-	baseURL   string
-	timeout   time.Duration
-	client    *http.Client
-	now       func() time.Time
-	tokenMu   sync.Mutex
-	jwt       string
-	jwtExpiry time.Time
+	key            *ecdsa.PrivateKey
+	keyID          string
+	teamID         string
+	topic          string
+	baseURL        string
+	sandboxBaseURL string
+	timeout        time.Duration
+	client         *http.Client
+	now            func() time.Time
+	tokenMu        sync.Mutex
+	jwt            string
+	jwtExpiry      time.Time
 }
 
 // APNsClient is the narrow interface the push Service uses for APNs delivery.
@@ -57,6 +60,15 @@ type APNsClient interface {
 // key id, team id and app bundle id (apns-topic). baseURL defaults to the
 // production Apple endpoint; tests/proxies may override it.
 func NewAPNsSender(keyPEM []byte, keyID, teamID, topic, baseURL string, timeout time.Duration) (*APNsSender, error) {
+	return NewAPNsSenderWithSandboxURL(keyPEM, keyID, teamID, topic, baseURL, "", timeout)
+}
+
+// NewAPNsSenderWithSandboxURL is NewAPNsSender with an explicit sandbox
+// endpoint. Production callers leave sandboxBaseURL empty: when baseURL is
+// also empty the sender uses Apple's production and sandbox hosts; when a
+// baseURL override is supplied (tests/proxies) it is used for both
+// environments unless sandboxBaseURL is explicitly set.
+func NewAPNsSenderWithSandboxURL(keyPEM []byte, keyID, teamID, topic, baseURL, sandboxBaseURL string, timeout time.Duration) (*APNsSender, error) {
 	keyID = strings.TrimSpace(keyID)
 	teamID = strings.TrimSpace(teamID)
 	topic = strings.TrimSpace(topic)
@@ -67,9 +79,18 @@ func NewAPNsSender(keyPEM []byte, keyID, teamID, topic, baseURL string, timeout 
 	if err != nil {
 		return nil, err
 	}
-	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	customBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	baseURL = customBase
 	if baseURL == "" {
 		baseURL = defaultAPNsBaseURL
+	}
+	sandboxBaseURL = strings.TrimRight(strings.TrimSpace(sandboxBaseURL), "/")
+	if sandboxBaseURL == "" {
+		if customBase != "" {
+			sandboxBaseURL = baseURL
+		} else {
+			sandboxBaseURL = defaultAPNsSandboxBaseURL
+		}
 	}
 	if timeout <= 0 {
 		timeout = defaultAPNsRequestTimeout
@@ -82,14 +103,15 @@ func NewAPNsSender(keyPEM []byte, keyID, teamID, topic, baseURL string, timeout 
 		ResponseHeaderTimeout: timeout,
 	}
 	return &APNsSender{
-		key:     key,
-		keyID:   keyID,
-		teamID:  teamID,
-		topic:   topic,
-		baseURL: baseURL,
-		timeout: timeout,
-		client:  &http.Client{Timeout: timeout, Transport: transport, CheckRedirect: noRedirect},
-		now:     time.Now,
+		key:            key,
+		keyID:          keyID,
+		teamID:         teamID,
+		topic:          topic,
+		baseURL:        baseURL,
+		sandboxBaseURL: sandboxBaseURL,
+		timeout:        timeout,
+		client:         &http.Client{Timeout: timeout, Transport: transport, CheckRedirect: noRedirect},
+		now:            time.Now,
 	}, nil
 }
 
@@ -142,49 +164,71 @@ func (s *APNsSender) Send(ctx context.Context, token domain.PushToken, payload [
 	if deviceToken == "" {
 		return errors.New("apns: empty device token")
 	}
-	providerToken, err := s.providerToken()
-	if err != nil {
-		return err
+	if !domain.ValidAPNsDeviceToken(deviceToken) {
+		return errors.New("apns: invalid device token")
 	}
-	endpoint := s.baseURL + "/3/device/" + deviceToken
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return err
+	baseURL := s.baseURL
+	if token.AppSandbox && s.sandboxBaseURL != "" {
+		baseURL = s.sandboxBaseURL
 	}
-	req.Header.Set("authorization", "bearer "+providerToken)
-	req.Header.Set("apns-topic", s.topic)
-	if apnsPayloadIsBackground(payload) {
-		req.Header.Set("apns-push-type", "background")
-		req.Header.Set("apns-priority", "5")
-	} else {
-		req.Header.Set("apns-push-type", "alert")
-		req.Header.Set("apns-priority", "10")
+	endpoint := baseURL + "/3/device/" + url.PathEscape(deviceToken)
+	for attempt := 0; ; attempt++ {
+		providerToken, err := s.providerToken()
+		if err != nil {
+			return err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("authorization", "bearer "+providerToken)
+		req.Header.Set("apns-topic", s.topic)
+		if apnsPayloadIsBackground(payload) {
+			req.Header.Set("apns-push-type", "background")
+			req.Header.Set("apns-priority", "5")
+		} else {
+			req.Header.Set("apns-push-type", "alert")
+			req.Header.Set("apns-priority", "10")
+		}
+		req.Header.Set("content-type", "application/json")
+		resp, err := s.client.Do(req)
+		if err != nil {
+			return err
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+		_ = resp.Body.Close()
+		var parsed struct {
+			Reason string `json:"reason"`
+		}
+		_ = json.Unmarshal(body, &parsed)
+		if resp.StatusCode == http.StatusForbidden && isRejectedAPNsProviderReason(parsed.Reason) && attempt == 0 {
+			s.invalidateProviderToken(providerToken)
+			continue
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return nil
+		}
+		switch {
+		case resp.StatusCode == http.StatusGone:
+			return ErrTokenUnregistered
+		case resp.StatusCode == http.StatusBadRequest && isUnregisteredAPNsReason(parsed.Reason):
+			return ErrTokenUnregistered
+		}
+		reason := strings.TrimSpace(string(body))
+		if parsed.Reason != "" {
+			reason = parsed.Reason
+		}
+		return fmt.Errorf("apns send: status %d: %s", resp.StatusCode, reason)
 	}
-	req.Header.Set("content-type", "application/json")
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return err
+}
+
+func (s *APNsSender) invalidateProviderToken(used string) {
+	s.tokenMu.Lock()
+	defer s.tokenMu.Unlock()
+	if s.jwt == used {
+		s.jwt = ""
+		s.jwtExpiry = time.Time{}
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return nil
-	}
-	var parsed struct {
-		Reason string `json:"reason"`
-	}
-	_ = json.Unmarshal(body, &parsed)
-	switch {
-	case resp.StatusCode == http.StatusGone:
-		return ErrTokenUnregistered
-	case resp.StatusCode == http.StatusBadRequest && isUnregisteredAPNsReason(parsed.Reason):
-		return ErrTokenUnregistered
-	}
-	reason := strings.TrimSpace(string(body))
-	if parsed.Reason != "" {
-		reason = parsed.Reason
-	}
-	return fmt.Errorf("apns send: status %d: %s", resp.StatusCode, reason)
 }
 
 func apnsPayloadIsBackground(payload []byte) bool {
@@ -200,7 +244,16 @@ func apnsPayloadIsBackground(payload []byte) bool {
 
 func isUnregisteredAPNsReason(reason string) bool {
 	switch strings.TrimSpace(reason) {
-	case "BadDeviceToken", "Unregistered", "DeviceTokenNotForTopic":
+	case "BadDeviceToken", "Unregistered":
+		return true
+	default:
+		return false
+	}
+}
+
+func isRejectedAPNsProviderReason(reason string) bool {
+	switch strings.TrimSpace(reason) {
+	case "ExpiredProviderToken", "InvalidProviderToken":
 		return true
 	default:
 		return false

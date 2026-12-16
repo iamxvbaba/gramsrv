@@ -29,6 +29,30 @@ const (
 	PushTokenTypeNtfy = 15
 )
 
+// MaxAPNsDeviceTokenLength bounds the APNs device token accepted from clients.
+const MaxAPNsDeviceTokenLength = 512
+
+// ValidAPNsDeviceToken reports whether token is a bounded, path-safe APNs
+// device token. Apple issues hexadecimal tokens; the accepted alphabet also
+// keeps the common test/proxy token punctuation while rejecting '/', '?', '#',
+// percent escapes, whitespace and control characters that could alter the
+// provider request path.
+func ValidAPNsDeviceToken(token string) bool {
+	if token == "" || len(token) > MaxAPNsDeviceTokenLength {
+		return false
+	}
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '-' || c == '_' || c == '.':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // PushToken is a device registered to receive push notifications for a user
 // (account.registerDevice). A token is globally identified by (TokenType,
 // Token) and belongs to exactly one user; re-registering the same token for

@@ -117,12 +117,14 @@ func (w *StatsRollupWorker) runOnce(ctx context.Context) {
 		dayStart := int(currentDay - int64(offset)*86400)
 		period := domain.StatsPeriod{MinDate: dayStart, MaxDate: dayStart + 86400}
 		for _, channelID := range channels {
+			// Capture wall-clock time per refresh, not once per potentially long
+			// cycle: lease expiry and period timestamps must not age by minutes.
 			result, err := w.store.RefreshChannelStatsRollups(ctx, domain.ChannelStatsRollupRefreshRequest{
 				ChannelID: channelID,
 				Period:    period,
 				Owner:     w.owner,
 				LeaseTTL:  w.leaseTTL,
-				Now:       int(now),
+				Now:       int(time.Now().Unix()),
 			})
 			if err != nil {
 				w.logger.Debug("failed to refresh channel stats rollup day",

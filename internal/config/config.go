@@ -213,6 +213,14 @@ type Config struct {
 	// PublicBaseURL is the public root URL of every client-visible telesrv link.
 	// Production defaults to https://telesrv.net; locally it can be http://127.0.0.1:2401.
 	PublicBaseURL string
+	// StatsTokenSecret signs statistics zoom/async graph tokens. Multi-instance
+	// deployments must configure the same value on every node; empty uses a
+	// per-process random key (single-instance use only).
+	StatsTokenSecret string
+	// ContactTokenSecret signs contacts.exportContactToken URLs. Multi-instance
+	// deployments must configure the same value on every node; empty uses a
+	// per-process random key (single-instance use only).
+	ContactTokenSecret string
 	// Branding is the process-level read-only snapshot of every client-visible product name; protocol
 	// identifiers, client-detection tokens and compatibility headers are not part of the branding config.
 	Branding branding.Config
@@ -1357,6 +1365,8 @@ func Load() (Config, error) {
 		AdminAPIAddr:                          envAllowEmptyOr("TELESRV_ADMIN_API_ADDR", ""),
 		AdminAPIToken:                         envOr("TELESRV_ADMIN_API_TOKEN", ""),
 		PublicBaseURL:                         publicBaseURL,
+		StatsTokenSecret:                      envAllowEmptyOr("TELESRV_STATS_TOKEN_SECRET", ""),
+		ContactTokenSecret:                    envAllowEmptyOr("TELESRV_CONTACT_TOKEN_SECRET", ""),
 		Branding:                              brandConfig,
 		UpdatePublicURL:                       updatePublicURL,
 		UpdateServiceURL:                      updateServiceURL,

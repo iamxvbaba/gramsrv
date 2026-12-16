@@ -38,7 +38,7 @@ type StoryStore interface {
 	TogglePinnedToTop(ctx context.Context, peer domain.Peer, ids []int) error
 	SetPeerHidden(ctx context.Context, viewerUserID int64, peer domain.Peer, hidden bool) error
 	SetAllStoriesHidden(ctx context.Context, viewerUserID int64, hidden bool, now int) error
-	ListStoryAlbums(ctx context.Context, owner domain.Peer) ([]domain.StoryAlbum, error)
+	ListStoryAlbums(ctx context.Context, viewerUserID int64, owner domain.Peer) ([]domain.StoryAlbum, error)
 	GetStoryAlbumStories(ctx context.Context, viewerUserID int64, owner domain.Peer, albumID, offset, limit, now int) (domain.StoryList, error)
 	CreateStoryAlbum(ctx context.Context, req domain.StoryAlbumCreateRequest) (domain.StoryAlbum, error)
 	UpdateStoryAlbum(ctx context.Context, req domain.StoryAlbumUpdateRequest) (domain.StoryAlbum, error)

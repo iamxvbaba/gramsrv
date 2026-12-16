@@ -87,19 +87,53 @@ func (r *Router) onAccountSaveAutoSaveSettings(ctx context.Context, req *tg.Acco
 		if resolved.Type != domain.PeerTypeUser && resolved.Type != domain.PeerTypeChannel {
 			return false, peerIDInvalidErr()
 		}
+		if err := r.validateAutoSaveExceptionPeer(ctx, userID, resolved); err != nil {
+			return false, err
+		}
 		peer = &resolved
 	}
 	if svc, ok := r.accountSettingsSvc(); ok {
 		saved, err := svc.SaveAutoSaveSettings(ctx, userID, req.Users, req.Chats, req.Broadcasts, peer, domainAutoSaveSettings(req.Settings))
 		if err != nil {
-			if errors.Is(err, domain.ErrAutoSavePeerInvalid) {
+			switch {
+			case errors.Is(err, domain.ErrAutoSavePeerInvalid):
 				return false, peerIDInvalidErr()
+			case errors.Is(err, domain.ErrAutoSaveLimit):
+				return false, limitInvalidErr()
+			default:
+				return false, internalErr()
 			}
-			return false, internalErr()
 		}
 		r.accountSettings.Store(userID, saved)
 	}
 	return true, nil
+}
+
+func (r *Router) validateAutoSaveExceptionPeer(ctx context.Context, userID int64, peer domain.Peer) error {
+	switch peer.Type {
+	case domain.PeerTypeUser:
+		if peer.ID <= 0 || r.deps.Users == nil {
+			return peerIDInvalidErr()
+		}
+		target, found, err := r.deps.Users.ByID(ctx, userID, peer.ID)
+		if err != nil {
+			return internalErr()
+		}
+		if !found || target.ID == 0 || target.Deleted {
+			return peerIDInvalidErr()
+		}
+		return nil
+	case domain.PeerTypeChannel:
+		if peer.ID <= 0 || r.deps.Channels == nil {
+			return peerIDInvalidErr()
+		}
+		if _, err := r.deps.Channels.ResolveChannel(ctx, userID, peer.ID); err != nil {
+			return peerIDInvalidErr()
+		}
+		return nil
+	default:
+		return peerIDInvalidErr()
+	}
 }
 
 func (r *Router) onAccountDeleteAutoSaveExceptions(ctx context.Context) (bool, error) {

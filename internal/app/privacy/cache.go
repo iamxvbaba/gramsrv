@@ -2,12 +2,15 @@ package privacy
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"telesrv/internal/domain"
 	"telesrv/internal/readmodelcache"
 	"telesrv/internal/store"
 )
+
+var errPrivacyRulesMutatorUnsupported = errors.New("privacy rules mutator unsupported")
 
 const (
 	DefaultPrivacyRulesCacheTTL = 24 * time.Hour
@@ -112,6 +115,30 @@ func (c *CachedPrivacyStore) WarmOwners(ctx context.Context, ownerUserIDs ...int
 		c.cache.StoreIfEpoch(ownerUserID, snapshots[ownerUserID], loadEpoch)
 	}
 	return nil
+}
+
+func (c *CachedPrivacyStore) MutatePrivacyRules(
+	ctx context.Context,
+	ownerUserID int64,
+	key domain.PrivacyKey,
+	mutate func(domain.PrivacyRules) (domain.PrivacyRules, bool, error),
+) (domain.PrivacyRules, bool, error) {
+	if c == nil || c.inner == nil {
+		return domain.PrivacyRules{}, false, errPrivacyRulesMutatorUnsupported
+	}
+	inner, ok := c.inner.(store.PrivacyRulesMutator)
+	if !ok {
+		return domain.PrivacyRules{}, false, errPrivacyRulesMutatorUnsupported
+	}
+	out, changed, err := inner.MutatePrivacyRules(ctx, ownerUserID, key, mutate)
+	if err != nil {
+		return domain.PrivacyRules{}, false, err
+	}
+	if changed {
+		c.InvalidateOwners(ownerUserID)
+		_ = c.WarmOwners(ctx, ownerUserID)
+	}
+	return cloneRules(out), changed, nil
 }
 
 func (c *CachedPrivacyStore) ListPrivacyRules(ctx context.Context, ownerUserIDs []int64, keys []domain.PrivacyKey) ([]domain.PrivacyRules, error) {

@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"go.uber.org/zap"
+
+	"telesrv/internal/links"
 )
 
 type fakeContactTokenResolver struct {
@@ -26,12 +28,17 @@ func (f fakeContactTokenResolver) ResolveContactToken(context.Context, string) (
 }
 
 func TestContactTokenLandingRoute(t *testing.T) {
-	h := &handler{appName: "Telesrv", contactTokens: fakeContactTokenResolver{userID: 777000}, logger: zap.NewNop()}
+	appLinks, err := links.NewAppLinkBuilder("owpg", "")
+	if err != nil {
+		t.Fatalf("app links: %v", err)
+	}
+	h := &handler{appName: "Telesrv", appLinks: appLinks, contactTokens: fakeContactTokenResolver{userID: 777000}, logger: zap.NewNop()}
 	req := httptest.NewRequest(http.MethodGet, "/contact/token-value", nil)
 	req.SetPathValue("token", "token-value")
 	rec := httptest.NewRecorder()
 	h.contactToken(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "tg://user?id=777000") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "tg://user?id=777000") ||
+		!strings.Contains(rec.Body.String(), "owpg://user?id=777000") {
 		t.Fatalf("contact landing status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
@@ -42,5 +49,27 @@ func TestContactTokenLandingRoute(t *testing.T) {
 	h.contactToken(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("invalid contact token status=%d, want 404", rec.Code)
+	}
+}
+
+func TestNoPaidMessagesTokenLandingRoute(t *testing.T) {
+	h := &handler{appName: "Telesrv", logger: zap.NewNop()}
+	req := httptest.NewRequest(http.MethodGet, "/no-paid-messages/npm1_example", nil)
+	req.SetPathValue("token", "npm1_example")
+	rec := httptest.NewRecorder()
+	h.noPaidMessagesToken(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "npm1_example") {
+		t.Fatalf("no-paid-messages landing status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control=%q, want no-store", got)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/no-paid-messages/", nil)
+	req.SetPathValue("token", "")
+	rec = httptest.NewRecorder()
+	h.noPaidMessagesToken(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("empty token status=%d, want 404", rec.Code)
 	}
 }

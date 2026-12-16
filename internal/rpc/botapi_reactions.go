@@ -44,6 +44,9 @@ func (r *Router) BotAPISetMessageReaction(ctx context.Context, botID, chatID int
 		seen[key] = struct{}{}
 		validated = append(validated, reaction)
 	}
+	if len(validated) > domain.MessageReactionsUserMax(r.viewerPremium(ctx, botID)) {
+		return errors.New("REACTIONS_TOO_MANY")
+	}
 	switch peer.Type {
 	case domain.PeerTypeChannel:
 		if r.deps.Channels == nil {

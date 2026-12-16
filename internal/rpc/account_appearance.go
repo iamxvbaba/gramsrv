@@ -79,7 +79,7 @@ func tgWallPaperSettingsFromDomain(in domain.AccountWallPaperSettings) tg.WallPa
 	return out
 }
 
-func (r *Router) tgCustomWallPaper(ctx context.Context, wallpaper domain.CustomWallPaper) (tg.WallPaperClass, bool, error) {
+func (r *Router) tgCustomWallPaper(ctx context.Context, viewerUserID int64, wallpaper domain.CustomWallPaper) (tg.WallPaperClass, bool, error) {
 	if r == nil || r.deps.Files == nil {
 		return nil, false, nil
 	}
@@ -96,7 +96,7 @@ func (r *Router) tgCustomWallPaper(ctx context.Context, wallpaper domain.CustomW
 		Slug:       wallpaper.Slug,
 		Document:   tgDocument(doc),
 	}
-	out.SetCreator(true)
+	out.SetCreator(viewerUserID != 0 && wallpaper.CreatorUserID == viewerUserID)
 	if wallpaper.ForChat {
 		out.SetPattern(true)
 	}
@@ -128,7 +128,7 @@ func (r *Router) resolveAccountWallPaper(ctx context.Context, userID int64, inpu
 				return nil, domain.AccountWallPaperRef{}, false, err
 			}
 			if found {
-				resolved, ok, err := r.tgCustomWallPaper(ctx, custom)
+				resolved, ok, err := r.tgCustomWallPaper(ctx, userID, custom)
 				if err != nil {
 					return nil, domain.AccountWallPaperRef{}, false, err
 				}
@@ -145,7 +145,7 @@ func (r *Router) resolveAccountWallPaper(ctx context.Context, userID int64, inpu
 				return nil, domain.AccountWallPaperRef{}, false, err
 			}
 			if found {
-				resolved, ok, err := r.tgCustomWallPaper(ctx, custom)
+				resolved, ok, err := r.tgCustomWallPaper(ctx, userID, custom)
 				if err != nil {
 					return nil, domain.AccountWallPaperRef{}, false, err
 				}
@@ -167,14 +167,14 @@ func (r *Router) resolveAccountWallPaper(ctx context.Context, userID int64, inpu
 	return found, ref, true, nil
 }
 
-func (r *Router) resolveSavedWallPaper(ctx context.Context, saved domain.SavedWallPaper) (tg.WallPaperClass, bool) {
+func (r *Router) resolveSavedWallPaper(ctx context.Context, viewerUserID int64, saved domain.SavedWallPaper) (tg.WallPaperClass, bool) {
 	svc, hasSvc := r.accountAppearanceSvc()
 	if hasSvc && saved.Ref.Kind == domain.WallPaperRefCustom {
 		custom, found, err := svc.GetCustomWallPaper(ctx, saved.Ref.ID, saved.Ref.AccessHash)
 		if err != nil || !found {
 			return nil, false
 		}
-		resolved, ok, err := r.tgCustomWallPaper(ctx, custom)
+		resolved, ok, err := r.tgCustomWallPaper(ctx, viewerUserID, custom)
 		if err != nil || !ok {
 			return nil, false
 		}
@@ -244,44 +244,74 @@ func (r *Router) onAccountGetWallPapers(ctx context.Context, hash int64) (tg.Acc
 	}
 	base := tdesktop.WallPapers(0).(*tg.AccountWallPapers)
 	wallpapers := append([]tg.WallPaperClass(nil), base.Wallpapers...)
-	seen := make(map[string]struct{}, len(wallpapers))
-	seenID := make(map[int64]struct{}, len(wallpapers))
-	for _, wallpaper := range wallpapers {
-		if ref, ok := wallPaperRefFromTG(wallpaper); ok {
-			seen[wallpaperIdentity(ref)] = struct{}{}
-			if ref.ID != 0 {
-				seenID[ref.ID] = struct{}{}
+	identityIndex := make(map[string]int, len(wallpapers))
+	idIndex := make(map[int64]int, len(wallpapers))
+	indexWallPaper := func(index int) {
+		if index < 0 || index >= len(wallpapers) {
+			return
+		}
+		ref, ok := wallPaperRefFromTG(wallpapers[index])
+		if !ok {
+			return
+		}
+		identityIndex[wallpaperIdentity(ref)] = index
+		if ref.ID != 0 {
+			idIndex[ref.ID] = index
+		}
+	}
+	for i := range wallpapers {
+		indexWallPaper(i)
+	}
+	lookupIndex := func(ref domain.AccountWallPaperRef) (int, bool) {
+		if index, ok := identityIndex[wallpaperIdentity(ref)]; ok {
+			return index, true
+		}
+		if ref.ID != 0 {
+			if index, ok := idIndex[ref.ID]; ok {
+				return index, true
 			}
 		}
+		return 0, false
 	}
 	appendWallPaper := func(wallpaper tg.WallPaperClass) {
 		if wallpaper == nil {
 			return
 		}
+		wallpapers = append(wallpapers, wallpaper)
+		indexWallPaper(len(wallpapers) - 1)
+	}
+	upsertWallPaper := func(wallpaper tg.WallPaperClass) {
+		if wallpaper == nil {
+			return
+		}
 		ref, ok := wallPaperRefFromTG(wallpaper)
 		if !ok {
-			wallpapers = append(wallpapers, wallpaper)
+			appendWallPaper(wallpaper)
 			return
 		}
-		if _, dup := seen[wallpaperIdentity(ref)]; dup {
-			return
-		}
-		if ref.ID != 0 {
-			if _, dup := seenID[ref.ID]; dup {
-				return
+		if index, exists := lookupIndex(ref); exists {
+			if oldRef, oldOK := wallPaperRefFromTG(wallpapers[index]); oldOK {
+				delete(identityIndex, wallpaperIdentity(oldRef))
+				if oldRef.ID != 0 {
+					delete(idIndex, oldRef.ID)
+				}
 			}
-			seenID[ref.ID] = struct{}{}
+			wallpapers[index] = wallpaper
+			indexWallPaper(index)
+			return
 		}
-		seen[wallpaperIdentity(ref)] = struct{}{}
-		wallpapers = append(wallpapers, wallpaper)
+		appendWallPaper(wallpaper)
 	}
 	saved, err := svc.ListSavedWallPapers(ctx, userID)
 	if err != nil {
 		return nil, internalErr()
 	}
+	// Saved entries replace the matching built-in/catalog identity so account
+	// settings overrides (blur/colors/emoji) and the not-modified hash reflect
+	// them instead of being discarded by catalog dedupe.
 	for _, item := range saved {
-		if wallpaper, ok := r.resolveSavedWallPaper(ctx, item); ok {
-			appendWallPaper(wallpaper)
+		if wallpaper, ok := r.resolveSavedWallPaper(ctx, userID, item); ok {
+			upsertWallPaper(wallpaper)
 		}
 	}
 	custom, err := svc.ListCustomWallPapersByCreator(ctx, userID)
@@ -289,11 +319,16 @@ func (r *Router) onAccountGetWallPapers(ctx context.Context, hash int64) (tg.Acc
 		return nil, internalErr()
 	}
 	for _, item := range custom {
-		wallpaper, ok, err := r.tgCustomWallPaper(ctx, item)
+		wallpaper, ok, err := r.tgCustomWallPaper(ctx, userID, item)
 		if err != nil {
 			return nil, internalErr()
 		}
 		if ok {
+			if ref, ok := wallPaperRefFromTG(wallpaper); ok {
+				if _, exists := lookupIndex(ref); exists {
+					continue
+				}
+			}
 			appendWallPaper(wallpaper)
 		}
 	}
@@ -316,13 +351,25 @@ func (r *Router) onAccountGetWallPaper(ctx context.Context, req *tg.AccountGetWa
 	if req == nil {
 		return nil, tgerr400("WALLPAPER_INVALID")
 	}
-	found, _, ok, err := r.resolveAccountWallPaper(ctx, userID, req.Wallpaper)
+	found, ref, ok, err := r.resolveAccountWallPaper(ctx, userID, req.Wallpaper)
 	if err != nil {
 		return nil, internalErr()
 	}
 	if !ok {
 		r.log.Info("wallpaper reference rejected", wallpaperReferenceLogFields("account.getWallPaper", req.Wallpaper)...)
 		return nil, tgerr400("WALLPAPER_INVALID")
+	}
+	if svc, hasSvc := r.accountAppearanceSvc(); hasSvc {
+		saved, err := svc.ListSavedWallPapers(ctx, userID)
+		if err != nil {
+			return nil, internalErr()
+		}
+		for _, item := range saved {
+			if domain.SameAccountWallPaper(item.Ref, ref) {
+				applyWallPaperSettings(found, item.Settings)
+				break
+			}
+		}
 	}
 	return found, nil
 }
@@ -445,6 +492,42 @@ func (r *Router) onAccountUploadWallPaper(ctx context.Context, req *tg.AccountUp
 	if err := r.checkUploadPartsLimit(ctx, userID, ref); err != nil {
 		return nil, err
 	}
+	svc, hasSvc := r.accountAppearanceSvc()
+	nextWallPaperID := func() (int64, string) {
+		id := randomNonZeroInt64()
+		if id < 0 {
+			id = -id
+		}
+		if id == 0 {
+			id = 1
+		}
+		return id, "telesrv" + strconv.FormatInt(id, 10)
+	}
+	var id int64
+	slug := ""
+	if hasSvc {
+		owned, err := svc.ListCustomWallPapersByCreator(ctx, userID)
+		if err != nil {
+			return nil, internalErr()
+		}
+		if len(owned) >= domain.MaxCustomWallPapersPerCreator {
+			return nil, tgerr400("WALLPAPER_INVALID")
+		}
+		for attempt := 0; attempt < 4; attempt++ {
+			id, slug = nextWallPaperID()
+			if _, found, err := svc.GetCustomWallPaperBySlug(ctx, slug); err != nil {
+				return nil, internalErr()
+			} else if !found {
+				break
+			}
+			id = 0
+		}
+		if id == 0 {
+			return nil, internalErr()
+		}
+	} else {
+		id, slug = nextWallPaperID()
+	}
 	fileName := strings.TrimSpace(ref.Name)
 	if fileName == "" {
 		if mimeType == "image/png" {
@@ -460,15 +543,7 @@ func (r *Router) onAccountUploadWallPaper(ctx context.Context, req *tg.AccountUp
 	if err != nil {
 		return nil, mediaUploadErr(err)
 	}
-	id := randomNonZeroInt64()
-	if id < 0 {
-		id = -id
-	}
-	if id == 0 {
-		id = 1
-	}
 	accessHash := randomNonZeroInt64()
-	slug := "telesrv" + strconv.FormatInt(id, 10)
 	settings := domainWallPaperSettingsFromTL(req.Settings)
 	wallpaper := domain.CustomWallPaper{
 		ID:            id,
@@ -480,7 +555,7 @@ func (r *Router) onAccountUploadWallPaper(ctx context.Context, req *tg.AccountUp
 		Settings:      settings,
 		CreatedAt:     int(r.clock.Now().Unix()),
 	}
-	if svc, hasSvc := r.accountAppearanceSvc(); hasSvc {
+	if hasSvc {
 		if err := svc.CreateCustomWallPaper(ctx, wallpaper); err != nil {
 			if errors.Is(err, domain.ErrWallPaperInvalid) {
 				return nil, tgerr400("WALLPAPER_INVALID")

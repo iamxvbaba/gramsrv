@@ -201,6 +201,9 @@ func (s *PollStore) updateOpenAnswerOptions(ctx context.Context, pollID int64, o
 			if !found {
 				return domain.ErrPollOptionInvalid
 			}
+			if len(options) < domain.MinPollAnswers {
+				return domain.ErrPollOptionInvalid
+			}
 			def.Options = options
 			def.Answers = domain.NormalizePollAnswers(def.Options, def.Answers)
 		}
