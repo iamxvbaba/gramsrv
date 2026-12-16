@@ -119,12 +119,32 @@ func BuildChannelStatsSources(counts map[ChannelMemberSource]int) []ChannelStats
 // ChannelMembershipReplay is the event-time membership snapshot derived from
 // the durable channel_member_events ledger for one stats period.
 type ChannelMembershipReplay struct {
-	Previous      int
-	Current       int
-	ActiveUserIDs []int64
-	DayMembers    []int
-	DayNew        []int
-	DaySources    [][]ChannelStatsSourceCount
+	Previous         int
+	Current          int
+	ActiveUserIDs    []int64
+	DayMembers       []int
+	DayNew           []int
+	DaySources       [][]ChannelStatsSourceCount
+	DayActiveUserIDs [][]int64
+}
+
+// ActiveUserUnion returns the sorted set of users active on any day in the
+// stats period.
+func (r ChannelMembershipReplay) ActiveUserUnion() []int64 {
+	seen := make(map[int64]struct{})
+	for _, userIDs := range r.DayActiveUserIDs {
+		for _, userID := range userIDs {
+			if userID != 0 {
+				seen[userID] = struct{}{}
+			}
+		}
+	}
+	out := make([]int64, 0, len(seen))
+	for userID := range seen {
+		out = append(out, userID)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
 }
 
 // ReplayChannelMembership replays the full membership event ledger. Events for
@@ -165,10 +185,11 @@ func replayChannelMembershipPeriod(
 	days []ChannelStatsDay,
 ) ChannelMembershipReplay {
 	out := ChannelMembershipReplay{
-		Previous:   len(active),
-		DayMembers: make([]int, len(days)),
-		DayNew:     make([]int, len(days)),
-		DaySources: make([][]ChannelStatsSourceCount, len(days)),
+		Previous:         len(active),
+		DayMembers:       make([]int, len(days)),
+		DayNew:           make([]int, len(days)),
+		DaySources:       make([][]ChannelStatsSourceCount, len(days)),
+		DayActiveUserIDs: make([][]int64, len(days)),
 	}
 	eventIdx := 0
 	for i := range days {
@@ -194,6 +215,12 @@ func replayChannelMembershipPeriod(
 		}
 		out.DayMembers[i] = len(active)
 		out.DaySources[i] = BuildChannelStatsSources(sources)
+		activeIDs := make([]int64, 0, len(active))
+		for userID := range active {
+			activeIDs = append(activeIDs, userID)
+		}
+		sort.Slice(activeIDs, func(a, b int) bool { return activeIDs[a] < activeIDs[b] })
+		out.DayActiveUserIDs[i] = activeIDs
 	}
 	out.Current = len(active)
 	out.ActiveUserIDs = make([]int64, 0, len(active))

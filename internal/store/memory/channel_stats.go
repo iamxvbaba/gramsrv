@@ -315,14 +315,17 @@ func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStat
 		s.populateMemoryChannelStoryStats(storyStore, req, channelPeer, days, dayIndex, messageStoryShares, &stats)
 		stats.StoryStatsResolved = true
 	}
+	category := domain.ChannelNotifyScopeKind(channel)
+	stats.MuteHistoryComplete = true
 	if notifyStore != nil {
-		category := domain.NotifyScopeChats
-		if channel.Broadcast {
-			category = domain.NotifyScopeBroadcasts
-		}
 		total := len(activeMemberIDs)
 		enabled := memoryStatsEnabledNotifications(notifyStore, activeMemberIDs, channelPeer, category, req.Period.MaxDate)
 		stats.EnabledNotifications = domain.StatsPercentValue{Part: float64(enabled), Total: float64(total)}
+		events := notifyStore.notifySettingEventsForStats(membership.ActiveUserUnion(), req.Period.MaxDate)
+		mutedByDay := domain.MutedMembersByDay(membership, days, req.Period, req.ChannelID, category, events)
+		for i := range days {
+			days[i].MutedMembers = mutedByDay[i]
+		}
 	} else {
 		total := len(activeMemberIDs)
 		stats.EnabledNotifications = domain.StatsPercentValue{Part: float64(total), Total: float64(total)}

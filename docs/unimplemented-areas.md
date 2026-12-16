@@ -149,9 +149,18 @@ point-in-time baseline, and the method-gap guard test in
   `GrowthGraph`/`MembersGraph` absolute member counts and daily new-member/source
   buckets no longer rely on overwritten `channel_members` intervals. Memory and
   PostgreSQL share the replay logic. Historical churn lost before this ledger
-  existed cannot be reconstructed and stays absent. Remaining Stats-B/C
-  dimensions (view source attribution, mute history, rollups/caching) are still
-  open.
+  existed cannot be reconstructed and stays absent. Notification/mute history
+  is recorded in `notify_setting_events` (migration
+  `20261203040026_notify_setting_events`) on dated `updateNotifySettings` /
+  `resetNotifySettings` calls with `SaveNotifySettingsAt` /
+  `ResetNotifySettingsAt` memory/PostgreSQL store parity; existing
+  `notify_settings` rows are snapshotted at migration time with a recorded
+  `history_start`, while a fresh deployment has complete history from the
+  start. Broadcast `MuteGraph` now renders daily muted active-member counts
+  replayed from peer/category mute events at the same day-end boundary as the
+  membership snapshot, and returns `GRAPH_NOT_AVAILABLE` when a requested
+  period predates legacy history. Remaining Stats-B/C dimensions (view source
+  attribution, rollups/caching) are still open.
 - **Still open**: story live/startLive, poll subscribers-only/country vote
   restrictions (product policy), TON proof (already verified in app/wallet;
   OAuth session path uses the session
@@ -700,8 +709,12 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 > the same ledger (migration `20261203040025_channel_member_exit_events`;
 > existing rows with `left_at` backfill only their final inactive interval), and
 > stats replay the ledger for exact member snapshots and daily new-member
-> buckets instead of overwritten `channel_members` intervals. Remaining
-> Stage-B/C rows stay open: view source attribution, mute history, vote-event
+> buckets instead of overwritten `channel_members` intervals. Notification mute
+> events are recorded in `notify_setting_events` (migration
+> `20261203040026_notify_setting_events`) with a legacy snapshot/history-start
+> marker, and broadcast `MuteGraph` renders daily muted active-member counts
+> (returning `GRAPH_NOT_AVAILABLE` for periods predating legacy history).
+> Remaining Stage-B/C rows stay open: view source attribution, vote-event
 > history if required, IV telemetry, rollups/retention, and multi-instance token
 > secret/caching.
 
@@ -715,7 +728,7 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 | `ViewsPerStory` / `SharesPerStory` / `ReactionsPerStory` | Zero | Aggregate channel stories over current/previous period from `stories`, `story_views`, story shares/reposts | A/B |
 | `EnabledNotifications` | Present from active-member snapshots + peer/category notify defaults | Active members with effective notifications enabled (resolve peer/category/global notify defaults) | A (current), B (history/rollup) |
 | `GrowthGraph` / `FollowersGraph` | Line graphs from event-replayed daily active member counts and daily join events | Joins/leaves per day, correct relative follower growth | B (implemented 2026-12-16) |
-| `MuteGraph` | `GRAPH_NOT_AVAILABLE` | Muted share/count per day from notification-state snapshots/events | B |
+| `MuteGraph` | Line graph of daily muted active-member counts replayed from `notify_setting_events` at day-end boundaries; unavailable when the period predates legacy notification history | Muted share/count per day from notification-state snapshots/events | B (implemented 2026-12-16) |
 | `TopHoursGraph` | `GRAPH_NOT_AVAILABLE` | Activity distribution by hour (defined activity metric) | A |
 | `InteractionsGraph` | Views + shares lines | Full interactions series (views, shares, reactions; client graph shape) | A |
 | `IvInteractionsGraph` | `GRAPH_NOT_AVAILABLE` | Requires Instant View telemetry; instrument if IV product exists, otherwise keep explicit unavailable (do not fabricate) | C / product decision |

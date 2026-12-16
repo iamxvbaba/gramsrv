@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -40,6 +41,18 @@ func (s *ChannelStore) GetChannelStats(ctx context.Context, req domain.ChannelSt
 		days[i].Members = membership.DayMembers[i]
 		days[i].NewMembers = membership.DayNew[i]
 		days[i].NewSources = membership.DaySources[i]
+	}
+	category := domain.ChannelNotifyScopeKind(channel)
+	muteComplete, muteEvents, err := s.loadPGNotifyHistory(ctx, req, channel.ID, category, membership.ActiveUserUnion())
+	if err != nil {
+		return domain.ChannelStats{}, err
+	}
+	stats.MuteHistoryComplete = muteComplete
+	if muteComplete {
+		mutedByDay := domain.MutedMembersByDay(membership, days, req.Period, req.ChannelID, category, muteEvents)
+		for i := range days {
+			days[i].MutedMembers = mutedByDay[i]
+		}
 	}
 
 	languageCounts := make(map[string]int)
@@ -594,6 +607,75 @@ LEFT JOIN notify_settings category
 	}
 	stats.EnabledNotifications = domain.StatsPercentValue{Part: float64(enabled), Total: float64(total)}
 	return nil
+}
+
+func (s *ChannelStore) loadPGNotifyHistory(
+	ctx context.Context,
+	req domain.ChannelStatsRequest,
+	channelID int64,
+	category domain.NotifyScopeKind,
+	activeUserIDs []int64,
+) (bool, []domain.NotifySettingEvent, error) {
+	var historyStart int
+	var legacyPresent bool
+	if err := s.db.QueryRow(ctx, `
+SELECT COALESCE(MAX(history_start), 0), COALESCE(bool_or(legacy_settings_present), false)
+FROM notify_setting_history_meta
+WHERE id = 1`).Scan(&historyStart, &legacyPresent); err != nil {
+		return false, nil, fmt.Errorf("query notify history coverage: %w", err)
+	}
+	if legacyPresent && req.Period.MinDate < historyStart {
+		return false, nil, nil
+	}
+	if len(activeUserIDs) == 0 {
+		return true, nil, nil
+	}
+	rows, err := s.db.Query(ctx, `
+SELECT owner_user_id, event_type, event_date, scope_kind, peer_type, peer_id, topic_id, mute_until
+FROM notify_setting_events
+WHERE owner_user_id = ANY($1::bigint[])
+  AND event_date < $2
+  AND event_type IN ('update', 'reset')
+  AND (
+    event_type = 'reset'
+    OR (scope_kind = 'peer' AND peer_type = 'channel' AND peer_id = $3 AND topic_id = 0)
+    OR (scope_kind = $4 AND peer_type = '' AND peer_id = 0 AND topic_id = 0)
+  )
+ORDER BY owner_user_id, event_date, id`, activeUserIDs, req.Period.MaxDate, channelID, string(category))
+	if err != nil {
+		return false, nil, fmt.Errorf("query notify setting history: %w", err)
+	}
+	events := make([]domain.NotifySettingEvent, 0)
+	for rows.Next() {
+		var event domain.NotifySettingEvent
+		var eventType, scopeKind, peerType string
+		var peerID int64
+		var topicID int
+		var muteUntil sql.NullInt32
+		if err := rows.Scan(&event.OwnerUserID, &eventType, &event.Date, &scopeKind, &peerType, &peerID, &topicID, &muteUntil); err != nil {
+			rows.Close()
+			return false, nil, err
+		}
+		event.Type = domain.NotifySettingEventType(eventType)
+		if eventType == string(domain.NotifySettingEventUpdate) {
+			event.Scope.Kind = domain.NotifyScopeKind(scopeKind)
+			if event.Scope.Kind == domain.NotifyScopePeer {
+				event.Scope.Peer = domain.Peer{Type: domain.PeerType(peerType), ID: peerID}
+				event.Scope.TopicID = topicID
+			}
+		}
+		if muteUntil.Valid {
+			value := int(muteUntil.Int32)
+			event.MuteUntil = &value
+		}
+		events = append(events, event)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, nil, err
+	}
+	rows.Close()
+	return true, events, nil
 }
 
 func (s *ChannelStore) loadPGChannelMembershipStats(

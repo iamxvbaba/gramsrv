@@ -204,13 +204,13 @@ func TestStatsBroadcastStageAFieldsStoryNotifyDarkAndZoom(t *testing.T) {
 
 	muteUntil := now + 3600
 	zero := 0
-	if err := passwordStore.SaveNotifySettings(ctx, viewer.ID, domain.NotifyScope{Kind: domain.NotifyScopeBroadcasts}, domain.PeerNotifySettings{MuteUntil: &muteUntil}); err != nil {
+	if err := passwordStore.SaveNotifySettingsAt(ctx, viewer.ID, domain.NotifyScope{Kind: domain.NotifyScopeBroadcasts}, domain.PeerNotifySettings{MuteUntil: &muteUntil}, periodMin+100); err != nil {
 		t.Fatalf("save category mute: %v", err)
 	}
-	if err := passwordStore.SaveNotifySettings(ctx, muted.ID, domain.NotifyScope{Kind: domain.NotifyScopeBroadcasts}, domain.PeerNotifySettings{MuteUntil: &muteUntil}); err != nil {
+	if err := passwordStore.SaveNotifySettingsAt(ctx, muted.ID, domain.NotifyScope{Kind: domain.NotifyScopeBroadcasts}, domain.PeerNotifySettings{MuteUntil: &muteUntil}, periodMin+100); err != nil {
 		t.Fatalf("save category mute for muted: %v", err)
 	}
-	if err := passwordStore.SaveNotifySettings(ctx, viewer.ID, domain.NotifyScope{Kind: domain.NotifyScopePeer, Peer: channelPeer}, domain.PeerNotifySettings{MuteUntil: &zero}); err != nil {
+	if err := passwordStore.SaveNotifySettingsAt(ctx, viewer.ID, domain.NotifyScope{Kind: domain.NotifyScopePeer, Peer: channelPeer}, domain.PeerNotifySettings{MuteUntil: &zero}, periodMin+200); err != nil {
 		t.Fatalf("save peer unmute: %v", err)
 	}
 
@@ -310,7 +310,14 @@ func TestStatsBroadcastStageAFieldsStoryNotifyDarkAndZoom(t *testing.T) {
 	if values := statsGraphColumnByLabel(t, languages, "Followers"); len(values) != 2 || values[0] != 2 || values[1] != 1 {
 		t.Fatalf("languages follower counts = %v, want [2 1]", values)
 	}
-	requireUnavailableGraph(t, "MuteGraph", broadcast.MuteGraph)
+	muteGraph := decodeStatsGraph(t, broadcast.MuteGraph)
+	if muteGraph.Types["y0"] != "line" || muteGraph.Names["y0"] != "Muted" {
+		t.Fatalf("mute graph shape = %+v", muteGraph)
+	}
+	mutedValues := statsGraphColumnByLabel(t, muteGraph, "Muted")
+	if len(mutedValues) != 7 || sumStatsValues(mutedValues) != 7 {
+		t.Fatalf("mute graph values = %v, want seven days with one muted member each", mutedValues)
+	}
 	requireUnavailableGraph(t, "IvInteractionsGraph", broadcast.IvInteractionsGraph)
 	requireUnavailableGraph(t, "ViewsBySourceGraph", broadcast.ViewsBySourceGraph)
 	followersBySource := decodeStatsGraph(t, broadcast.NewFollowersBySourceGraph)

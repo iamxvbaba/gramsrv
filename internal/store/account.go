@@ -64,6 +64,15 @@ type NotifySettingsStore interface {
 	ListNotifyExceptions(ctx context.Context, ownerUserID int64) ([]domain.NotifyException, error)
 }
 
+// NotifySettingsHistoryStore is the optional durable history extension of
+// NotifySettingsStore. Implementations record notification changes at the
+// caller-supplied Unix timestamp for statistics replay; the base store methods
+// remain valid and use the current wall clock.
+type NotifySettingsHistoryStore interface {
+	SaveNotifySettingsAt(ctx context.Context, ownerUserID int64, scope domain.NotifyScope, settings domain.PeerNotifySettings, date int) error
+	ResetNotifySettingsAt(ctx context.Context, ownerUserID int64, date int) error
+}
+
 // StickerCollectionStore persists per-user personal sticker/GIF collections
 // (faved / recent / recent-attached stickers, saved GIFs).
 type StickerCollectionStore interface {

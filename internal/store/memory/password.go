@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
+
 	"telesrv/internal/domain"
 )
 
@@ -15,6 +17,7 @@ type PasswordStore struct {
 	reactions                      map[int64]domain.AccountReactionSettings
 	accountSettings                map[int64]domain.AccountSettings
 	notifySettings                 map[notifySettingsKey]domain.PeerNotifySettings
+	notifyEvents                   map[int64][]domain.NotifySettingEvent
 	stickerCollections             map[stickerCollectionKey][]domain.StickerCollectionItem
 	userStickerSets                map[int64]map[int64]domain.UserStickerSet
 	savedMusic                     map[int64][]domain.Document
@@ -54,6 +57,7 @@ func NewPasswordStore() *PasswordStore {
 		reactions:                      make(map[int64]domain.AccountReactionSettings),
 		accountSettings:                make(map[int64]domain.AccountSettings),
 		notifySettings:                 make(map[notifySettingsKey]domain.PeerNotifySettings),
+		notifyEvents:                   make(map[int64][]domain.NotifySettingEvent),
 		stickerCollections:             make(map[stickerCollectionKey][]domain.StickerCollectionItem),
 		userStickerSets:                make(map[int64]map[int64]domain.UserStickerSet),
 		savedMusic:                     make(map[int64][]domain.Document),
@@ -225,22 +229,80 @@ func (s *PasswordStore) GetNotifySettings(_ context.Context, ownerUserID int64, 
 	return settings.Clone(), ok, nil
 }
 
-func (s *PasswordStore) SaveNotifySettings(_ context.Context, ownerUserID int64, scope domain.NotifyScope, settings domain.PeerNotifySettings) error {
+func (s *PasswordStore) SaveNotifySettings(ctx context.Context, ownerUserID int64, scope domain.NotifyScope, settings domain.PeerNotifySettings) error {
+	return s.SaveNotifySettingsAt(ctx, ownerUserID, scope, settings, int(time.Now().Unix()))
+}
+
+func (s *PasswordStore) SaveNotifySettingsAt(_ context.Context, ownerUserID int64, scope domain.NotifyScope, settings domain.PeerNotifySettings, date int) error {
+	if date <= 0 {
+		date = int(time.Now().Unix())
+	}
 	s.mu.Lock()
-	s.notifySettings[notifySettingsKeyOf(ownerUserID, scope)] = settings.Clone()
+	cloned := settings.Clone()
+	s.notifySettings[notifySettingsKeyOf(ownerUserID, scope)] = cloned
+	if ownerUserID > 0 {
+		s.notifyEvents[ownerUserID] = append(s.notifyEvents[ownerUserID], domain.NotifySettingEvent{
+			OwnerUserID: ownerUserID,
+			Type:        domain.NotifySettingEventUpdate,
+			Date:        date,
+			Scope:       scope,
+			MuteUntil:   cloneMemoryIntPtr(cloned.MuteUntil),
+		})
+	}
 	s.mu.Unlock()
 	return nil
 }
 
-func (s *PasswordStore) ResetNotifySettings(_ context.Context, ownerUserID int64) error {
+func (s *PasswordStore) ResetNotifySettings(ctx context.Context, ownerUserID int64) error {
+	return s.ResetNotifySettingsAt(ctx, ownerUserID, int(time.Now().Unix()))
+}
+
+func (s *PasswordStore) ResetNotifySettingsAt(_ context.Context, ownerUserID int64, date int) error {
+	if date <= 0 {
+		date = int(time.Now().Unix())
+	}
 	s.mu.Lock()
 	for key := range s.notifySettings {
 		if key.owner == ownerUserID {
 			delete(s.notifySettings, key)
 		}
 	}
+	if ownerUserID > 0 {
+		s.notifyEvents[ownerUserID] = append(s.notifyEvents[ownerUserID], domain.NotifySettingEvent{
+			OwnerUserID: ownerUserID,
+			Type:        domain.NotifySettingEventReset,
+			Date:        date,
+		})
+	}
 	s.mu.Unlock()
 	return nil
+}
+
+func (s *PasswordStore) notifySettingEventsForStats(userIDs []int64, before int) []domain.NotifySettingEvent {
+	if len(userIDs) == 0 || before <= 0 {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]domain.NotifySettingEvent, 0)
+	for _, userID := range userIDs {
+		for _, event := range s.notifyEvents[userID] {
+			if event.Date <= 0 || event.Date >= before {
+				continue
+			}
+			event.MuteUntil = cloneMemoryIntPtr(event.MuteUntil)
+			out = append(out, event)
+		}
+	}
+	return out
+}
+
+func cloneMemoryIntPtr(value *int) *int {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
 }
 
 type stickerCollectionKey struct {

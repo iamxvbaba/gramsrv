@@ -227,6 +227,7 @@ type ChannelStatsDay struct {
 	Date            int
 	Members         int
 	NewMembers      int
+	MutedMembers    int
 	Messages        int
 	Votes           int
 	Viewers         int
@@ -298,6 +299,7 @@ type ChannelStats struct {
 	SharesPerStory       StatsValueAndPrev
 	ReactionsPerStory    StatsValueAndPrev
 	EnabledNotifications StatsPercentValue
+	MuteHistoryComplete  bool
 	Days                 []ChannelStatsDay
 	TopHours             []int // length 24, UTC hours
 	Weekdays             []int // length 7, 0=Sunday .. 6=Saturday UTC

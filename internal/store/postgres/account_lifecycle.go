@@ -486,6 +486,7 @@ func purgeDeletedBotPrivateState(ctx context.Context, tx pgx.Tx, userID int64, n
 		`DELETE FROM account_settings WHERE user_id = $1`,
 		`DELETE FROM account_passwords WHERE user_id = $1`,
 		`DELETE FROM notify_settings WHERE owner_user_id = $1`,
+		`DELETE FROM notify_setting_events WHERE owner_user_id = $1`,
 		`DELETE FROM passkey_credentials WHERE user_id = $1`,
 		`DELETE FROM contacts WHERE user_id = $1 OR contact_user_id = $1`,
 		`DELETE FROM contact_blocks WHERE owner_user_id = $1 OR blocked_user_id = $1`,

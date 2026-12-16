@@ -343,6 +343,60 @@ func TestChannelStatsMemoryMembershipExitAndRejoinLedger(t *testing.T) {
 	}
 }
 
+func TestChannelStatsMemoryMuteHistoryReplay(t *testing.T) {
+	ctx := context.Background()
+	const owner, memberA, memberB int64 = 70, 71, 72
+	period := domain.StatsPeriod{MinDate: 1_700_006_400, MaxDate: 1_700_006_400 + 7*86400}
+	channels := NewChannelStore()
+	passwords := NewPasswordStore()
+	channels.AttachNotifySettingsStore(passwords)
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner, Title: "mute history", Broadcast: true,
+		MemberUserIDs: []int64{memberA, memberB}, Date: period.MinDate - 100,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channelID := created.Channel.ID
+	peer := domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}
+	category := domain.NotifyScope{Kind: domain.NotifyScopeBroadcasts}
+	untilDay3 := period.MinDate + 3*86400
+	untilAfterPeriod := period.MaxDate + 3600
+	zero := 0
+	if err := passwords.SaveNotifySettingsAt(ctx, memberA, category, domain.PeerNotifySettings{MuteUntil: &untilDay3}, period.MinDate+86400+100); err != nil {
+		t.Fatalf("mute memberA: %v", err)
+	}
+	if err := passwords.SaveNotifySettingsAt(ctx, memberB, category, domain.PeerNotifySettings{MuteUntil: &untilAfterPeriod}, period.MinDate+86400+100); err != nil {
+		t.Fatalf("mute memberB: %v", err)
+	}
+	if err := passwords.SaveNotifySettingsAt(ctx, memberB, domain.NotifyScope{Kind: domain.NotifyScopePeer, Peer: peer}, domain.PeerNotifySettings{MuteUntil: &zero}, period.MinDate+4*86400+100); err != nil {
+		t.Fatalf("unmute memberB peer: %v", err)
+	}
+	if err := passwords.SaveNotifySettingsAt(ctx, memberA, category, domain.PeerNotifySettings{MuteUntil: &untilAfterPeriod}, period.MinDate+5*86400+100); err != nil {
+		t.Fatalf("re-mute memberA: %v", err)
+	}
+	if err := passwords.ResetNotifySettingsAt(ctx, memberA, period.MinDate+6*86400+100); err != nil {
+		t.Fatalf("reset memberA: %v", err)
+	}
+	stats, err := channels.GetChannelStats(ctx, domain.ChannelStatsRequest{
+		ViewerUserID: owner, ChannelID: channelID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("get stats: %v", err)
+	}
+	if !stats.MuteHistoryComplete {
+		t.Fatal("memory mute history must be complete")
+	}
+	days := newMemoryStatsDayLookup(stats.Days)
+	want := []int{0, 2, 2, 1, 0, 1, 0}
+	for i, expected := range want {
+		day := memoryStatsDay(period.MinDate + i*86400)
+		if got := days[day].MutedMembers; got != expected {
+			t.Fatalf("day %d muted members = %d, want %d", i, got, expected)
+		}
+	}
+}
+
 func TestChannelStatsMemorySeparatesStoryViewAndReactionDates(t *testing.T) {
 	ctx := context.Background()
 	const owner, member int64 = 40, 41

@@ -1494,10 +1494,34 @@ func (s *Service) SaveNotifySettings(ctx context.Context, ownerUserID int64, sco
 	return s.notify.SaveNotifySettings(ctx, ownerUserID, scope, settings)
 }
 
+// SaveNotifySettingsAt persists one scope's notification settings and records
+// the change timestamp for statistics history replay.
+func (s *Service) SaveNotifySettingsAt(ctx context.Context, ownerUserID int64, scope domain.NotifyScope, settings domain.PeerNotifySettings, date int) error {
+	if s == nil || s.notify == nil || ownerUserID == 0 {
+		return nil
+	}
+	if dated, ok := s.notify.(store.NotifySettingsHistoryStore); ok {
+		return dated.SaveNotifySettingsAt(ctx, ownerUserID, scope, settings, date)
+	}
+	return s.notify.SaveNotifySettings(ctx, ownerUserID, scope, settings)
+}
+
 // ResetNotifySettings clears all of the user's scope notification settings (restoring defaults).
 func (s *Service) ResetNotifySettings(ctx context.Context, ownerUserID int64) error {
 	if s == nil || s.notify == nil || ownerUserID == 0 {
 		return nil
+	}
+	return s.notify.ResetNotifySettings(ctx, ownerUserID)
+}
+
+// ResetNotifySettingsAt clears all of the user's scope notification settings
+// and records the reset timestamp for statistics history replay.
+func (s *Service) ResetNotifySettingsAt(ctx context.Context, ownerUserID int64, date int) error {
+	if s == nil || s.notify == nil || ownerUserID == 0 {
+		return nil
+	}
+	if dated, ok := s.notify.(store.NotifySettingsHistoryStore); ok {
+		return dated.ResetNotifySettingsAt(ctx, ownerUserID, date)
 	}
 	return s.notify.ResetNotifySettings(ctx, ownerUserID)
 }

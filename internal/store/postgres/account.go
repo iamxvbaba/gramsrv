@@ -465,8 +465,16 @@ WHERE owner_user_id = $1 AND scope_kind = $2 AND peer_type = $3 AND peer_id = $4
 }
 
 func (s *PasswordStore) SaveNotifySettings(ctx context.Context, ownerUserID int64, scope domain.NotifyScope, settings domain.PeerNotifySettings) error {
+	return s.SaveNotifySettingsAt(ctx, ownerUserID, scope, settings, nowUnix())
+}
+
+func (s *PasswordStore) SaveNotifySettingsAt(ctx context.Context, ownerUserID int64, scope domain.NotifyScope, settings domain.PeerNotifySettings, date int) error {
+	if date <= 0 {
+		date = nowUnix()
+	}
 	kind, peerType, peerID, topicID := notifyScopeColumns(scope)
-	if _, err := s.db.Exec(ctx, `
+	return withTx(ctx, s.db, "save notify settings", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
 INSERT INTO notify_settings (
     owner_user_id, scope_kind, peer_type, peer_id, topic_id,
     show_previews, silent, mute_until, stories_muted, stories_hide_sender
@@ -478,20 +486,46 @@ ON CONFLICT (owner_user_id, scope_kind, peer_type, peer_id, topic_id) DO UPDATE 
     stories_muted = EXCLUDED.stories_muted,
     stories_hide_sender = EXCLUDED.stories_hide_sender,
     updated_at = now()`,
-		ownerUserID, kind, peerType, peerID, topicID,
-		nullableBool(settings.ShowPreviews), nullableBool(settings.Silent), nullableInt(settings.MuteUntil),
-		nullableBool(settings.StoriesMuted), nullableBool(settings.StoriesHideSender),
-	); err != nil {
-		return fmt.Errorf("save notify settings: %w", err)
-	}
-	return nil
+			ownerUserID, kind, peerType, peerID, topicID,
+			nullableBool(settings.ShowPreviews), nullableBool(settings.Silent), nullableInt(settings.MuteUntil),
+			nullableBool(settings.StoriesMuted), nullableBool(settings.StoriesHideSender),
+		); err != nil {
+			return fmt.Errorf("save notify settings: %w", err)
+		}
+		if ownerUserID > 0 {
+			if _, err := tx.Exec(ctx, `
+INSERT INTO notify_setting_events (
+    owner_user_id, event_type, event_date, scope_kind, peer_type, peer_id, topic_id, mute_until
+) VALUES ($1, 'update', $2, $3, $4, $5, $6, $7)`,
+				ownerUserID, date, kind, peerType, peerID, topicID, nullableInt(settings.MuteUntil)); err != nil {
+				return fmt.Errorf("save notify setting history: %w", err)
+			}
+		}
+		return nil
+	})
 }
 
 func (s *PasswordStore) ResetNotifySettings(ctx context.Context, ownerUserID int64) error {
-	if _, err := s.db.Exec(ctx, `DELETE FROM notify_settings WHERE owner_user_id = $1`, ownerUserID); err != nil {
-		return fmt.Errorf("reset notify settings: %w", err)
+	return s.ResetNotifySettingsAt(ctx, ownerUserID, nowUnix())
+}
+
+func (s *PasswordStore) ResetNotifySettingsAt(ctx context.Context, ownerUserID int64, date int) error {
+	if date <= 0 {
+		date = nowUnix()
 	}
-	return nil
+	return withTx(ctx, s.db, "reset notify settings", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `DELETE FROM notify_settings WHERE owner_user_id = $1`, ownerUserID); err != nil {
+			return fmt.Errorf("reset notify settings: %w", err)
+		}
+		if ownerUserID > 0 {
+			if _, err := tx.Exec(ctx, `
+INSERT INTO notify_setting_events (owner_user_id, event_type, event_date)
+VALUES ($1, 'reset', $2)`, ownerUserID, date); err != nil {
+				return fmt.Errorf("reset notify setting history: %w", err)
+			}
+		}
+		return nil
+	})
 }
 
 func (s *PasswordStore) GetPeerNotifySettings(ctx context.Context, ownerUserID int64, peers []domain.Peer) (map[domain.Peer]domain.PeerNotifySettings, error) {

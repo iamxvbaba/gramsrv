@@ -522,6 +522,96 @@ WHERE channel_id = $1`, channelID).Scan(&leaveCount, &kickCount); err != nil {
 	}
 }
 
+func TestChannelStatsPostgresMuteHistoryReplay(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	suffix := randomSuffix(t)
+	var historyStart int
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(MAX(history_start), 0) FROM notify_setting_history_meta WHERE id = 1`).Scan(&historyStart); err != nil {
+		t.Fatalf("query notify history start: %v", err)
+	}
+	base := 1_700_006_400
+	if historyStart > base {
+		base = historyStart
+	}
+	period := domain.StatsPeriod{MinDate: base, MaxDate: base + 7*86400}
+	users := NewUserStore(pool)
+	owner, err := users.Create(ctx, domain.User{AccessHash: 99701, Phone: "+1897" + suffix + "61", FirstName: "MuteOwner"})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	memberA, err := users.Create(ctx, domain.User{AccessHash: 99702, Phone: "+1897" + suffix + "62", FirstName: "MuteA"})
+	if err != nil {
+		t.Fatalf("create memberA: %v", err)
+	}
+	memberB, err := users.Create(ctx, domain.User{AccessHash: 99703, Phone: "+1897" + suffix + "63", FirstName: "MuteB"})
+	if err != nil {
+		t.Fatalf("create memberB: %v", err)
+	}
+	userIDs := []int64{owner.ID, memberA.ID, memberB.ID}
+	channels := NewChannelStore(pool)
+	passwords := NewPasswordStore(pool)
+	channelIDs := make([]int64, 0, 1)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM notify_setting_events WHERE owner_user_id = ANY($1::bigint[])`, userIDs)
+		_, _ = pool.Exec(ctx, `DELETE FROM notify_settings WHERE owner_user_id = ANY($1::bigint[])`, userIDs)
+		_, _ = pool.Exec(ctx, `DELETE FROM channels WHERE id = ANY($1::bigint[])`, channelIDs)
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = ANY($1::bigint[])`, userIDs)
+	})
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner.ID, Title: "PG mute history " + suffix, Broadcast: true,
+		MemberUserIDs: []int64{memberA.ID, memberB.ID}, Date: period.MinDate - 100,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channelID := created.Channel.ID
+	channelIDs = append(channelIDs, channelID)
+	peer := domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}
+	category := domain.NotifyScope{Kind: domain.NotifyScopeBroadcasts}
+	untilDay3 := period.MinDate + 3*86400
+	untilAfterPeriod := period.MaxDate + 3600
+	zero := 0
+	if err := passwords.SaveNotifySettingsAt(ctx, memberA.ID, category, domain.PeerNotifySettings{MuteUntil: &untilDay3}, period.MinDate+86400+100); err != nil {
+		t.Fatalf("mute memberA: %v", err)
+	}
+	if err := passwords.SaveNotifySettingsAt(ctx, memberB.ID, category, domain.PeerNotifySettings{MuteUntil: &untilAfterPeriod}, period.MinDate+86400+100); err != nil {
+		t.Fatalf("mute memberB: %v", err)
+	}
+	if err := passwords.SaveNotifySettingsAt(ctx, memberB.ID, domain.NotifyScope{Kind: domain.NotifyScopePeer, Peer: peer}, domain.PeerNotifySettings{MuteUntil: &zero}, period.MinDate+4*86400+100); err != nil {
+		t.Fatalf("unmute memberB peer: %v", err)
+	}
+	if err := passwords.SaveNotifySettingsAt(ctx, memberA.ID, category, domain.PeerNotifySettings{MuteUntil: &untilAfterPeriod}, period.MinDate+5*86400+100); err != nil {
+		t.Fatalf("re-mute memberA: %v", err)
+	}
+	if err := passwords.ResetNotifySettingsAt(ctx, memberA.ID, period.MinDate+6*86400+100); err != nil {
+		t.Fatalf("reset memberA: %v", err)
+	}
+	stats, err := channels.GetChannelStats(ctx, domain.ChannelStatsRequest{
+		ViewerUserID: owner.ID, ChannelID: channelID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("get stats: %v", err)
+	}
+	if !stats.MuteHistoryComplete {
+		t.Fatal("postgres mute history should be complete for the chosen period")
+	}
+	if stats.EnabledNotifications.Part != 3 || stats.EnabledNotifications.Total != 3 {
+		t.Fatalf("enabled notifications = %+v, want 3/3", stats.EnabledNotifications)
+	}
+	dayMap := make(map[int]domain.ChannelStatsDay, len(stats.Days))
+	for _, day := range stats.Days {
+		dayMap[day.Date] = day
+	}
+	want := []int{0, 2, 2, 1, 0, 1, 0}
+	for i, expected := range want {
+		day := pgStatsDay(period.MinDate + i*86400)
+		if got := dayMap[day].MutedMembers; got != expected {
+			t.Fatalf("day %d muted members = %d, want %d", i, got, expected)
+		}
+	}
+}
+
 func TestPollStatsPostgresVoteDateAndReVoteOverwrite(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()

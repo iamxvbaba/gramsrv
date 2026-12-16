@@ -1011,6 +1011,13 @@ func (r *Router) broadcastGraph(claim statsGraphTokenClaim, stats domain.Channel
 		return r.statsNewMembersBySourceGraph(claim, stats)
 	case "languages":
 		return r.statsLanguagesGraph(claim, stats)
+	case "mute":
+		if !stats.MuteHistoryComplete {
+			return statsGraphError("GRAPH_NOT_AVAILABLE")
+		}
+		return r.statsGraphForDays(claim, statsGraphShapeLine, stats.Days, []statsGraphSeries{{
+			Key: "muted", Label: "Muted", Value: func(day domain.ChannelStatsDay) int { return day.MutedMembers },
+		}})
 	default:
 		return nil
 	}
@@ -1063,7 +1070,7 @@ func (r *Router) tgBroadcastStats(viewerUserID int64, dark bool, stats domain.Ch
 		EnabledNotifications:         tg.StatsPercentValue{Part: stats.EnabledNotifications.Part, Total: stats.EnabledNotifications.Total},
 		GrowthGraph:                  r.broadcastGraph(claim.withGraph("growth"), stats),
 		FollowersGraph:               r.broadcastGraph(claim.withGraph("followers"), stats),
-		MuteGraph:                    statsGraphUnavailable(),
+		MuteGraph:                    r.broadcastGraph(claim.withGraph("mute"), stats),
 		TopHoursGraph:                r.broadcastGraph(claim.withGraph("top_hours"), stats),
 		InteractionsGraph:            r.broadcastGraph(claim.withGraph("interactions"), stats),
 		IvInteractionsGraph:          statsGraphUnavailable(),

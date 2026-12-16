@@ -55,6 +55,30 @@ func TestStatsGraphJSONGoldenShapes(t *testing.T) {
 	}
 }
 
+func TestStatsMuteGraphRespectsHistoryCoverage(t *testing.T) {
+	router := &Router{}
+	claim := statsGraphTokenClaim{}.withGraph("mute")
+	days := []domain.ChannelStatsDay{{Date: 86400, Members: 3, MutedMembers: 2}}
+	if _, ok := router.broadcastGraph(claim, domain.ChannelStats{MuteHistoryComplete: false, Days: days}).(*tg.StatsGraphError); !ok {
+		t.Fatalf("incomplete mute history graph = %T, want *tg.StatsGraphError", router.broadcastGraph(claim, domain.ChannelStats{Days: days}))
+	}
+	graph, ok := router.broadcastGraph(claim, domain.ChannelStats{MuteHistoryComplete: true, Days: days}).(*tg.StatsGraph)
+	if !ok {
+		t.Fatalf("complete mute history graph = %T, want *tg.StatsGraph", router.broadcastGraph(claim, domain.ChannelStats{MuteHistoryComplete: true, Days: days}))
+	}
+	var payload struct {
+		Columns [][]any           `json:"columns"`
+		Types   map[string]string `json:"types"`
+		Names   map[string]string `json:"names"`
+	}
+	if err := json.Unmarshal([]byte(graph.JSON.Data), &payload); err != nil {
+		t.Fatalf("decode mute graph: %v", err)
+	}
+	if payload.Types["y0"] != "line" || payload.Names["y0"] != "Muted" || len(payload.Columns) != 2 || payload.Columns[1][1] != float64(2) {
+		t.Fatalf("mute graph payload = %+v", payload)
+	}
+}
+
 func TestStatsGraphDarkPaletteDiffersFromLight(t *testing.T) {
 	light := statsGraphPalette(false)
 	dark := statsGraphPalette(true)
