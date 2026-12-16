@@ -17,6 +17,7 @@ func (s *ChannelStore) populatePGChannelStoryStats(
 	days []domain.ChannelStatsDay,
 	dayIndex map[int]int,
 	stats *domain.ChannelStats,
+	skipDayBuckets bool,
 ) error {
 	previousMin := req.Period.PreviousMinDate()
 	var currentStories, previousStories, currentViews, previousViews, currentReactions, previousReactions int
@@ -97,7 +98,8 @@ WHERE NOT m.deleted
 		int64(previousRepostShares+previousMessageShares), previousStories,
 	)
 
-	viewRows, err := s.db.Query(ctx, `
+	if !skipDayBuckets {
+		viewRows, err := s.db.Query(ctx, `
 SELECT (v.date / 86400) * 86400 AS day, count(*)::int
 FROM story_views v
 JOIN stories s
@@ -108,26 +110,26 @@ JOIN stories s
 WHERE v.owner_peer_type = 'channel' AND v.owner_peer_id = $1
   AND v.date >= $2 AND v.date < $3
 GROUP BY day`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
-	if err != nil {
-		return fmt.Errorf("query channel stats story view days: %w", err)
-	}
-	for viewRows.Next() {
-		var date, views int
-		if err := viewRows.Scan(&date, &views); err != nil {
+		if err != nil {
+			return fmt.Errorf("query channel stats story view days: %w", err)
+		}
+		for viewRows.Next() {
+			var date, views int
+			if err := viewRows.Scan(&date, &views); err != nil {
+				viewRows.Close()
+				return err
+			}
+			if i, ok := dayIndex[date]; ok {
+				days[i].StoryViews = views
+			}
+		}
+		if err := viewRows.Err(); err != nil {
 			viewRows.Close()
 			return err
 		}
-		if i, ok := dayIndex[date]; ok {
-			days[i].StoryViews = views
-		}
-	}
-	if err := viewRows.Err(); err != nil {
 		viewRows.Close()
-		return err
-	}
-	viewRows.Close()
 
-	reactionRows, err := s.db.Query(ctx, `
+		reactionRows, err := s.db.Query(ctx, `
 SELECT (v.reaction_date / 86400) * 86400 AS day, COALESCE(v.reaction::text, '{}')::text, count(*)::int
 FROM story_views v
 JOIN stories s
@@ -139,36 +141,36 @@ WHERE v.owner_peer_type = 'channel' AND v.owner_peer_id = $1
   AND v.reaction_date >= $2 AND v.reaction_date < $3
   AND v.reaction <> '{}'::jsonb AND v.reaction <> 'null'::jsonb
 GROUP BY day, v.reaction::text`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
-	if err != nil {
-		return fmt.Errorf("query channel stats story reaction days: %w", err)
-	}
-	for reactionRows.Next() {
-		var date, count int
-		var raw string
-		if err := reactionRows.Scan(&date, &raw, &count); err != nil {
+		if err != nil {
+			return fmt.Errorf("query channel stats story reaction days: %w", err)
+		}
+		for reactionRows.Next() {
+			var date, count int
+			var raw string
+			if err := reactionRows.Scan(&date, &raw, &count); err != nil {
+				reactionRows.Close()
+				return err
+			}
+			reaction, err := decodeStoryReaction(raw)
+			if err != nil {
+				reactionRows.Close()
+				return fmt.Errorf("decode channel stats story reaction: %w", err)
+			}
+			if reaction == nil {
+				continue
+			}
+			if i, ok := dayIndex[date]; ok {
+				days[i].StoryReactions += count
+				addPGStatsReactionList(&days[i].StoryByReaction, *reaction, count)
+			}
+		}
+		if err := reactionRows.Err(); err != nil {
 			reactionRows.Close()
 			return err
 		}
-		reaction, err := decodeStoryReaction(raw)
-		if err != nil {
-			reactionRows.Close()
-			return fmt.Errorf("decode channel stats story reaction: %w", err)
-		}
-		if reaction == nil {
-			continue
-		}
-		if i, ok := dayIndex[date]; ok {
-			days[i].StoryReactions += count
-			addPGStatsReactionList(&days[i].StoryByReaction, *reaction, count)
-		}
-	}
-	if err := reactionRows.Err(); err != nil {
 		reactionRows.Close()
-		return err
-	}
-	reactionRows.Close()
 
-	repostShareRows, err := s.db.Query(ctx, `
+		repostShareRows, err := s.db.Query(ctx, `
 SELECT (r.date / 86400) * 86400 AS day, count(*)::int
 FROM stories r
 JOIN stories src
@@ -183,26 +185,26 @@ WHERE NOT r.deleted
   AND `+storyForwardSourceIDSQL("r")+` = $1
   AND r.date >= $2 AND r.date < $3
 GROUP BY day`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
-	if err != nil {
-		return fmt.Errorf("query channel stats story repost share days: %w", err)
-	}
-	for repostShareRows.Next() {
-		var date, shares int
-		if err := repostShareRows.Scan(&date, &shares); err != nil {
+		if err != nil {
+			return fmt.Errorf("query channel stats story repost share days: %w", err)
+		}
+		for repostShareRows.Next() {
+			var date, shares int
+			if err := repostShareRows.Scan(&date, &shares); err != nil {
+				repostShareRows.Close()
+				return err
+			}
+			if i, ok := dayIndex[date]; ok {
+				days[i].StoryShares += shares
+			}
+		}
+		if err := repostShareRows.Err(); err != nil {
 			repostShareRows.Close()
 			return err
 		}
-		if i, ok := dayIndex[date]; ok {
-			days[i].StoryShares += shares
-		}
-	}
-	if err := repostShareRows.Err(); err != nil {
 		repostShareRows.Close()
-		return err
-	}
-	repostShareRows.Close()
 
-	messageShareRows, err := s.db.Query(ctx, `
+		messageShareRows, err := s.db.Query(ctx, `
 SELECT (m.message_date / 86400) * 86400 AS day, count(*)::int
 FROM channel_messages m
 JOIN channels dest
@@ -212,33 +214,34 @@ JOIN channels dest
  AND btrim(COALESCE(dest.username, '')) <> ''
 JOIN stories src
   ON src.owner_peer_type = 'channel'
- AND src.owner_peer_id = $1
- AND NOT src.deleted
- AND m.media #>> '{story,id}' = src.story_id::text
+  AND src.owner_peer_id = $1
+  AND NOT src.deleted
+  AND m.media #>> '{story,id}' = src.story_id::text
 WHERE NOT m.deleted
   AND m.media->>'kind' = 'story'
   AND m.media #>> '{story,peer,Type}' = 'channel'
   AND m.media #>> '{story,peer,ID}' = $1::text
   AND m.message_date >= $2 AND m.message_date < $3
 GROUP BY day`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
-	if err != nil {
-		return fmt.Errorf("query channel stats story message share days: %w", err)
-	}
-	for messageShareRows.Next() {
-		var date, shares int
-		if err := messageShareRows.Scan(&date, &shares); err != nil {
+		if err != nil {
+			return fmt.Errorf("query channel stats story message share days: %w", err)
+		}
+		for messageShareRows.Next() {
+			var date, shares int
+			if err := messageShareRows.Scan(&date, &shares); err != nil {
+				messageShareRows.Close()
+				return err
+			}
+			if i, ok := dayIndex[date]; ok {
+				days[i].StoryShares += shares
+			}
+		}
+		if err := messageShareRows.Err(); err != nil {
 			messageShareRows.Close()
 			return err
 		}
-		if i, ok := dayIndex[date]; ok {
-			days[i].StoryShares += shares
-		}
-	}
-	if err := messageShareRows.Err(); err != nil {
 		messageShareRows.Close()
-		return err
 	}
-	messageShareRows.Close()
 
 	recentRows, err := s.db.Query(ctx, `
 SELECT s.story_id, s.date,

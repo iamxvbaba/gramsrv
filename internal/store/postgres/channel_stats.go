@@ -23,11 +23,12 @@ func (s *ChannelStore) GetChannelStats(ctx context.Context, req domain.ChannelSt
 	if member.Role != domain.ChannelRoleCreator && member.Role != domain.ChannelRoleAdmin {
 		return domain.ChannelStats{}, domain.ErrChannelAdminRequired
 	}
-	stats, err := s.buildChannelStats(ctx, channel, req.Period)
+	rollups, err := s.GetChannelStatsRollups(ctx, req.ChannelID, req.Period)
 	if err != nil {
 		return domain.ChannelStats{}, err
 	}
-	rollups, err := s.GetChannelStatsRollups(ctx, req.ChannelID, req.Period)
+	skipDayBuckets := domain.ChannelStatsRollupsCoverPeriod(req.Period, rollups)
+	stats, err := s.buildChannelStats(ctx, channel, req.Period, skipDayBuckets)
 	if err != nil {
 		return domain.ChannelStats{}, err
 	}
@@ -38,7 +39,7 @@ func (s *ChannelStore) GetChannelStats(ctx context.Context, req domain.ChannelSt
 // buildChannelStats computes channel statistics directly without caller
 // authorization. The rollup refresh path calls it with a single UTC-day
 // period, while GetChannelStats layers available rollups on top.
-func (s *ChannelStore) buildChannelStats(ctx context.Context, channel domain.Channel, period domain.StatsPeriod) (domain.ChannelStats, error) {
+func (s *ChannelStore) buildChannelStats(ctx context.Context, channel domain.Channel, period domain.StatsPeriod, skipDayBuckets bool) (domain.ChannelStats, error) {
 	req := domain.ChannelStatsRequest{ChannelID: channel.ID, Period: period}
 	stats := domain.ChannelStats{Channel: channel, Period: period}
 	days, dayIndex := newPGStatsDays(req.Period)
@@ -59,12 +60,16 @@ func (s *ChannelStore) buildChannelStats(ctx context.Context, channel domain.Cha
 		days[i].NewSources = membership.DaySources[i]
 	}
 	category := domain.ChannelNotifyScopeKind(channel)
-	muteComplete, muteEvents, err := s.loadPGNotifyHistory(ctx, req, channel.ID, category, membership.ActiveUserUnion())
+	var notifyUsers []int64
+	if !skipDayBuckets {
+		notifyUsers = membership.ActiveUserUnion()
+	}
+	muteComplete, muteEvents, err := s.loadPGNotifyHistory(ctx, req, channel.ID, category, notifyUsers)
 	if err != nil {
 		return domain.ChannelStats{}, err
 	}
 	stats.MuteHistoryComplete = muteComplete
-	if muteComplete {
+	if muteComplete && !skipDayBuckets {
 		mutedByDay := domain.MutedMembersByDay(membership, days, req.Period, req.ChannelID, category, muteEvents)
 		for i := range days {
 			days[i].MutedMembers = mutedByDay[i]
@@ -181,7 +186,8 @@ WHERE NOT f.deleted
 	stats.SharesPerPost = pgStatsAverage(int64(currentShares), currentMessages, int64(previousShares), previousMessages)
 	stats.ReactionsPerPost = pgStatsAverage(int64(currentReactions), currentMessages, int64(previousReactions), previousMessages)
 
-	messageRows, err := s.db.Query(ctx, `
+	if !skipDayBuckets {
+		messageRows, err := s.db.Query(ctx, `
 SELECT (message_date / 86400) * 86400 AS day,
        count(*)::int,
        count(DISTINCT sender_user_id) FILTER (WHERE sender_user_id <> 0)::int
@@ -189,63 +195,63 @@ FROM channel_messages
 WHERE channel_id = $1 AND NOT deleted AND action = '{}'::jsonb AND message_date >= $2 AND message_date < $3
 GROUP BY day
 ORDER BY day`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
-	if err != nil {
-		return domain.ChannelStats{}, fmt.Errorf("query channel stats days: %w", err)
-	}
-	for messageRows.Next() {
-		var date, messages, posters int
-		if err := messageRows.Scan(&date, &messages, &posters); err != nil {
+		if err != nil {
+			return domain.ChannelStats{}, fmt.Errorf("query channel stats days: %w", err)
+		}
+		for messageRows.Next() {
+			var date, messages, posters int
+			if err := messageRows.Scan(&date, &messages, &posters); err != nil {
+				messageRows.Close()
+				return domain.ChannelStats{}, err
+			}
+			if i, ok := dayIndex[date]; ok {
+				days[i].Messages, days[i].Posters = messages, posters
+			}
+		}
+		if err := messageRows.Err(); err != nil {
 			messageRows.Close()
 			return domain.ChannelStats{}, err
 		}
-		if i, ok := dayIndex[date]; ok {
-			days[i].Messages, days[i].Posters = messages, posters
-		}
-	}
-	if err := messageRows.Err(); err != nil {
 		messageRows.Close()
-		return domain.ChannelStats{}, err
-	}
-	messageRows.Close()
 
-	kindsRows, err := s.db.Query(ctx, `
+		kindsRows, err := s.db.Query(ctx, `
 SELECT (message_date / 86400) * 86400 AS day,
        COALESCE(action::text, '{}')::text,
        COALESCE(media::text, '{}')::text
 FROM channel_messages
 WHERE channel_id = $1 AND NOT deleted AND message_date >= $2 AND message_date < $3`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
-	if err != nil {
-		return domain.ChannelStats{}, fmt.Errorf("query channel stats message kinds: %w", err)
-	}
-	for kindsRows.Next() {
-		var date int
-		var actionRaw, mediaRaw string
-		if err := kindsRows.Scan(&date, &actionRaw, &mediaRaw); err != nil {
+		if err != nil {
+			return domain.ChannelStats{}, fmt.Errorf("query channel stats message kinds: %w", err)
+		}
+		for kindsRows.Next() {
+			var date int
+			var actionRaw, mediaRaw string
+			if err := kindsRows.Scan(&date, &actionRaw, &mediaRaw); err != nil {
+				kindsRows.Close()
+				return domain.ChannelStats{}, err
+			}
+			i, ok := dayIndex[date]
+			if !ok {
+				continue
+			}
+			msg := domain.ChannelMessage{}
+			if strings.TrimSpace(actionRaw) != "" && actionRaw != "{}" && actionRaw != "null" {
+				msg.Action = &domain.ChannelMessageAction{}
+			} else {
+				var media domain.MessageMedia
+				if err := json.Unmarshal([]byte(mediaRaw), &media); err == nil && !media.IsZero() {
+					msg.Media = &media
+				}
+			}
+			addPGStatsMessageKind(&days[i], domain.ChannelStatsMessageKind(msg))
+		}
+		if err := kindsRows.Err(); err != nil {
 			kindsRows.Close()
 			return domain.ChannelStats{}, err
 		}
-		i, ok := dayIndex[date]
-		if !ok {
-			continue
-		}
-		msg := domain.ChannelMessage{}
-		if strings.TrimSpace(actionRaw) != "" && actionRaw != "{}" && actionRaw != "null" {
-			msg.Action = &domain.ChannelMessageAction{}
-		} else {
-			var media domain.MessageMedia
-			if err := json.Unmarshal([]byte(mediaRaw), &media); err == nil && !media.IsZero() {
-				msg.Media = &media
-			}
-		}
-		addPGStatsMessageKind(&days[i], domain.ChannelStatsMessageKind(msg))
-	}
-	if err := kindsRows.Err(); err != nil {
 		kindsRows.Close()
-		return domain.ChannelStats{}, err
-	}
-	kindsRows.Close()
 
-	viewerRows, err := s.db.Query(ctx, `
+		viewerRows, err := s.db.Query(ctx, `
 SELECT (v.viewed_at / 86400) * 86400 AS day,
        count(DISTINCT v.viewer_user_id)::int,
        count(*)::int
@@ -255,28 +261,28 @@ JOIN channel_messages m
  AND NOT m.deleted AND m.action = '{}'::jsonb
 WHERE v.channel_id = $1 AND v.viewed_at >= $2 AND v.viewed_at < $3
 GROUP BY day`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
-	if err != nil {
-		return domain.ChannelStats{}, fmt.Errorf("query channel stats viewer days: %w", err)
-	}
-	for viewerRows.Next() {
-		var date, viewers, views int
-		if err := viewerRows.Scan(&date, &viewers, &views); err != nil {
+		if err != nil {
+			return domain.ChannelStats{}, fmt.Errorf("query channel stats viewer days: %w", err)
+		}
+		for viewerRows.Next() {
+			var date, viewers, views int
+			if err := viewerRows.Scan(&date, &viewers, &views); err != nil {
+				viewerRows.Close()
+				return domain.ChannelStats{}, err
+			}
+			if i, ok := dayIndex[date]; ok {
+				days[i].Viewers = viewers
+				days[i].Views = views
+			}
+		}
+		if err := viewerRows.Err(); err != nil {
 			viewerRows.Close()
 			return domain.ChannelStats{}, err
 		}
-		if i, ok := dayIndex[date]; ok {
-			days[i].Viewers = viewers
-			days[i].Views = views
-		}
-	}
-	if err := viewerRows.Err(); err != nil {
 		viewerRows.Close()
-		return domain.ChannelStats{}, err
-	}
-	viewerRows.Close()
 
-	viewSourcesByDay := make([]map[domain.ChannelMessageViewSource]int, len(days))
-	sourceRows, err := s.db.Query(ctx, `
+		viewSourcesByDay := make([]map[domain.ChannelMessageViewSource]int, len(days))
+		sourceRows, err := s.db.Query(ctx, `
 SELECT (v.viewed_at / 86400) * 86400 AS day,
        COALESCE(v.source_kind, 'unknown') AS source_kind,
        count(*)::int
@@ -287,33 +293,33 @@ JOIN channel_messages m
 WHERE v.channel_id = $1 AND v.viewed_at >= $2 AND v.viewed_at < $3
 GROUP BY day, COALESCE(v.source_kind, 'unknown')
 ORDER BY day, COALESCE(v.source_kind, 'unknown')`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
-	if err != nil {
-		return domain.ChannelStats{}, fmt.Errorf("query channel stats view sources: %w", err)
-	}
-	for sourceRows.Next() {
-		var date, count int
-		var source string
-		if err := sourceRows.Scan(&date, &source, &count); err != nil {
+		if err != nil {
+			return domain.ChannelStats{}, fmt.Errorf("query channel stats view sources: %w", err)
+		}
+		for sourceRows.Next() {
+			var date, count int
+			var source string
+			if err := sourceRows.Scan(&date, &source, &count); err != nil {
+				sourceRows.Close()
+				return domain.ChannelStats{}, err
+			}
+			if i, ok := dayIndex[date]; ok {
+				if viewSourcesByDay[i] == nil {
+					viewSourcesByDay[i] = make(map[domain.ChannelMessageViewSource]int)
+				}
+				viewSourcesByDay[i][domain.NormalizeChannelMessageViewSource(domain.ChannelMessageViewSource(source))] += count
+			}
+		}
+		if err := sourceRows.Err(); err != nil {
 			sourceRows.Close()
 			return domain.ChannelStats{}, err
 		}
-		if i, ok := dayIndex[date]; ok {
-			if viewSourcesByDay[i] == nil {
-				viewSourcesByDay[i] = make(map[domain.ChannelMessageViewSource]int)
-			}
-			viewSourcesByDay[i][domain.NormalizeChannelMessageViewSource(domain.ChannelMessageViewSource(source))] += count
-		}
-	}
-	if err := sourceRows.Err(); err != nil {
 		sourceRows.Close()
-		return domain.ChannelStats{}, err
-	}
-	sourceRows.Close()
-	for i := range days {
-		days[i].ViewSources = domain.BuildChannelStatsViewSources(viewSourcesByDay[i])
-	}
+		for i := range days {
+			days[i].ViewSources = domain.BuildChannelStatsViewSources(viewSourcesByDay[i])
+		}
 
-	reactionRows, err := s.db.Query(ctx, `
+		reactionRows, err := s.db.Query(ctx, `
 SELECT (r.reaction_date / 86400) * 86400 AS day, r.reaction_type, r.reaction_value, count(*)::int
 FROM channel_message_reactions r
 JOIN channel_messages m ON m.channel_id = r.channel_id AND m.id = r.message_id
@@ -321,33 +327,33 @@ WHERE m.channel_id = $1 AND NOT m.deleted AND m.action = '{}'::jsonb
   AND r.reaction_date >= $2 AND r.reaction_date < $3
 GROUP BY day, r.reaction_type, r.reaction_value
 ORDER BY day, r.reaction_type, r.reaction_value`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
-	if err != nil {
-		return domain.ChannelStats{}, fmt.Errorf("query channel stats reaction days: %w", err)
-	}
-	for reactionRows.Next() {
-		var date, count int
-		var reactionType, reactionValue string
-		if err := reactionRows.Scan(&date, &reactionType, &reactionValue, &count); err != nil {
+		if err != nil {
+			return domain.ChannelStats{}, fmt.Errorf("query channel stats reaction days: %w", err)
+		}
+		for reactionRows.Next() {
+			var date, count int
+			var reactionType, reactionValue string
+			if err := reactionRows.Scan(&date, &reactionType, &reactionValue, &count); err != nil {
+				reactionRows.Close()
+				return domain.ChannelStats{}, err
+			}
+			reaction, ok := domain.MessageReactionFromValue(domain.MessageReactionType(reactionType), reactionValue)
+			if !ok {
+				reactionRows.Close()
+				return domain.ChannelStats{}, fmt.Errorf("invalid persisted channel stats reaction %q/%q", reactionType, reactionValue)
+			}
+			if i, ok := dayIndex[date]; ok {
+				days[i].Reactions += count
+				days[i].ByReaction = append(days[i].ByReaction, domain.StatsReactionCount{Reaction: reaction, Count: count})
+			}
+		}
+		if err := reactionRows.Err(); err != nil {
 			reactionRows.Close()
 			return domain.ChannelStats{}, err
 		}
-		reaction, ok := domain.MessageReactionFromValue(domain.MessageReactionType(reactionType), reactionValue)
-		if !ok {
-			reactionRows.Close()
-			return domain.ChannelStats{}, fmt.Errorf("invalid persisted channel stats reaction %q/%q", reactionType, reactionValue)
-		}
-		if i, ok := dayIndex[date]; ok {
-			days[i].Reactions += count
-			days[i].ByReaction = append(days[i].ByReaction, domain.StatsReactionCount{Reaction: reaction, Count: count})
-		}
-	}
-	if err := reactionRows.Err(); err != nil {
 		reactionRows.Close()
-		return domain.ChannelStats{}, err
-	}
-	reactionRows.Close()
 
-	shareRows, err := s.db.Query(ctx, `
+		shareRows, err := s.db.Query(ctx, `
 SELECT (f.message_date / 86400) * 86400 AS day, count(*)::int
 FROM channel_messages f
 JOIN channels destination ON destination.id = f.channel_id
@@ -364,29 +370,29 @@ WHERE NOT f.deleted
   AND f.fwd_from #>> '{From,ID}' = $5
   AND f.message_date >= $2 AND f.message_date < $3
 GROUP BY day`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate,
-		string(domain.PeerTypeChannel), strconv.FormatInt(req.ChannelID, 10))
-	if err != nil {
-		return domain.ChannelStats{}, fmt.Errorf("query channel stats share days: %w", err)
-	}
-	for shareRows.Next() {
-		var date, shares int
-		if err := shareRows.Scan(&date, &shares); err != nil {
+			string(domain.PeerTypeChannel), strconv.FormatInt(req.ChannelID, 10))
+		if err != nil {
+			return domain.ChannelStats{}, fmt.Errorf("query channel stats share days: %w", err)
+		}
+		for shareRows.Next() {
+			var date, shares int
+			if err := shareRows.Scan(&date, &shares); err != nil {
+				shareRows.Close()
+				return domain.ChannelStats{}, err
+			}
+			if i, ok := dayIndex[date]; ok {
+				days[i].Shares = shares
+			}
+		}
+		if err := shareRows.Err(); err != nil {
 			shareRows.Close()
 			return domain.ChannelStats{}, err
 		}
-		if i, ok := dayIndex[date]; ok {
-			days[i].Shares = shares
-		}
-	}
-	if err := shareRows.Err(); err != nil {
 		shareRows.Close()
-		return domain.ChannelStats{}, err
-	}
-	shareRows.Close()
 
-	messageHours := make([]int, 24)
-	weekdays := make([]int, 7)
-	hourRows, err := s.db.Query(ctx, `
+		messageHours := make([]int, 24)
+		weekdays := make([]int, 7)
+		hourRows, err := s.db.Query(ctx, `
 SELECT ((message_date / 3600) % 24)::int AS hour,
        ((message_date / 86400 + 4) % 7)::int AS weekday,
        count(*)::int
@@ -394,31 +400,31 @@ FROM channel_messages
 WHERE channel_id = $1 AND NOT deleted AND action = '{}'::jsonb
   AND message_date >= $2 AND message_date < $3
 GROUP BY hour, weekday`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
-	if err != nil {
-		return domain.ChannelStats{}, fmt.Errorf("query channel stats message hours: %w", err)
-	}
-	for hourRows.Next() {
-		var hour, weekday, count int
-		if err := hourRows.Scan(&hour, &weekday, &count); err != nil {
+		if err != nil {
+			return domain.ChannelStats{}, fmt.Errorf("query channel stats message hours: %w", err)
+		}
+		for hourRows.Next() {
+			var hour, weekday, count int
+			if err := hourRows.Scan(&hour, &weekday, &count); err != nil {
+				hourRows.Close()
+				return domain.ChannelStats{}, err
+			}
+			if hour >= 0 && hour < 24 {
+				messageHours[hour] += count
+			}
+			if weekday >= 0 && weekday < 7 {
+				weekdays[weekday] += count
+			}
+		}
+		if err := hourRows.Err(); err != nil {
 			hourRows.Close()
 			return domain.ChannelStats{}, err
 		}
-		if hour >= 0 && hour < 24 {
-			messageHours[hour] += count
-		}
-		if weekday >= 0 && weekday < 7 {
-			weekdays[weekday] += count
-		}
-	}
-	if err := hourRows.Err(); err != nil {
 		hourRows.Close()
-		return domain.ChannelStats{}, err
-	}
-	hourRows.Close()
-	stats.Weekdays = weekdays
-	if channel.Broadcast {
-		viewHours := make([]int, 24)
-		viewHourRows, err := s.db.Query(ctx, `
+		stats.Weekdays = weekdays
+		if channel.Broadcast {
+			viewHours := make([]int, 24)
+			viewHourRows, err := s.db.Query(ctx, `
 SELECT ((v.viewed_at / 3600) % 24)::int AS hour, count(*)::int
 FROM channel_message_viewers v
 JOIN channel_messages m
@@ -426,33 +432,34 @@ JOIN channel_messages m
  AND NOT m.deleted AND m.action = '{}'::jsonb
 WHERE v.channel_id = $1 AND v.viewed_at >= $2 AND v.viewed_at < $3
 GROUP BY hour`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
-		if err != nil {
-			return domain.ChannelStats{}, fmt.Errorf("query channel stats view hours: %w", err)
-		}
-		for viewHourRows.Next() {
-			var hour, count int
-			if err := viewHourRows.Scan(&hour, &count); err != nil {
+			if err != nil {
+				return domain.ChannelStats{}, fmt.Errorf("query channel stats view hours: %w", err)
+			}
+			for viewHourRows.Next() {
+				var hour, count int
+				if err := viewHourRows.Scan(&hour, &count); err != nil {
+					viewHourRows.Close()
+					return domain.ChannelStats{}, err
+				}
+				if hour >= 0 && hour < 24 {
+					viewHours[hour] += count
+				}
+			}
+			if err := viewHourRows.Err(); err != nil {
 				viewHourRows.Close()
 				return domain.ChannelStats{}, err
 			}
-			if hour >= 0 && hour < 24 {
-				viewHours[hour] += count
-			}
-		}
-		if err := viewHourRows.Err(); err != nil {
 			viewHourRows.Close()
-			return domain.ChannelStats{}, err
+			stats.TopHours = viewHours
+		} else {
+			stats.TopHours = messageHours
 		}
-		viewHourRows.Close()
-		stats.TopHours = viewHours
-	} else {
-		stats.TopHours = messageHours
 	}
 
-	if err := s.populatePGChannelAdminStats(ctx, req, days, dayIndex, &stats); err != nil {
+	if err := s.populatePGChannelAdminStats(ctx, req, days, dayIndex, &stats, skipDayBuckets); err != nil {
 		return domain.ChannelStats{}, err
 	}
-	if err := s.populatePGChannelStoryStats(ctx, req, channel, days, dayIndex, &stats); err != nil {
+	if err := s.populatePGChannelStoryStats(ctx, req, channel, days, dayIndex, &stats, skipDayBuckets); err != nil {
 		return domain.ChannelStats{}, err
 	}
 	stats.StoryStatsResolved = true
@@ -531,8 +538,10 @@ func (s *ChannelStore) populatePGChannelAdminStats(
 	days []domain.ChannelStatsDay,
 	dayIndex map[int]int,
 	stats *domain.ChannelStats,
+	skipDayBuckets bool,
 ) error {
-	actionRows, err := s.db.Query(ctx, `
+	if !skipDayBuckets {
+		actionRows, err := s.db.Query(ctx, `
 SELECT (event_date / 86400) * 86400 AS day,
        count(*) FILTER (WHERE event_type = 'delete_message')::int,
        count(*) FILTER (WHERE event_type = 'edit_message')::int,
@@ -540,26 +549,27 @@ SELECT (event_date / 86400) * 86400 AS day,
 FROM channel_admin_log_events
 WHERE channel_id = $1 AND event_date >= $2 AND event_date < $3
 GROUP BY day`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
-	if err != nil {
-		return fmt.Errorf("query channel stats action days: %w", err)
-	}
-	for actionRows.Next() {
-		var date, deleted, edited, blocked int
-		if err := actionRows.Scan(&date, &deleted, &edited, &blocked); err != nil {
+		if err != nil {
+			return fmt.Errorf("query channel stats action days: %w", err)
+		}
+		for actionRows.Next() {
+			var date, deleted, edited, blocked int
+			if err := actionRows.Scan(&date, &deleted, &edited, &blocked); err != nil {
+				actionRows.Close()
+				return err
+			}
+			if i, ok := dayIndex[date]; ok {
+				days[i].ActionsDeleted = deleted
+				days[i].ActionsEdited = edited
+				days[i].ActionsBlocked = blocked
+			}
+		}
+		if err := actionRows.Err(); err != nil {
 			actionRows.Close()
 			return err
 		}
-		if i, ok := dayIndex[date]; ok {
-			days[i].ActionsDeleted = deleted
-			days[i].ActionsEdited = edited
-			days[i].ActionsBlocked = blocked
-		}
-	}
-	if err := actionRows.Err(); err != nil {
 		actionRows.Close()
-		return err
 	}
-	actionRows.Close()
 
 	adminRows, err := s.db.Query(ctx, `
 SELECT actor_user_id,

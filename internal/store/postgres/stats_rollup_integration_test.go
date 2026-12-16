@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/observability/dbtrace"
 )
 
 func TestChannelStatsRollupsPostgresRefreshLeaseAndOverlay(t *testing.T) {
@@ -45,12 +46,38 @@ func TestChannelStatsRollupsPostgresRefreshLeaseAndOverlay(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("send day1: %v", err)
 	}
+	directCtx, directTrace := dbtrace.WithStats(ctx)
+	directStats, err := channels.GetChannelStats(directCtx, domain.ChannelStatsRequest{
+		ViewerUserID: owner.ID, ChannelID: channelID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("direct stats: %v", err)
+	}
+	directQueries := directTrace.Snapshot().Queries
+	if len(directStats.Days) != 2 || directStats.Days[0].Messages != 1 || directStats.Days[1].Messages != 1 {
+		t.Fatalf("direct stats days = %+v", directStats.Days)
+	}
 	refreshReq := domain.ChannelStatsRollupRefreshRequest{
 		ChannelID: channelID, Period: period, Owner: leasePrefix + "a", LeaseTTL: 60, Now: period.MaxDate + 10,
 	}
 	result, err := channels.RefreshChannelStatsRollups(ctx, refreshReq)
 	if err != nil || !result.Acquired || result.DaysWritten != 2 {
 		t.Fatalf("refresh = %+v/%v, want acquired with 2 days", result, err)
+	}
+	fastCtx, fastTrace := dbtrace.WithStats(ctx)
+	fastStats, err := channels.GetChannelStats(fastCtx, domain.ChannelStatsRequest{
+		ViewerUserID: owner.ID, ChannelID: channelID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("rollup stats: %v", err)
+	}
+	fastQueries := fastTrace.Snapshot().Queries
+	if fastQueries >= directQueries {
+		t.Fatalf("rollup query count = %d, direct = %d, want fewer queries on rollup fast path", fastQueries, directQueries)
+	}
+	if len(fastStats.Days) != 2 || fastStats.Days[0].Messages != 1 || fastStats.Days[1].Messages != 1 ||
+		len(fastStats.TopHours) != 24 {
+		t.Fatalf("rollup stats days = %+v top_hours=%v", fastStats.Days, fastStats.TopHours)
 	}
 	rollups, err := channels.GetChannelStatsRollups(ctx, channelID, period)
 	if err != nil || len(rollups) != 2 || rollups[0].Day.Messages != 1 || rollups[1].Day.Messages != 1 {

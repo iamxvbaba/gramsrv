@@ -44,7 +44,7 @@ func (s *ChannelStore) RefreshChannelStatsRollups(ctx context.Context, req domai
 	written := 0
 	for dayStart := req.Period.MinDate; dayStart < req.Period.MaxDate; dayStart += 86400 {
 		dayPeriod := domain.StatsPeriod{MinDate: dayStart, MaxDate: dayStart + 86400}
-		stats, err := s.buildChannelStats(ctx, channel, dayPeriod)
+		stats, err := s.buildChannelStats(ctx, channel, dayPeriod, false)
 		if err != nil {
 			return domain.ChannelStatsRollupRefreshResult{}, err
 		}

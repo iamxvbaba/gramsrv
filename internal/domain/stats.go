@@ -391,6 +391,28 @@ func CloneChannelStatsRollupDay(rollup ChannelStatsRollupDay) ChannelStatsRollup
 	}
 }
 
+// ChannelStatsRollupsCoverPeriod reports whether rollups contain a complete,
+// day-aligned snapshot (including its 24-slot activity histogram) for every day
+// in period. Only then can a stats read skip direct day-bucket queries.
+func ChannelStatsRollupsCoverPeriod(period StatsPeriod, rollups []ChannelStatsRollupDay) bool {
+	if !period.Valid() || period.MinDate%86400 != 0 || period.MaxDate%86400 != 0 {
+		return false
+	}
+	needed := (period.MaxDate - period.MinDate) / 86400
+	if needed <= 0 {
+		return false
+	}
+	seen := make(map[int]struct{}, needed)
+	for _, rollup := range rollups {
+		day := rollup.Day.Date
+		if day < period.MinDate || day >= period.MaxDate || day%86400 != 0 || len(rollup.Hours) != 24 {
+			continue
+		}
+		seen[day] = struct{}{}
+	}
+	return len(seen) == needed
+}
+
 // ApplyChannelStatsRollups overlays materialized day snapshots onto a
 // directly-computed stats result. Only fully-covered UTC-day buckets are
 // replaced, so partial boundary days keep their direct event-time values.
