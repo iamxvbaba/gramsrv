@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"errors"
 	"hash/fnv"
 	"strconv"
 	"strings"
@@ -368,9 +369,15 @@ func (r *Router) onAccountSaveWallPaper(ctx context.Context, req *tg.AccountSave
 	if svc, hasSvc := r.accountAppearanceSvc(); hasSvc {
 		if req.Unsave {
 			if err := svc.SaveWallPaper(ctx, userID, ref, domain.AccountWallPaperSettings{}, true); err != nil {
+				if errors.Is(err, domain.ErrWallPaperInvalid) {
+					return false, tgerr400("WALLPAPER_INVALID")
+				}
 				return false, internalErr()
 			}
 		} else if err := svc.SaveWallPaper(ctx, userID, ref, domainWallPaperSettingsFromTL(req.Settings), false); err != nil {
+			if errors.Is(err, domain.ErrWallPaperInvalid) {
+				return false, tgerr400("WALLPAPER_INVALID")
+			}
 			return false, internalErr()
 		}
 		r.invalidateRPCProjectionForUser(userID)
@@ -395,6 +402,9 @@ func (r *Router) onAccountInstallWallPaper(ctx context.Context, req *tg.AccountI
 	}
 	if svc, hasSvc := r.accountAppearanceSvc(); hasSvc {
 		if err := svc.InstallWallPaper(ctx, userID, ref, domainWallPaperSettingsFromTL(req.Settings)); err != nil {
+			if errors.Is(err, domain.ErrWallPaperInvalid) {
+				return false, tgerr400("WALLPAPER_INVALID")
+			}
 			return false, internalErr()
 		}
 		r.invalidateRPCProjectionForUser(userID)
@@ -472,6 +482,9 @@ func (r *Router) onAccountUploadWallPaper(ctx context.Context, req *tg.AccountUp
 	}
 	if svc, hasSvc := r.accountAppearanceSvc(); hasSvc {
 		if err := svc.CreateCustomWallPaper(ctx, wallpaper); err != nil {
+			if errors.Is(err, domain.ErrWallPaperInvalid) {
+				return nil, tgerr400("WALLPAPER_INVALID")
+			}
 			return nil, internalErr()
 		}
 		r.invalidateRPCProjectionForUser(userID)

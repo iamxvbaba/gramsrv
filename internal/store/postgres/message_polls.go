@@ -22,6 +22,62 @@ func (s *MessageStore) VoteMessagePoll(ctx context.Context, req domain.VotePriva
 	})
 }
 
+// GetMessagePollSides returns both owners' copies of a private poll message,
+// enriched from each owner's perspective.
+func (s *MessageStore) GetMessagePollSides(ctx context.Context, userID int64, peer domain.Peer, messageID, now int) (domain.PrivateMessagePollResult, error) {
+	if userID == 0 || peer.Type != domain.PeerTypeUser || peer.ID == 0 || messageID <= 0 || messageID > domain.MaxMessageBoxID {
+		return domain.PrivateMessagePollResult{}, domain.ErrMessageIDInvalid
+	}
+	var target struct {
+		privateMessageID int64
+		messageSenderID  int64
+		mediaJSON        string
+	}
+	if err := s.db.QueryRow(ctx, `
+SELECT private_message_id, message_sender_id, COALESCE(media::text, '{}')
+FROM message_boxes
+WHERE owner_user_id = $1
+  AND box_id = $2
+  AND peer_type = $3
+  AND peer_id = $4
+  AND NOT deleted
+LIMIT 1`, userID, int32(messageID), string(peer.Type), peer.ID).Scan(&target.privateMessageID, &target.messageSenderID, &target.mediaJSON); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.PrivateMessagePollResult{}, domain.ErrMessageIDInvalid
+		}
+		return domain.PrivateMessagePollResult{}, fmt.Errorf("get message for poll sides: %w", err)
+	}
+	media, err := decodeMessageMedia(target.mediaJSON)
+	if err != nil {
+		return domain.PrivateMessagePollResult{}, fmt.Errorf("decode poll message media: %w", err)
+	}
+	if media == nil || media.Kind != domain.MessageMediaKindPoll || media.Poll == nil || media.Poll.ID == 0 {
+		return domain.PrivateMessagePollResult{}, domain.ErrMessageIDInvalid
+	}
+	pollID := media.Poll.ID
+	boxes, err := sqlcgen.New(s.db).ListVisibleMessageBoxesByPrivateMessage(ctx, sqlcgen.ListVisibleMessageBoxesByPrivateMessageParams{
+		OwnerUserIds:     privateMessageOwnerIDs(userID, peer.ID),
+		MessageSenderID:  target.messageSenderID,
+		PrivateMessageID: target.privateMessageID,
+	})
+	if err != nil {
+		return domain.PrivateMessagePollResult{}, fmt.Errorf("list visible poll boxes: %w", err)
+	}
+	res := domain.PrivateMessagePollResult{PollID: pollID, Messages: make([]domain.Message, 0, len(boxes))}
+	for _, box := range boxes {
+		msg, err := messageFromVisibleBoxRow(box)
+		if err != nil {
+			return domain.PrivateMessagePollResult{}, err
+		}
+		res.Messages = append(res.Messages, msg)
+	}
+	if err := s.enrichPrivateMessageReactions(ctx, s.db, userID, res.Messages); err != nil {
+		return domain.PrivateMessagePollResult{}, err
+	}
+	_ = now
+	return res, nil
+}
+
 func (s *MessageStore) CloseMessagePoll(ctx context.Context, req domain.ClosePrivateMessagePollRequest) (domain.PrivateMessagePollResult, error) {
 	return s.mutateMessagePoll(ctx, req.UserID, req.Peer, req.MessageID, req.Date, func(ctx context.Context, tx pgx.Tx, def domain.PollDefinition, _ int) error {
 		return closePollAsCreator(ctx, tx, def, req.UserID)

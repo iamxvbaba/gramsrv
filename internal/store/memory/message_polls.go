@@ -25,6 +25,20 @@ func (s *MessageStore) VoteMessagePoll(_ context.Context, req domain.VotePrivate
 	return s.privatePollResult(target.UID, target.Media.Poll.ID, req.Date), nil
 }
 
+// GetMessagePollSides returns both owners' copies of a private poll message,
+// enriched from each owner's perspective (used for authoritative open-answer
+// mutation fan-out).
+func (s *MessageStore) GetMessagePollSides(_ context.Context, userID int64, peer domain.Peer, messageID int, now int) (domain.PrivateMessagePollResult, error) {
+	target, err := s.pollMessageTarget(userID, peer, messageID)
+	if err != nil {
+		return domain.PrivateMessagePollResult{}, err
+	}
+	if now == 0 {
+		now = int(time.Now().Unix())
+	}
+	return s.privatePollResult(target.UID, target.Media.Poll.ID, now), nil
+}
+
 func (s *MessageStore) CloseMessagePoll(_ context.Context, req domain.ClosePrivateMessagePollRequest) (domain.PrivateMessagePollResult, error) {
 	target, err := s.pollMessageTarget(req.UserID, req.Peer, req.MessageID)
 	if err != nil {

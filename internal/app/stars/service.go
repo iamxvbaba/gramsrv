@@ -52,6 +52,15 @@ func NewService(st store.StarsStore, opts ...Option) *Service {
 	return s
 }
 
+// LedgerStore returns the backing ledger so the router can attach in-memory
+// send stores to the same ledger the revenue queries read.
+func (s *Service) LedgerStore() store.StarsStore {
+	if s == nil {
+		return nil
+	}
+	return s.store
+}
+
 // ensureGranted lazily applies the starting grant once (idempotent) and returns the latest balance.
 func (s *Service) ensureGranted(ctx context.Context, userID int64) (domain.StarsBalance, error) {
 	if s.grantAmount > 0 {

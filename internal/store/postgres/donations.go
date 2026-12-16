@@ -250,14 +250,33 @@ WITH inserted AS (
         (user_id, chain_key, token_symbol, tx_hash, log_index, block_number, amount_raw, status, confirmations, detected_at)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
     ON CONFLICT (chain_key, tx_hash, log_index) DO NOTHING
-    RETURNING *
+    RETURNING *, true AS created
+),
+revived AS (
+    UPDATE donation_deposits
+    SET status = 'pending',
+        confirmations = 0,
+        token_symbol = $3,
+        block_number = $6,
+        amount_raw = $7,
+        detected_at = now()
+    WHERE chain_key = $2 AND tx_hash = $4 AND log_index = $5
+      AND status = 'orphaned'
+      AND NOT EXISTS (SELECT 1 FROM inserted)
+    RETURNING *, false AS created
 )
 SELECT `+donationDepositColumns+`, true AS created
 FROM inserted
 UNION ALL
 SELECT `+donationDepositColumns+`, false AS created
-FROM donation_deposits WHERE chain_key = $2 AND tx_hash = $4 AND log_index = $5
-AND NOT EXISTS (SELECT 1 FROM inserted)
+FROM revived
+UNION ALL
+SELECT `+donationDepositColumns+`, false AS created
+FROM donation_deposits
+WHERE chain_key = $2 AND tx_hash = $4 AND log_index = $5
+  AND status <> 'orphaned'
+  AND NOT EXISTS (SELECT 1 FROM inserted)
+  AND NOT EXISTS (SELECT 1 FROM revived)
 LIMIT 1`,
 		deposit.UserID, deposit.ChainKey, deposit.TokenSymbol, deposit.TxHash, deposit.LogIndex,
 		deposit.BlockNumber, deposit.AmountRaw, string(deposit.Status), deposit.Confirmations)

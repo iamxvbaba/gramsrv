@@ -2369,8 +2369,14 @@ type ChannelHistoryFilter struct {
 	ChannelID    int64
 	Query        string
 	SenderUserID int64
-	PinnedOnly   bool
-	MusicOnly    bool
+	// TopMsgID restricts history to a forum/monoforum topic root (and its
+	// replies); 0 leaves the channel unfiltered.
+	TopMsgID   int
+	PinnedOnly bool
+	MusicOnly  bool
+	// ChatPhotosOnly restricts history/search to chat photo-change service messages
+	// (messageActionChatEditPhoto / messageActionChatDeletePhoto).
+	ChatPhotosOnly bool
 	// IncludeHistoryClearAnchor is set only by messages.getHistory. Search,
 	// media and topic projections must not count the owner-local service marker
 	// as shared channel content.

@@ -6,6 +6,7 @@ import (
 
 	"github.com/iamxvbaba/td/proto"
 	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tgerr"
 	"go.uber.org/zap"
 
 	appsecret "telesrv/internal/app/secretchat"
@@ -204,10 +205,31 @@ func (r *Router) onMessagesRequestEncryption(ctx context.Context, req *tg.Messag
 	}
 	// A pre-link invitation is account-level (targetAuthKeyID=0): visible to all participant devices (including offline).
 	r.recordEncryptionEventBestEffort(ctx, chat.ID, chat.ParticipantUserID, 0, chat.Date)
-	// Push encryptedChatRequested (carries g_a) to all online devices of the acceptor. Offline devices recover via getDifference.
-	r.pushUpdateEncryption(ctx, chat.ParticipantUserID, 0, chat, "secret chat requested")
+	// Push encryptedChatRequested (carries g_a) to the acceptor's online devices
+	// that still accept secret chat requests. Offline enabled devices recover via
+	// getDifference; disabled devices skip the invitation there too.
+	r.pushEncryptionInvitation(ctx, chat)
 	// The initiator synchronously receives encryptedChatWaiting (no g_a).
 	return tgEncryptedChatForViewer(chat, adminID), nil
+}
+
+// pushEncryptionInvitation delivers a pre-accept secret chat request only to
+// the participant's authorizations with encrypted requests enabled.
+func (r *Router) pushEncryptionInvitation(ctx context.Context, chat domain.SecretChat) {
+	now := int(r.clock.Now().Unix())
+	upd := &tg.Updates{
+		Updates: []tg.UpdateClass{&tg.UpdateEncryption{
+			Chat: tgEncryptedChatForViewer(chat, chat.ParticipantUserID),
+			Date: now,
+		}},
+		Users: r.tgUsersForIDs(ctx, chat.ParticipantUserID, []int64{chat.AdminUserID, chat.ParticipantUserID}),
+		Chats: []tg.ChatClass{},
+		Date:  now,
+		Seq:   0,
+	}
+	r.pushUserMessageForAuthorizations(ctx, chat.ParticipantUserID, "secret chat requested", upd, func(a domain.Authorization) bool {
+		return !a.EncryptedRequestsDisabled
+	})
 }
 
 func (r *Router) onMessagesAcceptEncryption(ctx context.Context, req *tg.MessagesAcceptEncryptionRequest) (tg.EncryptedChatClass, error) {
@@ -220,6 +242,9 @@ func (r *Router) onMessagesAcceptEncryption(ctx context.Context, req *tg.Message
 	userID, err := r.secretChatRequireUser(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if encryptedDisabled, _ := r.currentAuthorizationSettings(ctx); encryptedDisabled {
+		return nil, tgerr.New(403, "CHAT_FORBIDDEN")
 	}
 	participantAuthKeyID, ok := businessAuthKeyIDFrom(ctx)
 	if !ok {

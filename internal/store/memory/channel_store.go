@@ -2,7 +2,9 @@ package memory
 
 import (
 	"sync"
+
 	"telesrv/internal/domain"
+	"telesrv/internal/store"
 )
 
 const firstMemoryChannelID int64 = 2000000000
@@ -115,6 +117,7 @@ type ChannelStore struct {
 	deleteReceipts         map[channelMessageReplayKey]*domain.ChannelUpdateEvent
 	starsBalances          map[int64]int64
 	channelStarsBalances   map[int64]int64
+	starsLedger            store.PaidMessageChargeStore
 	tonBalances            map[int64]int64
 	channelTONBalances     map[int64]int64
 	suggestedPostApprovals map[memorySuggestedPostKey]memorySuggestedPostApproval
@@ -135,6 +138,12 @@ type ChannelStore struct {
 	// statsRollupLeases mirrors the PostgreSQL lease table used by the worker.
 	statsRollups      map[int64]map[int]domain.ChannelStatsRollupDay
 	statsRollupLeases map[string]memoryStatsRollupLease
+	defaultJoinAs     map[channelDefaultJoinAsKey]domain.Peer
+}
+
+type channelDefaultJoinAsKey struct {
+	userID    int64
+	channelID int64
 }
 
 type memoryStatsRollupLease struct {
@@ -186,6 +195,16 @@ func (s *ChannelStore) AttachUserStore(users *UserStore) {
 	s.mu.Unlock()
 }
 
+// AttachStarsLedger routes paid monoforum message charges through the shared
+// Stars ledger so PaidMessagesChannelRevenue and balance reads agree with
+// PostgreSQL instead of living in a ChannelStore-private map.
+func (s *ChannelStore) AttachStarsLedger(ledger store.StarsStore) {
+	charge, _ := ledger.(store.PaidMessageChargeStore)
+	s.mu.Lock()
+	s.starsLedger = charge
+	s.mu.Unlock()
+}
+
 // NewChannelStore creates an in-memory ChannelStore.
 func NewChannelStore() *ChannelStore {
 	return &ChannelStore{
@@ -228,5 +247,6 @@ func NewChannelStore() *ChannelStore {
 		topicReads:             make(map[int64]map[int64]map[int]memoryTopicRead),
 		statsRollups:           make(map[int64]map[int]domain.ChannelStatsRollupDay),
 		statsRollupLeases:      make(map[string]memoryStatsRollupLease),
+		defaultJoinAs:          make(map[channelDefaultJoinAsKey]domain.Peer),
 	}
 }

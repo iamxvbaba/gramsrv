@@ -348,19 +348,23 @@ type AuthKeySessionLayer struct {
 }
 
 type Authorization struct {
-	AuthKeyID       int64
-	UserID          int64
-	Hash            int64
-	Layer           int32
-	DeviceModel     string
-	Platform        string
-	SystemVersion   string
-	ApiID           int32
-	AppVersion      string
-	Ip              string
-	CreatedAt       pgtype.Timestamptz
-	ActiveAt        pgtype.Timestamptz
-	PasswordPending bool
+	AuthKeyID                 int64
+	UserID                    int64
+	Hash                      int64
+	Layer                     int32
+	DeviceModel               string
+	Platform                  string
+	SystemVersion             string
+	ApiID                     int32
+	AppVersion                string
+	Ip                        string
+	CreatedAt                 pgtype.Timestamptz
+	ActiveAt                  pgtype.Timestamptz
+	PasswordPending           bool
+	EncryptedRequestsDisabled bool
+	CallRequestsDisabled      bool
+	Unconfirmed               bool
+	SessionTtlDays            int32
 }
 
 type AvailableReaction struct {
@@ -897,6 +901,14 @@ type ChannelBoostSlot struct {
 	UpdatedAt     pgtype.Timestamptz
 }
 
+type ChannelDefaultJoinA struct {
+	UserID    int64
+	ChannelID int64
+	PeerType  string
+	PeerID    int64
+	UpdatedAt pgtype.Timestamptz
+}
+
 type ChannelDialog struct {
 	UserID                int64
 	ChannelID             int64
@@ -1013,6 +1025,17 @@ type ChannelMember struct {
 	HistoryClearAnchorDate int32
 }
 
+type ChannelMemberEvent struct {
+	ID            int64
+	ChannelID     int64
+	UserID        int64
+	EventType     string
+	EventDate     int32
+	SourceKind    string
+	InviterUserID int64
+	InviteHash    string
+}
+
 type ChannelMessage struct {
 	ChannelID           int64
 	ID                  int32
@@ -1111,6 +1134,7 @@ type ChannelMessageViewer struct {
 	ViewerUserID int64
 	ViewedAt     int32
 	CreatedAt    pgtype.Timestamptz
+	SourceKind   string
 }
 
 type ChannelPaidReactionCommand struct {
@@ -1184,6 +1208,19 @@ type ChannelStarsTransaction struct {
 	PeerID      int64
 	GiftID      *int64
 	Date        int32
+}
+
+type ChannelStatsDaily struct {
+	ChannelID int64
+	Day       int32
+	Rollup    []byte
+	UpdatedAt pgtype.Timestamptz
+}
+
+type ChannelStatsRollupLease struct {
+	LeaseKey  string
+	Owner     string
+	ExpiresAt int64
 }
 
 type ChannelTonBalance struct {
@@ -1903,6 +1940,15 @@ type GroupCallScheduleSubscriber struct {
 	UserID int64
 }
 
+type HelpSupportInfo struct {
+	UserID    int64
+	Message   string
+	Entities  []byte
+	Author    string
+	Date      int32
+	UpdatedAt pgtype.Timestamptz
+}
+
 type ItemPrice struct {
 	ProductCode string
 	StarsPrice  int32
@@ -2168,6 +2214,15 @@ type NameAuctionBid struct {
 	Date          pgtype.Timestamptz
 }
 
+type NoPaidMessagesToken struct {
+	OwnerUserID int64
+	TokenHash   []byte
+	Expires     int32
+	Temporary   bool
+	Revoked     bool
+	CreatedAt   int32
+}
+
 type NotifySetting struct {
 	OwnerUserID       int64
 	ScopeKind         string
@@ -2180,6 +2235,24 @@ type NotifySetting struct {
 	StoriesMuted      *bool
 	StoriesHideSender *bool
 	UpdatedAt         pgtype.Timestamptz
+}
+
+type NotifySettingEvent struct {
+	ID          int64
+	OwnerUserID int64
+	EventType   string
+	EventDate   int32
+	ScopeKind   string
+	PeerType    string
+	PeerID      int64
+	TopicID     int32
+	MuteUntil   *int32
+}
+
+type NotifySettingHistoryMetum struct {
+	ID                    int16
+	HistoryStart          int32
+	LegacySettingsPresent bool
 }
 
 type PasskeyCredential struct {
@@ -2312,6 +2385,7 @@ type Poll struct {
 	CreatedAt        pgtype.Timestamptz
 	OpenAnswers      bool
 	SolutionMedia    []byte
+	AnswerMetadata   []byte
 }
 
 type PollVote struct {
@@ -2320,6 +2394,14 @@ type PollVote struct {
 	Options   []byte
 	VoteDate  int32
 	CreatedAt pgtype.Timestamptz
+}
+
+type PollVoteEvent struct {
+	ID        int64
+	PollID    int64
+	UserID    int64
+	EventType string
+	EventDate int32
 }
 
 type PollVoteRead struct {
@@ -3300,6 +3382,13 @@ type StartingGrantClaim struct {
 	ClaimedAt   pgtype.Timestamptz
 }
 
+type StatsGraphCache struct {
+	CacheKey  string
+	GraphJson string
+	ExpiresAt int64
+	CreatedAt pgtype.Timestamptz
+}
+
 type StickerSet struct {
 	ID              int64
 	AccessHash      int64
@@ -3408,6 +3497,7 @@ type StoryView struct {
 	Date          int32
 	Reaction      []byte
 	UpdatedAt     pgtype.Timestamptz
+	ReactionDate  int32
 }
 
 type SuggestedPostApproval struct {

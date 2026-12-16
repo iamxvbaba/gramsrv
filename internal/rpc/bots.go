@@ -598,7 +598,7 @@ func (r *Router) botMenuButtonTargetUser(ctx context.Context, botID int64, input
 		}
 		return botID, nil
 	case *tg.InputUser:
-		if v == nil || v.UserID <= 0 {
+		if v == nil || v.UserID <= 0 || v.AccessHash == 0 {
 			return 0, userIDInvalidErr()
 		}
 		u, found, err := r.userFromInput(ctx, botID, v)

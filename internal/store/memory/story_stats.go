@@ -25,12 +25,10 @@ func (s *StoryStore) GetStoryStats(_ context.Context, req domain.StoryStatsReque
 		return domain.StoryStats{}, domain.ErrStoryNotFound
 	}
 	storySnapshot := cloneStory(story)
-	hasViewRows := false
 	for key, view := range s.views {
 		if key.peerType != req.Owner.Type || key.peerID != req.Owner.ID || key.storyID != req.StoryID {
 			continue
 		}
-		hasViewRows = true
 		if view.Date >= req.Period.MinDate && view.Date < req.Period.MaxDate {
 			if i, ok := dayIndex[memoryStatsDay(view.Date)]; ok {
 				days[i].Views++
@@ -43,26 +41,6 @@ func (s *StoryStore) GetStoryStats(_ context.Context, req domain.StoryStatsReque
 					days[i].Reactions++
 					addMemoryStatsReaction(&days[i], *view.Reaction)
 				}
-			}
-		}
-	}
-	if !hasViewRows && storySnapshot.Views.ViewsCount > 0 &&
-		storySnapshot.Date >= req.Period.MinDate && storySnapshot.Date < req.Period.MaxDate {
-		if i, ok := dayIndex[memoryStatsDay(storySnapshot.Date)]; ok {
-			days[i].Views += storySnapshot.Views.ViewsCount
-			reactionTotal := storySnapshot.Views.ReactionsCount
-			listed := 0
-			for _, item := range storySnapshot.Views.Reactions {
-				listed += item.Count
-				days[i].Reactions += item.Count
-				for count := 0; count < item.Count; count++ {
-					addMemoryStatsReaction(&days[i], item.Reaction)
-				}
-			}
-			if reactionTotal > listed {
-				days[i].Reactions += reactionTotal - listed
-			} else if reactionTotal == 0 && listed > 0 {
-				days[i].Reactions += listed
 			}
 		}
 	}
@@ -155,7 +133,6 @@ func (s *StoryStore) GetChannelStoryStats(_ context.Context, req domain.ChannelS
 	currentViews, previousViews, currentReactions, previousReactions := 0, 0, 0, 0
 	recentViews := make(map[int]int)
 	recentReactions := make(map[int]int)
-	seenViewStories := make(map[int]bool)
 	for key, view := range s.views {
 		if key.peerType != domain.PeerTypeChannel || key.peerID != req.Owner.ID {
 			continue
@@ -163,7 +140,6 @@ func (s *StoryStore) GetChannelStoryStats(_ context.Context, req domain.ChannelS
 		if _, exists := storiesByID[key.storyID]; !exists {
 			continue
 		}
-		seenViewStories[key.storyID] = true
 		recentViews[key.storyID]++
 		if view.Reaction != nil {
 			recentReactions[key.storyID]++
@@ -190,41 +166,6 @@ func (s *StoryStore) GetChannelStoryStats(_ context.Context, req domain.ChannelS
 				if i, ok := dayIndex[memoryStatsDay(reactionDate)]; ok {
 					days[i].StoryReactions++
 					addMemoryStatsReactionList(&days[i].StoryByReaction, *view.Reaction)
-				}
-			}
-		}
-	}
-	for id, story := range storiesByID {
-		if seenViewStories[id] || story.Views.ViewsCount <= 0 {
-			continue
-		}
-		recentViews[id] += story.Views.ViewsCount
-		reactionTotal := story.Views.ReactionsCount
-		if reactionTotal == 0 {
-			for _, item := range story.Views.Reactions {
-				reactionTotal += item.Count
-			}
-		}
-		recentReactions[id] += reactionTotal
-		if _, ok := currentStoryIDs[id]; ok {
-			currentViews += story.Views.ViewsCount
-			currentReactions += reactionTotal
-		} else if _, ok := previousStoryIDs[id]; ok {
-			previousViews += story.Views.ViewsCount
-			previousReactions += reactionTotal
-		}
-		if story.Date >= req.Period.MinDate && story.Date < req.Period.MaxDate {
-			if i, ok := dayIndex[memoryStatsDay(story.Date)]; ok {
-				days[i].StoryViews += story.Views.ViewsCount
-				if story.Views.ReactionsCount > 0 {
-					days[i].StoryReactions += story.Views.ReactionsCount
-				} else if reactionTotal > 0 {
-					days[i].StoryReactions += reactionTotal
-				}
-				for _, item := range story.Views.Reactions {
-					for count := 0; count < item.Count; count++ {
-						addMemoryStatsReactionList(&days[i].StoryByReaction, item.Reaction)
-					}
 				}
 			}
 		}

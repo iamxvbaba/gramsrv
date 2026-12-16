@@ -34,9 +34,8 @@ func (s *ChannelStore) RefreshChannelStatsRollups(ctx context.Context, req domai
 	if !acquired {
 		return domain.ChannelStatsRollupRefreshResult{Acquired: false}, nil
 	}
-	defer func() {
-		_, _ = s.db.Exec(context.Background(), `DELETE FROM channel_stats_rollup_leases WHERE lease_key = $1 AND owner = $2`, key, req.Owner)
-	}()
+	// Keep the lease until its TTL expires instead of deleting it on completion:
+	// otherwise every worker tick would recompute the same day across instances.
 	channel, err := s.GetChannelByID(ctx, req.ChannelID)
 	if err != nil {
 		return domain.ChannelStatsRollupRefreshResult{}, err

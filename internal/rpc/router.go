@@ -23,6 +23,7 @@ import (
 	"telesrv/internal/domain"
 	"telesrv/internal/links"
 	"telesrv/internal/observability/dbtrace"
+	"telesrv/internal/store"
 )
 
 // maxWrapperDepth bounds the nesting depth of wrappers such as
@@ -287,12 +288,20 @@ type Router struct {
 	// current session after a photo change (see photos.go
 	// pushSelfPhotoUpdateToCurrentSession); <=0 pushes synchronously (for tests).
 	selfPhotoEchoPushDelay time.Duration
-	// supportInfo stores per-support-user help.editUserInfo content. The zero
-	// value sync.Map is usable without constructor initialization.
-	supportInfo sync.Map // userID(int64) -> tg.HelpUserInfo values (stored as domain.HelpUserInfo value)
-	// callJoinAs stores per-channel phone.saveDefaultGroupCallJoinAs choices as
-	// domain.Peer values (zero value usable).
-	callJoinAs sync.Map // channelID(int64) -> domain.Peer
+	// supportInfo stores per-support-user help.editUserInfo content in a bounded
+	// FIFO table so repeated edits cannot grow process memory without limit.
+	supportInfoMu    sync.Mutex
+	supportInfo      map[int64]domain.HelpSupportInfo
+	supportInfoOrder []int64
+	// callJoinAs is the fallback for minimal/test channel services without a
+	// persistent ChannelDefaultJoinAsStore; keyed by (user, channel) so one
+	// viewer's choice never leaks to another account.
+	callJoinAs sync.Map // groupCallJoinAsKey -> domain.Peer
+}
+
+type groupCallJoinAsKey struct {
+	userID    int64
+	channelID int64
 }
 
 type clientInfoSessionKey struct {
@@ -432,7 +441,31 @@ func New(cfg Config, deps Deps, log *zap.Logger, clk clock.Clock) *Router {
 	r.registerStarsLedgerLookupHandlers(d)
 
 	r.dispatcher = d
+	r.wirePaidMessageLedger()
 	return r
+}
+
+// wirePaidMessageLedger connects the memory backend's send stores to the same
+// Stars ledger its revenue queries read. Production PostgreSQL stores already
+// share one database transaction and do not implement these attach hooks.
+func (r *Router) wirePaidMessageLedger() {
+	if r == nil || r.deps.Stars == nil {
+		return
+	}
+	provider, ok := r.deps.Stars.(interface{ LedgerStore() store.StarsStore })
+	if !ok {
+		return
+	}
+	ledger := provider.LedgerStore()
+	if ledger == nil {
+		return
+	}
+	if attacher, ok := r.deps.Channels.(interface{ AttachStarsLedger(store.StarsStore) }); ok {
+		attacher.AttachStarsLedger(ledger)
+	}
+	if attacher, ok := r.deps.Messages.(interface{ AttachStarsLedger(store.StarsStore) }); ok {
+		attacher.AttachStarsLedger(ledger)
+	}
 }
 
 // assertNoTypedNilDeps rejects partially constructed optional dependencies at
@@ -812,6 +845,20 @@ func (r *Router) dispatch(ctx context.Context, b *bin.Buffer, depth int, meta *r
 		}
 		// The range is advisory batching metadata for clients; the inner
 		// query still executes against the authoritative message store.
+		return r.dispatch(ctx, b, depth+1, meta)
+
+	case tg.InvokeWithApnsSecretRequestTypeID:
+		if err := b.ConsumeID(id); err != nil {
+			return nil, err
+		}
+		if _, err := b.String(); err != nil {
+			return nil, fmt.Errorf("decode invokeWithApnsSecret nonce: %w", err)
+		}
+		if _, err := b.String(); err != nil {
+			return nil, fmt.Errorf("decode invokeWithApnsSecret secret: %w", err)
+		}
+		// The APNs verification secret is advisory metadata for official iOS
+		// clients; the inner query still executes against the local stores.
 		return r.dispatch(ctx, b, depth+1, meta)
 
 	case tg.InvokeAfterMsgRequestTypeID:

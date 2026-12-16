@@ -107,8 +107,9 @@ point-in-time baseline, and the method-gap guard test in
   (direct private paid-message credits and monoforum parent-channel revenue
   computed from the per-message creator share actually credited, accepting
   either the parent channel or the monoforum peer); user-level paid-message
-  exemptions via `account.toggleNoPaidMessagesException` (adds the target to
-  `PrivacyKeyNoPaidMessages`; monoforum `require_payment` transitions and
+  exemptions via `account.toggleNoPaidMessagesException` (toggles the target in
+  the `PrivacyKeyNoPaidMessages` allow-list, removing conflicting explicit
+  disallow entries; monoforum `parent_peer`/`require_payment` transitions and
   linked Star refunds fail explicitly with `UNSUPPORTED`) and durable hashed
   exemption tokens via `contacts.exportNoPaidMessagesToken` /
   `contacts.importNoPaidMessagesToken` (memory/PostgreSQL store parity,
@@ -207,7 +208,11 @@ point-in-time baseline, and the method-gap guard test in
   reaction-total, notification-history metadata, notification-state, and
   membership-replay queries when the rollup notification snapshot and mute
   history are complete; languages are then aggregated directly from the active
-  membership ledger in SQL instead of materializing every member ID. Rollup
+  membership ledger in SQL instead of materializing every member ID. Direct
+  PostgreSQL membership replay likewise keeps a scalar baseline plus bounded
+  period events and notification-event active bitsets (no per-day active-user
+  ID arrays), groups message kinds from JSONB in SQL, and memory computes daily
+  poster sets in its single message pass. Rollup
   days also snapshot complete per-day `TopAdmins`/`TopInviters` actor counters
   (bounded by channel admin/inviter sets), so aligned periods aggregate those
   top lists from rollups and skip the direct actor queries too. Distinct/cohort
@@ -216,8 +221,12 @@ point-in-time baseline, and the method-gap guard test in
   Stats-only history retention is bounded by `TELESRV_STATS_RETENTION`
   (`62d..365d`, default 90 days): the retention worker prunes old
   `channel_stats_daily` rollups, expired `channel_stats_rollup_leases`, and old
-  `poll_vote_events` in bounded batches while leaving product source tables
-  under their owning feature retention rules. When notification history covers
+  `poll_vote_events`, and compacts the stats-only `channel_member_events` and
+  `notify_setting_events` ledgers (migration
+  `20261203040035_stats_ledger_compaction` adds retention/cascade indexes)
+  while retaining the newest pre-cutoff event per channel/user and per
+  owner/scope so baselines remain exact. Product source tables are left under
+  their owning feature retention rules. When notification history covers
   the period, `EnabledNotifications` is replayed from `notify_setting_events`
   at the period-end boundary (and rollup days snapshot that historical state)
   instead of reading current settings; periods predating history retain the
@@ -325,17 +334,20 @@ Stage 2 slices; the original snapshot had 127.
 
 `users.setSecureValueErrors`
 
-#### Unsupported TL wrapper methods (5)
+#### Unsupported TL wrapper methods (4)
 
 Rejected by `validateLayerRPCWrappers` in
 `internal/rpc/layer_dispatch.go`:
 
-`invokeWithApnsSecret`, `invokeWithBusinessConnection`,
-`invokeWithGooglePlayIntegrity`, `invokeWithReCaptcha`, `invokeWithTakeout`
+`invokeWithBusinessConnection`, `invokeWithGooglePlayIntegrity`,
+`invokeWithReCaptcha`, `invokeWithTakeout`
 
 `invokeWithMessagesRange` is accepted as advisory message-batch metadata on
 both generated layer admission and legacy dispatch; its `messageRange` is
 decoded and validated, then the inner query executes normally.
+`invokeWithApnsSecret` is likewise accepted as advisory metadata on both
+dispatch paths: its `nonce` and `secret` fields are decoded and validated, then
+the inner query executes normally.
 
 ---
 
@@ -358,7 +370,13 @@ fabricated success.
   `MEDIA_INVALID` (`internal/rpc/convert_polls.go`); no subscriber/country
   eligibility is stored or enforced on the vote path.
 - Quiz `solution_media`, open answers, unread votes, and poll vote-event stats
-  are implemented.
+  are implemented. Open-answer metadata (text, entities, option, author) is
+  persisted in `polls.answer_metadata` (migration
+  `20261203040032_poll_answer_metadata`) and merged into every viewer's reload;
+  add/delete requires the poll creator, answer author, or channel admin,
+  respects `close_date`, and records vote/retract events when an option is
+  removed from existing multi-choice votes. Unread poll votes honor the
+  forum-topic `top_msg_id` scope.
 
 #### Games (`internal/rpc/messages_games.go`)
 
@@ -379,17 +397,32 @@ fabricated success.
   unregistered (section 1.1).
 - `bots.getBotRecommendations` and `bots.getPopularAppBots` return empty user
   catalogs.
-- Scoped/localized bot commands and per-user menu buttons are implemented; bot
-  username management, join webviews, guest chat results, and approval-webview
-  join flows are unregistered.
+- Scoped/localized bot commands and per-user menu buttons are implemented;
+  menu-button overrides validate an existing non-deleted target user, are
+  bounded per bot (`MaxBotMenuButtonOverridesPerBot`), and have a users FK with
+  cascading cleanup (migration `20261203040036_bot_menu_button_overrides_user_fk`);
+  Bot API `getChatMenuButton` rejects an unknown `chat_id` with
+  `CHAT_ID_INVALID`. Localized scoped command updates skip `updateBotCommands`
+  pushes because that update has no language field (clients re-fetch via the
+  bumped version). Bot username management, join webviews, guest chat results,
+  and approval-webview join flows are unregistered.
 
 #### Account and settings
 
 - Web-browser bot settings are static/no-op: `account.getWebBrowserSettings`
   returns empty settings and the update/delete/toggle handlers do nothing;
   there is no web-browser-bot feature.
-- Auto-download, auto-save, authorization TTL/settings, ringtones, wallpapers,
-  passkeys, and paid-message revenue/exceptions/tokens are implemented.
+- Auto-download, auto-save, authorization TTL/settings, ringtones, wallpapers
+  (bounded saved/custom lists), passkeys, and paid-message
+  revenue/exceptions/tokens are implemented. Authorization session settings
+  persist `encrypted_requests_disabled`, `call_requests_disabled`,
+  `unconfirmed`, and per-session TTL (`SessionTTLDays`); expired sessions are
+  rejected/pruned, disabled encrypted-chat sessions skip invitations and cannot
+  accept secret chats, and disabled call sessions are excluded from incoming
+  ring pushes and cannot receive/accept calls. `help.editUserInfo` is
+  support-only and persists to `help_support_info` (migration
+  `20261203040037_help_support_info`) so `help.getUserInfo` is consistent across
+  instances.
 
 #### Messages, search, markup, channels
 
@@ -415,7 +448,11 @@ fabricated success.
 - `phone.saveDefaultGroupCallJoinAs`, `phone.saveDefaultSendAs`,
   `phone.toggleGroupCallRecord`, `phone.saveCallLog`, `phone.getGroupCallStars`
   (truthful empty donor response), and `messages.deletePhoneCallHistory` are
-  implemented.
+  implemented. Group-call titles default to the channel title on create and are
+  validated to at most 128 runes on create/edit; the optional recording
+  `title` and `video_portrait` fields on `phone.toggleGroupCallRecord` are
+  validated client hints because canonical `groupCall` has no fields to
+  persist or project them.
 - `phone.setCallRating` returns empty updates and `phone.saveCallDebug`
   discards the debug JSON by design.
 - Starting a scheduled group call fans out online updates and the service

@@ -52,13 +52,8 @@ func (s *ChannelStore) RefreshChannelStatsRollups(ctx context.Context, req domai
 		}
 	}
 	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		if lease, ok := s.statsRollupLeases[key]; ok && lease.owner == req.Owner {
-			delete(s.statsRollupLeases, key)
-		}
-		s.mu.Unlock()
-	}()
+	// Retain the lease until its TTL expiry to avoid recomputing the same day on
+	// every worker tick; retention reclaims expired lease rows bounded by batch.
 	if !exists {
 		return domain.ChannelStatsRollupRefreshResult{}, domain.ErrChannelInvalid
 	}

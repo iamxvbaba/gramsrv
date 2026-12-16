@@ -16,8 +16,10 @@
 
 Access is restricted to the channel creator/admin for channel, megagroup, and
 message statistics. Story statistics require the story-service viewer check.
-Published responses contain only aggregates; no per-user language, source, or
-mute list is exposed.
+Poll statistics require the private poll creator/message sender or a channel
+creator/admin, and async graph reloads re-run the same authorization check
+before serving a cache hit. Published responses contain only aggregates; no
+per-user language, source, or mute list is exposed.
 
 ## Periods and time buckets
 
@@ -38,7 +40,10 @@ mute list is exposed.
 - Membership current/previous and daily graphs come from
   `channel_member_events` (join, leave, kick, ban, rejoin). Legacy rows are
   backfilled from the best stored evidence; un-attributable history remains
-  honestly `unknown` or absent.
+  honestly `unknown` or absent. PostgreSQL replays a scalar baseline count plus
+  only the bounded period events (and tracks active bitsets for users with
+  notification events), instead of materializing full active-member ID arrays
+  per day.
 - Join-source graphs use recorded attribution: search, invite link, join
   request, admin add, import, other, or unknown. `TopInviters` uses the same
   join ledger (admin adds, invite-link creators, join-request creators; self
@@ -54,7 +59,13 @@ mute list is exposed.
   keep the documented current-settings fallback.
 - Poll `VotesGraph` uses durable `poll_vote_events`: each accepted vote or
   re-vote counts on its event day, retractions are stored but not counted, and
-  legacy rows backfill from the stored `vote_date`.
+  legacy rows backfill from the stored `vote_date`. Identical resubmitted votes
+  do not add duplicate events; deleting an open answer records a vote event for
+  multi-choice votes that keep another selection and a retract event when the
+  last selection is removed.
+- PostgreSQL message-kind daily buckets are classified from the stored JSONB
+  action/media payloads in SQL and grouped by day/kind, avoiding per-message
+  transfer and JSON decoding in Go.
 
 ## Rollups, graph cache, and retention
 
@@ -77,8 +88,12 @@ mute list is exposed.
   tokens validate cluster-wide; empty uses a per-process key.
 - `TELESRV_STATS_RETENTION` (`62d..365d`, default 90 days) bounds stats-only
   history retention. The retention worker prunes old `channel_stats_daily`
-  rollups, expired `channel_stats_rollup_leases`, and old `poll_vote_events`.
-  Product source tables remain under their owning feature retention rules.
+  rollups, expired `channel_stats_rollup_leases`, and old `poll_vote_events`,
+  and compacts the stats-only `channel_member_events` and
+  `notify_setting_events` ledgers by retaining the newest pre-cutoff event per
+  channel/user and per owner/scope respectively (so membership and mute
+  baselines remain exact within the supported horizon). Product source tables
+  remain under their owning feature retention rules.
 - Prometheus metrics cover `stats.*` RPC outcomes/durations/database work via
   the generic method labels, plus `telesrv_stats_graph_cache_lookups_total` /
   `_stores_total` and `telesrv_stats_rollup_refresh_total` /

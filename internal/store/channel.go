@@ -15,6 +15,13 @@ const MaxActiveChannelMemberPairs = 65536
 var ErrActiveChannelMemberPairsLimit = errors.New("active channel membership pair limit exceeded")
 
 // ChannelStore persists Telegram channels/supergroups and their single-copy messages.
+// ChannelDefaultJoinAsStore persists per-user, per-channel group-call join_as
+// defaults returned as channelFull.groupcall_default_join_as.
+type ChannelDefaultJoinAsStore interface {
+	SaveDefaultGroupCallJoinAs(ctx context.Context, userID, channelID int64, peer domain.Peer) error
+	GetDefaultGroupCallJoinAs(ctx context.Context, userID, channelID int64) (domain.Peer, bool, error)
+}
+
 type ChannelStore interface {
 	CreateChannel(ctx context.Context, req domain.CreateChannelRequest) (domain.CreateChannelResult, error)
 	GetChannel(ctx context.Context, viewerUserID, channelID int64) (domain.ChannelView, error)

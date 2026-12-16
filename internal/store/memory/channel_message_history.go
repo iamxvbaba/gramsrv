@@ -8,6 +8,30 @@ import (
 	"telesrv/internal/domain"
 )
 
+func channelMessageIsChatPhoto(msg domain.ChannelMessage) bool {
+	if msg.Action == nil {
+		return false
+	}
+	return msg.Action.Type == domain.ChannelActionChatEditPhoto || msg.Action.Type == domain.ChannelActionChatDeletePhoto
+}
+
+// channelMessageMatchesTopic reports whether msg belongs to the forum topic
+// rooted at topMsgID. Topic 1 is the General topic, whose messages carry no
+// topic placement unless they are replies to another message.
+func channelMessageMatchesTopic(msg domain.ChannelMessage, topMsgID int) bool {
+	if topMsgID <= 0 {
+		return true
+	}
+	if msg.ID == topMsgID {
+		return true
+	}
+	topID := channelMentionTopID(msg)
+	if topID == topMsgID {
+		return true
+	}
+	return topMsgID == 1 && topID == 0
+}
+
 func (s *ChannelStore) ListChannelHistory(_ context.Context, viewerUserID int64, filter domain.ChannelHistoryFilter) (domain.ChannelHistory, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -26,7 +50,8 @@ func (s *ChannelStore) ListChannelHistory(_ context.Context, viewerUserID int64,
 	matched := make([]domain.ChannelMessage, 0, len(items))
 	monoforumUserView := channel.Monoforum && !member.CanManageDirectMessages()
 	anchorID := 0
-	if filter.IncludeHistoryClearAnchor &&
+	if filter.TopMsgID <= 0 &&
+		filter.IncludeHistoryClearAnchor &&
 		member.HistoryClearAnchorID > 0 &&
 		member.HistoryClearAnchorID == member.AvailableMinID {
 		anchorID = member.HistoryClearAnchorID
@@ -57,10 +82,16 @@ func (s *ChannelStore) ListChannelHistory(_ context.Context, viewerUserID int64,
 			)
 			anchorSeen = true
 		}
+		if filter.TopMsgID > 0 && !channelMessageMatchesTopic(msg, filter.TopMsgID) {
+			continue
+		}
 		if filter.PinnedOnly && !msg.Pinned {
 			continue
 		}
 		if filter.MusicOnly && !msg.Media.IsMusic() {
+			continue
+		}
+		if filter.ChatPhotosOnly && !channelMessageIsChatPhoto(msg) {
 			continue
 		}
 		if query != "" && !strings.Contains(strings.ToLower(msg.Body), query) {
@@ -96,6 +127,8 @@ func (s *ChannelStore) ListChannelHistory(_ context.Context, viewerUserID int64,
 			(filter.MinID <= 0 || msg.ID > filter.MinID) &&
 			!filter.PinnedOnly &&
 			!filter.MusicOnly &&
+			!filter.ChatPhotosOnly &&
+			filter.TopMsgID == 0 &&
 			query == "" &&
 			filter.SenderUserID == 0 {
 			matched = append(matched, msg)

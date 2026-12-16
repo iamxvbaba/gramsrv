@@ -108,11 +108,20 @@ WHERE owner_user_id = ANY($1::bigint[])
 	return out, nil
 }
 
-func (s *PrivacyStore) SaveNoPaidMessagesToken(ctx context.Context, token domain.NoPaidMessagesToken) error {
+func (s *PrivacyStore) SaveNoPaidMessagesToken(ctx context.Context, token domain.NoPaidMessagesToken, revokeExisting bool) error {
 	if token.OwnerUserID == 0 {
 		return domain.ErrNoPaidMessagesTokenInvalid
 	}
-	if _, err := s.db.Exec(ctx, `
+	return withTx(ctx, s.db, "save no paid messages token", func(tx pgx.Tx) error {
+		if revokeExisting {
+			if _, err := tx.Exec(ctx, `
+UPDATE no_paid_messages_tokens
+SET revoked = true
+WHERE owner_user_id = $1 AND NOT revoked`, token.OwnerUserID); err != nil {
+				return fmt.Errorf("revoke no paid messages tokens: %w", err)
+			}
+		}
+		if _, err := tx.Exec(ctx, `
 INSERT INTO no_paid_messages_tokens (
     owner_user_id, token_hash, expires, temporary, revoked, created_at
 )
@@ -122,10 +131,11 @@ ON CONFLICT (owner_user_id, token_hash) DO UPDATE SET
     temporary = EXCLUDED.temporary,
     revoked = EXCLUDED.revoked,
     created_at = EXCLUDED.created_at`,
-		token.OwnerUserID, token.TokenHash[:], token.Expires, token.Temporary, token.Revoked, token.CreatedAt); err != nil {
-		return fmt.Errorf("save no paid messages token: %w", err)
-	}
-	return nil
+			token.OwnerUserID, token.TokenHash[:], token.Expires, token.Temporary, token.Revoked, token.CreatedAt); err != nil {
+			return fmt.Errorf("save no paid messages token: %w", err)
+		}
+		return nil
+	})
 }
 
 func (s *PrivacyStore) GetNoPaidMessagesToken(ctx context.Context, ownerUserID int64, tokenHash [32]byte) (domain.NoPaidMessagesToken, bool, error) {

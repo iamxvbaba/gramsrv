@@ -687,6 +687,21 @@ func (s *StoryStore) SetReaction(_ context.Context, viewerUserID int64, peer dom
 	key := storyViewKey{peerType: peer.Type, peerID: peer.ID, storyID: storyID, viewerID: viewerUserID}
 	view := s.views[key]
 	existingView := view.ViewerID != 0
+	if !existingView && reaction == nil {
+		// Clearing a reaction on a story the viewer never interacted with is a
+		// no-op: creating a story_views row here would fabricate a view event.
+		snapshot := cloneStory(story)
+		s.mu.Unlock()
+		return domain.StoryReactionResult{
+			ViewerID: viewerUserID,
+			Peer:     peer,
+			StoryID:  storyID,
+			Reaction: nil,
+			Story:    snapshot,
+			Changed:  false,
+			Date:     date,
+		}, nil
+	}
 	if view.ViewerID == 0 {
 		view = domain.StoryView{Owner: peer, StoryID: storyID, ViewerID: viewerUserID, Date: date}
 		story.Views.ViewsCount++

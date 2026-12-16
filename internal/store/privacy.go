@@ -16,7 +16,11 @@ type PrivacyStore interface {
 // NoPaidMessagesTokenStore is an optional PrivacyStore capability used by
 // contacts.exportNoPaidMessagesToken / contacts.importNoPaidMessagesToken.
 type NoPaidMessagesTokenStore interface {
-	SaveNoPaidMessagesToken(ctx context.Context, token domain.NoPaidMessagesToken) error
+	// SaveNoPaidMessagesToken persists token; when revokeExisting is true it
+	// revokes all previously issued tokens for the owner in the same atomic
+	// operation so a revoke=true export can never leave no active token after
+	// a partial failure or race.
+	SaveNoPaidMessagesToken(ctx context.Context, token domain.NoPaidMessagesToken, revokeExisting bool) error
 	GetNoPaidMessagesToken(ctx context.Context, ownerUserID int64, tokenHash [32]byte) (domain.NoPaidMessagesToken, bool, error)
 	RevokeNoPaidMessagesTokens(ctx context.Context, ownerUserID int64) error
 }

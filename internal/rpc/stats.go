@@ -1178,9 +1178,13 @@ func (r *Router) statsActionsGraph(claim statsGraphTokenClaim, stats domain.Chan
 }
 
 func (r *Router) statsPeriod() domain.StatsPeriod {
+	// Official channel statistics cover the last seven complete UTC days. Ending
+	// the range at the current UTC-day boundary keeps the half-open period aligned
+	// to the daily rollup keys so the fast path is actually reachable.
 	maxDate := int(r.clock.Now().Unix())
+	maxDate -= maxDate % 86400
 	if maxDate <= 7*86400 {
-		maxDate = 7*86400 + 1
+		maxDate = 7*86400 + 86400
 	}
 	return domain.StatsPeriod{MinDate: maxDate - 7*86400, MaxDate: maxDate}
 }

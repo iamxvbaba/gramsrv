@@ -605,6 +605,9 @@ active key。不要手工编辑 manifest 或 PEM，不要在各实例上分别�
 | `TELESRV_PUSH_BARK_SOUND` / `_GROUP` | string / — | Bark 默认声音/分组，可被 token 覆盖。 |
 | `TELESRV_PUSH_NTFY_SERVER` | URL / — | 自建 ntfy 地址（Android/iOS 经 ntfy app 推送，token_type 15）。为空时禁用 ntfy。 |
 | `TELESRV_PUSH_NTFY_TOKEN` | string / — | 受保护的 ntfy 服务器可选 Bearer token。 |
+| `TELESRV_PUSH_APNS_KEY_FILE` | path / — | Apple token-auth `.p8` 密钥文件（文件形式密钥）。与 key id、team id 和 topic 一起配置后启用原生 APNs（token_type 1）。为空时禁用 APNs。 |
+| `TELESRV_PUSH_APNS_KEY_ID` / `_TEAM_ID` / `_TOPIC` | string / — | APNs key id、Apple team id 和 app bundle id（`apns-topic`）。 |
+| `TELESRV_PUSH_APNS_BASE_URL` | URL / — | 覆盖 `https://api.push.apple.com`（测试/代理用）。 |
 | `TELESRV_SEND_RATE_LIMIT` | int / `30` | 单账号每发送窗口允许的消息数；`<=0` 关闭。 |
 | `TELESRV_SEND_RATE_WINDOW` | duration / `1m` | 发送限流窗口。 |
 | `TELESRV_CATCHUP_RATE_LIMIT` | int / `0` | 单用户每窗口 difference/catch-up RPC 数；`<=0` 关闭。 |
@@ -615,7 +618,7 @@ active key。不要手工编辑 manifest 或 PEM，不要在各实例上分别�
 | `TELESRV_ORPHAN_AUTH_KEY_RETENTION` | duration / `24h` | 没有 authorization/temp binding/活跃连接的握手 auth key 最短保留期。 |
 | `TELESRV_RETENTION_INTERVAL` | duration / `1h` | 通用 retention worker 周期。 |
 | `TELESRV_RETENTION_BATCH` | int / `10000` | 单次通用 retention 最大删除行数。 |
-| `TELESRV_STATS_RETENTION` | duration / `2160h` (90d) | 仅统计历史保留期（`62d..365d`）：清理超期的每日频道统计 rollup、过期 rollup 租约和投票事件；产品源表不在此处清理。 |
+| `TELESRV_STATS_RETENTION` | duration / `2160h` (90d) | 仅统计历史保留期（`62d..365d`）：清理超期的每日频道统计 rollup、过期 rollup 租约和投票事件，并压缩成员/通知事件账本（保留截止点前每个频道/用户与每个 owner/scope 的最新事件）；产品源表不在此处清理。 |
 
 ## 10. Premium 与 Stars 开发赠送
 

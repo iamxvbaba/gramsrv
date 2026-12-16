@@ -149,6 +149,10 @@ func (r *Router) botStarsWalletTransactionsByID(ctx context.Context, userID int6
 		return nil, false, nil
 	}
 	if req.GetTon() {
+		if len(ids) > 0 {
+			// Bot wallets have no TON ledger rows, so requested IDs cannot exist.
+			return nil, true, transactionIDInvalidErr()
+		}
 		return emptyStarsStatus(&tg.StarsTonAmount{}), true, nil
 	}
 	ledger, supported := r.deps.Gifts.(botStarsWalletReader)

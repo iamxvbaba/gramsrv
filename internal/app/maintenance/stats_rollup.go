@@ -49,7 +49,7 @@ func NewStatsRollupWorker(store StatsRollupStore, owner string, logger *zap.Logg
 		interval = 5 * time.Minute
 	}
 	if days <= 0 {
-		days = 2
+		days = 14
 	}
 	if batch <= 0 {
 		batch = 100

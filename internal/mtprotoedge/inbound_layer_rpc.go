@@ -975,6 +975,29 @@ func layerRPCAdmissionHasExplicitSelector(body []byte, admissionErr error) bool 
 			if err := probe.ConsumeID(id); err != nil {
 				return false
 			}
+		case tg.InvokeWithMessagesRangeRequestTypeID:
+			if err := probe.ConsumeID(id); err != nil {
+				return false
+			}
+			if err := probe.ConsumeID(tg.MessageRangeTypeID); err != nil {
+				return false
+			}
+			if _, err := probe.Int(); err != nil {
+				return false
+			}
+			if _, err := probe.Int(); err != nil {
+				return false
+			}
+		case tg.InvokeWithApnsSecretRequestTypeID:
+			if err := probe.ConsumeID(id); err != nil {
+				return false
+			}
+			if _, err := probe.String(); err != nil {
+				return false
+			}
+			if _, err := probe.String(); err != nil {
+				return false
+			}
 		case tg.InvokeAfterMsgRequestTypeID:
 			if err := probe.ConsumeID(id); err != nil {
 				return false

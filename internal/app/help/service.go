@@ -108,6 +108,7 @@ const defaultAppConfigHash = 38 // must be incremented when the default app conf
 type Service struct {
 	appConfigs              store.AppConfigStore
 	countries               store.CountryStore
+	supportInfo             store.SupportInfoStore
 	accountFreeze           AccountFreezeProvider
 	mapboxToken             string
 	premiumBot              string
@@ -200,12 +201,42 @@ func NewService(appConfigs store.AppConfigStore, countries store.CountryStore, o
 		newsFeed: domain.NewsFeedDisabled,
 		log:      zap.NewNop(),
 	}
+	if support, ok := appConfigs.(store.SupportInfoStore); ok {
+		s.supportInfo = support
+	}
+	if s.supportInfo == nil {
+		if support, ok := countries.(store.SupportInfoStore); ok {
+			s.supportInfo = support
+		}
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
 		}
 	}
 	return s
+}
+
+// GetSupportInfo returns persisted help.getUserInfo content for a support user.
+func (s *Service) GetSupportInfo(ctx context.Context, userID int64) (domain.HelpSupportInfo, bool, error) {
+	if s == nil || s.supportInfo == nil || userID <= 0 {
+		return domain.HelpSupportInfo{}, false, nil
+	}
+	info, found, err := s.supportInfo.GetSupportInfo(ctx, userID)
+	if err != nil || !found {
+		return info, found, err
+	}
+	info.Entities = append([]domain.MessageEntity(nil), info.Entities...)
+	return info, true, nil
+}
+
+// SetSupportInfo persists help.getUserInfo content for a support user.
+func (s *Service) SetSupportInfo(ctx context.Context, userID int64, info domain.HelpSupportInfo) error {
+	if s == nil || s.supportInfo == nil || userID <= 0 {
+		return domain.ErrHelpSupportInfoUnavailable
+	}
+	info.Entities = append([]domain.MessageEntity(nil), info.Entities...)
+	return s.supportInfo.SetSupportInfo(ctx, userID, info)
 }
 
 // defaultAppConfig is the nil-receiver fallback. It fails closed like the rest of

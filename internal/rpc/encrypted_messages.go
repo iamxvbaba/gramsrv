@@ -222,12 +222,19 @@ func (r *Router) encryptedStateUpdates(ctx context.Context, userID int64) (updat
 	if partial {
 		events = events[:encryptedDifferencePageSize]
 	}
+	encryptedDisabled, _ := r.currentAuthorizationSettings(ctx)
 	seenEncryption := make(map[int]struct{})
 	for _, ev := range events {
 		switch ev.Type {
 		case domain.EncryptedStateEventEncryption:
 			chat, found, gerr := r.deps.SecretChats.GetSecretChat(ctx, ev.ChatID)
 			if gerr != nil || !found {
+				continue
+			}
+			if encryptedDisabled && ev.TargetAuthKeyID == 0 && chat.State == domain.SecretChatStateRequested {
+				// This device disabled receiving encrypted chats: leave the
+				// account-level invitation undelivered until the setting is
+				// re-enabled or the request is discarded/expired.
 				continue
 			}
 			eventIDs = append(eventIDs, ev.ID)

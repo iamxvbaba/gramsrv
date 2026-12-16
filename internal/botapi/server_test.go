@@ -320,6 +320,11 @@ func TestChatMenuButtonPerUserOverride(t *testing.T) {
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "CHAT_ID_INVALID") {
 		t.Fatalf("channel chat_id status=%d body=%s", rec.Code, rec.Body.String())
 	}
+	bots.menuUserErr = 9999
+	rec = performBotAPIRequest(t, h, bots.profile, "getChatMenuButton", `{"chat_id":9999}`)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "CHAT_ID_INVALID") {
+		t.Fatalf("unknown user chat_id status=%d body=%s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestGetUpdatesProjectsIncomingPrivateText(t *testing.T) {
@@ -1527,6 +1532,7 @@ type fakeBotAPIBots struct {
 	menuButton   domain.BotMenuButton
 	menuOverride map[int64]domain.BotMenuButton
 	adminRights  map[bool]domain.ChannelAdminRights
+	menuUserErr  int64
 	name         string
 	about        string
 	description  string
@@ -1599,6 +1605,9 @@ func (f *fakeBotAPIBots) SetBotMenuButtonForUser(_ context.Context, _ int64, use
 }
 
 func (f *fakeBotAPIBots) GetBotMenuButtonForUser(ctx context.Context, botUserID, userID int64) (domain.BotMenuButton, error) {
+	if f.menuUserErr != 0 && userID == f.menuUserErr {
+		return domain.BotMenuButton{}, domain.ErrBotMenuButtonUserInvalid
+	}
 	if button, ok := f.menuOverride[userID]; ok {
 		return button, nil
 	}

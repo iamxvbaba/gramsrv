@@ -13,10 +13,11 @@ ON CONFLICT (auth_key_id) DO UPDATE SET
   active_at = now();
 
 -- name: GetAuthorizationByAuthKey :one
-SELECT * FROM authorizations WHERE auth_key_id = $1;
+SELECT auth_key_id, user_id, hash, layer, device_model, platform, system_version, api_id, app_version, ip, created_at, active_at, password_pending, encrypted_requests_disabled, call_requests_disabled, unconfirmed, session_ttl_days FROM authorizations WHERE auth_key_id = $1;
 
 -- name: ListAuthorizationsByUser :many
-SELECT * FROM authorizations
+SELECT auth_key_id, user_id, hash, layer, device_model, platform, system_version, api_id, app_version, ip, created_at, active_at, password_pending, encrypted_requests_disabled, call_requests_disabled, unconfirmed, session_ttl_days
+FROM authorizations
 WHERE user_id = $1
 ORDER BY active_at DESC, auth_key_id DESC;
 

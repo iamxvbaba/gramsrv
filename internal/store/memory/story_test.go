@@ -1367,6 +1367,31 @@ func TestStoryStoreViewsIdempotentAndReactionReplace(t *testing.T) {
 	}
 }
 
+func TestStoryStoreSetReactionClearWithoutViewIsNoOp(t *testing.T) {
+	ctx := context.Background()
+	store := NewStoryStore()
+	owner := domain.Peer{Type: domain.PeerTypeUser, ID: 1001}
+	if _, err := store.UpsertStory(ctx, domain.UpsertStoryRequest{Story: domain.Story{
+		Owner: owner, ID: 1, Date: 100, ExpireDate: 1000, Public: true,
+	}}); err != nil {
+		t.Fatalf("upsert story: %v", err)
+	}
+	res, err := store.SetReaction(ctx, 2001, owner, 1, nil, 205)
+	if err != nil {
+		t.Fatalf("clear without view: %v", err)
+	}
+	if res.Changed || res.Story.Views.ViewsCount != 0 || res.Story.Views.ReactionsCount != 0 {
+		t.Fatalf("clear without view result = %+v, want unchanged story with no view", res)
+	}
+	views, err := store.ListStoryViews(ctx, domain.StoryViewListRequest{ViewerUserID: owner.ID, Owner: owner, StoryID: 1, Limit: 10})
+	if err != nil {
+		t.Fatalf("list story views: %v", err)
+	}
+	if views.Count != 0 || views.ViewsCount != 0 || views.ReactionsCount != 0 || len(views.Views) != 0 {
+		t.Fatalf("views after no-op clear = %+v, want no fabricated view row", views)
+	}
+}
+
 func TestStoryStoreExpiredUnpinnedStoriesDoNotAcceptNewInteractions(t *testing.T) {
 	ctx := context.Background()
 	store := NewStoryStore()

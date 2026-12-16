@@ -40,18 +40,13 @@ func (s *Service) ExportNoPaidMessagesToken(
 	if temporary {
 		expires = now + domain.NoPaidMessagesTokenTemporaryTTLSeconds
 	}
-	if revoke {
-		if err := tokens.RevokeNoPaidMessagesTokens(ctx, ownerUserID); err != nil {
-			return "", 0, err
-		}
-	}
 	if err := tokens.SaveNoPaidMessagesToken(ctx, domain.NoPaidMessagesToken{
 		OwnerUserID: ownerUserID,
 		TokenHash:   hash,
 		Expires:     expires,
 		Temporary:   temporary,
 		CreatedAt:   now,
-	}); err != nil {
+	}, revoke); err != nil {
 		return "", 0, err
 	}
 	return token, expires, nil
@@ -90,12 +85,12 @@ func (s *Service) ImportNoPaidMessagesToken(
 
 // Forward token-store capabilities through the read-model cache wrapper so the
 // production privacy service sees the same capabilities as the underlying store.
-func (c *CachedPrivacyStore) SaveNoPaidMessagesToken(ctx context.Context, token domain.NoPaidMessagesToken) error {
+func (c *CachedPrivacyStore) SaveNoPaidMessagesToken(ctx context.Context, token domain.NoPaidMessagesToken, revokeExisting bool) error {
 	inner, ok := c.inner.(store.NoPaidMessagesTokenStore)
 	if !ok {
 		return domain.ErrNoPaidMessagesTokenUnavailable
 	}
-	return inner.SaveNoPaidMessagesToken(ctx, token)
+	return inner.SaveNoPaidMessagesToken(ctx, token, revokeExisting)
 }
 
 func (c *CachedPrivacyStore) GetNoPaidMessagesToken(ctx context.Context, ownerUserID int64, tokenHash [32]byte) (domain.NoPaidMessagesToken, bool, error) {

@@ -66,6 +66,23 @@ func TestAccountToggleNoPaidMessagesExceptionAddsAllowUser(t *testing.T) {
 	if allowed, err := privacy.CanSee(ctx, owner.ID, sender.ID, domain.PrivacyKeyNoPaidMessages); err != nil || !allowed {
 		t.Fatalf("CanSee = %v/%v, want true/nil", allowed, err)
 	}
+	// Toggling the same target again removes the exemption.
+	ok, err = router.onAccountToggleNoPaidMessagesException(ctxOwner, &tg.AccountToggleNoPaidMessagesExceptionRequest{
+		UserID: &tg.InputUser{UserID: sender.ID, AccessHash: sender.AccessHash},
+	})
+	if err != nil || !ok {
+		t.Fatalf("second toggle ok=%v err=%v, want true/nil", ok, err)
+	}
+	if allowed, err := privacy.CanSee(ctx, owner.ID, sender.ID, domain.PrivacyKeyNoPaidMessages); err != nil || allowed {
+		t.Fatalf("CanSee after remove = %v/%v, want false/nil", allowed, err)
+	}
+	parentReq := &tg.AccountToggleNoPaidMessagesExceptionRequest{
+		UserID: &tg.InputUser{UserID: sender.ID, AccessHash: sender.AccessHash},
+	}
+	parentReq.SetParentPeer(&tg.InputPeerChannel{ChannelID: 12345, AccessHash: 1})
+	if _, err := router.onAccountToggleNoPaidMessagesException(ctxOwner, parentReq); err == nil || !strings.Contains(err.Error(), "UNSUPPORTED") {
+		t.Fatalf("parent_peer err = %v, want UNSUPPORTED", err)
+	}
 	if _, err := router.onAccountToggleNoPaidMessagesException(ctxOwner, &tg.AccountToggleNoPaidMessagesExceptionRequest{
 		UserID:         &tg.InputUser{UserID: sender.ID, AccessHash: sender.AccessHash},
 		RequirePayment: true,

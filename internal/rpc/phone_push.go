@@ -39,6 +39,14 @@ func (r *Router) pushPhoneCall(ctx context.Context, targetUserID int64, call dom
 	return r.pushUserMessage(ctx, targetUserID, logMessage, r.phoneCallUpdates(ctx, call, targetUserID))
 }
 
+// pushPhoneCallRequest rings only the callee's devices that have not disabled
+// receiving calls; disabled sessions simply do not see the incoming call.
+func (r *Router) pushPhoneCallRequest(ctx context.Context, targetUserID int64, call domain.PhoneCall) int {
+	return r.pushUserMessageForAuthorizations(ctx, targetUserID, "phone call requested", r.phoneCallUpdates(ctx, call, targetUserID), func(a domain.Authorization) bool {
+		return !a.CallRequestsDisabled
+	})
+}
+
 // pushPhoneCallToDevice pushes phoneCall state to exactly one physical session.
 //
 // This is a fail-closed path: when the target anchor is missing, the session is disconnected, or

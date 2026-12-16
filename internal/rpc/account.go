@@ -281,9 +281,14 @@ func (r *Router) registerAccount(d *tlprofile.Dispatcher) {
 		if _, _, err := r.currentUserID(ctx); err != nil {
 			return nil, internalErr()
 		}
-		return r.onAccountGetDefaultEmojiStatuses(ctx, layerRequest.Hash)
+		// Recent-status history is not persisted separately; return an honest
+		// empty recent list rather than confusing it with the default catalog.
+		return &tg.AccountEmojiStatuses{Hash: 0, Statuses: []tg.EmojiStatusClass{}}, nil
 	})
 	registerRPC[*tg.AccountClearRecentEmojiStatusesRequest](d, tlprofile.SemanticMethodAccountClearRecentEmojiStatuses, func(ctx context.Context, layerRequest *tg.AccountClearRecentEmojiStatusesRequest) (any, error) {
+		if _, _, err := r.currentUserID(ctx); err != nil {
+			return nil, internalErr()
+		}
 		return true, nil
 	})
 	registerRPC[*tg.AccountUpdateEmojiStatusRequest](d, tlprofile.SemanticMethodAccountUpdateEmojiStatus, func(ctx context.Context, layerRequest *tg.AccountUpdateEmojiStatusRequest) (any, error) {
@@ -2141,21 +2146,24 @@ func (r *Router) tgAuthorization(loc geoip.Location, a domain.Authorization, cur
 		active = created
 	}
 	out := tg.Authorization{
-		Current:         a.AuthKeyID == currentAuthKeyID,
-		OfficialApp:     true,
-		PasswordPending: a.PasswordPending,
-		Hash:            a.Hash,
-		DeviceModel:     branding.UserVisibleText(a.DeviceModel, ""),
-		Platform:        branding.UserVisibleClientPlatform(a.Platform),
-		SystemVersion:   branding.UserVisibleText(a.SystemVersion, ""),
-		APIID:           a.APIID,
-		AppName:         branding.ClientAppName(a.Platform),
-		AppVersion:      branding.UserVisibleText(a.AppVersion, ""),
-		DateCreated:     created,
-		DateActive:      active,
-		IP:              a.IP,
-		Country:         authorizationLocationText(loc.Country),
-		Region:          authorizationLocationText(loc.Region),
+		Current:                   a.AuthKeyID == currentAuthKeyID,
+		OfficialApp:               true,
+		PasswordPending:           a.PasswordPending,
+		EncryptedRequestsDisabled: a.EncryptedRequestsDisabled,
+		CallRequestsDisabled:      a.CallRequestsDisabled,
+		Unconfirmed:               a.Unconfirmed,
+		Hash:                      a.Hash,
+		DeviceModel:               branding.UserVisibleText(a.DeviceModel, ""),
+		Platform:                  branding.UserVisibleClientPlatform(a.Platform),
+		SystemVersion:             branding.UserVisibleText(a.SystemVersion, ""),
+		APIID:                     a.APIID,
+		AppName:                   branding.ClientAppName(a.Platform),
+		AppVersion:                branding.UserVisibleText(a.AppVersion, ""),
+		DateCreated:               created,
+		DateActive:                active,
+		IP:                        a.IP,
+		Country:                   authorizationLocationText(loc.Country),
+		Region:                    authorizationLocationText(loc.Region),
 	}
 	// sim_bind_primary (Layer 237) marks the session that bound the account's
 	// primary SIM. Historical profiles drop the optional flag.

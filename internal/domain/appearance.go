@@ -9,6 +9,12 @@ var ErrWallPaperInvalid = errors.New("wallpaper invalid")
 // MaxSavedRingtones bounds the per-account saved notification sound list.
 const MaxSavedRingtones = 100
 
+// MaxSavedWallPapers bounds the per-account saved/installed wallpaper list.
+const MaxSavedWallPapers = 100
+
+// MaxCustomWallPapersPerCreator bounds uploaded wallpapers per account.
+const MaxCustomWallPapersPerCreator = 100
+
 // AccountWallPaperRef identifies a wallpaper saved or installed on an account.
 // Kind is one of custom (uploaded by a user), catalog (built-in catalog entry),
 // or nofile (a gradient/pattern wallpaper without a document).

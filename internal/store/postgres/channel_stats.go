@@ -3,11 +3,9 @@ package postgres
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
-	"strings"
 
 	"telesrv/internal/domain"
 )
@@ -29,6 +27,26 @@ func (s *ChannelStore) GetChannelStats(ctx context.Context, req domain.ChannelSt
 	}
 	skipDayBuckets := domain.ChannelStatsRollupsCoverPeriod(req.Period, rollups)
 	options := channelStatsBuildOptions{SkipDayBuckets: skipDayBuckets}
+	// Current-period rollups can carry the historical notification snapshot
+	// even when the previous period is not covered; avoid falling back to live
+	// notify_settings for an historical period in that case.
+	if skipDayBuckets && len(rollups) > 0 {
+		muteComplete := true
+		for _, rollup := range rollups {
+			if !rollup.MuteHistoryComplete {
+				muteComplete = false
+				break
+			}
+		}
+		if muteComplete {
+			options.MuteHistoryComplete = true
+			if last := rollups[len(rollups)-1]; last.EnabledNotifications != nil {
+				value := *last.EnabledNotifications
+				options.SkipNotifications = true
+				options.EnabledNotifications = &value
+			}
+		}
+	}
 	var periodAggregate domain.ChannelStatsRollupPeriodAggregate
 	hasPeriodAggregate := false
 	if skipDayBuckets {
@@ -89,11 +107,11 @@ func (s *ChannelStore) buildChannelStats(ctx context.Context, channel domain.Cha
 	days, dayIndex := newPGStatsDays(req.Period)
 	previousMin := req.Period.PreviousMinDate()
 
-	var activeMemberIDs []int64
 	var membership domain.ChannelMembershipReplay
+	var membershipEvents []domain.ChannelMemberEvent
 	if !options.SkipMembershipReplay {
 		var err error
-		membership, err = s.loadPGChannelMembershipStats(ctx, req, days)
+		membership, membershipEvents, err = s.loadPGChannelMembershipStats(ctx, req, days)
 		if err != nil {
 			return domain.ChannelStats{}, err
 		}
@@ -101,7 +119,6 @@ func (s *ChannelStore) buildChannelStats(ctx context.Context, channel domain.Cha
 			Current:  float64(membership.Current),
 			Previous: float64(membership.Previous),
 		}
-		activeMemberIDs = membership.ActiveUserIDs
 		for i := range days {
 			days[i].Members = membership.DayMembers[i]
 			days[i].NewMembers = membership.DayNew[i]
@@ -109,15 +126,11 @@ func (s *ChannelStore) buildChannelStats(ctx context.Context, channel domain.Cha
 		}
 	}
 	category := domain.ChannelNotifyScopeKind(channel)
-	var notifyUsers []int64
-	if !skipDayBuckets && !options.SkipMembershipReplay {
-		notifyUsers = membership.ActiveUserUnion()
-	}
 	muteComplete := options.MuteHistoryComplete
 	var muteEvents []domain.NotifySettingEvent
 	if !muteComplete {
 		var err error
-		muteComplete, muteEvents, err = s.loadPGNotifyHistory(ctx, req, channel.ID, category, notifyUsers)
+		muteComplete, muteEvents, err = s.loadPGNotifyHistory(ctx, req, channel.ID, category)
 		if err != nil {
 			return domain.ChannelStats{}, err
 		}
@@ -125,12 +138,15 @@ func (s *ChannelStore) buildChannelStats(ctx context.Context, channel domain.Cha
 	stats.MuteHistoryComplete = muteComplete
 	notifyResolvedFromHistory := false
 	if muteComplete && !skipDayBuckets {
-		mutedByDay := domain.MutedMembersByDay(membership, days, req.Period, req.ChannelID, category, muteEvents)
+		mutedByDay, err := s.loadPGMutedMembersByDay(ctx, req, channel.ID, category, days, membershipEvents, muteEvents)
+		if err != nil {
+			return domain.ChannelStats{}, err
+		}
 		for i := range days {
 			days[i].MutedMembers = mutedByDay[i]
 		}
 		if len(days) > 0 {
-			total := len(activeMemberIDs)
+			total := membership.Current
 			muted := mutedByDay[len(mutedByDay)-1]
 			if muted < 0 {
 				muted = 0
@@ -146,9 +162,10 @@ func (s *ChannelStore) buildChannelStats(ctx context.Context, channel domain.Cha
 		}
 	}
 
+	// Language aggregation always reads the bounded membership ledger baseline
+	// in SQL instead of shipping the full active-member ID array to PostgreSQL.
 	languageCounts := make(map[string]int)
-	if options.SkipMembershipReplay {
-		languageRows, err := s.db.Query(ctx, `
+	languageRows, err := s.db.Query(ctx, `
 WITH latest AS (
   SELECT DISTINCT ON (user_id) user_id, event_type
   FROM channel_member_events
@@ -157,50 +174,26 @@ WITH latest AS (
 )
 SELECT COALESCE(u.language_code, ''), count(*)::int
 FROM latest
-LEFT JOIN users u ON u.id = latest.user_id
+LEFT JOIN users u ON u.id = latest.user_id AND u.deleted_at IS NULL
 WHERE latest.event_type = 'join'
 GROUP BY COALESCE(u.language_code, '')`, req.ChannelID, req.Period.MaxDate)
-		if err != nil {
-			return domain.ChannelStats{}, fmt.Errorf("query channel stats languages from membership ledger: %w", err)
-		}
-		for languageRows.Next() {
-			var language string
-			var count int
-			if err := languageRows.Scan(&language, &count); err != nil {
-				languageRows.Close()
-				return domain.ChannelStats{}, err
-			}
-			languageCounts[language] += count
-		}
-		if err := languageRows.Err(); err != nil {
-			languageRows.Close()
-			return domain.ChannelStats{}, err
-		}
-		languageRows.Close()
-	} else if len(activeMemberIDs) > 0 {
-		languageRows, err := s.db.Query(ctx, `
-SELECT COALESCE(u.language_code, ''), count(*)::int
-FROM unnest($1::bigint[]) AS active(user_id)
-LEFT JOIN users u ON u.id = active.user_id
-GROUP BY COALESCE(u.language_code, '')`, activeMemberIDs)
-		if err != nil {
-			return domain.ChannelStats{}, fmt.Errorf("query channel stats languages: %w", err)
-		}
-		for languageRows.Next() {
-			var language string
-			var count int
-			if err := languageRows.Scan(&language, &count); err != nil {
-				languageRows.Close()
-				return domain.ChannelStats{}, err
-			}
-			languageCounts[language] += count
-		}
-		if err := languageRows.Err(); err != nil {
-			languageRows.Close()
-			return domain.ChannelStats{}, err
-		}
-		languageRows.Close()
+	if err != nil {
+		return domain.ChannelStats{}, fmt.Errorf("query channel stats languages from membership ledger: %w", err)
 	}
+	for languageRows.Next() {
+		var language string
+		var count int
+		if err := languageRows.Scan(&language, &count); err != nil {
+			languageRows.Close()
+			return domain.ChannelStats{}, err
+		}
+		languageCounts[language] += count
+	}
+	if err := languageRows.Err(); err != nil {
+		languageRows.Close()
+		return domain.ChannelStats{}, err
+	}
+	languageRows.Close()
 	stats.Languages = domain.BuildChannelStatsLanguages(languageCounts)
 
 	var currentMessages, previousMessages int
@@ -317,18 +310,72 @@ ORDER BY day`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
 		messageRows.Close()
 
 		kindsRows, err := s.db.Query(ctx, `
-SELECT (message_date / 86400) * 86400 AS day,
-       COALESCE(action::text, '{}')::text,
-       COALESCE(media::text, '{}')::text
-FROM channel_messages
-WHERE channel_id = $1 AND NOT deleted AND message_date >= $2 AND message_date < $3`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
+WITH classified AS (
+  SELECT (message_date / 86400) * 86400 AS day,
+         CASE
+           WHEN action IS NOT NULL AND btrim(COALESCE(action::text, '')) NOT IN ('', '{}', 'null') THEN 'service'
+           WHEN media IS NULL OR media = '{}'::jsonb OR COALESCE(media->>'kind', '') = '' THEN 'text'
+           WHEN media->>'kind' = 'photo' THEN 'photo'
+           WHEN media->>'kind' = 'poll' THEN 'poll'
+           WHEN media->>'kind' = 'story' THEN 'story'
+           WHEN media->>'kind' = 'web_page' THEN 'text'
+           WHEN media->>'kind' = 'document' AND (media->'document') IS NULL THEN 'other_media'
+           WHEN media->>'kind' = 'document' THEN (
+             CASE
+               WHEN EXISTS (
+                 SELECT 1 FROM jsonb_array_elements(COALESCE(media #> '{document,attributes}', '[]'::jsonb)) AS attr
+                 WHERE attr->>'kind' IN ('sticker', 'custom_emoji')
+               ) THEN 'sticker'
+               WHEN lower(COALESCE(media #>> '{document,mime_type}', '')) = 'video/mp4'
+                 AND EXISTS (
+                   SELECT 1 FROM jsonb_array_elements(COALESCE(media #> '{document,attributes}', '[]'::jsonb)) AS attr
+                   WHERE attr->>'kind' = 'animated'
+                 )
+                 AND EXISTS (
+                   SELECT 1 FROM jsonb_array_elements(COALESCE(media #> '{document,attributes}', '[]'::jsonb)) AS attr
+                   WHERE attr->>'kind' = 'video'
+                     AND COALESCE((attr->>'round_message')::boolean, false) = false
+                     AND COALESCE((attr->>'w')::int, 0) > 0
+                     AND COALESCE((attr->>'h')::int, 0) > 0
+                     AND COALESCE((attr->>'duration')::double precision, 0) > 0
+                 ) THEN 'gif'
+               WHEN EXISTS (
+                 SELECT 1 FROM jsonb_array_elements(COALESCE(media #> '{document,attributes}', '[]'::jsonb)) AS attr
+                 WHERE attr->>'kind' = 'audio'
+               ) THEN (
+                 CASE WHEN EXISTS (
+                   SELECT 1 FROM jsonb_array_elements(COALESCE(media #> '{document,attributes}', '[]'::jsonb)) AS attr
+                   WHERE attr->>'kind' = 'audio' AND COALESCE((attr->>'voice')::boolean, false)
+                 ) THEN 'voice' ELSE 'music' END
+               )
+               WHEN EXISTS (
+                 SELECT 1 FROM jsonb_array_elements(COALESCE(media #> '{document,attributes}', '[]'::jsonb)) AS attr
+                 WHERE attr->>'kind' = 'video'
+               ) THEN (
+                 CASE WHEN EXISTS (
+                   SELECT 1 FROM jsonb_array_elements(COALESCE(media #> '{document,attributes}', '[]'::jsonb)) AS attr
+                   WHERE attr->>'kind' = 'video' AND COALESCE((attr->>'round_message')::boolean, false)
+                 ) THEN 'round_video' ELSE 'video' END
+               )
+               ELSE 'file'
+             END
+           )
+           ELSE 'other_media'
+         END AS kind
+  FROM channel_messages
+  WHERE channel_id = $1 AND NOT deleted AND message_date >= $2 AND message_date < $3
+)
+SELECT day, kind, count(*)::int
+FROM classified
+GROUP BY day, kind
+ORDER BY day, kind`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
 		if err != nil {
 			return domain.ChannelStats{}, fmt.Errorf("query channel stats message kinds: %w", err)
 		}
 		for kindsRows.Next() {
-			var date int
-			var actionRaw, mediaRaw string
-			if err := kindsRows.Scan(&date, &actionRaw, &mediaRaw); err != nil {
+			var date, count int
+			var kind string
+			if err := kindsRows.Scan(&date, &kind, &count); err != nil {
 				kindsRows.Close()
 				return domain.ChannelStats{}, err
 			}
@@ -336,16 +383,7 @@ WHERE channel_id = $1 AND NOT deleted AND message_date >= $2 AND message_date < 
 			if !ok {
 				continue
 			}
-			msg := domain.ChannelMessage{}
-			if strings.TrimSpace(actionRaw) != "" && actionRaw != "{}" && actionRaw != "null" {
-				msg.Action = &domain.ChannelMessageAction{}
-			} else {
-				var media domain.MessageMedia
-				if err := json.Unmarshal([]byte(mediaRaw), &media); err == nil && !media.IsZero() {
-					msg.Media = &media
-				}
-			}
-			addPGStatsMessageKind(&days[i], domain.ChannelStatsMessageKind(msg))
+			addPGStatsMessageKindCount(&days[i], kind, count)
 		}
 		if err := kindsRows.Err(); err != nil {
 			kindsRows.Close()
@@ -571,7 +609,7 @@ GROUP BY hour`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
 			Total: options.EnabledNotifications.Total,
 		}
 	} else if !notifyResolvedFromHistory {
-		if err := s.populatePGChannelNotifications(ctx, req, channel, activeMemberIDs, &stats); err != nil {
+		if err := s.populatePGChannelNotifications(ctx, req, channel, &stats); err != nil {
 			return domain.ChannelStats{}, err
 		}
 	}
@@ -745,21 +783,21 @@ func (s *ChannelStore) populatePGChannelNotifications(
 	ctx context.Context,
 	req domain.ChannelStatsRequest,
 	channel domain.Channel,
-	activeMemberIDs []int64,
 	stats *domain.ChannelStats,
 ) error {
-	if len(activeMemberIDs) == 0 {
-		stats.EnabledNotifications = domain.StatsPercentValue{}
-		return nil
-	}
 	category := string(domain.NotifyScopeChats)
 	if channel.Broadcast {
 		category = string(domain.NotifyScopeBroadcasts)
 	}
 	var total, muted int
 	if err := s.db.QueryRow(ctx, `
-WITH active AS (
-  SELECT unnest($4::bigint[]) AS user_id
+WITH latest AS (
+  SELECT DISTINCT ON (user_id) user_id, event_type
+  FROM channel_member_events
+  WHERE channel_id = $1 AND event_date < $2
+  ORDER BY user_id, event_date DESC, id DESC
+), active AS (
+  SELECT user_id FROM latest WHERE event_type = 'join'
 )
 SELECT count(*)::int,
        count(*) FILTER (WHERE COALESCE(peer.mute_until, category.mute_until) IS NOT NULL
@@ -769,14 +807,14 @@ LEFT JOIN notify_settings peer
   ON peer.owner_user_id = a.user_id
  AND peer.scope_kind = 'peer'
  AND peer.peer_type = 'channel'
- AND peer.peer_id = $1
+ AND peer.peer_id = $4
  AND peer.topic_id = 0
 LEFT JOIN notify_settings category
   ON category.owner_user_id = a.user_id
- AND category.scope_kind = $2
+ AND category.scope_kind = $5
  AND category.peer_type = ''
  AND category.peer_id = 0
- AND category.topic_id = 0`, req.ChannelID, category, req.Period.MaxDate, activeMemberIDs).Scan(&total, &muted); err != nil {
+ AND category.topic_id = 0`, req.ChannelID, req.Period.MaxDate, req.Period.MaxDate-1, req.ChannelID, category).Scan(&total, &muted); err != nil {
 		return fmt.Errorf("query channel stats notifications: %w", err)
 	}
 	enabled := total - muted
@@ -792,7 +830,6 @@ func (s *ChannelStore) loadPGNotifyHistory(
 	req domain.ChannelStatsRequest,
 	channelID int64,
 	category domain.NotifyScopeKind,
-	activeUserIDs []int64,
 ) (bool, []domain.NotifySettingEvent, error) {
 	var historyStart int
 	var legacyPresent bool
@@ -805,21 +842,30 @@ WHERE id = 1`).Scan(&historyStart, &legacyPresent); err != nil {
 	if legacyPresent && req.Period.MinDate < historyStart {
 		return false, nil, nil
 	}
-	if len(activeUserIDs) == 0 {
-		return true, nil, nil
-	}
 	rows, err := s.db.Query(ctx, `
-SELECT owner_user_id, event_type, event_date, scope_kind, peer_type, peer_id, topic_id, mute_until
-FROM notify_setting_events
-WHERE owner_user_id = ANY($1::bigint[])
-  AND event_date < $2
-  AND event_type IN ('update', 'reset')
+WITH latest AS (
+  SELECT DISTINCT ON (user_id) user_id, event_type
+  FROM channel_member_events
+  WHERE channel_id = $1 AND event_date < $2
+  ORDER BY user_id, event_date DESC, id DESC
+), candidates AS (
+  SELECT user_id FROM latest WHERE event_type = 'join'
+  UNION
+  SELECT DISTINCT user_id
+  FROM channel_member_events
+  WHERE channel_id = $1 AND event_date >= $3 AND event_date < $2
+)
+SELECT n.owner_user_id, n.event_type, n.event_date, n.scope_kind, n.peer_type, n.peer_id, n.topic_id, n.mute_until
+FROM notify_setting_events n
+JOIN candidates c ON c.user_id = n.owner_user_id
+WHERE n.event_date < $2
+  AND n.event_type IN ('update', 'reset')
   AND (
-    event_type = 'reset'
-    OR (scope_kind = 'peer' AND peer_type = 'channel' AND peer_id = $3 AND topic_id = 0)
-    OR (scope_kind = $4 AND peer_type = '' AND peer_id = 0 AND topic_id = 0)
+    n.event_type = 'reset'
+    OR (n.scope_kind = 'peer' AND n.peer_type = 'channel' AND n.peer_id = $1 AND n.topic_id = 0)
+    OR (n.scope_kind = $4 AND n.peer_type = '' AND n.peer_id = 0 AND n.topic_id = 0)
   )
-ORDER BY owner_user_id, event_date, id`, activeUserIDs, req.Period.MaxDate, channelID, string(category))
+ORDER BY n.owner_user_id, n.event_date, n.id`, channelID, req.Period.MaxDate, req.Period.MinDate, string(category))
 	if err != nil {
 		return false, nil, fmt.Errorf("query notify setting history: %w", err)
 	}
@@ -860,32 +906,19 @@ func (s *ChannelStore) loadPGChannelMembershipStats(
 	ctx context.Context,
 	req domain.ChannelStatsRequest,
 	days []domain.ChannelStatsDay,
-) (domain.ChannelMembershipReplay, error) {
-	baselineRows, err := s.db.Query(ctx, `
-SELECT DISTINCT ON (user_id) user_id, event_type
-FROM channel_member_events
-WHERE channel_id = $1 AND event_date <= $2
-ORDER BY user_id, event_date DESC, id DESC`, req.ChannelID, req.Period.MinDate-1)
-	if err != nil {
-		return domain.ChannelMembershipReplay{}, fmt.Errorf("query channel stats membership baseline: %w", err)
+) (domain.ChannelMembershipReplay, []domain.ChannelMemberEvent, error) {
+	var baselineCount int
+	if err := s.db.QueryRow(ctx, `
+SELECT count(*)::int
+FROM (
+  SELECT DISTINCT ON (user_id) user_id, event_type
+  FROM channel_member_events
+  WHERE channel_id = $1 AND event_date < $2
+  ORDER BY user_id, event_date DESC, id DESC
+) latest
+WHERE event_type = 'join'`, req.ChannelID, req.Period.MinDate).Scan(&baselineCount); err != nil {
+		return domain.ChannelMembershipReplay{}, nil, fmt.Errorf("count channel stats membership baseline: %w", err)
 	}
-	baselineActive := make([]int64, 0)
-	for baselineRows.Next() {
-		var userID int64
-		var eventType string
-		if err := baselineRows.Scan(&userID, &eventType); err != nil {
-			baselineRows.Close()
-			return domain.ChannelMembershipReplay{}, err
-		}
-		if domain.ChannelMemberEventType(eventType) == domain.ChannelMemberEventJoin {
-			baselineActive = append(baselineActive, userID)
-		}
-	}
-	if err := baselineRows.Err(); err != nil {
-		baselineRows.Close()
-		return domain.ChannelMembershipReplay{}, err
-	}
-	baselineRows.Close()
 
 	eventRows, err := s.db.Query(ctx, `
 SELECT user_id, event_type, event_date, source_kind
@@ -893,7 +926,7 @@ FROM channel_member_events
 WHERE channel_id = $1 AND event_date >= $2 AND event_date < $3
 ORDER BY event_date, id`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
 	if err != nil {
-		return domain.ChannelMembershipReplay{}, fmt.Errorf("query channel stats membership events: %w", err)
+		return domain.ChannelMembershipReplay{}, nil, fmt.Errorf("query channel stats membership events: %w", err)
 	}
 	events := make([]domain.ChannelMemberEvent, 0)
 	for eventRows.Next() {
@@ -901,7 +934,7 @@ ORDER BY event_date, id`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
 		var eventType, source string
 		if err := eventRows.Scan(&event.UserID, &eventType, &event.Date, &source); err != nil {
 			eventRows.Close()
-			return domain.ChannelMembershipReplay{}, err
+			return domain.ChannelMembershipReplay{}, nil, err
 		}
 		event.Type = domain.ChannelMemberEventType(eventType)
 		event.Source = domain.ChannelMemberSource(source)
@@ -909,10 +942,97 @@ ORDER BY event_date, id`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
 	}
 	if err := eventRows.Err(); err != nil {
 		eventRows.Close()
-		return domain.ChannelMembershipReplay{}, err
+		return domain.ChannelMembershipReplay{}, nil, err
 	}
 	eventRows.Close()
-	return domain.ReplayChannelMembershipFromBaseline(baselineActive, events, req.Period, days), nil
+
+	// Replay only the state of users that appear in the bounded period event
+	// list. Baseline active members without period events contribute only to
+	// the scalar baseline count, so the query never materializes the full
+	// active-member set or per-day identity arrays.
+	periodUsers := make([]int64, 0)
+	seenUsers := make(map[int64]struct{})
+	for _, event := range events {
+		if event.UserID == 0 {
+			continue
+		}
+		if _, ok := seenUsers[event.UserID]; ok {
+			continue
+		}
+		seenUsers[event.UserID] = struct{}{}
+		periodUsers = append(periodUsers, event.UserID)
+	}
+	active := make(map[int64]struct{})
+	if len(periodUsers) > 0 {
+		baselineRows, err := s.db.Query(ctx, `
+SELECT DISTINCT ON (user_id) user_id, event_type
+FROM channel_member_events
+WHERE channel_id = $1 AND user_id = ANY($2::bigint[]) AND event_date < $3
+ORDER BY user_id, event_date DESC, id DESC`, req.ChannelID, periodUsers, req.Period.MinDate)
+		if err != nil {
+			return domain.ChannelMembershipReplay{}, nil, fmt.Errorf("query channel stats membership baseline states: %w", err)
+		}
+		for baselineRows.Next() {
+			var userID int64
+			var eventType string
+			if err := baselineRows.Scan(&userID, &eventType); err != nil {
+				baselineRows.Close()
+				return domain.ChannelMembershipReplay{}, nil, err
+			}
+			if domain.ChannelMemberEventType(eventType) == domain.ChannelMemberEventJoin {
+				active[userID] = struct{}{}
+			}
+		}
+		if err := baselineRows.Err(); err != nil {
+			baselineRows.Close()
+			return domain.ChannelMembershipReplay{}, nil, err
+		}
+		baselineRows.Close()
+	}
+
+	activeCount := baselineCount
+	out := domain.ChannelMembershipReplay{
+		Previous:   baselineCount,
+		DayMembers: make([]int, len(days)),
+		DayNew:     make([]int, len(days)),
+		DaySources: make([][]domain.ChannelStatsSourceCount, len(days)),
+	}
+	eventIdx := 0
+	for i := range days {
+		dayEnd := days[i].Date + 86400 - 1
+		if dayEnd >= req.Period.MaxDate {
+			dayEnd = req.Period.MaxDate - 1
+		}
+		var sources map[domain.ChannelMemberSource]int
+		for eventIdx < len(events) && events[eventIdx].Date <= dayEnd {
+			event := events[eventIdx]
+			eventIdx++
+			if event.Date < req.Period.MinDate || event.Date >= req.Period.MaxDate || event.UserID == 0 {
+				continue
+			}
+			switch {
+			case event.Type == domain.ChannelMemberEventJoin:
+				if _, exists := active[event.UserID]; !exists {
+					active[event.UserID] = struct{}{}
+					activeCount++
+				}
+				out.DayNew[i]++
+				if sources == nil {
+					sources = make(map[domain.ChannelMemberSource]int)
+				}
+				sources[domain.NormalizeChannelMemberSource(event.Source)]++
+			case event.Type.IsExit():
+				if _, exists := active[event.UserID]; exists {
+					delete(active, event.UserID)
+					activeCount--
+				}
+			}
+		}
+		out.DayMembers[i] = activeCount
+		out.DaySources[i] = domain.BuildChannelStatsSources(sources)
+	}
+	out.Current = activeCount
+	return out, events, nil
 }
 
 func (s *ChannelStore) GetChannelMessageStats(ctx context.Context, req domain.ChannelMessageStatsRequest) (domain.ChannelMessageStats, error) {
@@ -1116,13 +1236,20 @@ func addPGStatsReactionList(list *[]domain.StatsReactionCount, reaction domain.M
 }
 
 func addPGStatsMessageKind(day *domain.ChannelStatsDay, kind string) {
+	addPGStatsMessageKindCount(day, kind, 1)
+}
+
+func addPGStatsMessageKindCount(day *domain.ChannelStatsDay, kind string, count int) {
+	if count <= 0 {
+		return
+	}
 	for i := range day.MessageKinds {
 		if day.MessageKinds[i].Kind == kind {
-			day.MessageKinds[i].Count++
+			day.MessageKinds[i].Count += count
 			return
 		}
 	}
-	day.MessageKinds = append(day.MessageKinds, domain.StatsMessageKindCount{Kind: kind, Count: 1})
+	day.MessageKinds = append(day.MessageKinds, domain.StatsMessageKindCount{Kind: kind, Count: count})
 }
 
 func sortPGStatsReactions(days []domain.ChannelStatsDay) {

@@ -215,6 +215,60 @@ func (s *StarsStore) PaidMessagesChannelRevenue(_ context.Context, payerUserID, 
 	return total, nil
 }
 
+// ChargePrivatePaidMessage debits the sender, credits the recipient creator
+// share, and appends both paid_message ledger rows under one lock, matching
+// chargePaidMessageStarsTx in the PostgreSQL store.
+func (s *StarsStore) ChargePrivatePaidMessage(_ context.Context, senderUserID, recipientUserID, amount int64, date int) (*domain.PaidStarsCharge, error) {
+	if senderUserID == 0 || recipientUserID == 0 || senderUserID == recipientUserID || amount <= 0 {
+		return nil, domain.ErrStarsInvalidAmount
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sender := s.states[senderUserID]
+	if sender == nil || sender.balance < amount {
+		return nil, domain.ErrStarsInsufficient
+	}
+	sender.balance -= amount
+	s.appendTxn(sender, senderUserID, -amount, domain.StarsReasonPaidMessage,
+		domain.Peer{Type: domain.PeerTypeUser, ID: recipientUserID}, date, "Paid message", "")
+	credited := amount * domain.PaidMessagesChannelCommissionPermille / 1000
+	recipient := s.states[recipientUserID]
+	if recipient == nil {
+		recipient = &starsState{}
+		s.states[recipientUserID] = recipient
+	}
+	recipient.balance += credited
+	if credited > 0 {
+		s.appendTxn(recipient, recipientUserID, credited, domain.StarsReasonPaidMessage,
+			domain.Peer{Type: domain.PeerTypeUser, ID: senderUserID}, date, "Paid message", "")
+	}
+	return &domain.PaidStarsCharge{
+		Amount:           amount,
+		SenderBalance:    sender.balance,
+		RecipientBalance: recipient.balance,
+	}, nil
+}
+
+// ChargeChannelPaidMessage debits the sender for a paid monoforum message
+// against the parent broadcast channel. The channel balance itself lives in
+// ChannelStore.channelStarsBalances; this method records the debit ledger row
+// that PaidMessagesChannelRevenue derives the creator share from.
+func (s *StarsStore) ChargeChannelPaidMessage(_ context.Context, senderUserID, channelID, amount int64, date int) (domain.StarsBalance, error) {
+	if senderUserID == 0 || channelID == 0 || amount <= 0 {
+		return domain.StarsBalance{}, domain.ErrStarsInvalidAmount
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sender := s.states[senderUserID]
+	if sender == nil || sender.balance < amount {
+		return domain.StarsBalance{}, domain.ErrStarsInsufficient
+	}
+	sender.balance -= amount
+	s.appendTxn(sender, senderUserID, -amount, domain.StarsReasonPaidMessage,
+		domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}, date, "Paid message", "")
+	return domain.StarsBalance{UserID: senderUserID, Balance: sender.balance, Granted: sender.granted}, nil
+}
+
 func (s *StarsStore) appendTxn(st *starsState, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) {
 	s.nextID++
 	st.txns = append(st.txns, domain.StarsTransaction{

@@ -3,6 +3,8 @@ package rpc
 import (
 	"context"
 	"errors"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/iamxvbaba/td/tg"
 	"go.uber.org/zap"
@@ -14,6 +16,22 @@ import (
 // Core RPCs for supergroup voice chats (group calls). The signaling source of truth is
 // GroupCallStore (monotonic version); the media plane goes through deps.SFU (M0 is Disabled: pure
 // signaling, so the client staying in Connecting is expected).
+
+const maxGroupCallTitleLength = 128
+
+// normalizeGroupCallTitle trims a call title and validates UTF-8/rune bounds.
+// Empty titles are allowed by the caller where the TL contract supplies a
+// channel-title default (createGroupCall); editGroupCallTitle requires non-empty.
+func normalizeGroupCallTitle(raw string) (string, bool) {
+	if !utf8.ValidString(raw) {
+		return "", false
+	}
+	title := strings.TrimSpace(raw)
+	if utf8.RuneCountInString(title) > maxGroupCallTitleLength {
+		return "", false
+	}
+	return title, true
+}
 
 // groupCallErr maps domain group-call errors to RPC_ERROR.
 func groupCallErr(err error) error {
@@ -277,7 +295,17 @@ func (r *Router) onPhoneCreateGroupCall(ctx context.Context, req *tg.PhoneCreate
 	// stream mode, if TDesktop finds the self row not force-muted it does `Rejoin after unforcemute`
 	// every 3s, causing an infinite loop.
 	joinMuted := !view.Channel.Megagroup || req.RtmpStream
-	call, err := r.deps.GroupCalls.Create(ctx, view.Channel.ID, userID, req.Title, req.RtmpStream, joinMuted, scheduleDate, now)
+	title, validTitle := normalizeGroupCallTitle(req.Title)
+	if !validTitle {
+		return nil, titleInvalidErr()
+	}
+	if title == "" {
+		title = view.Channel.Title
+	}
+	if title == "" {
+		return nil, titleInvalidErr()
+	}
+	call, err := r.deps.GroupCalls.Create(ctx, view.Channel.ID, userID, title, req.RtmpStream, joinMuted, scheduleDate, now)
 	if err != nil {
 		return nil, groupCallErr(err)
 	}
@@ -338,7 +366,13 @@ func (r *Router) onPhoneJoinGroupCall(ctx context.Context, req *tg.PhoneJoinGrou
 	if scope.call.RtmpStream {
 		return r.joinRtmpGroupCall(ctx, scope, req)
 	}
-	joinAsChannelID, err := r.groupCallJoinAsChannelID(scope, req.JoinAs)
+	joinAs := req.JoinAs
+	if joinAs == nil {
+		if saved, ok := r.groupCallDefaultJoinAs(ctx, scope.userID, scope.channel.ID); ok {
+			joinAs = tgPeerClassFromSavedJoinAs(saved)
+		}
+	}
+	joinAsChannelID, err := r.groupCallJoinAsChannelID(scope, joinAs)
 	if err != nil {
 		return nil, err
 	}

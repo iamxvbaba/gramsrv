@@ -112,6 +112,12 @@ func TestSetBotScopedCommandsAndMenuButtonOverride(t *testing.T) {
 	if _, err := svc.SetBotMenuButtonForUser(ctx, bot.ID, 0, override); err != domain.ErrBotMenuButtonInvalid {
 		t.Fatalf("zero user menu err = %v", err)
 	}
+	if _, err := svc.SetBotMenuButtonForUser(ctx, bot.ID, 999999999, override); err != domain.ErrBotMenuButtonUserInvalid {
+		t.Fatalf("unknown user menu set err = %v, want ErrBotMenuButtonUserInvalid", err)
+	}
+	if _, err := svc.GetBotMenuButtonForUser(ctx, bot.ID, 999999999); err != domain.ErrBotMenuButtonUserInvalid {
+		t.Fatalf("unknown user menu get err = %v, want ErrBotMenuButtonUserInvalid", err)
+	}
 }
 
 func TestSetBotInfoFields(t *testing.T) {

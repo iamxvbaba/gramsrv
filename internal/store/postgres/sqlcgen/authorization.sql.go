@@ -19,7 +19,7 @@ func (q *Queries) DeleteAuthorization(ctx context.Context, authKeyID int64) erro
 }
 
 const getAuthorizationByAuthKey = `-- name: GetAuthorizationByAuthKey :one
-SELECT auth_key_id, user_id, hash, layer, device_model, platform, system_version, api_id, app_version, ip, created_at, active_at, password_pending FROM authorizations WHERE auth_key_id = $1
+SELECT auth_key_id, user_id, hash, layer, device_model, platform, system_version, api_id, app_version, ip, created_at, active_at, password_pending, encrypted_requests_disabled, call_requests_disabled, unconfirmed, session_ttl_days FROM authorizations WHERE auth_key_id = $1
 `
 
 func (q *Queries) GetAuthorizationByAuthKey(ctx context.Context, authKeyID int64) (Authorization, error) {
@@ -39,12 +39,17 @@ func (q *Queries) GetAuthorizationByAuthKey(ctx context.Context, authKeyID int64
 		&i.CreatedAt,
 		&i.ActiveAt,
 		&i.PasswordPending,
+		&i.EncryptedRequestsDisabled,
+		&i.CallRequestsDisabled,
+		&i.Unconfirmed,
+		&i.SessionTtlDays,
 	)
 	return i, err
 }
 
 const listAuthorizationsByUser = `-- name: ListAuthorizationsByUser :many
-SELECT auth_key_id, user_id, hash, layer, device_model, platform, system_version, api_id, app_version, ip, created_at, active_at, password_pending FROM authorizations
+SELECT auth_key_id, user_id, hash, layer, device_model, platform, system_version, api_id, app_version, ip, created_at, active_at, password_pending, encrypted_requests_disabled, call_requests_disabled, unconfirmed, session_ttl_days
+FROM authorizations
 WHERE user_id = $1
 ORDER BY active_at DESC, auth_key_id DESC
 `
@@ -72,6 +77,10 @@ func (q *Queries) ListAuthorizationsByUser(ctx context.Context, userID int64) ([
 			&i.CreatedAt,
 			&i.ActiveAt,
 			&i.PasswordPending,
+			&i.EncryptedRequestsDisabled,
+			&i.CallRequestsDisabled,
+			&i.Unconfirmed,
+			&i.SessionTtlDays,
 		); err != nil {
 			return nil, err
 		}

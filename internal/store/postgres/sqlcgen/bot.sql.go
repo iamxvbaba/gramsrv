@@ -76,6 +76,17 @@ func (q *Queries) CanBotSendMessage(ctx context.Context, arg CanBotSendMessagePa
 	return exists, err
 }
 
+const countBotMenuButtonOverrides = `-- name: CountBotMenuButtonOverrides :one
+SELECT count(*)::int FROM bot_menu_button_overrides WHERE bot_user_id = $1
+`
+
+func (q *Queries) CountBotMenuButtonOverrides(ctx context.Context, botUserID int64) (int32, error) {
+	row := q.db.QueryRow(ctx, countBotMenuButtonOverrides, botUserID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countBotsByOwner = `-- name: CountBotsByOwner :one
 SELECT COUNT(*) FROM bots WHERE owner_user_id = $1 AND bot_user_id <> owner_user_id
 `

@@ -35,6 +35,15 @@ type StarsStore interface {
 	PaidMessagesChannelRevenue(ctx context.Context, payerUserID, channelID int64) (int64, error)
 }
 
+// PaidMessageChargeStore is an optional StarsStore capability used by the
+// memory backend so paid private/channel sends update the same ledger that
+// PaidMessagesRevenue and PaidMessagesChannelRevenue query. PostgreSQL records
+// these rows inside the message send transaction directly.
+type PaidMessageChargeStore interface {
+	ChargePrivatePaidMessage(ctx context.Context, senderUserID, recipientUserID, amount int64, date int) (*domain.PaidStarsCharge, error)
+	ChargeChannelPaidMessage(ctx context.Context, senderUserID, channelID, amount int64, date int) (domain.StarsBalance, error)
+}
+
 // StarsPurchaseStore owns fiat self-topup, friend-gift and giveaway-launch
 // aggregates. Successful settlement commits the affected ledger/message box
 // atomically; exact form retries return the original receipt.

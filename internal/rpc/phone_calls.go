@@ -106,10 +106,11 @@ func (r *Router) onPhoneRequestCall(ctx context.Context, req *tg.PhoneRequestCal
 	if err != nil {
 		return nil, phoneCallErr(err)
 	}
-	// Push to all the callee's online devices. sent==0 (callee fully offline) is not an error: the
-	// caller's client times out on its own at callReceiveTimeoutMs(20s) and discards (missed), and
-	// the server-side fallback timeout wraps it up.
-	r.pushPhoneCall(ctx, call.ParticipantID, call, "phone call requested")
+	// Push to the callee's online devices that still accept calls. sent==0 (callee
+	// offline or all devices disabled call requests) is not an error: the caller's
+	// client times out on its own at callReceiveTimeoutMs(20s) and discards (missed),
+	// and the server-side fallback timeout wraps it up.
+	r.pushPhoneCallRequest(ctx, call.ParticipantID, call)
 	return &tg.PhonePhoneCall{
 		PhoneCall: tgPhoneCallForViewer(call, callerID),
 		Users:     r.tgUsersForIDs(ctx, callerID, []int64{call.AdminID, call.ParticipantID}),
@@ -123,6 +124,9 @@ func (r *Router) onPhoneReceivedCall(ctx context.Context, peer tg.InputPhoneCall
 	userID, err := r.phoneRequireUser(ctx)
 	if err != nil {
 		return false, err
+	}
+	if _, callsDisabled := r.currentAuthorizationSettings(ctx); callsDisabled {
+		return false, userPrivacyRestrictedErr()
 	}
 	call, transitioned, err := r.deps.Phone.ReceivedCall(ctx, userID, peer.ID, peer.AccessHash)
 	if err != nil {
@@ -157,6 +161,9 @@ func (r *Router) onPhoneAcceptCall(ctx context.Context, req *tg.PhoneAcceptCallR
 	userID, err := r.phoneRequireUser(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if _, callsDisabled := r.currentAuthorizationSettings(ctx); callsDisabled {
+		return nil, userPrivacyRestrictedErr()
 	}
 	call, err := r.deps.Phone.AcceptCall(ctx, userID, req.Peer.ID, req.Peer.AccessHash,
 		req.GB, phoneCallProtocolFromTL(req.Protocol), sessionRefFrom(ctx))

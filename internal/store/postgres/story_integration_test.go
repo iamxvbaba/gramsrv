@@ -874,6 +874,33 @@ func TestStoryStoreViewsAndReactionPostgres(t *testing.T) {
 	}
 }
 
+func TestStoryStoreSetReactionClearWithoutViewPostgres(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	owner, viewer := createStoryTestUsers(t, ctx, pool)
+	store := NewStoryStore(pool)
+	ownerPeer := domain.Peer{Type: domain.PeerTypeUser, ID: owner.ID}
+	if _, err := store.UpsertStory(ctx, domain.UpsertStoryRequest{Story: domain.Story{
+		Owner: ownerPeer, ID: 1, Date: 1700000300, ExpireDate: 1700001000, Public: true,
+	}}); err != nil {
+		t.Fatalf("upsert story: %v", err)
+	}
+	res, err := store.SetReaction(ctx, viewer.ID, ownerPeer, 1, nil, 1700000305)
+	if err != nil {
+		t.Fatalf("clear without view: %v", err)
+	}
+	if res.Changed || res.Story.Views.ViewsCount != 0 || res.Story.Views.ReactionsCount != 0 {
+		t.Fatalf("clear without view result = %+v, want unchanged story with no view", res)
+	}
+	views, err := store.ListStoryViews(ctx, domain.StoryViewListRequest{ViewerUserID: owner.ID, Owner: ownerPeer, StoryID: 1, Limit: 10})
+	if err != nil {
+		t.Fatalf("list story views: %v", err)
+	}
+	if views.Count != 0 || views.ViewsCount != 0 || views.ReactionsCount != 0 || len(views.Views) != 0 {
+		t.Fatalf("views after no-op clear = %+v, want no fabricated view row", views)
+	}
+}
+
 func TestStoryStoreExpiredUnpinnedStoriesDoNotAcceptNewInteractionsPostgres(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()

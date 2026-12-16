@@ -192,19 +192,23 @@ func replayChannelMembershipPeriod(
 		DayActiveUserIDs: make([][]int64, len(days)),
 	}
 	eventIdx := 0
+	var activeIDs []int64
 	for i := range days {
 		dayEnd := days[i].Date + 86400 - 1
 		if dayEnd >= period.MaxDate {
 			dayEnd = period.MaxDate - 1
 		}
 		var sources map[ChannelMemberSource]int
+		changed := false
 		for eventIdx < len(events) && events[eventIdx].Date <= dayEnd {
 			event := events[eventIdx]
 			eventIdx++
 			if event.Date < period.MinDate || event.Date >= period.MaxDate {
 				continue
 			}
-			applyChannelMembershipEvent(active, event)
+			if applyChannelMembershipEvent(active, event) {
+				changed = true
+			}
 			if event.Type == ChannelMemberEventJoin {
 				out.DayNew[i]++
 				if sources == nil {
@@ -215,30 +219,40 @@ func replayChannelMembershipPeriod(
 		}
 		out.DayMembers[i] = len(active)
 		out.DaySources[i] = BuildChannelStatsSources(sources)
-		activeIDs := make([]int64, 0, len(active))
-		for userID := range active {
-			activeIDs = append(activeIDs, userID)
+		if changed || activeIDs == nil {
+			activeIDs = make([]int64, 0, len(active))
+			for userID := range active {
+				activeIDs = append(activeIDs, userID)
+			}
+			sort.Slice(activeIDs, func(a, b int) bool { return activeIDs[a] < activeIDs[b] })
 		}
-		sort.Slice(activeIDs, func(a, b int) bool { return activeIDs[a] < activeIDs[b] })
+		// Reuse the previous sorted slice for unchanged days instead of allocating
+		// and sorting an identical identity list for every day of the period.
 		out.DayActiveUserIDs[i] = activeIDs
 	}
 	out.Current = len(active)
-	out.ActiveUserIDs = make([]int64, 0, len(active))
-	for userID := range active {
-		out.ActiveUserIDs = append(out.ActiveUserIDs, userID)
-	}
-	sort.Slice(out.ActiveUserIDs, func(i, j int) bool { return out.ActiveUserIDs[i] < out.ActiveUserIDs[j] })
+	out.ActiveUserIDs = append([]int64(nil), activeIDs...)
 	return out
 }
 
-func applyChannelMembershipEvent(active map[int64]struct{}, event ChannelMemberEvent) {
+func applyChannelMembershipEvent(active map[int64]struct{}, event ChannelMemberEvent) bool {
 	if event.UserID == 0 {
-		return
+		return false
 	}
 	switch {
 	case event.Type == ChannelMemberEventJoin:
+		if _, exists := active[event.UserID]; exists {
+			return false
+		}
 		active[event.UserID] = struct{}{}
+		return true
 	case event.Type.IsExit():
+		if _, exists := active[event.UserID]; !exists {
+			return false
+		}
 		delete(active, event.UserID)
+		return true
+	default:
+		return false
 	}
 }

@@ -699,6 +699,9 @@ func domainInlineWebDocument(input tg.InputWebDocument) (*domain.BotInlineWebDoc
 	if !validInlineWebMime(input.MimeType) {
 		return nil, webDocumentMimeInvalidErr()
 	}
+	if err := validateDocumentAttributeMaskCoords(input.Attributes); err != nil {
+		return nil, webDocumentInvalidErr()
+	}
 	return &domain.BotInlineWebDocument{
 		URL:        input.URL,
 		AccessHash: randomNonZeroInt64(),

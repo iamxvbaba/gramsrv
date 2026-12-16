@@ -500,6 +500,7 @@ func (r *Router) validateLayerRPCWrappers(ctx context.Context, request tlprofile
 		switch wrapper.Semantic() {
 		case tlprofile.SemanticMethodInvokeWithLayer,
 			tlprofile.SemanticMethodInvokeWithMessagesRange,
+			tlprofile.SemanticMethodInvokeWithApnsSecret,
 			tlprofile.SemanticMethodInvokeWithoutUpdates,
 			tlprofile.SemanticMethodInitConnection,
 			tlprofile.SemanticMethodInvokeAfterMsg,

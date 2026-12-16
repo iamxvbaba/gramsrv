@@ -58,10 +58,23 @@ func (r *Router) RevokeBotSessions(ctx context.Context, botUserID int64) error {
 // guaranteed delivery is not required. The fan-out is bounded: only the first
 // maxBotCommandsPushPeers user peers from the bot's dialog list, then filtered by the online
 // snapshot; the over-cap portion falls back to the version bump (a deliberate trade-off).
+// InvalidateBotProfileProjection drops the RPC-layer projections embedding
+// bot metadata (userFull bot_info and channelFull bot lists). Bot API profile
+// and menu-button writes go through app/bots without hitting the MTProto RPC
+// handlers, so the service calls this hook directly after committing.
+func (r *Router) InvalidateBotProfileProjection(botUserID int64) {
+	if r == nil || botUserID == 0 {
+		return
+	}
+	r.invalidateChannelFullBotInfoCache()
+	r.invalidateRPCProjectionForUser(botUserID)
+}
+
 func (r *Router) PushBotCommandsChanged(ctx context.Context, botUserID int64, commands []domain.BotCommand) {
 	if r.deps.Dialogs == nil || r.deps.Sessions == nil || botUserID == 0 {
 		return
 	}
+	r.InvalidateBotProfileProjection(botUserID)
 	// Copy the command slice: the caller (service) may reuse the underlying array.
 	cmds := append([]domain.BotCommand(nil), commands...)
 	go r.pushBotCommandsChanged(context.WithoutCancel(ctx), botUserID, cmds)
@@ -79,6 +92,14 @@ func (r *Router) PushBotScopedCommandsChanged(ctx context.Context, botUserID int
 	if !ok {
 		return
 	}
+	// updateBotCommands carries no language_code. Pushing a localized bucket
+	// would overwrite every online client's currently active locale; those
+	// clients re-read their matching bucket via the bumped bot_info_version.
+	if normalized.LangCode != "" {
+		r.InvalidateBotProfileProjection(botUserID)
+		return
+	}
+	r.InvalidateBotProfileProjection(botUserID)
 	cmds := append([]domain.BotCommand(nil), commands...)
 	go r.pushBotScopedCommandsChanged(context.WithoutCancel(ctx), botUserID, normalized, cmds)
 }

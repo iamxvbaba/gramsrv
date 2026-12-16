@@ -398,9 +398,19 @@ func (s *Service) invalidateBotProfileCache(botUserID int64) {
 	}
 }
 
+type botProjectionInvalidator interface {
+	InvalidateBotProfileProjection(botUserID int64)
+}
+
 func (s *Service) invalidateBotReadCaches(ctx context.Context, botUserID int64) {
 	s.invalidateBotProfileCache(botUserID)
 	s.invalidateUserCache(ctx, botUserID)
+	// Bot API writes go through this service directly (not the MTProto RPC
+	// handlers), so it must also drop the RPC-layer userFull/channelFull
+	// projection caches that embed bot_info commands/menu buttons/profile flags.
+	if invalidator, ok := s.hooks.(botProjectionInvalidator); ok {
+		invalidator.InvalidateBotProfileProjection(botUserID)
+	}
 }
 
 // InvalidateBotProfileReadModel lets ReadModelChangeListener invalidate this process's bot profile cache
@@ -952,6 +962,9 @@ func (s *Service) SetBotMenuButtonForUser(ctx context.Context, botUserID, userID
 	if userID <= 0 {
 		return 0, domain.ErrBotMenuButtonInvalid
 	}
+	if err := s.validateBotMenuButtonTargetUser(ctx, userID); err != nil {
+		return 0, err
+	}
 	button, err := normalizeBotMenuButton(button)
 	if err != nil {
 		return 0, err
@@ -976,7 +989,7 @@ func normalizeBotMenuButton(button domain.BotMenuButton) (domain.BotMenuButton, 
 	case domain.BotMenuButtonWebView:
 		button.Text = strings.TrimSpace(button.Text)
 		button.URL = strings.TrimSpace(button.URL)
-		if button.Text == "" || len(button.Text) > domain.MaxBotMenuButtonTextLen ||
+		if button.Text == "" || utf8.RuneCountInString(button.Text) > domain.MaxBotMenuButtonTextLen ||
 			button.URL == "" || len(button.URL) > domain.MaxBotMenuButtonURLLen {
 			return domain.BotMenuButton{}, domain.ErrBotMenuButtonInvalid
 		}
@@ -997,8 +1010,23 @@ func (s *Service) GetBotMenuButton(ctx context.Context, botUserID int64) (domain
 	return s.GetBotMenuButtonForUser(ctx, botUserID, 0)
 }
 
+func (s *Service) validateBotMenuButtonTargetUser(ctx context.Context, userID int64) error {
+	if s.users == nil {
+		return nil
+	}
+	u, found, err := s.users.ByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if !found || u.ID <= 0 || u.Deleted {
+		return domain.ErrBotMenuButtonUserInvalid
+	}
+	return nil
+}
+
 // GetBotMenuButtonForUser returns the per-user override when one exists, else the
-// bot's global menu button. userID==0 resolves the global button.
+// bot's global menu button. userID==0 resolves the global button; a positive
+// target must name an existing, non-deleted user.
 func (s *Service) GetBotMenuButtonForUser(ctx context.Context, botUserID, userID int64) (domain.BotMenuButton, error) {
 	profile, found, err := s.botProfile(ctx, botUserID)
 	if err != nil {
@@ -1008,6 +1036,9 @@ func (s *Service) GetBotMenuButtonForUser(ctx context.Context, botUserID, userID
 		return domain.BotMenuButton{}, domain.ErrBotNotFound
 	}
 	if userID > 0 {
+		if err := s.validateBotMenuButtonTargetUser(ctx, userID); err != nil {
+			return domain.BotMenuButton{}, err
+		}
 		if button, ok, err := s.bots.GetBotMenuButtonForUser(ctx, botUserID, userID); err != nil {
 			return domain.BotMenuButton{}, err
 		} else if ok {

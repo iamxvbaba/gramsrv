@@ -48,8 +48,9 @@ func (s *Service) ListPollVotes(ctx context.Context, req domain.PollVotesListReq
 	return s.polls.ListPollVotes(ctx, req)
 }
 
-// AddPollOption appends an answer option to an open-answers poll.
-func (s *Service) AddPollOption(ctx context.Context, pollID int64, option []byte) (domain.PollDefinition, error) {
+// AddPollOption appends an answer option (with its display metadata and author)
+// to an open-answers poll at the supplied clock date.
+func (s *Service) AddPollOption(ctx context.Context, pollID int64, answer domain.MessagePollAnswer, date int) (domain.PollDefinition, error) {
 	if s == nil || s.polls == nil {
 		return domain.PollDefinition{}, domain.ErrPollNotFound
 	}
@@ -57,11 +58,15 @@ func (s *Service) AddPollOption(ctx context.Context, pollID int64, option []byte
 	if !ok {
 		return domain.PollDefinition{}, domain.ErrPollInvalid
 	}
-	return storeSvc.AddPollOption(ctx, pollID, option)
+	if len(answer.Option) == 0 {
+		return domain.PollDefinition{}, domain.ErrPollInvalid
+	}
+	return storeSvc.AddPollOption(ctx, pollID, answer, date)
 }
 
-// RemovePollOption removes an answer option from an open-answers poll.
-func (s *Service) RemovePollOption(ctx context.Context, pollID int64, option []byte) (domain.PollDefinition, error) {
+// RemovePollOption removes an answer option from an open-answers poll and
+// records vote/retract events for affected voters at date.
+func (s *Service) RemovePollOption(ctx context.Context, pollID int64, option []byte, date int) (domain.PollDefinition, error) {
 	if s == nil || s.polls == nil {
 		return domain.PollDefinition{}, domain.ErrPollNotFound
 	}
@@ -69,7 +74,7 @@ func (s *Service) RemovePollOption(ctx context.Context, pollID int64, option []b
 	if !ok {
 		return domain.PollDefinition{}, domain.ErrPollInvalid
 	}
-	return storeSvc.RemovePollOption(ctx, pollID, option)
+	return storeSvc.RemovePollOption(ctx, pollID, option, date)
 }
 
 // GetPollVotesReadDate returns the account's poll-vote read boundary for a peer.

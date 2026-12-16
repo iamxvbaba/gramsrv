@@ -666,16 +666,12 @@ func (r *Router) onMessagesSearchSentMedia(ctx context.Context, req *tg.Messages
 			domain.MediaCategoryFile, domain.MediaCategoryMusic, domain.MediaCategoryVoice,
 			domain.MediaCategoryRoundVideo, domain.MediaCategoryURL, domain.MediaCategoryPoll,
 		}
-	}
-	if len(mediaCategories) == 0 && !musicOnly {
-		return &tg.MessagesMessages{}, nil
-	}
-	if messagesSearchFilterChatPhotos(req.Filter) {
-		return &tg.MessagesMessages{}, nil
+	} else if len(mediaCategories) == 0 {
+		return nil, filterNotSupportedErr()
 	}
 	limit := req.Limit
 	if limit == 0 {
-		limit = domain.MaxChannelGlobalSearchLimit
+		limit = domain.MaxSearchSentMediaLimit
 	}
 	if limit > domain.MaxSearchSentMediaLimit {
 		limit = domain.MaxSearchSentMediaLimit

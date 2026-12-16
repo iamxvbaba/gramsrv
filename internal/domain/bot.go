@@ -56,8 +56,12 @@ var (
 	ErrBotCommandInvalid = errors.New("bot command invalid")
 	// ErrBotInfoInvalid means setBotInfo's name/about/description is out of bounds.
 	ErrBotInfoInvalid = errors.New("bot info invalid")
-	// ErrBotMenuButtonInvalid means the menu button text/URL is invalid.
+	// ErrBotMenuButtonInvalid means the menu button text/URL is invalid or the
+	// per-bot override limit was exceeded.
 	ErrBotMenuButtonInvalid = errors.New("bot menu button invalid")
+	// ErrBotMenuButtonUserInvalid means a per-user menu button target is not an
+	// existing, non-deleted user.
+	ErrBotMenuButtonUserInvalid = errors.New("bot menu button target user invalid")
 	// ErrBotInlinePlaceholderInvalid means the inline placeholder text is out of bounds for anything other than empty.
 	ErrBotInlinePlaceholderInvalid = errors.New("bot inline placeholder invalid")
 	// ErrBotInlineFeedbackInvalid means inline_feedback is out of the int32 range.
@@ -98,6 +102,9 @@ const (
 	// MaxBotMenuButtonTextLen / MaxBotMenuButtonURLLen are the menu button text/URL limits.
 	MaxBotMenuButtonTextLen = 64
 	MaxBotMenuButtonURLLen  = 512
+	// MaxBotMenuButtonOverridesPerBot bounds per-user menu button override rows
+	// so a bot cannot grow the table without bound.
+	MaxBotMenuButtonOverridesPerBot = 10000
 	// MaxBotLanguageCodeLen is the BCP-47-style language code length limit for scoped bot metadata.
 	MaxBotLanguageCodeLen = 32
 )

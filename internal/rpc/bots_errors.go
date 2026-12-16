@@ -90,6 +90,9 @@ func setBotMenuButtonErr(err error) error {
 	if errors.Is(err, domain.ErrBotMenuButtonInvalid) {
 		return botMenuButtonInvalidErr()
 	}
+	if errors.Is(err, domain.ErrBotMenuButtonUserInvalid) {
+		return userIDInvalidErr()
+	}
 	if errors.Is(err, domain.ErrBotNotFound) {
 		return userBotRequiredErr()
 	}

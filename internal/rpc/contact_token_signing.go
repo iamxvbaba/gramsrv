@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -44,6 +45,27 @@ func signContactToken(userID, expires int64) (string, error) {
 	mac.Write([]byte(payload))
 	signature := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	return payload + "." + signature, nil
+}
+
+// ResolveContactToken verifies an exported contact token and returns its
+// target user ID when the user still exists. It backs the public
+// /contact/{token} landing page.
+func (r *Router) ResolveContactToken(ctx context.Context, token string) (int64, bool, error) {
+	targetID, err := verifyContactToken(token, r.clock.Now().Unix())
+	if err != nil {
+		return 0, false, nil
+	}
+	if r.deps.Users == nil {
+		return 0, false, nil
+	}
+	u, found, err := r.deps.Users.ByID(ctx, 0, targetID)
+	if err != nil {
+		return 0, false, err
+	}
+	if !found || u.ID == 0 || u.Deleted {
+		return 0, false, nil
+	}
+	return u.ID, true, nil
 }
 
 func verifyContactToken(token string, now int64) (int64, error) {

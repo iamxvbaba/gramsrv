@@ -724,6 +724,44 @@ func TestLayerDispatchAcceptsMessagesRangeWrapper(t *testing.T) {
 	}
 }
 
+func TestLayerDispatchAcceptsApnsSecretWrapper(t *testing.T) {
+	r := New(Config{DC: 2, IP: "127.0.0.1", Port: 2398}, Deps{}, zaptest.NewLogger(t), clock.System)
+	request := &tg.InvokeWithLayerRequest{
+		Layer: int(tlprofile.Profile227),
+		Query: &tg.InvokeWithApnsSecretRequest{
+			Nonce:  "nonce",
+			Secret: "secret",
+			Query:  &tg.HelpGetConfigRequest{},
+		},
+	}
+	var body bin.Buffer
+	if err := request.Encode(&body); err != nil {
+		t.Fatal(err)
+	}
+	admitted, err := r.AdmitUnprofiled(&body, tlprofile.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, method, err := r.DispatchAdmitted(context.Background(), [8]byte{1}, 10, 0, 0, admitted)
+	if method != "help.getConfig" || err != nil {
+		t.Fatalf("dispatch = method:%q err:%v", method, err)
+	}
+	if _, ok := dispatchCanonicalValue(result).(*tg.Config); !ok {
+		t.Fatalf("result = %T, want *tg.Config", dispatchCanonicalValue(result))
+	}
+}
+
+func TestLayerDispatchRejectsInvalidApnsSecretWrapper(t *testing.T) {
+	r := New(Config{DC: 2, IP: "127.0.0.1", Port: 2398}, Deps{}, zaptest.NewLogger(t), clock.System)
+	var body bin.Buffer
+	body.PutID(tg.InvokeWithApnsSecretRequestTypeID)
+	body.PutString("nonce")
+	body.PutInt(10) // truncated secret string
+	if _, err := r.AdmitUnprofiled(&body, tlprofile.Limits{}); err == nil {
+		t.Fatalf("truncated invokeWithApnsSecret was admitted")
+	}
+}
+
 func TestLayerDispatchRejectsInvalidMessagesRangeWrapper(t *testing.T) {
 	r := New(Config{DC: 2, IP: "127.0.0.1", Port: 2398}, Deps{}, zaptest.NewLogger(t), clock.System)
 	var body bin.Buffer

@@ -26,6 +26,43 @@ type Authorization struct {
 	// again so time spent waiting for 2FA never satisfies payout freshness.
 	CreatedAt time.Time
 	ActiveAt  time.Time
+	// Per-session security settings (account.changeAuthorizationSettings).
+	EncryptedRequestsDisabled bool
+	CallRequestsDisabled      bool
+	Unconfirmed               bool
+	// SessionTTLDays is the per-session override set by account.setAuthorizationTTL;
+	// 0 inherits the account's AuthorizationTTLDays setting.
+	SessionTTLDays int
+}
+
+// EffectiveTTLDays resolves the session lifetime from the per-session override or
+// the account default (falling back to the default 180 days).
+func (a Authorization) EffectiveTTLDays(accountDefault int) int {
+	if a.SessionTTLDays > 0 {
+		return a.SessionTTLDays
+	}
+	if accountDefault > 0 {
+		return accountDefault
+	}
+	return 180
+}
+
+// ExpiredAt reports whether a session with a positive TTL has outlived it.
+func (a Authorization) ExpiredAt(now time.Time, accountDefault int) bool {
+	days := a.EffectiveTTLDays(accountDefault)
+	if days <= 0 || a.CreatedAt.IsZero() {
+		return false
+	}
+	return !now.Before(a.CreatedAt.Add(time.Duration(days) * 24 * time.Hour))
+}
+
+// AuthorizationSettingsUpdate is a partial update of one authorization's
+// security settings. Nil fields leave the persisted value unchanged.
+type AuthorizationSettingsUpdate struct {
+	Confirmed                 *bool
+	EncryptedRequestsDisabled *bool
+	CallRequestsDisabled      *bool
+	SessionTTLDays            *int
 }
 
 // AuthKeyClientInfo is the client negotiation metadata that must be kept even for a not-yet-logged-in auth_key.

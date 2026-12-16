@@ -174,4 +174,7 @@ required), the same pattern as Premium plan edits.
   exists for this; nothing calls it yet.
 
 Reorg/orphan handling is implemented: pending and confirmed non-canonical
-transfers transition to `orphaned` and are never credited.
+transfers transition to `orphaned` and are never credited. If the same
+transaction/log is later detected again as canonical, `RecordDonationDeposit`
+revives the orphaned row to `pending` so the normal confirmation/verification
+path can credit it.

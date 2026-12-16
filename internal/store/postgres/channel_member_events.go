@@ -9,6 +9,41 @@ import (
 	"telesrv/internal/domain"
 )
 
+// CompactExpiredChannelMemberEvents prunes channel_member_events older than
+// before while preserving the newest pre-cutoff event per (channel, user), so
+// the membership baseline query still reconstructs the active set correctly.
+func (s *ChannelStore) CompactExpiredChannelMemberEvents(ctx context.Context, before, limit int) (int, error) {
+	if s == nil || s.db == nil || limit <= 0 {
+		return 0, nil
+	}
+	tag, err := s.db.Exec(ctx, `
+WITH doomed AS (
+    SELECT e.id
+    FROM channel_member_events e
+    WHERE e.event_date < $1
+      AND EXISTS (
+        SELECT 1
+        FROM channel_member_events newer
+        WHERE newer.channel_id = e.channel_id
+          AND newer.user_id = e.user_id
+          AND newer.event_date < $1
+          AND (
+            newer.event_date > e.event_date
+            OR (newer.event_date = e.event_date AND newer.id > e.id)
+          )
+      )
+    ORDER BY e.event_date, e.id
+    LIMIT $2
+)
+DELETE FROM channel_member_events e
+USING doomed d
+WHERE e.id = d.id`, before, limit)
+	if err != nil {
+		return 0, fmt.Errorf("compact expired channel member events: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
 func insertChannelMemberEventTx(
 	ctx context.Context,
 	tx pgx.Tx,

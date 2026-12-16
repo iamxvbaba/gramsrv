@@ -431,6 +431,21 @@ func (s *BotStore) UpdateBotMenuButtonForUser(ctx context.Context, botUserID, us
 		return 0, domain.ErrBotMenuButtonInvalid
 	}
 	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries) error {
+		if _, err := q.GetBotMenuButtonOverrideRow(ctx, sqlcgen.GetBotMenuButtonOverrideRowParams{
+			BotUserID: botUserID,
+			UserID:    userID,
+		}); err != nil {
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("check bot menu button override: %w", err)
+			}
+			count, countErr := q.CountBotMenuButtonOverrides(ctx, botUserID)
+			if countErr != nil {
+				return fmt.Errorf("count bot menu button overrides: %w", countErr)
+			}
+			if count >= domain.MaxBotMenuButtonOverridesPerBot {
+				return domain.ErrBotMenuButtonInvalid
+			}
+		}
 		if _, err := q.UpsertBotMenuButtonOverrideRow(ctx, sqlcgen.UpsertBotMenuButtonOverrideRowParams{
 			BotUserID:      botUserID,
 			UserID:         userID,

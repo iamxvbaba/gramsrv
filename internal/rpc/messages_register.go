@@ -762,37 +762,24 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 				if err := r.validateInputPeerChannelAccess(ctx, userID, req.Peer, filter.Peer.ID); err != nil {
 					return nil, err
 				}
-				limit := req.Limit
-				if limit <= 0 || limit > 100 {
-					limit = 100
+				chFilter, ok := r.channelHistoryFilterFromSearchRequest(userID, req, filter.Peer.ID)
+				if !ok {
+					return nil, peerIDInvalidErr()
 				}
-				history, err := r.deps.Channels.GetHistory(ctx, userID, domain.ChannelHistoryFilter{
-					ChannelID: filter.Peer.ID,
-					OffsetID:  req.OffsetID,
-					AddOffset: domain.ClampMessageHistoryAddOffset(req.AddOffset),
-					Limit:     limit,
-					MaxID:     req.MaxID,
-					MinID:     req.MinID,
-				})
+				chFilter.ChatPhotosOnly = true
+				// Return the exact total for every chat-photo page: the old branch
+				// filtered one history page after the query and undercounted whenever
+				// non-photo messages were interleaved.
+				chFilter.NeedTotalCount = true
+				history, err := r.deps.Channels.GetHistory(ctx, userID, chFilter)
 				if err != nil {
 					return nil, channelInvalidErr(err)
 				}
 				history = r.enrichChannelHistory(ctx, userID, history)
-				photoMessages := make([]domain.ChannelMessage, 0, len(history.Messages))
-				for _, msg := range history.Messages {
-					if msg.Action == nil {
-						continue
-					}
-					if msg.Action.Type == domain.ChannelActionChatEditPhoto || msg.Action.Type == domain.ChannelActionChatDeletePhoto {
-						photoMessages = append(photoMessages, msg)
-					}
-				}
-				history.Messages = photoMessages
-				history.Count = len(photoMessages)
-				if req.Limit == 0 {
-					history.Messages = nil
-				}
 				r.trackChannelInterest(ctx, userID, filter.Peer.ID)
+				if chFilter.Hash != 0 && history.Hash == chFilter.Hash {
+					return &tg.MessagesMessagesNotModified{Count: history.Count}, nil
+				}
 				return r.tgChannelHistoryMessages(ctx, userID, history), nil
 			}
 			if searchFilterNeedsMediaStore(req.Filter) {

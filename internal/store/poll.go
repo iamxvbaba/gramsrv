@@ -20,8 +20,11 @@ type PollStore interface {
 // PollOpenAnswerStore is the optional capability for polls with open_answers
 // (messages.addPollAnswer / messages.deletePollAnswer).
 type PollOpenAnswerStore interface {
-	AddPollOption(ctx context.Context, pollID int64, option []byte) (domain.PollDefinition, error)
-	RemovePollOption(ctx context.Context, pollID int64, option []byte) (domain.PollDefinition, error)
+	AddPollOption(ctx context.Context, pollID int64, answer domain.MessagePollAnswer, date int) (domain.PollDefinition, error)
+	// RemovePollOption removes option from the definition and strips it from
+	// existing votes, recording a vote/retract event at date for each affected
+	// vote while preserving any other selected options.
+	RemovePollOption(ctx context.Context, pollID int64, option []byte, date int) (domain.PollDefinition, error)
 }
 
 // PollUnreadVoteStore is the optional per-account poll-vote read boundary

@@ -6,16 +6,46 @@ import (
 	"telesrv/internal/domain"
 )
 
-// HelpStore is the in-memory implementation of store.AppConfigStore and store.CountryStore.
+// HelpStore is the in-memory implementation of store.AppConfigStore,
+// store.CountryStore and store.SupportInfoStore.
 type HelpStore struct {
-	mu        sync.RWMutex
-	appConfig map[string]domain.AppConfig
-	countries domain.CountriesList
+	mu          sync.RWMutex
+	appConfig   map[string]domain.AppConfig
+	countries   domain.CountriesList
+	supportInfo map[int64]domain.HelpSupportInfo
 }
 
 // NewHelpStore creates an in-memory HelpStore.
 func NewHelpStore() *HelpStore {
-	return &HelpStore{appConfig: make(map[string]domain.AppConfig)}
+	return &HelpStore{
+		appConfig:   make(map[string]domain.AppConfig),
+		supportInfo: make(map[int64]domain.HelpSupportInfo),
+	}
+}
+
+func (s *HelpStore) GetSupportInfo(_ context.Context, userID int64) (domain.HelpSupportInfo, bool, error) {
+	if userID <= 0 {
+		return domain.HelpSupportInfo{}, false, nil
+	}
+	s.mu.RLock()
+	info, ok := s.supportInfo[userID]
+	s.mu.RUnlock()
+	info.Entities = append([]domain.MessageEntity(nil), info.Entities...)
+	return info, ok, nil
+}
+
+func (s *HelpStore) SetSupportInfo(_ context.Context, userID int64, info domain.HelpSupportInfo) error {
+	if userID <= 0 {
+		return domain.ErrHelpSupportInfoInvalid
+	}
+	info.Entities = append([]domain.MessageEntity(nil), info.Entities...)
+	s.mu.Lock()
+	if s.supportInfo == nil {
+		s.supportInfo = make(map[int64]domain.HelpSupportInfo)
+	}
+	s.supportInfo[userID] = info
+	s.mu.Unlock()
+	return nil
 }
 
 func (s *HelpStore) GetAppConfig(_ context.Context, client string) (domain.AppConfig, bool, error) {

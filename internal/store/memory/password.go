@@ -722,6 +722,9 @@ func (s *PasswordStore) SaveWallPaper(_ context.Context, userID int64, ref domai
 		out = append(out, item)
 	}
 	if !replaced {
+		if len(current) >= domain.MaxSavedWallPapers {
+			return domain.ErrWallPaperInvalid
+		}
 		out = append([]domain.SavedWallPaper{{Ref: ref, Settings: cloneWallPaperSettings(settings)}}, out...)
 	}
 	s.savedWallPapers[userID] = out
@@ -766,6 +769,9 @@ func (s *PasswordStore) InstallWallPaper(_ context.Context, userID int64, ref do
 		out = append(out, item)
 	}
 	if !replaced {
+		if len(current) >= domain.MaxSavedWallPapers {
+			return domain.ErrWallPaperInvalid
+		}
 		out = append([]domain.SavedWallPaper{{Ref: ref, Settings: cloneWallPaperSettings(settings), Installed: true}}, out...)
 	}
 	s.savedWallPapers[userID] = out
@@ -782,8 +788,12 @@ func (s *PasswordStore) ResetWallPapers(_ context.Context, userID int64) error {
 func (s *PasswordStore) ListSavedWallPapers(_ context.Context, userID int64) ([]domain.SavedWallPaper, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make([]domain.SavedWallPaper, 0, len(s.savedWallPapers[userID]))
-	for _, item := range s.savedWallPapers[userID] {
+	items := s.savedWallPapers[userID]
+	if len(items) > domain.MaxSavedWallPapers {
+		items = items[:domain.MaxSavedWallPapers]
+	}
+	out := make([]domain.SavedWallPaper, 0, len(items))
+	for _, item := range items {
 		item.Settings = cloneWallPaperSettings(item.Settings)
 		out = append(out, item)
 	}
@@ -800,6 +810,15 @@ func (s *PasswordStore) CreateCustomWallPaper(_ context.Context, wallpaper domai
 		return domain.ErrWallPaperInvalid
 	}
 	if _, exists := s.customWallPaperSlugs[wallpaper.Slug]; exists {
+		return domain.ErrWallPaperInvalid
+	}
+	owned := 0
+	for _, existing := range s.customWallPapers {
+		if existing.CreatorUserID == wallpaper.CreatorUserID {
+			owned++
+		}
+	}
+	if owned >= domain.MaxCustomWallPapersPerCreator {
 		return domain.ErrWallPaperInvalid
 	}
 	wallpaper.Settings = cloneWallPaperSettings(wallpaper.Settings)
@@ -846,6 +865,9 @@ func (s *PasswordStore) ListCustomWallPapersByCreator(_ context.Context, userID 
 		out = append(out, wallpaper)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	if len(out) > domain.MaxCustomWallPapersPerCreator {
+		out = out[:domain.MaxCustomWallPapersPerCreator]
+	}
 	return out, nil
 }
 

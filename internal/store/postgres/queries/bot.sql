@@ -160,3 +160,6 @@ ON CONFLICT (bot_user_id, user_id) DO UPDATE SET
 SELECT menu_button_type, menu_button_text, menu_button_url
 FROM bot_menu_button_overrides
 WHERE bot_user_id = $1 AND user_id = $2;
+
+-- name: CountBotMenuButtonOverrides :one
+SELECT count(*)::int FROM bot_menu_button_overrides WHERE bot_user_id = $1;

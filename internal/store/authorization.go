@@ -34,3 +34,10 @@ type AuthorizationStore interface {
 type AuthKeyAuthorityLinker interface {
 	LinkAuthKeyAuthority(AuthKeyStore)
 }
+
+// AuthorizationSettingsStore is the optional extension used by
+// account.changeAuthorizationSettings / account.setAuthorizationTTL.
+type AuthorizationSettingsStore interface {
+	UpdateAuthorizationSettings(ctx context.Context, userID, hash int64, update domain.AuthorizationSettingsUpdate) (domain.Authorization, bool, error)
+	SetAuthorizationTTL(ctx context.Context, authKeyID [8]byte, days int) (domain.Authorization, bool, error)
+}

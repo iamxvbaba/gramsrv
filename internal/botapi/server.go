@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"go.uber.org/zap"
 
@@ -1681,6 +1682,10 @@ func (h *handler) setChatMenuButton(w http.ResponseWriter, r *http.Request, botI
 		_, err = h.bots.SetBotMenuButton(r.Context(), botID, button)
 	}
 	if err != nil {
+		if errors.Is(err, domain.ErrBotMenuButtonUserInvalid) {
+			writeAPIError(w, http.StatusBadRequest, "CHAT_ID_INVALID")
+			return
+		}
 		writeAPIError(w, http.StatusBadRequest, "BUTTON_INVALID")
 		return
 	}
@@ -1709,7 +1714,14 @@ func (h *handler) getChatMenuButton(w http.ResponseWriter, r *http.Request, botI
 		button, err = h.bots.GetBotMenuButton(r.Context(), botID)
 	}
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR")
+		switch {
+		case errors.Is(err, domain.ErrBotMenuButtonUserInvalid):
+			writeAPIError(w, http.StatusBadRequest, "CHAT_ID_INVALID")
+		case errors.Is(err, domain.ErrBotNotFound):
+			writeAPIError(w, http.StatusBadRequest, "BOT_INVALID")
+		default:
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR")
+		}
 		return
 	}
 	writeAPIOK(w, apiMenuButton(button))
@@ -1950,7 +1962,17 @@ func menuButtonFromAPI(raw string) (domain.BotMenuButton, error) {
 	case "commands":
 		return domain.BotMenuButton{Type: domain.BotMenuButtonCommands}, nil
 	case "web_app":
-		return domain.BotMenuButton{Type: domain.BotMenuButtonWebView, Text: payload.Text, URL: payload.WebApp.URL}, nil
+		text := strings.TrimSpace(payload.Text)
+		rawURL := strings.TrimSpace(payload.WebApp.URL)
+		if text == "" || utf8.RuneCountInString(text) > domain.MaxBotMenuButtonTextLen ||
+			rawURL == "" || len(rawURL) > domain.MaxBotMenuButtonURLLen {
+			return domain.BotMenuButton{}, fmt.Errorf("invalid web app menu button")
+		}
+		u, err := neturl.Parse(rawURL)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return domain.BotMenuButton{}, fmt.Errorf("invalid web app menu button url")
+		}
+		return domain.BotMenuButton{Type: domain.BotMenuButtonWebView, Text: text, URL: rawURL}, nil
 	default:
 		return domain.BotMenuButton{}, fmt.Errorf("unknown menu button type")
 	}

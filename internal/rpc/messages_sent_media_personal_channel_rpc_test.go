@@ -6,6 +6,7 @@ import (
 
 	"github.com/iamxvbaba/td/clock"
 	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tgerr"
 	"go.uber.org/zap/zaptest"
 
 	appchannels "telesrv/internal/app/channels"
@@ -147,15 +148,11 @@ func TestMessagesSearchSentMediaFiltersByAuthorAndCategory(t *testing.T) {
 	if got, ok := other.(*tg.MessagesMessages); !ok || len(got.Messages) != 2 {
 		t.Fatalf("friend sent photos = %#v, want two", other)
 	}
-	// Non-media/pseudo filters fail closed to empty.
-	empty, err := r.onMessagesSearchSentMedia(WithUserID(ctx, owner.ID), &tg.MessagesSearchSentMediaRequest{
+	// Unsupported pseudo filters report FILTER_NOT_SUPPORTED per the TL contract.
+	if _, err := r.onMessagesSearchSentMedia(WithUserID(ctx, owner.ID), &tg.MessagesSearchSentMediaRequest{
 		Filter: &tg.InputMessagesFilterChatPhotos{}, Limit: 50,
-	})
-	if err != nil {
-		t.Fatalf("search sent chat photos: %v", err)
-	}
-	if got, ok := empty.(*tg.MessagesMessages); !ok || len(got.Messages) != 0 {
-		t.Fatalf("chat photos result = %#v, want empty", empty)
+	}); !tgerr.Is(err, "FILTER_NOT_SUPPORTED") {
+		t.Fatalf("search sent chat photos err = %v, want FILTER_NOT_SUPPORTED", err)
 	}
 }
 

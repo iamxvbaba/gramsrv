@@ -51,6 +51,32 @@ func TestDispatchUnwrapsMessagesRangeWrapper(t *testing.T) {
 	}
 }
 
+func TestDispatchUnwrapsApnsSecretWrapper(t *testing.T) {
+	r := New(Config{DC: 2, IP: "127.0.0.1", Port: 2398}, Deps{}, zaptest.NewLogger(t), clock.System)
+	req := &tg.InvokeWithLayerRequest{
+		Layer: 225,
+		Query: &tg.InvokeWithApnsSecretRequest{
+			Nonce:  "nonce",
+			Secret: "secret",
+			Query:  &tg.HelpGetConfigRequest{},
+		},
+	}
+	var b bin.Buffer
+	if err := req.Encode(&b); err != nil {
+		t.Fatalf("encode wrapped request: %v", err)
+	}
+	enc, method, err := r.DispatchWithMethod(context.Background(), [8]byte{}, 0, &b)
+	if err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	if method != "help.getConfig" {
+		t.Fatalf("effective method = %q, want help.getConfig", method)
+	}
+	if _, ok := enc.(*tg.Config); !ok {
+		t.Fatalf("result type = %T, want *tg.Config", enc)
+	}
+}
+
 func TestDispatchUnwrapsWrappers(t *testing.T) {
 	const (
 		dc    = 2

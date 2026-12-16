@@ -42,4 +42,21 @@ func TestDonationStoreOrphanDepositPostgres(t *testing.T) {
 	if err := pool.QueryRow(ctx, "SELECT status FROM donation_deposits WHERE id = $1", deposit.ID).Scan(&status); err != nil || status != string(domain.DonationDepositOrphaned) {
 		t.Fatalf("deposit status = %q err=%v, want orphaned", status, err)
 	}
+	// A re-detected canonical transfer revives the orphaned row to pending so
+	// the normal verification/confirmation path can credit it again.
+	revived, created, err := store.RecordDonationDeposit(ctx, domain.DonationDeposit{
+		UserID: 424242, ChainKey: "sepolia", TxHash: txHash, LogIndex: -1,
+		BlockNumber: 11, AmountRaw: "100", Status: domain.DonationDepositPending,
+	})
+	if err != nil || created || revived.ID != deposit.ID || revived.Status != domain.DonationDepositPending ||
+		revived.BlockNumber != 11 || revived.Confirmations != 0 {
+		t.Fatalf("revive deposit = %+v created=%v err=%v, want existing pending at block 11", revived, created, err)
+	}
+	if err := pool.QueryRow(ctx, "SELECT status FROM donation_deposits WHERE id = $1", deposit.ID).Scan(&status); err != nil || status != string(domain.DonationDepositPending) {
+		t.Fatalf("revived deposit status = %q err=%v, want pending", status, err)
+	}
+	confirmed, err = store.UpdateDonationDepositConfirmations(ctx, "sepolia", txHash, -1, 10)
+	if err != nil || confirmed.Status != domain.DonationDepositConfirmed {
+		t.Fatalf("confirm revived deposit = %+v err=%v", confirmed, err)
+	}
 }

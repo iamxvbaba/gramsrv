@@ -104,6 +104,20 @@ type PollVoteEventRetentionStore interface {
 	DeleteExpiredPollVoteEvents(ctx context.Context, before int, limit int) (int, error)
 }
 
+// ChannelMemberEventRetentionStore compacts stats-only membership history
+// before the stats horizon while preserving the newest pre-cutoff event per
+// channel/user (the baseline needed by membership replay).
+type ChannelMemberEventRetentionStore interface {
+	CompactExpiredChannelMemberEvents(ctx context.Context, before int, limit int) (int, error)
+}
+
+// NotifySettingEventRetentionStore compacts stats-only notification history
+// before the stats horizon while preserving the newest pre-cutoff event for
+// each owner/scope (the baseline needed by mute-state replay).
+type NotifySettingEventRetentionStore interface {
+	CompactExpiredNotifySettingEvents(ctx context.Context, before int, limit int) (int, error)
+}
+
 // botAPIConfirmedGrace is the deletion grace for confirmed Bot API update rows: rows below
 // the confirmation watermark are no longer read by getUpdates (fromID is always > confirmed);
 // the grace only defends against offset rollback debugging, and the reclamation goal is to
@@ -152,6 +166,8 @@ type RetentionWorker struct {
 	statsGraphCache             StatsGraphCacheRetentionStore
 	statsRollups                StatsRollupRetentionStore
 	pollVoteEvents              PollVoteEventRetentionStore
+	statsMemberEvents           ChannelMemberEventRetentionStore
+	statsNotifyEvents           NotifySettingEventRetentionStore
 	statsRetention              time.Duration
 	orphanAuthKeys              OrphanAuthKeyRetentionStore
 	activeAuthKeys              ActiveRawAuthKeyProvider
@@ -292,6 +308,20 @@ func (w *RetentionWorker) WithStatsRetention(rollups StatsRollupRetentionStore, 
 	return w
 }
 
+// WithStatsEventLedgerRetention compacts the stats-only membership and
+// notification event ledgers using the same retention horizon configured by
+// WithStatsRetention. The newest pre-cutoff row per channel/user or
+// owner/scope is preserved so historical replay within the supported horizon
+// remains exact.
+func (w *RetentionWorker) WithStatsEventLedgerRetention(memberEvents ChannelMemberEventRetentionStore, notifyEvents NotifySettingEventRetentionStore) *RetentionWorker {
+	w.statsMemberEvents = memberEvents
+	w.statsNotifyEvents = notifyEvents
+	if w.statsRetention <= 0 {
+		w.statsRetention = defaultStatsRetention
+	}
+	return w
+}
+
 // WithOrphanAuthKeyRetention enables bounded reclamation of unauthorized handshake keys.
 // active must provide raw keys, not temp→perm business keys; otherwise unauthenticated or
 // PFS connections would be misjudged as orphans.
@@ -424,10 +454,26 @@ func (w *RetentionWorker) runRetentionOnce(ctx context.Context) {
 			w.logger.Info("reclaimed expired stats graph cache", zap.Int("deleted", deleted))
 		}
 	}
-	if w.statsRollups != nil || w.pollVoteEvents != nil {
+	if w.statsRollups != nil || w.pollVoteEvents != nil || w.statsMemberEvents != nil || w.statsNotifyEvents != nil {
 		now := time.Now()
 		cutoff := int(now.Add(-w.statsRetention).Unix())
 		rollupCutoff := cutoff - cutoff%86400
+		if w.statsMemberEvents != nil {
+			deleted, err := w.statsMemberEvents.CompactExpiredChannelMemberEvents(ctx, cutoff, w.batch)
+			if err != nil {
+				w.logger.Warn("failed to compact expired channel member events", zap.Error(err))
+			} else if deleted > 0 {
+				w.logger.Info("compacted expired channel member events", zap.Int("deleted", deleted))
+			}
+		}
+		if w.statsNotifyEvents != nil {
+			deleted, err := w.statsNotifyEvents.CompactExpiredNotifySettingEvents(ctx, cutoff, w.batch)
+			if err != nil {
+				w.logger.Warn("failed to compact expired notify setting events", zap.Error(err))
+			} else if deleted > 0 {
+				w.logger.Info("compacted expired notify setting events", zap.Int("deleted", deleted))
+			}
+		}
 		if w.statsRollups != nil {
 			deleted, err := w.statsRollups.DeleteExpiredChannelStatsRollups(ctx, rollupCutoff, w.batch)
 			if err != nil {

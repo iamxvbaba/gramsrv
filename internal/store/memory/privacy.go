@@ -72,7 +72,7 @@ func (s *PrivacyStore) ListPrivacyRules(_ context.Context, ownerUserIDs []int64,
 	return out, nil
 }
 
-func (s *PrivacyStore) SaveNoPaidMessagesToken(_ context.Context, token domain.NoPaidMessagesToken) error {
+func (s *PrivacyStore) SaveNoPaidMessagesToken(_ context.Context, token domain.NoPaidMessagesToken, revokeExisting bool) error {
 	if token.OwnerUserID == 0 {
 		return domain.ErrNoPaidMessagesTokenInvalid
 	}
@@ -80,6 +80,15 @@ func (s *PrivacyStore) SaveNoPaidMessagesToken(_ context.Context, token domain.N
 	defer s.mu.Unlock()
 	if s.tokens == nil {
 		s.tokens = make(map[noPaidMessagesTokenKey]domain.NoPaidMessagesToken)
+	}
+	if revokeExisting {
+		for key, existing := range s.tokens {
+			if key.ownerUserID != token.OwnerUserID {
+				continue
+			}
+			existing.Revoked = true
+			s.tokens[key] = existing
+		}
 	}
 	s.tokens[noPaidMessagesTokenKey{ownerUserID: token.OwnerUserID, tokenHash: token.TokenHash}] = token
 	return nil

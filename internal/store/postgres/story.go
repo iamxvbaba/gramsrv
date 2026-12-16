@@ -207,7 +207,9 @@ func (s *StoryStore) CreateStory(ctx context.Context, req domain.StoryCreateRequ
 		return domain.StoryCreateResult{}, fmt.Errorf("encode story music: %w", err)
 	}
 	for attempt := 0; attempt < 5; attempt++ {
-		row := s.db.QueryRow(ctx, `
+		var created domain.Story
+		err := withTx(ctx, s.db, "create story", func(tx pgx.Tx) error {
+			row := tx.QueryRow(ctx, `
 WITH next_id AS (
   SELECT COALESCE(MAX(story_id), 0) + 1 AS story_id
   FROM stories
@@ -253,17 +255,23 @@ self_read AS (
 -- would report "column does not exist". Just SELECT * from the CTE row (order matches
 -- storyReturningColumns, scanned positionally).
 SELECT * FROM inserted`,
-			string(req.Owner.Type), req.Owner.ID, req.RandomID, int32(req.Date), int32(req.Date+req.Period),
-			req.Pinned, req.Public, req.CloseFriends, req.Contacts, req.SelectedContacts,
-			req.NoForwards, privacyRules, nonNullInt64s(req.AllowUserIDs), nonNullInt64s(req.DisallowUserIDs), req.Caption, entities, media, mediaAreas, forward,
-			nonNullInt32s(sortedStoryAlbumIDs(req.Albums)), music, int32(domain.MaxStoryID))
-		story, err := scanPGStory(row, req.Owner.ID)
-		if err == nil {
-			if err := s.attachPGStoryAlbums(ctx, req.Owner, story.ID, req.Albums); err != nil {
-				return domain.StoryCreateResult{}, err
+				string(req.Owner.Type), req.Owner.ID, req.RandomID, int32(req.Date), int32(req.Date+req.Period),
+				req.Pinned, req.Public, req.CloseFriends, req.Contacts, req.SelectedContacts,
+				req.NoForwards, privacyRules, nonNullInt64s(req.AllowUserIDs), nonNullInt64s(req.DisallowUserIDs), req.Caption, entities, media, mediaAreas, forward,
+				nonNullInt32s(sortedStoryAlbumIDs(req.Albums)), music, int32(domain.MaxStoryID))
+			story, scanErr := scanPGStory(row, req.Owner.ID)
+			if scanErr != nil {
+				return scanErr
+			}
+			if err := attachPGStoryAlbumsTx(ctx, tx, req.Owner, story.ID, req.Albums); err != nil {
+				return err
 			}
 			story.Albums = sortedStoryAlbumIDs(req.Albums)
-			return domain.StoryCreateResult{Story: story}, nil
+			created = story
+			return nil
+		})
+		if err == nil {
+			return domain.StoryCreateResult{Story: created}, nil
 		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.StoryCreateResult{}, domain.ErrStoryIDInvalid
@@ -1148,44 +1156,64 @@ func (s *StoryStore) SetReaction(ctx context.Context, viewerUserID int64, peer d
 	if !story.Interactable(date) {
 		return domain.StoryReactionResult{}, domain.ErrStoryNotFound
 	}
-	var priorRaw string
-	var priorDate, priorReactionDate int
-	priorErr := s.db.QueryRow(ctx, `
+	var changed bool
+	resultDate := date
+	err = withTx(ctx, s.db, "set story reaction", func(tx pgx.Tx) error {
+		// Serialize reaction read-modify-write for this viewer/story pair: a
+		// missing row cannot be locked with SELECT FOR UPDATE, and two
+		// concurrent inserts must not both report Changed=true.
+		lockKey := fmt.Sprintf("story_reaction:%s:%d:%d:%d", peer.Type, peer.ID, storyID, viewerUserID)
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1)::bigint)`, lockKey); err != nil {
+			return fmt.Errorf("lock story reaction: %w", err)
+		}
+		var priorRaw string
+		var priorDate, priorReactionDate int
+		priorErr := tx.QueryRow(ctx, `
 SELECT COALESCE(reaction::text, '{}')::text, date, reaction_date
 FROM story_views
 WHERE owner_peer_type = $1
   AND owner_peer_id = $2
   AND story_id = $3
   AND viewer_user_id = $4`, string(peer.Type), peer.ID, int32(storyID), viewerUserID).Scan(&priorRaw, &priorDate, &priorReactionDate)
-	if priorErr != nil && !errors.Is(priorErr, pgx.ErrNoRows) {
-		return domain.StoryReactionResult{}, fmt.Errorf("load prior story reaction: %w", priorErr)
-	}
-	priorExists := priorErr == nil
-	prior, err := decodeStoryReaction(priorRaw)
-	if err != nil {
-		return domain.StoryReactionResult{}, fmt.Errorf("decode prior story reaction: %w", err)
-	}
-	changed := !samePGReaction(prior, reaction)
-	resultDate := date
-	if priorExists && !changed {
-		resultDate = priorDate
-		if reaction != nil && priorReactionDate > 0 {
-			resultDate = priorReactionDate
+		if priorErr != nil && !errors.Is(priorErr, pgx.ErrNoRows) {
+			return fmt.Errorf("load prior story reaction: %w", priorErr)
 		}
-	} else {
+		priorExists := priorErr == nil
+		prior, err := decodeStoryReaction(priorRaw)
+		if err != nil {
+			return fmt.Errorf("decode prior story reaction: %w", err)
+		}
+		changed = !samePGReaction(prior, reaction)
+		if priorExists && !changed {
+			resultDate = priorDate
+			if reaction != nil && priorReactionDate > 0 {
+				resultDate = priorReactionDate
+			}
+			return nil
+		}
+		if !priorExists && reaction == nil {
+			// A no-op clear must not fabricate a story_views row or view event.
+			changed = false
+			resultDate = date
+			return nil
+		}
 		reactionDate := 0
 		if reaction != nil {
 			reactionDate = date
 		}
-		if _, err := s.db.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 INSERT INTO story_views (owner_peer_type, owner_peer_id, story_id, viewer_user_id, date, reaction, reaction_date)
 VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
 ON CONFLICT (owner_peer_type, owner_peer_id, story_id, viewer_user_id) DO UPDATE SET
   reaction = EXCLUDED.reaction,
   reaction_date = EXCLUDED.reaction_date,
   updated_at = now()`, string(peer.Type), peer.ID, int32(storyID), viewerUserID, int32(date), encodedReaction, int32(reactionDate)); err != nil {
-			return domain.StoryReactionResult{}, fmt.Errorf("set story reaction: %w", err)
+			return fmt.Errorf("set story reaction: %w", err)
 		}
+		return nil
+	})
+	if err != nil {
+		return domain.StoryReactionResult{}, err
 	}
 	stories := []domain.Story{story}
 	if err := s.populateStoryViewState(ctx, viewerUserID, stories); err != nil {
@@ -2308,23 +2336,30 @@ func (s *StoryStore) attachPGStoryAlbums(ctx context.Context, owner domain.Peer,
 		return nil
 	}
 	return withTx(ctx, s.db, "attach story albums", func(tx pgx.Tx) error {
-		for _, albumID := range sortedStoryAlbumIDs(albumIDs) {
-			tag, err := tx.Exec(ctx, `
+		return attachPGStoryAlbumsTx(ctx, tx, owner, storyID, albumIDs)
+	})
+}
+
+func attachPGStoryAlbumsTx(ctx context.Context, tx pgx.Tx, owner domain.Peer, storyID int, albumIDs []int) error {
+	if len(albumIDs) == 0 {
+		return nil
+	}
+	for _, albumID := range sortedStoryAlbumIDs(albumIDs) {
+		tag, err := tx.Exec(ctx, `
 UPDATE story_albums
 SET story_ids = CASE WHEN $4 = ANY(story_ids) THEN story_ids ELSE array_append(story_ids, $4) END,
     updated_at = now()
 WHERE owner_peer_type = $1
   AND owner_peer_id = $2
   AND album_id = $3`, string(owner.Type), owner.ID, int32(albumID), int32(storyID))
-			if err != nil {
-				return fmt.Errorf("attach story to album: %w", err)
-			}
-			if tag.RowsAffected() == 0 {
-				return domain.ErrStoryAlbumNotFound
-			}
+		if err != nil {
+			return fmt.Errorf("attach story to album: %w", err)
 		}
-		return nil
-	})
+		if tag.RowsAffected() == 0 {
+			return domain.ErrStoryAlbumNotFound
+		}
+	}
+	return nil
 }
 
 func (s *StoryStore) getPGStoryAlbum(ctx context.Context, owner domain.Peer, albumID int) (domain.StoryAlbum, error) {

@@ -289,10 +289,12 @@ Native APNs (token_type 1) is implemented in `internal/push/apns.go`: it signs
 an ES256 provider JWT from the operator's `.p8` key (`TELESRV_PUSH_APNS_KEY_FILE`,
 `_KEY_ID`, `_TEAM_ID`), posts over HTTP/2 to `api.push.apple.com` with
 `apns-topic` set to `TELESRV_PUSH_APNS_TOPIC`, and sends a `mutable-content`
-payload carrying the same MTProto-v2 encrypted `p` blob plus an `aps` alert
-fallback. `410` and `BadDeviceToken`/`Unregistered` responses map to
-`ErrTokenUnregistered` so the token row is removed. It still requires an Apple
-key and an iOS rebuild against the operator's bundle id.
+payload carrying the same MTProto-v2 encrypted `p` blob plus a generic
+localized `aps` alert key (never message text or chat names). Silent/muted
+refreshes use `apns-push-type: background` and priority 5. `410` and
+`BadDeviceToken`/`Unregistered` responses map to `ErrTokenUnregistered` so the
+token row is removed. It still requires an Apple key and an iOS rebuild against
+the operator's bundle id.
 
 iOS is also covered **without an Apple certificate** by the Bark and ntfy
 senders (§7): the notification is shown by the Bark/ntfy app (which already

@@ -62,6 +62,18 @@ func NewService(channels store.ChannelStore, opts ...Option) *Service {
 	return s
 }
 
+// AttachStarsLedger connects an optional in-memory channel store to the shared
+// Stars ledger used for paid-message revenue queries. PostgreSQL stores already
+// perform these ledger writes transactionally.
+func (s *Service) AttachStarsLedger(ledger store.StarsStore) {
+	if s == nil || ledger == nil {
+		return
+	}
+	if attacher, ok := s.channels.(interface{ AttachStarsLedger(store.StarsStore) }); ok {
+		attacher.AttachStarsLedger(ledger)
+	}
+}
+
 // WithBotProfileResolver enables group bot membership and privacy policy checks.
 func WithBotProfileResolver(bots BotProfileResolver) Option {
 	return func(s *Service) {
@@ -1018,6 +1030,37 @@ func (s *Service) canManageStory(ctx context.Context, userID, channelID int64, a
 		return nil
 	}
 	return domain.ErrChannelAdminRequired
+}
+
+type channelDefaultJoinAsStore interface {
+	SaveDefaultGroupCallJoinAs(ctx context.Context, userID, channelID int64, peer domain.Peer) error
+	GetDefaultGroupCallJoinAs(ctx context.Context, userID, channelID int64) (domain.Peer, bool, error)
+}
+
+// SaveDefaultGroupCallJoinAs persists the viewer's preferred group-call join_as
+// identity for one channel.
+func (s *Service) SaveDefaultGroupCallJoinAs(ctx context.Context, userID, channelID int64, peer domain.Peer) error {
+	if s == nil || s.channels == nil || userID <= 0 || channelID <= 0 {
+		return domain.ErrChannelInvalid
+	}
+	storeSvc, ok := s.channels.(channelDefaultJoinAsStore)
+	if !ok {
+		return domain.ErrChannelInvalid
+	}
+	return storeSvc.SaveDefaultGroupCallJoinAs(ctx, userID, channelID, peer)
+}
+
+// GetDefaultGroupCallJoinAs returns the viewer's persisted group-call join_as
+// identity for one channel, if set.
+func (s *Service) GetDefaultGroupCallJoinAs(ctx context.Context, userID, channelID int64) (domain.Peer, bool, error) {
+	if s == nil || s.channels == nil || userID <= 0 || channelID <= 0 {
+		return domain.Peer{}, false, nil
+	}
+	storeSvc, ok := s.channels.(channelDefaultJoinAsStore)
+	if !ok {
+		return domain.Peer{}, false, nil
+	}
+	return storeSvc.GetDefaultGroupCallJoinAs(ctx, userID, channelID)
 }
 
 // SaveDefaultSendAs persists the current user's default send-as peer for one channel/supergroup dialog.

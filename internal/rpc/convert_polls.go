@@ -156,8 +156,11 @@ func (r *Router) domainPollFromInputMedia(ctx context.Context, in *tg.InputMedia
 			return nil, zero, pollOptionInvalidErr()
 		}
 	}
-	for _, answer := range snapshot.Answers {
+	for i, answer := range snapshot.Answers {
+		answer.AddedByUserID = creatorUserID
+		snapshot.Answers[i] = answer
 		def.Options = append(def.Options, answer.Option)
+		def.Answers = append(def.Answers, domain.CloneMessagePollAnswer(answer))
 	}
 	// quiz secrets: correct_answers (an answer index in Layer 224+) must be exactly 1
 	// and point at a valid option; solution is only allowed for quiz.

@@ -43,6 +43,7 @@ type Config struct {
 	UniqueGifts        UniqueStarGiftResolver
 	GiftWithdrawals    StarGiftWithdrawalResolver
 	RevenueWithdrawals ChannelRevenueWithdrawalResolver
+	ContactTokens      ContactTokenResolver
 	CustomFragment     CustomFragmentHandler
 	GiftClaim          http.Handler
 	GiftClaimTest      http.Handler
@@ -119,6 +120,12 @@ type CustomFragmentHandler interface {
 type ChannelRevenueWithdrawalResolver interface {
 	ResolveRevenueWithdrawal(ctx context.Context, token string) (domain.ChannelRevenueWithdrawal, bool, error)
 	CompleteRevenueWithdrawal(ctx context.Context, token string, date int) (domain.ChannelRevenueWithdrawal, error)
+}
+
+// ContactTokenResolver verifies a contacts.exportContactToken URL token and
+// returns the target user ID for a public contact landing page.
+type ContactTokenResolver interface {
+	ResolveContactToken(ctx context.Context, token string) (int64, bool, error)
 }
 
 type ModerationAppealResolver interface {
@@ -220,6 +227,7 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 		appeals:            cfg.ModerationAppeals,
 		publicBaseURL:      cfg.PublicBaseURL,
 		appLinks:           appLinks,
+		contactTokens:      cfg.ContactTokens,
 		webBaseURL:         cfg.WebBaseURL,
 		appName:            cfg.AppName,
 		defaultLanguage:    normalizeLanguage(cfg.DefaultLanguage),
@@ -247,6 +255,7 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 	mux.HandleFunc("GET /addemoji/{shortName}", h.addEmoji)
 	mux.HandleFunc("GET /addlist/{slug}", h.addList)
 	mux.HandleFunc("GET /joinchat/{hash}", h.joinChatLink)
+	mux.HandleFunc("GET /contact/{token}", h.contactToken)
 	mux.HandleFunc("GET /nft/{slug}", h.uniqueGift)
 	mux.HandleFunc("GET /nft/{slug}/{$}", h.uniqueGift)
 	registerBearerCapabilityRoute(mux, "GET", publicRoutePrefix+"/gift-withdrawal/{requestID}", h.starGiftWithdrawal)
@@ -422,6 +431,7 @@ type handler struct {
 	appeals            ModerationAppealResolver
 	publicBaseURL      string
 	appLinks           links.AppLinkBuilder
+	contactTokens      ContactTokenResolver
 	webBaseURL         string
 	appName            string
 	defaultLanguage    string
@@ -734,6 +744,7 @@ func (h *handler) inviteLink(w http.ResponseWriter, r *http.Request, hash string
 		h.serveUsernameNotFound(w, r, "+"+hash)
 		return
 	}
+
 	app := h.appLinks.BuildInvite(hash)
 	lang := h.translatorFor(r)
 	data := pageData{
@@ -756,6 +767,30 @@ func (h *handler) inviteLink(w http.ResponseWriter, r *http.Request, hash string
 	if err := h.templates.execute(w, "landing", data); err != nil {
 		http.Error(w, "render invite page failed", http.StatusInternalServerError)
 	}
+}
+
+func (h *handler) contactToken(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimSpace(r.PathValue("token"))
+	if h.contactTokens == nil || token == "" || len(token) > 512 {
+		http.NotFound(w, r)
+		return
+	}
+	userID, found, err := h.contactTokens.ResolveContactToken(r.Context(), token)
+	if err != nil {
+		h.logger.Warn("Public contact token resolution failed", zap.Error(err))
+		http.Error(w, "contact link lookup failed", http.StatusInternalServerError)
+		return
+	}
+	if !found || userID <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	appURL := "tg://user?id=" + strconv.FormatInt(userID, 10)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	_, _ = fmt.Fprintf(w, `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s Contact</title></head><body><h1>%s Contact</h1><p><a href="%s">Open contact in Telegram</a></p></body></html>`,
+		template.HTMLEscapeString(h.appName), template.HTMLEscapeString(h.appName), appURL)
 }
 
 func (h *handler) uniqueGift(w http.ResponseWriter, r *http.Request) {

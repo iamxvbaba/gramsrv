@@ -102,16 +102,52 @@ func (s *Service) AddAllowUser(ctx context.Context, ownerUserID int64, key domai
 	if targetUserID == 0 {
 		return domain.PrivacyRules{}, false, domain.ErrPrivacyRuleInvalid
 	}
+	if s != nil {
+		s.toggleMu.Lock()
+		defer s.toggleMu.Unlock()
+	}
+	return s.addAllowUserLocked(ctx, ownerUserID, key, targetUserID)
+}
+
+// addAllowUserLocked performs the read-modify-write while toggleMu is held.
+// Explicit disallow rules beat explicit allow rules in EvaluatePrivacy, so an
+// allow entry also removes the target from disallow_users rules; otherwise a
+// token import or exception toggle would appear successful while still denying
+// the target.
+func (s *Service) addAllowUserLocked(ctx context.Context, ownerUserID int64, key domain.PrivacyKey, targetUserID int64) (domain.PrivacyRules, bool, error) {
 	rules, err := s.GetRules(ctx, ownerUserID, key)
 	if err != nil {
 		return domain.PrivacyRules{}, false, err
 	}
+	conflictChanged := false
+	kept := rules.Rules[:0]
+	for _, rule := range rules.Rules {
+		if rule.Kind == domain.PrivacyRuleDisallowUsers && slices.Contains(rule.UserIDs, targetUserID) {
+			filtered := rule.UserIDs[:0]
+			for _, userID := range rule.UserIDs {
+				if userID != targetUserID {
+					filtered = append(filtered, userID)
+				}
+			}
+			rule.UserIDs = filtered
+			conflictChanged = true
+			if len(rule.UserIDs) == 0 {
+				continue
+			}
+		}
+		kept = append(kept, rule)
+	}
+	rules.Rules = kept
 	for i := range rules.Rules {
 		if rules.Rules[i].Kind != domain.PrivacyRuleAllowUsers {
 			continue
 		}
 		if slices.Contains(rules.Rules[i].UserIDs, targetUserID) {
-			return rules, false, nil
+			if !conflictChanged {
+				return rules, false, nil
+			}
+			next, err := s.SetRules(ctx, ownerUserID, key, rules.Rules)
+			return next, true, err
 		}
 		rules.Rules[i].UserIDs = append(rules.Rules[i].UserIDs, targetUserID)
 		next, err := s.SetRules(ctx, ownerUserID, key, rules.Rules)
@@ -153,7 +189,7 @@ func (s *Service) ToggleAllowUser(ctx context.Context, ownerUserID int64, key do
 			return next, true, err
 		}
 	}
-	next, changed, err := s.AddAllowUser(ctx, ownerUserID, key, targetUserID)
+	next, changed, err := s.addAllowUserLocked(ctx, ownerUserID, key, targetUserID)
 	return next, changed, err
 }
 

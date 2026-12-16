@@ -44,7 +44,7 @@ func (s *MessageStore) Create(_ context.Context, msg domain.Message) (domain.Mes
 	return msg, nil
 }
 
-func (s *MessageStore) SendPrivateText(_ context.Context, req domain.SendPrivateTextRequest) (domain.SendPrivateTextResult, error) {
+func (s *MessageStore) SendPrivateText(ctx context.Context, req domain.SendPrivateTextRequest) (domain.SendPrivateTextResult, error) {
 	if !req.HasContent() {
 		return domain.SendPrivateTextResult{}, domain.ErrMessageEmpty
 	}
@@ -60,7 +60,7 @@ func (s *MessageStore) SendPrivateText(_ context.Context, req domain.SendPrivate
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.sendPrivateTextLocked(req, fingerprint, nil)
+	return s.sendPrivateTextLocked(ctx, req, fingerprint, nil)
 }
 
 // A prefix stages related state events before the message. apply is infallible
@@ -71,7 +71,7 @@ type memoryPrivateSendPrefix struct {
 }
 
 // Caller holds s.mu; this helper owns the dialog/event locks through commit.
-func (s *MessageStore) sendPrivateTextLocked(req domain.SendPrivateTextRequest, fingerprint []byte, prefix *memoryPrivateSendPrefix) (domain.SendPrivateTextResult, error) {
+func (s *MessageStore) sendPrivateTextLocked(ctx context.Context, req domain.SendPrivateTextRequest, fingerprint []byte, prefix *memoryPrivateSendPrefix) (domain.SendPrivateTextResult, error) {
 	if replay, found, err := s.lookupPrivateSendReplayLocked(domain.PrivateSendReplayRequest{
 		SenderUserID:           req.SenderUserID,
 		RecipientUserID:        req.RecipientUserID,
@@ -82,6 +82,14 @@ func (s *MessageStore) sendPrivateTextLocked(req domain.SendPrivateTextRequest, 
 	}
 	if req.Date == 0 {
 		req.Date = int(time.Now().Unix())
+	}
+	var paidCharge *domain.PaidStarsCharge
+	if req.PaidStars > 0 && req.SenderUserID != req.RecipientUserID && s.starsLedger != nil {
+		charge, chargeErr := s.starsLedger.ChargePrivatePaidMessage(ctx, req.SenderUserID, req.RecipientUserID, req.PaidStars, req.Date)
+		if chargeErr != nil {
+			return domain.SendPrivateTextResult{}, chargeErr
+		}
+		paidCharge = charge
 	}
 	senderReply, recipientReply, err := s.resolveMemoryReplyLocked(req)
 	if err != nil {
@@ -137,6 +145,7 @@ func (s *MessageStore) sendPrivateTextLocked(req domain.SendPrivateTextRequest, 
 		RichMessage: cloneRichMessage(req.RichMessage),
 		ReplyTo:     cloneMessageReply(senderReply),
 		Forward:     cloneMessageForward(req.Forward),
+		PaidStars:   req.PaidStars,
 		Pts:         nextPTS(req.SenderUserID),
 		// voice/round also stays "unlistened" on the sender's copy; it is cleared when the peer reads the content.
 		MediaUnread: req.Media.HasUnreadPayload() && req.SenderUserID != req.RecipientUserID,
@@ -229,6 +238,7 @@ func (s *MessageStore) sendPrivateTextLocked(req domain.SendPrivateTextRequest, 
 		RecipientMessage: cloneMessage(recipient),
 		SenderEvent:      newMessageEvent(sender),
 		RecipientEvent:   newMessageEvent(recipient),
+		PaidStars:        paidCharge,
 	}, nil
 }
 

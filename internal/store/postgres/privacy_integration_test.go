@@ -128,7 +128,7 @@ func TestNoPaidMessagesTokenStorePostgres(t *testing.T) {
 		Temporary:   true,
 		CreatedAt:   1_700_000_000,
 	}
-	if err := store.SaveNoPaidMessagesToken(ctx, token); err != nil {
+	if err := store.SaveNoPaidMessagesToken(ctx, token, false); err != nil {
 		t.Fatalf("save token: %v", err)
 	}
 	got, found, err := store.GetNoPaidMessagesToken(ctx, owner.ID, hash)
@@ -142,7 +142,7 @@ func TestNoPaidMessagesTokenStorePostgres(t *testing.T) {
 		OwnerUserID: owner.ID,
 		TokenHash:   [32]byte{1},
 		CreatedAt:   1_700_000_001,
-	}); err != nil {
+	}, false); err != nil {
 		t.Fatalf("save second token: %v", err)
 	}
 	if err := store.RevokeNoPaidMessagesTokens(ctx, owner.ID); err != nil {

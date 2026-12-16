@@ -170,7 +170,9 @@ func botAPICommandMenuChatID(values map[string]string) (int64, bool, error) {
 		return 0, false, nil
 	}
 	chatID, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || chatID <= 0 {
+	// bots.setBotMenuButton only supports a per-user target and TL user ids are
+	// 32-bit signed positive values; larger/negative values cannot identify a user.
+	if err != nil || chatID <= 0 || chatID > 1<<31-1 {
 		return 0, false, errors.New("CHAT_ID_INVALID")
 	}
 	return chatID, true, nil

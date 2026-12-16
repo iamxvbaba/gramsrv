@@ -345,7 +345,20 @@ func (s *BotStore) UpdateBotMenuButtonForUser(_ context.Context, botUserID, user
 		s.mu.Unlock()
 		return 0, domain.ErrBotNotFound
 	}
-	s.menuOverrides[[2]int64{botUserID, userID}] = button
+	key := [2]int64{botUserID, userID}
+	if _, exists := s.menuOverrides[key]; !exists {
+		count := 0
+		for overrideKey := range s.menuOverrides {
+			if overrideKey[0] == botUserID {
+				count++
+			}
+		}
+		if count >= domain.MaxBotMenuButtonOverridesPerBot {
+			s.mu.Unlock()
+			return 0, domain.ErrBotMenuButtonInvalid
+		}
+	}
+	s.menuOverrides[key] = button
 	s.mu.Unlock()
 	version, ok := s.users.bumpBotInfoVersion(botUserID)
 	if !ok {

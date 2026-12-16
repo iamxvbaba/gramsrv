@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"sort"
 	"strings"
@@ -143,14 +144,67 @@ func (r *Router) onHelpGetUserInfo(ctx context.Context, input tg.InputUserClass)
 	if !found || !target.Support {
 		return &tg.HelpUserInfoEmpty{}, nil
 	}
-	if cached, ok := r.supportInfo.Load(int64(target.ID)); ok {
-		if info, ok := cached.(domain.HelpSupportInfo); ok {
-			return tgHelpUserInfo(info), nil
-		}
+	if info, ok, loadErr := r.loadSupportInfo(ctx, int64(target.ID)); loadErr != nil {
+		return nil, internalErr()
+	} else if ok {
+		return tgHelpUserInfo(info), nil
 	}
 	return tgHelpUserInfo(domain.HelpSupportInfo{
 		Message: "Support", Author: branding.ProductName(), Date: int(r.clock.Now().Unix()),
 	}), nil
+}
+
+const maxSupportInfoEntries = 1024
+
+type helpSupportInfoService interface {
+	GetSupportInfo(ctx context.Context, userID int64) (domain.HelpSupportInfo, bool, error)
+	SetSupportInfo(ctx context.Context, userID int64, info domain.HelpSupportInfo) error
+}
+
+func (r *Router) loadSupportInfo(ctx context.Context, userID int64) (domain.HelpSupportInfo, bool, error) {
+	if service, ok := r.deps.Help.(helpSupportInfoService); ok {
+		info, found, err := service.GetSupportInfo(ctx, userID)
+		if err != nil {
+			return domain.HelpSupportInfo{}, false, err
+		}
+		if found {
+			return info, true, nil
+		}
+	}
+	r.supportInfoMu.Lock()
+	defer r.supportInfoMu.Unlock()
+	info, ok := r.supportInfo[userID]
+	return info, ok, nil
+}
+
+func (r *Router) storeSupportInfo(ctx context.Context, userID int64, info domain.HelpSupportInfo) error {
+	if service, ok := r.deps.Help.(helpSupportInfoService); ok {
+		if err := service.SetSupportInfo(ctx, userID, info); err == nil {
+			return nil
+		} else if !errors.Is(err, domain.ErrHelpSupportInfoUnavailable) {
+			return err
+		}
+	}
+	r.supportInfoMu.Lock()
+	defer r.supportInfoMu.Unlock()
+	if r.supportInfo == nil {
+		r.supportInfo = make(map[int64]domain.HelpSupportInfo)
+	}
+	if _, exists := r.supportInfo[userID]; exists {
+		for i, id := range r.supportInfoOrder {
+			if id == userID {
+				r.supportInfoOrder = append(r.supportInfoOrder[:i], r.supportInfoOrder[i+1:]...)
+				break
+			}
+		}
+	} else if len(r.supportInfoOrder) >= maxSupportInfoEntries {
+		oldest := r.supportInfoOrder[0]
+		r.supportInfoOrder = r.supportInfoOrder[1:]
+		delete(r.supportInfo, oldest)
+	}
+	r.supportInfo[userID] = info
+	r.supportInfoOrder = append(r.supportInfoOrder, userID)
+	return nil
 }
 
 func (r *Router) onHelpEditUserInfo(ctx context.Context, req *tg.HelpEditUserInfoRequest) (tg.HelpUserInfoClass, error) {
@@ -188,13 +242,25 @@ func (r *Router) onHelpEditUserInfo(ctx context.Context, req *tg.HelpEditUserInf
 	if len(req.Entities) > maxMessageEntityCount {
 		return nil, limitInvalidErr()
 	}
+	entities := domainMessageEntities(req.Entities)
+	if !validEphemeralEntityBounds(message, entities) {
+		return nil, limitInvalidErr()
+	}
+	for _, entity := range entities {
+		if len(entity.URL) > maxHelpUserInfoLength || len(entity.OldText) > maxHelpUserInfoLength ||
+			len(entity.Language) > maxHelpUserInfoLength {
+			return nil, limitInvalidErr()
+		}
+	}
 	info := domain.HelpSupportInfo{
 		Message:  message,
-		Entities: domainMessageEntities(req.Entities),
+		Entities: entities,
 		Author:   branding.ProductName(),
 		Date:     int(r.clock.Now().Unix()),
 	}
-	r.supportInfo.Store(int64(target.ID), info)
+	if err := r.storeSupportInfo(ctx, int64(target.ID), info); err != nil {
+		return nil, internalErr()
+	}
 	return tgHelpUserInfo(info), nil
 }
 
@@ -355,10 +421,34 @@ func (r *Router) onContactsBlockFromReplies(ctx context.Context, req *tg.Contact
 	if senderID == 0 {
 		return tgEmptyUpdates(int(r.clock.Now().Unix())), nil
 	}
+	target := domain.Peer{Type: domain.PeerTypeUser, ID: senderID}
+	if req.ReportSpam {
+		if r.deps.Moderation == nil {
+			return nil, internalErr()
+		}
+		if _, _, err := r.deps.Moderation.ReportPeer(
+			ctx, userID, domain.ModerationSourceMessagesSpam, target,
+			domain.ModerationReasonSpam, "spam", "", r.clock.Now(),
+		); err != nil {
+			return nil, moderationReportError(err)
+		}
+		if err := r.setPeerSpam(ctx, userID, target, true); err != nil {
+			return nil, err
+		}
+	}
 	if _, err := r.mutateContactBlocklist(ctx, store.BlocklistBlock, []tg.InputPeerClass{
 		&tg.InputPeerUser{UserID: senderID},
 	}); err != nil {
 		return nil, err
+	}
+	if req.DeleteHistory {
+		if _, err := r.deps.Messages.DeleteHistory(ctx, userID, domain.DeleteHistoryRequest{
+			OwnerUserID: userID,
+			Peer:        target,
+			Date:        int(r.clock.Now().Unix()),
+		}); err != nil {
+			return nil, internalErr()
+		}
 	}
 	if req.DeleteMessage {
 		if _, err := r.deps.Messages.DeleteMessages(ctx, userID, domain.DeleteMessagesRequest{
@@ -579,12 +669,16 @@ func (r *Router) resolveAttachedStickers(ctx context.Context, media tg.InputStic
 	if media == nil {
 		return nil, mediaEmptyErr()
 	}
-	var documentID int64
+	var documentID, inputAccessHash int64
 	switch m := media.(type) {
 	case *tg.InputStickeredMediaDocument:
 		switch doc := m.ID.(type) {
 		case *tg.InputDocument:
+			if doc == nil {
+				return []tg.StickerSetCoveredClass{}, nil
+			}
 			documentID = doc.ID
+			inputAccessHash = doc.AccessHash
 		case *tg.InputDocumentEmpty:
 			return []tg.StickerSetCoveredClass{}, nil
 		default:
@@ -602,7 +696,7 @@ func (r *Router) resolveAttachedStickers(ctx context.Context, media tg.InputStic
 	if err != nil {
 		return nil, internalErr()
 	}
-	if len(docs) == 0 {
+	if len(docs) == 0 || docs[0].ID != documentID || docs[0].AccessHash != inputAccessHash {
 		return []tg.StickerSetCoveredClass{}, nil
 	}
 	setID, accessHash, ok := docs[0].StickerSetRef()
@@ -617,7 +711,7 @@ func (r *Router) resolveAttachedStickers(ctx context.Context, media tg.InputStic
 	if err != nil {
 		return nil, internalErr()
 	}
-	if !found {
+	if !found || set.Deleted {
 		return []tg.StickerSetCoveredClass{}, nil
 	}
 	return []tg.StickerSetCoveredClass{featuredCoveredSet(set, documentsByID(setDocs))}, nil
@@ -634,25 +728,21 @@ func (r *Router) onMessagesExpandSearchResultsCalendar(ctx context.Context, req 
 	if err != nil {
 		return nil, err
 	}
-	list, err := r.searchResultsCalendarMessages(ctx, userID, peer, req)
+	data, err := r.searchResultsCalendarData(ctx, userID, peer, req)
 	if err != nil {
 		return nil, err
 	}
-	minDate := req.OffsetDate
-	if len(list) > 0 {
-		minDate = list[len(list)-1].Date
+	entries := data.entries
+	pageStart := calendarOffsetStart(entries, req.OffsetID, req.OffsetDate)
+	pageEnd := pageStart + maxSearchResultsLimit
+	if pageEnd > len(entries) {
+		pageEnd = len(entries)
 	}
-	if minDate == 0 {
-		minDate = int(r.clock.Now().Unix())
-	}
-	minMsgID := req.OffsetID
-	if len(list) > 0 {
-		minMsgID = list[len(list)-1].ID
-	}
+	pageEntries := entries[pageStart:pageEnd]
+
 	periodByDay := make(map[int]*tg.SearchResultsCalendarPeriod)
 	periods := make([]tg.SearchResultsCalendarPeriod, 0)
-	messages := make([]tg.MessageClass, 0, len(list))
-	for _, msg := range list {
+	for _, msg := range entries {
 		if msg.Date == 0 {
 			continue
 		}
@@ -678,16 +768,67 @@ func (r *Router) onMessagesExpandSearchResultsCalendar(ctx context.Context, req 
 	for _, day := range days {
 		periods = append(periods, *periodByDay[day])
 	}
-	_ = peer
-	return &tg.MessagesSearchResultsCalendar{
-		Count:    len(list),
+
+	var messages []tg.MessageClass
+	var chats []tg.ChatClass
+	var users []tg.UserClass
+	if len(pageEntries) > 0 {
+		switch peer.Type {
+		case domain.PeerTypeChannel:
+			history := data.channelMeta
+			history.Messages = append([]domain.ChannelMessage(nil), data.channel[pageStart:pageEnd]...)
+			history.Count = data.total
+			history = r.enrichChannelHistory(ctx, userID, history)
+			messages, chats, users = calendarResponseParts(r.tgChannelHistoryMessages(ctx, userID, history))
+		case domain.PeerTypeUser:
+			list := r.enrichMessageList(ctx, userID, domain.MessageList{
+				Messages: append([]domain.Message(nil), data.private[pageStart:pageEnd]...),
+			})
+			messages, chats, users = calendarResponseParts(r.tgMessagesMessages(ctx, userID, list))
+		}
+	}
+	if peer.Type == domain.PeerTypeUser {
+		chats = appendUniqueTGChats(chats, r.chatsForInputPeer(ctx, userID, req.Peer)...)
+	}
+
+	minDate := req.OffsetDate
+	if len(pageEntries) > 0 {
+		minDate = pageEntries[len(pageEntries)-1].Date
+	}
+	if minDate == 0 {
+		minDate = int(r.clock.Now().Unix())
+	}
+	minMsgID := req.OffsetID
+	if len(pageEntries) > 0 {
+		minMsgID = pageEntries[len(pageEntries)-1].ID
+	}
+	out := &tg.MessagesSearchResultsCalendar{
+		Inexact:  data.inexact,
+		Count:    data.total,
 		MinDate:  minDate,
 		MinMsgID: minMsgID,
 		Periods:  periods,
 		Messages: messages,
-		Chats:    r.chatsForInputPeer(ctx, userID, req.Peer),
-		Users:    []tg.UserClass{},
-	}, nil
+		Chats:    chats,
+		Users:    users,
+	}
+	if pageStart > 0 {
+		out.SetOffsetIDOffset(pageStart)
+	}
+	return out, nil
+}
+
+func calendarResponseParts(out tg.MessagesMessagesClass) ([]tg.MessageClass, []tg.ChatClass, []tg.UserClass) {
+	switch value := out.(type) {
+	case *tg.MessagesMessages:
+		return value.Messages, value.Chats, value.Users
+	case *tg.MessagesMessagesSlice:
+		return value.Messages, value.Chats, value.Users
+	case *tg.MessagesChannelMessages:
+		return value.Messages, value.Chats, value.Users
+	default:
+		return nil, nil, nil
+	}
 }
 
 // onMessagesSearchResultsPositions returns the offset of each matching message.
@@ -700,7 +841,7 @@ func (r *Router) onMessagesSearchResultsPositions(ctx context.Context, req *tg.M
 	if err != nil {
 		return nil, err
 	}
-	list, err := r.searchResultsCalendarMessages(ctx, userID, peer, &tg.MessagesGetSearchResultsCalendarRequest{
+	data, err := r.searchResultsCalendarData(ctx, userID, peer, &tg.MessagesGetSearchResultsCalendarRequest{
 		Peer: req.Peer, Filter: req.Filter, OffsetID: req.OffsetID, SavedPeerID: req.SavedPeerID,
 	})
 	if err != nil {
@@ -710,14 +851,13 @@ func (r *Router) onMessagesSearchResultsPositions(ctx context.Context, req *tg.M
 	if limit <= 0 || limit > maxSearchResultsLimit {
 		limit = maxSearchResultsLimit
 	}
-	positions := make([]tg.SearchResultPosition, 0, len(list))
-	for i, msg := range list {
-		if len(positions) >= limit {
-			break
-		}
+	start := calendarOffsetStart(data.entries, req.OffsetID, 0)
+	positions := make([]tg.SearchResultPosition, 0, limit)
+	for i := start; i < len(data.entries) && len(positions) < limit; i++ {
+		msg := data.entries[i]
 		positions = append(positions, tg.SearchResultPosition{MsgID: msg.ID, Date: msg.Date, Offset: i})
 	}
-	return &tg.MessagesSearchResultsPositions{Count: len(list), Positions: positions}, nil
+	return &tg.MessagesSearchResultsPositions{Count: data.total, Positions: positions}, nil
 }
 
 type calendarMessage struct {
@@ -725,93 +865,225 @@ type calendarMessage struct {
 	Date int
 }
 
-func (r *Router) searchResultsCalendarMessages(ctx context.Context, userID int64, peer domain.Peer, req *tg.MessagesGetSearchResultsCalendarRequest) ([]calendarMessage, error) {
-	const limit = 100
-	out := make([]calendarMessage, 0)
+type calendarSearchData struct {
+	entries     []calendarMessage
+	private     []domain.Message
+	channel     []domain.ChannelMessage
+	channelMeta domain.ChannelHistory
+	total       int
+	inexact     bool
+}
+
+const calendarCollectLimit = 10000
+
+func calendarOffsetStart(entries []calendarMessage, offsetID, offsetDate int) int {
+	for i, entry := range entries {
+		if offsetID > 0 && entry.ID >= offsetID {
+			continue
+		}
+		if offsetDate > 0 && entry.Date > offsetDate {
+			continue
+		}
+		return i
+	}
+	return len(entries)
+}
+
+func (r *Router) searchResultsCalendarData(ctx context.Context, userID int64, peer domain.Peer, req *tg.MessagesGetSearchResultsCalendarRequest) (calendarSearchData, error) {
+	data := calendarSearchData{}
+	var savedPeer domain.Peer
+	if input, ok := req.GetSavedPeerID(); ok && input != nil {
+		if peer != (domain.Peer{Type: domain.PeerTypeUser, ID: userID}) {
+			return calendarSearchData{}, peerIDInvalidErr()
+		}
+		parsed, err := r.checkedMessageReadPeer(ctx, userID, input, false)
+		if err != nil {
+			return calendarSearchData{}, err
+		}
+		savedPeer = parsed
+	}
 	categories := mediaCategoriesForFilter(req.Filter)
+	chatPhotosOnly := messagesSearchFilterChatPhotos(req.Filter)
+	pinnedOnly := messagesSearchFilterPinned(req.Filter)
+	if !messagesSearchFilterEmpty(req.Filter) && req.Filter != nil &&
+		len(categories) == 0 && !chatPhotosOnly && !pinnedOnly {
+		return calendarSearchData{}, filterNotSupportedErr()
+	}
 	switch peer.Type {
 	case domain.PeerTypeChannel:
 		if r.deps.Channels == nil {
-			return out, nil
+			return data, nil
 		}
 		if len(categories) > 0 {
-			history, err := r.deps.Channels.SearchChannelMedia(ctx, userID, peer.ID, domain.MediaSearchRequest{
-				Categories: categories,
-				OffsetID:   req.OffsetID,
-				Limit:      limit,
+			cursor := 0
+			for len(data.channel) < calendarCollectLimit {
+				mediaReq := domain.MediaSearchRequest{
+					Categories: categories,
+					OffsetID:   cursor,
+					Limit:      maxSearchResultsLimit,
+				}
+				if data.total > 0 {
+					mediaReq.KnownCount = data.total
+					mediaReq.HasKnownCount = true
+				}
+				history, err := r.deps.Channels.SearchChannelMedia(ctx, userID, peer.ID, mediaReq)
+				if err != nil {
+					return calendarSearchData{}, channelInvalidErr(err)
+				}
+				if len(data.entries) == 0 {
+					data.total = history.Count
+					data.channelMeta = history
+					data.channelMeta.Messages = nil
+				}
+				if len(history.Messages) == 0 {
+					break
+				}
+				for _, msg := range history.Messages {
+					data.channel = append(data.channel, msg)
+					data.entries = append(data.entries, calendarMessage{ID: msg.ID, Date: msg.Date})
+				}
+				lastID := history.Messages[len(history.Messages)-1].ID
+				if len(history.Messages) < maxSearchResultsLimit || lastID <= 0 || lastID == cursor {
+					break
+				}
+				cursor = lastID
+			}
+			if len(data.entries) >= calendarCollectLimit && len(data.entries) < data.total {
+				data.inexact = true
+			}
+			if data.total < len(data.entries) {
+				data.total = len(data.entries)
+			}
+			return data, nil
+		}
+		if chatPhotosOnly {
+			// handled below by the history filter branch
+		}
+		cursor := 0
+		for len(data.channel) < calendarCollectLimit {
+			history, err := r.deps.Channels.GetHistory(ctx, userID, domain.ChannelHistoryFilter{
+				ChannelID:      peer.ID,
+				OffsetID:       cursor,
+				PinnedOnly:     pinnedOnly,
+				ChatPhotosOnly: chatPhotosOnly,
+				Limit:          maxSearchResultsLimit,
+				NeedTotalCount: len(data.entries) == 0,
 			})
 			if err != nil {
-				return nil, channelInvalidErr(err)
+				return calendarSearchData{}, channelInvalidErr(err)
+			}
+			if len(data.entries) == 0 {
+				data.total = history.Count
+				data.channelMeta = history
+				data.channelMeta.Messages = nil
+			}
+			if len(history.Messages) == 0 {
+				break
 			}
 			for _, msg := range history.Messages {
-				if req.OffsetID > 0 && msg.ID >= req.OffsetID {
-					continue
-				}
-				if req.OffsetDate > 0 && msg.Date > req.OffsetDate {
-					continue
-				}
-				out = append(out, calendarMessage{ID: msg.ID, Date: msg.Date})
+				data.channel = append(data.channel, msg)
+				data.entries = append(data.entries, calendarMessage{ID: msg.ID, Date: msg.Date})
 			}
-			return out, nil
+			lastID := history.Messages[len(history.Messages)-1].ID
+			if len(history.Messages) < maxSearchResultsLimit || lastID <= 0 || lastID == cursor {
+				break
+			}
+			cursor = lastID
 		}
-		history, err := r.deps.Channels.GetHistory(ctx, userID, domain.ChannelHistoryFilter{
-			ChannelID: peer.ID, OffsetID: req.OffsetID, OffsetDate: req.OffsetDate, Limit: limit,
-		})
-		if err != nil {
-			return nil, channelInvalidErr(err)
+		if len(data.entries) < data.total {
+			data.inexact = true
 		}
-		for _, msg := range history.Messages {
-			if req.OffsetID > 0 && msg.ID >= req.OffsetID {
-				continue
-			}
-			if req.OffsetDate > 0 && msg.Date > req.OffsetDate {
-				continue
-			}
-			out = append(out, calendarMessage{ID: msg.ID, Date: msg.Date})
+		if data.total < len(data.entries) {
+			data.total = len(data.entries)
 		}
 	case domain.PeerTypeUser:
 		if r.deps.Messages == nil {
-			return out, nil
+			return data, nil
+		}
+		if messagesSearchFilterChatPhotos(req.Filter) {
+			return data, nil
 		}
 		if len(categories) > 0 {
-			list, err := r.deps.Messages.SearchPrivateMedia(ctx, userID, peer.ID, domain.MediaSearchRequest{
-				Categories: categories,
-				OffsetID:   req.OffsetID,
-				Limit:      limit,
-			})
+			cursor := 0
+			for len(data.private) < calendarCollectLimit {
+				mediaReq := domain.MediaSearchRequest{
+					Categories: categories,
+					OffsetID:   cursor,
+					Limit:      maxSearchResultsLimit,
+					SavedPeer:  savedPeer,
+				}
+				if data.total > 0 {
+					mediaReq.KnownCount = data.total
+					mediaReq.HasKnownCount = true
+				}
+				list, err := r.deps.Messages.SearchPrivateMedia(ctx, userID, peer.ID, mediaReq)
+				if err != nil {
+					return calendarSearchData{}, internalErr()
+				}
+				if len(data.entries) == 0 {
+					data.total = list.Count
+				}
+				if len(list.Messages) == 0 {
+					break
+				}
+				for _, msg := range list.Messages {
+					data.private = append(data.private, msg)
+					data.entries = append(data.entries, calendarMessage{ID: msg.ID, Date: msg.Date})
+				}
+				lastID := list.Messages[len(list.Messages)-1].ID
+				if len(list.Messages) < maxSearchResultsLimit || lastID <= 0 || lastID == cursor {
+					break
+				}
+				cursor = lastID
+			}
+			if len(data.entries) >= calendarCollectLimit && len(data.entries) < data.total {
+				data.inexact = true
+			}
+			if data.total < len(data.entries) {
+				data.total = len(data.entries)
+			}
+			return data, nil
+		}
+		cursor := 0
+		for len(data.private) < calendarCollectLimit {
+			filter := domain.MessageFilter{
+				HasPeer:        true,
+				Peer:           peer,
+				SavedPeer:      savedPeer,
+				OffsetID:       cursor,
+				Limit:          500,
+				PinnedOnly:     pinnedOnly,
+				NeedTotalCount: len(data.entries) == 0,
+			}
+			list, err := r.deps.Messages.Search(ctx, userID, filter)
 			if err != nil {
-				return nil, internalErr()
+				return calendarSearchData{}, internalErr()
+			}
+			if len(data.entries) == 0 {
+				data.total = list.Count
+			}
+			if len(list.Messages) == 0 {
+				break
 			}
 			for _, msg := range list.Messages {
-				if req.OffsetID > 0 && msg.ID >= req.OffsetID {
-					continue
-				}
-				if req.OffsetDate > 0 && msg.Date > req.OffsetDate {
-					continue
-				}
-				out = append(out, calendarMessage{ID: msg.ID, Date: msg.Date})
+				data.private = append(data.private, msg)
+				data.entries = append(data.entries, calendarMessage{ID: msg.ID, Date: msg.Date})
 			}
-			return out, nil
+			lastID := list.Messages[len(list.Messages)-1].ID
+			if len(list.Messages) < 500 || lastID <= 0 || lastID == cursor {
+				break
+			}
+			cursor = lastID
 		}
-		list, err := r.deps.Messages.Search(ctx, userID, domain.MessageFilter{
-			HasPeer: true, Peer: peer, OffsetID: req.OffsetID, OffsetDate: req.OffsetDate, Limit: limit,
-		})
-		if err != nil {
-			return nil, internalErr()
+		if len(data.entries) < data.total {
+			data.inexact = true
 		}
-		for _, msg := range list.Messages {
-			if req.OffsetID > 0 && msg.ID >= req.OffsetID {
-				continue
-			}
-			if req.OffsetDate > 0 && msg.Date > req.OffsetDate {
-				continue
-			}
-			out = append(out, calendarMessage{ID: msg.ID, Date: msg.Date})
+		if data.total < len(data.entries) {
+			data.total = len(data.entries)
 		}
 	}
-	return out, nil
+	return data, nil
 }
-
 func domainAutoDownloadPreset(in tg.AutoDownloadSettings) domain.AutoDownloadPreset {
 	return domain.AutoDownloadPreset{
 		Disabled:                      in.Disabled,
@@ -891,6 +1163,16 @@ func (r *Router) onAccountSetAuthorizationTTL(ctx context.Context, days int) (bo
 	if days < 0 || days > 3650 {
 		return false, tgerr400("TTL_DAYS_INVALID")
 	}
+	if authKeyID, ok := AuthKeyIDFrom(ctx); ok {
+		if setting, ok := r.deps.Auth.(authorizationSessionSettingsService); ok {
+			if _, found, err := setting.SetAuthorizationTTL(ctx, authKeyID, days); err != nil {
+				return false, internalErr()
+			} else if found {
+				// Per-session TTL is now authoritative; keep the account-level
+				// default in sync for session bindings without an explicit override.
+			}
+		}
+	}
 	if svc, ok := r.accountSettingsSvc(); ok {
 		saved, err := svc.SetAuthorizationTTL(ctx, userID, days)
 		if err != nil {
@@ -899,6 +1181,11 @@ func (r *Router) onAccountSetAuthorizationTTL(ctx context.Context, days int) (bo
 		r.accountSettings.Store(userID, saved)
 	}
 	return true, nil
+}
+
+type authorizationSessionSettingsService interface {
+	UpdateAuthorizationSettings(ctx context.Context, userID, hash int64, update domain.AuthorizationSettingsUpdate) (domain.Authorization, bool, error)
+	SetAuthorizationTTL(ctx context.Context, authKeyID [8]byte, days int) (domain.Authorization, bool, error)
 }
 
 func (r *Router) onAccountChangeAuthorizationSettings(ctx context.Context, req *tg.AccountChangeAuthorizationSettingsRequest) (bool, error) {
@@ -912,13 +1199,44 @@ func (r *Router) onAccountChangeAuthorizationSettings(ctx context.Context, req *
 	if r.deps.Auth == nil {
 		return true, nil
 	}
+	var update domain.AuthorizationSettingsUpdate
+	if value, ok := req.GetEncryptedRequestsDisabled(); ok {
+		update.EncryptedRequestsDisabled = &value
+	}
+	if value, ok := req.GetCallRequestsDisabled(); ok {
+		update.CallRequestsDisabled = &value
+	}
+	if req.GetConfirmed() {
+		confirmed := true
+		update.Confirmed = &confirmed
+	}
+	hash := req.Hash
+	if hash == 0 {
+		if authKeyID, ok := AuthKeyIDFrom(ctx); ok {
+			if current, found, authErr := r.deps.Auth.Authorization(ctx, authKeyID); authErr != nil {
+				return false, internalErr()
+			} else if found && current.UserID == userID {
+				hash = current.Hash
+			}
+		}
+	}
+	if setting, ok := r.deps.Auth.(authorizationSessionSettingsService); ok && hash != 0 {
+		_, found, err := setting.UpdateAuthorizationSettings(ctx, userID, hash, update)
+		if err != nil {
+			return false, internalErr()
+		}
+		if !found {
+			return false, tgerr400("AUTH_KEY_INVALID")
+		}
+		return true, nil
+	}
 	auths, err := r.deps.Auth.ListAuthorizations(ctx, userID)
 	if err != nil {
 		return false, internalErr()
 	}
-	found := req.Hash == 0
+	found := hash == 0
 	for _, a := range auths {
-		if a.Hash == req.Hash {
+		if a.Hash == hash {
 			found = true
 			break
 		}
@@ -971,8 +1289,51 @@ func (r *Router) onPhoneSaveDefaultGroupCallJoinAs(ctx context.Context, req *tg.
 	default:
 		return false, tgerr400("JOIN_AS_PEER_INVALID")
 	}
-	r.callJoinAs.Store(peer.ID, joinAs)
+	if service, ok := r.deps.Channels.(channelDefaultJoinAsService); ok {
+		if err := service.SaveDefaultGroupCallJoinAs(ctx, userID, peer.ID, joinAs); err != nil {
+			return false, channelInvalidErr(err)
+		}
+	} else {
+		r.callJoinAs.Store(groupCallJoinAsKey{userID: userID, channelID: peer.ID}, joinAs)
+	}
+	r.channelFullProjectionCache.DeletePair(userID, peer.ID)
 	return true, nil
+}
+
+type channelDefaultJoinAsService interface {
+	SaveDefaultGroupCallJoinAs(ctx context.Context, userID, channelID int64, peer domain.Peer) error
+	GetDefaultGroupCallJoinAs(ctx context.Context, userID, channelID int64) (domain.Peer, bool, error)
+}
+
+func (r *Router) groupCallDefaultJoinAs(ctx context.Context, userID, channelID int64) (domain.Peer, bool) {
+	if userID <= 0 || channelID <= 0 {
+		return domain.Peer{}, false
+	}
+	if service, ok := r.deps.Channels.(channelDefaultJoinAsService); ok {
+		if peer, found, err := service.GetDefaultGroupCallJoinAs(ctx, userID, channelID); err == nil && found {
+			return peer, true
+		}
+	}
+	if value, ok := r.callJoinAs.Load(groupCallJoinAsKey{userID: userID, channelID: channelID}); ok {
+		if peer, ok := value.(domain.Peer); ok && peer.ID != 0 {
+			return peer, true
+		}
+	}
+	return domain.Peer{}, false
+}
+
+func tgPeerClassFromSavedJoinAs(peer domain.Peer) tg.InputPeerClass {
+	switch peer.Type {
+	case domain.PeerTypeUser:
+		if peer.ID > 0 {
+			return &tg.InputPeerUser{UserID: peer.ID}
+		}
+	case domain.PeerTypeChannel:
+		if peer.ID > 0 {
+			return &tg.InputPeerChannel{ChannelID: peer.ID}
+		}
+	}
+	return nil
 }
 
 func (r *Router) onPhoneToggleGroupCallRecord(ctx context.Context, req *tg.PhoneToggleGroupCallRecordRequest) (tg.UpdatesClass, error) {
@@ -989,6 +1350,14 @@ func (r *Router) onPhoneToggleGroupCallRecord(ctx context.Context, req *tg.Phone
 	service, ok := r.deps.GroupCalls.(groupCallRecordingService)
 	if !ok || r.deps.GroupCalls == nil {
 		return nil, notImplementedErr()
+	}
+	// Recording title and video_portrait are optional client hints: validate the
+	// title bounds, but the canonical groupCall TL object has no recording
+	// title/orientation fields to persist or project, so they stay client-side.
+	if rawTitle, present := req.GetTitle(); present {
+		if _, valid := normalizeGroupCallTitle(rawTitle); !valid {
+			return nil, titleInvalidErr()
+		}
 	}
 	startDate := 0
 	videoActive := false

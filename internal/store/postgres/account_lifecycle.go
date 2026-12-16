@@ -452,7 +452,8 @@ func revokeOneAuthorizationTx(ctx context.Context, tx pgx.Tx, userID int64, auth
 	}
 	a, found, err := scanRevokedAuthorization(tx.QueryRow(ctx, `
 SELECT auth_key_id, user_id, hash, layer, device_model, platform, system_version,
-       api_id, app_version, ip, password_pending, created_at, active_at
+       api_id, app_version, ip, password_pending, created_at, active_at,
+       encrypted_requests_disabled, call_requests_disabled, unconfirmed, session_ttl_days
 FROM authorizations WHERE auth_key_id = $1 AND user_id = $2 FOR UPDATE`, id, userID))
 	if err != nil {
 		return nil, fmt.Errorf("load password reset authorization: %w", err)

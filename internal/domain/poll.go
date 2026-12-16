@@ -48,10 +48,11 @@ var (
 // MessagePollAnswer is one candidate answer (text + option byte key + optional attached media).
 // Media only allows photo/document snapshots (the rpc layer restricts the input types).
 type MessagePollAnswer struct {
-	Text     string          `json:"text"`
-	Entities []MessageEntity `json:"entities,omitempty"`
-	Option   []byte          `json:"option"`
-	Media    *MessageMedia   `json:"media,omitempty"`
+	Text          string          `json:"text"`
+	Entities      []MessageEntity `json:"entities,omitempty"`
+	Option        []byte          `json:"option"`
+	Media         *MessageMedia   `json:"media,omitempty"`
+	AddedByUserID int64           `json:"added_by_user_id,omitempty"`
 }
 
 // MessagePoll is the poll definition snapshot on a message's media (render-safe, no secrets).
@@ -102,7 +103,8 @@ type MessagePollResults struct {
 type PollDefinition struct {
 	ID                    int64
 	CreatorUserID         int64
-	Options               [][]byte // valid option set (in answer order)
+	Options               [][]byte            // valid option set (in answer order)
+	Answers               []MessagePollAnswer // authoritative answer metadata, aligned with Options
 	PublicVoters          bool
 	MultipleChoice        bool
 	Quiz                  bool
@@ -274,6 +276,46 @@ func ResolvePollResults(def PollDefinition, agg PollAggregates, viewerUserID int
 	return out
 }
 
+// NormalizePollAnswers returns answer metadata aligned one-to-one with the
+// authoritative option list. Missing metadata entries are synthesized from the
+// option keys; an empty option list leaves the metadata empty.
+func NormalizePollAnswers(options [][]byte, answers []MessagePollAnswer) []MessagePollAnswer {
+	if len(options) == 0 {
+		return nil
+	}
+	byOption := make(map[string]MessagePollAnswer, len(answers))
+	for _, answer := range answers {
+		if len(answer.Option) == 0 {
+			continue
+		}
+		byOption[string(answer.Option)] = answer
+	}
+	out := make([]MessagePollAnswer, 0, len(options))
+	for i, option := range options {
+		var answer MessagePollAnswer
+		if meta, ok := byOption[string(option)]; ok {
+			answer = meta
+		} else if i < len(answers) && len(answers[i].Option) == 0 {
+			answer = answers[i]
+		}
+		answer.Option = append([]byte(nil), option...)
+		answer = CloneMessagePollAnswer(answer)
+		out = append(out, answer)
+	}
+	return out
+}
+
+// CloneMessagePollAnswer deep-copies the mutable slices/media pointer of one answer.
+func CloneMessagePollAnswer(answer MessagePollAnswer) MessagePollAnswer {
+	answer.Option = append([]byte(nil), answer.Option...)
+	answer.Entities = append([]MessageEntity(nil), answer.Entities...)
+	if answer.Media != nil {
+		media := *answer.Media
+		answer.Media = &media
+	}
+	return answer
+}
+
 // ApplyPollState writes the authoritative state and the resolved results back to the definition snapshot on the media (the end of read-path enrichment).
 func ApplyPollState(poll *MessagePoll, def PollDefinition, results MessagePollResults, now int) {
 	if poll == nil {
@@ -281,6 +323,33 @@ func ApplyPollState(poll *MessagePoll, def PollDefinition, results MessagePollRe
 	}
 	poll.Closed = def.ClosedAt(now)
 	poll.Results = &results
+	if len(def.Options) == 0 {
+		return
+	}
+	oldByOption := make(map[string]MessagePollAnswer, len(poll.Answers))
+	for _, answer := range poll.Answers {
+		if len(answer.Option) > 0 {
+			oldByOption[string(answer.Option)] = answer
+		}
+	}
+	authoritative := NormalizePollAnswers(def.Options, def.Answers)
+	for i := range authoritative {
+		answer := &authoritative[i]
+		if old, ok := oldByOption[string(answer.Option)]; ok {
+			if answer.Text == "" {
+				answer.Text = old.Text
+				answer.Entities = append([]MessageEntity(nil), old.Entities...)
+				if answer.Media == nil && old.Media != nil {
+					media := *old.Media
+					answer.Media = &media
+				}
+			}
+			if answer.AddedByUserID == 0 {
+				answer.AddedByUserID = old.AddedByUserID
+			}
+		}
+	}
+	poll.Answers = authoritative
 }
 
 // VotePrivateMessagePollRequest is a private-message vote request (msg id is the viewer box id).

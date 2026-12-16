@@ -55,6 +55,14 @@ AND EXISTS (
     AND COALESCE((attr->>'voice')::boolean, false) = false
 )`
 	}
+	if filter.TopMsgID > 0 {
+		baseArgs = append(baseArgs, filter.TopMsgID)
+		topIdx := len(baseArgs)
+		base += fmt.Sprintf(` AND (id = $%d OR COALESCE(NULLIF(reply_to_top_id, 0), NULLIF(reply_to_msg_id, 0), 0) = $%d OR ($%d = 1 AND COALESCE(NULLIF(reply_to_top_id, 0), NULLIF(reply_to_msg_id, 0), 0) = 0))`, topIdx, topIdx, topIdx)
+	}
+	if filter.ChatPhotosOnly {
+		base += ` AND action->>'Type' IN ('chat_edit_photo', 'chat_delete_photo')`
+	}
 	if filter.Query != "" {
 		baseArgs = append(baseArgs, filter.Query)
 		base += fmt.Sprintf(" AND body ILIKE '%%' || $%d || '%%'", len(baseArgs))
@@ -315,8 +323,10 @@ func (s *ChannelStore) channelHistoryClearAnchor(
 	if !filter.IncludeHistoryClearAnchor ||
 		member.HistoryClearAnchorID <= 0 ||
 		member.HistoryClearAnchorID != member.AvailableMinID ||
+		filter.TopMsgID > 0 ||
 		filter.PinnedOnly ||
 		filter.MusicOnly ||
+		filter.ChatPhotosOnly ||
 		filter.Query != "" {
 		return domain.ChannelMessage{}, false, nil
 	}

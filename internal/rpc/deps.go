@@ -1669,8 +1669,8 @@ type PollsService interface {
 // PollOpenAnswersService is the optional PollsService capability for
 // addPollAnswer/deletePollAnswer on polls created with open_answers.
 type PollOpenAnswersService interface {
-	AddPollOption(ctx context.Context, pollID int64, option []byte) (domain.PollDefinition, error)
-	RemovePollOption(ctx context.Context, pollID int64, option []byte) (domain.PollDefinition, error)
+	AddPollOption(ctx context.Context, pollID int64, answer domain.MessagePollAnswer, date int) (domain.PollDefinition, error)
+	RemovePollOption(ctx context.Context, pollID int64, option []byte, date int) (domain.PollDefinition, error)
 }
 
 // PollUnreadVotesService is the optional PollsService capability for

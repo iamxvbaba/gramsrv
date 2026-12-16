@@ -1389,16 +1389,19 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		WithModerationRetention(moderationReportStore).
 		WithStatsGraphCacheRetention(statsGraphCacheStore).
 		WithStatsRetention(channelStore, pollStore, cfg.StatsRetention).
+		WithStatsEventLedgerRetention(channelStore, passwordStore).
 		WithUserUpdateRetention(updateEventStore).
 		WithChannelUpdateRetention(channelStore).
 		WithOrphanAuthKeyRetention(authKeyStore, activeSessions, cfg.OrphanAuthKeyRetention).
 		Run(ctx)
+	rollupHost, _ := os.Hostname()
+	rollupOwner := fmt.Sprintf("stats-rollup:%s:%d:%d", rollupHost, os.Getpid(), time.Now().UnixNano())
 	go maintenance.NewStatsRollupWorker(
 		channelStore,
-		"stats-rollup",
+		rollupOwner,
 		logger.Named("maintenance").Named("stats-rollups"),
 		5*time.Minute,
-		2,
+		14,
 		100,
 		300,
 	).WithStatsRollupMetrics(metricRegistry).Run(ctx)
@@ -2959,6 +2962,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		UniqueGifts:        giftsService,
 		GiftWithdrawals:    giftsService,
 		RevenueWithdrawals: giftsService,
+		ContactTokens:      router,
 		CustomFragment:     customFragmentService,
 		GiftClaim:          giftClaimService,
 		GiftClaimTest:      giftClaimTestService,
