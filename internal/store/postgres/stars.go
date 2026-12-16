@@ -223,6 +223,95 @@ LIMIT $2`, args...)
 	return page, nil
 }
 
+// TransactionsByIDs returns the owner's ledger rows matching ids. Unknown or
+// foreign ids are omitted; the RPC layer enforces strict id validation.
+func (s *StarsStore) TransactionsByIDs(ctx context.Context, userID int64, ids []int64) ([]domain.StarsTransaction, error) {
+	if userID <= 0 || len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(ctx, `
+SELECT id, peer_type, peer_id, amount, reason, title, description, date,
+       COALESCE(premium_payment_intent_id, 0), COALESCE(premium_recipient_user_id, 0),
+       COALESCE(premium_months, 0)
+FROM stars_transactions
+WHERE user_id = $1 AND id = ANY($2)`, userID, ids)
+	if err != nil {
+		return nil, fmt.Errorf("lookup stars transactions by id: %w", err)
+	}
+	defer rows.Close()
+	byID := make(map[int64]domain.StarsTransaction, len(ids))
+	for rows.Next() {
+		var (
+			t        domain.StarsTransaction
+			peerType string
+			peerID   int64
+			reason   string
+		)
+		if err := rows.Scan(&t.ID, &peerType, &peerID, &t.Amount, &reason, &t.Title, &t.Description, &t.Date,
+			&t.PaymentID, &t.RecipientUserID, &t.PremiumMonths); err != nil {
+			return nil, fmt.Errorf("scan stars transaction by id: %w", err)
+		}
+		t.UserID = userID
+		t.Reason = domain.StarsTransactionReason(reason)
+		if peerType != "" {
+			t.Peer = domain.Peer{Type: domain.PeerType(peerType), ID: peerID}
+		}
+		byID[t.ID] = t
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate stars transactions by id: %w", err)
+	}
+	out := make([]domain.StarsTransaction, 0, len(byID))
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, duplicate := seen[id]; duplicate {
+			continue
+		}
+		seen[id] = struct{}{}
+		if txn, ok := byID[id]; ok {
+			out = append(out, txn)
+		}
+	}
+	return out, nil
+}
+
+func (s *StarsStore) PaidMessagesRevenue(ctx context.Context, ownerUserID, payerUserID int64) (int64, error) {
+	if ownerUserID <= 0 || payerUserID <= 0 {
+		return 0, nil
+	}
+	var total int64
+	err := s.db.QueryRow(ctx, `
+SELECT COALESCE(SUM(amount), 0)
+FROM stars_transactions
+WHERE user_id = $1 AND reason = $2 AND amount > 0
+  AND peer_type = 'user' AND peer_id = $3`,
+		ownerUserID, string(domain.StarsReasonPaidMessage), payerUserID).Scan(&total)
+	if err != nil {
+		return 0, fmt.Errorf("sum paid messages revenue: %w", err)
+	}
+	return total, nil
+}
+
+func (s *StarsStore) PaidMessagesChannelRevenue(ctx context.Context, payerUserID, channelID int64) (int64, error) {
+	if payerUserID <= 0 || channelID <= 0 {
+		return 0, nil
+	}
+	var total int64
+	err := s.db.QueryRow(ctx, `
+SELECT COALESCE(SUM(((-amount) * $4::bigint) / 1000), 0)
+FROM stars_transactions
+WHERE user_id = $1 AND reason = $2 AND amount < 0
+  AND peer_type = 'channel' AND peer_id = $3`,
+		payerUserID, string(domain.StarsReasonPaidMessage), channelID, domain.PaidMessagesChannelCommissionPermille).Scan(&total)
+	if err != nil {
+		return 0, fmt.Errorf("sum paid channel messages revenue: %w", err)
+	}
+	return total, nil
+}
+
 // chargePaidMessageStarsTx debits a private paid message from the sender and
 // credits the recipient the same 85% share as channel paid messages, inside the
 // caller's send transaction, with a paid_message ledger row on each side.

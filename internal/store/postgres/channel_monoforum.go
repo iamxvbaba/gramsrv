@@ -12,7 +12,7 @@ import (
 	"telesrv/internal/store"
 )
 
-const paidMessageChannelCommissionPermille int64 = 850
+const paidMessageChannelCommissionPermille = domain.PaidMessagesChannelCommissionPermille
 
 // SendMonoforumMessage sends a message to a monoforum (channel Direct Messages) virtual channel, split into subscriber sub-dialogs by saved_peer.
 // Direct messages are stored in channel_messages (reusing channel pts/events/difference); the store enforces again at the write boundary: a subscriber

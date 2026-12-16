@@ -24,6 +24,15 @@ type StarsStore interface {
 	Debit(ctx context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (domain.StarsBalance, error)
 	// ListTransactions paginates by keyset over direction and order, returning one page of the journal + the current balance.
 	ListTransactions(ctx context.Context, userID int64, query domain.StarsTransactionQuery) (domain.StarsTransactionPage, error)
+	// TransactionsByIDs returns the owner's transactions matching the requested
+	// ledger ids. The caller preserves request order and rejects missing ids.
+	TransactionsByIDs(ctx context.Context, userID int64, ids []int64) ([]domain.StarsTransaction, error)
+	// PaidMessagesRevenue sums the recipient's credited paid-message entries
+	// whose payer is payerUserID.
+	PaidMessagesRevenue(ctx context.Context, ownerUserID, payerUserID int64) (int64, error)
+	// PaidMessagesChannelRevenue sums the creator share actually credited to a
+	// parent channel's balance for paid channel direct messages sent by payerUserID.
+	PaidMessagesChannelRevenue(ctx context.Context, payerUserID, channelID int64) (int64, error)
 }
 
 // StarsPurchaseStore owns fiat self-topup, friend-gift and giveaway-launch

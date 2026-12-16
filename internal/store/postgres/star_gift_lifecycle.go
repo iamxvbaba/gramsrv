@@ -2178,6 +2178,50 @@ amount_nanoton,date,reason,comment FROM ton_transactions WHERE `+where+` ORDER B
 	return page, nil
 }
 
+// TonTransactionsByIDs returns the user's TON ledger rows matching ids.
+func (s *StarGiftLifecycleStore) TonTransactionsByIDs(ctx context.Context, userID int64, ids []int64) ([]domain.TonTransaction, error) {
+	if userID <= 0 {
+		return nil, domain.ErrStarGiftOwnerInvalid
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(ctx, `SELECT id,user_id,COALESCE(peer_type,''),COALESCE(peer_id,0),COALESCE(gift_id,0),
+amount_nanoton,date,reason,comment FROM ton_transactions WHERE user_id=$1 AND id = ANY($2)`, userID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byID := make(map[int64]domain.TonTransaction, len(ids))
+	for rows.Next() {
+		var item domain.TonTransaction
+		var peerType string
+		if err := rows.Scan(&item.ID, &item.UserID, &peerType, &item.Peer.ID, &item.GiftID, &item.Amount, &item.Date, &item.Reason, &item.Comment); err != nil {
+			return nil, err
+		}
+		item.Peer.Type = domain.PeerType(peerType)
+		byID[item.ID] = item
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]domain.TonTransaction, 0, len(byID))
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, duplicate := seen[id]; duplicate {
+			continue
+		}
+		seen[id] = struct{}{}
+		if txn, ok := byID[id]; ok {
+			out = append(out, txn)
+		}
+	}
+	return out, nil
+}
+
 // Channel Stars/TON ledgers are revenue projections owned by the channel. They
 // never receive a starting grant and are deliberately separate from the actor
 // administrator's personal balances.
@@ -2238,6 +2282,36 @@ FROM channel_stars_transactions WHERE `+where+` ORDER BY id `+order+` LIMIT $2`,
 	return page, err
 }
 
+// ChannelStarsTransactionsByIDs returns the channel's matching Stars ledger rows.
+func (s *StarGiftLifecycleStore) ChannelStarsTransactionsByIDs(ctx context.Context, channelID int64, ids []int64) ([]domain.StarsTransaction, error) {
+	if channelID <= 0 {
+		return nil, domain.ErrStarGiftOwnerInvalid
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(ctx, `SELECT id,COALESCE(peer_type,''),COALESCE(peer_id,0),amount,date,reason
+FROM channel_stars_transactions WHERE channel_id=$1 AND id = ANY($2)`, channelID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byID := make(map[int64]domain.StarsTransaction, len(ids))
+	for rows.Next() {
+		var item domain.StarsTransaction
+		var peerType string
+		if err := rows.Scan(&item.ID, &peerType, &item.Peer.ID, &item.Amount, &item.Date, &item.Reason); err != nil {
+			return nil, err
+		}
+		item.Peer.Type = domain.PeerType(peerType)
+		byID[item.ID] = item
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return transactionsInRequestOrder(ids, byID), nil
+}
+
 func (s *StarGiftLifecycleStore) ChannelTonBalance(ctx context.Context, channelID int64) (int64, error) {
 	if channelID <= 0 {
 		return 0, domain.ErrStarGiftOwnerInvalid
@@ -2293,6 +2367,68 @@ FROM channel_ton_transactions WHERE `+where+` ORDER BY id `+order+` LIMIT $2`, a
 	page.Transactions = items
 	page.Balance, err = s.ChannelTonBalance(ctx, channelID)
 	return page, err
+}
+
+// ChannelTonTransactionsByIDs returns the channel's matching TON ledger rows.
+func (s *StarGiftLifecycleStore) ChannelTonTransactionsByIDs(ctx context.Context, channelID int64, ids []int64) ([]domain.TonTransaction, error) {
+	if channelID <= 0 {
+		return nil, domain.ErrStarGiftOwnerInvalid
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(ctx, `SELECT id,COALESCE(peer_type,''),COALESCE(peer_id,0),COALESCE(gift_id,0),amount_nanoton,date,reason
+FROM channel_ton_transactions WHERE channel_id=$1 AND id = ANY($2)`, channelID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byID := make(map[int64]domain.TonTransaction, len(ids))
+	for rows.Next() {
+		var item domain.TonTransaction
+		var peerType string
+		if err := rows.Scan(&item.ID, &peerType, &item.Peer.ID, &item.GiftID, &item.Amount, &item.Date, &item.Reason); err != nil {
+			return nil, err
+		}
+		item.Peer.Type = domain.PeerType(peerType)
+		byID[item.ID] = item
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]domain.TonTransaction, 0, len(byID))
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, duplicate := seen[id]; duplicate {
+			continue
+		}
+		seen[id] = struct{}{}
+		if txn, ok := byID[id]; ok {
+			out = append(out, txn)
+		}
+	}
+	return out, nil
+}
+
+func transactionsInRequestOrder(ids []int64, byID map[int64]domain.StarsTransaction) []domain.StarsTransaction {
+	out := make([]domain.StarsTransaction, 0, len(byID))
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, duplicate := seen[id]; duplicate {
+			continue
+		}
+		seen[id] = struct{}{}
+		if txn, ok := byID[id]; ok {
+			out = append(out, txn)
+		}
+	}
+	return out
 }
 
 // resolveEpochCommandKey scopes a caller supplied idempotency key to the

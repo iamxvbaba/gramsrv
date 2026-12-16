@@ -507,6 +507,10 @@ func TestSendPaidMonoforumMessageLedgerPostgres(t *testing.T) {
 	if senderBalance != 15 || channelBalance != 8 || persistedPaid != 10 {
 		t.Fatalf("persisted sender/channel/message = %d/%d/%d, want 15/8/10", senderBalance, channelBalance, persistedPaid)
 	}
+	paidRevenue, err := stars.PaidMessagesChannelRevenue(ctx, sub.ID, broadcast.Channel.ID)
+	if err != nil || paidRevenue != 8 {
+		t.Fatalf("paid channel message revenue = %d err=%v, want 8 (matching channel balance)", paidRevenue, err)
+	}
 
 	replay, err := channels.SendMonoforumMessage(ctx, paidReq)
 	if err != nil {

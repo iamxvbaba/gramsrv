@@ -83,6 +83,36 @@ FROM bot_stars_transactions WHERE `+where+` ORDER BY id `+order+` LIMIT $2`, arg
 	return page, err
 }
 
+// BotStarsTransactionsByIDs returns the bot wallet's matching ledger rows.
+func (s *StarGiftLifecycleStore) BotStarsTransactionsByIDs(ctx context.Context, botUserID int64, ids []int64) ([]domain.StarsTransaction, error) {
+	if botUserID <= 0 {
+		return nil, domain.ErrStarGiftOwnerInvalid
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(ctx, `SELECT id,bot_user_id,COALESCE(peer_type,''),COALESCE(peer_id,0),amount,date,reason
+FROM bot_stars_transactions WHERE bot_user_id=$1 AND id = ANY($2)`, botUserID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byID := make(map[int64]domain.StarsTransaction, len(ids))
+	for rows.Next() {
+		var item domain.StarsTransaction
+		var peerType string
+		if err := rows.Scan(&item.ID, &item.UserID, &peerType, &item.Peer.ID, &item.Amount, &item.Date, &item.Reason); err != nil {
+			return nil, err
+		}
+		item.Peer.Type = domain.PeerType(peerType)
+		byID[item.ID] = item
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return transactionsInRequestOrder(ids, byID), nil
+}
+
 // CreditBotStarsWallet applies one settled invoice atomically: the balance row,
 // the transaction entry and the idempotency receipt are written in one
 // transaction, so a crash between them can never mint a partial credit.

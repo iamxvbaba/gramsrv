@@ -1015,6 +1015,13 @@ func (s *Service) TonTransactions(ctx context.Context, userID int64, query domai
 	return s.lifecycle.TonTransactions(ctx, userID, query)
 }
 
+func (s *Service) TonTransactionsByIDs(ctx context.Context, userID int64, ids []int64) ([]domain.TonTransaction, error) {
+	if s == nil || s.lifecycle == nil {
+		return nil, nil
+	}
+	return s.lifecycle.TonTransactionsByIDs(ctx, userID, ids)
+}
+
 func (s *Service) ChannelStarsBalance(ctx context.Context, channelID int64) (int64, error) {
 	if s == nil || s.lifecycle == nil {
 		return 0, nil
@@ -1040,6 +1047,13 @@ func (s *Service) ChannelStarsTransactions(ctx context.Context, channelID int64,
 	return s.lifecycle.ChannelStarsTransactions(ctx, channelID, query)
 }
 
+func (s *Service) ChannelStarsTransactionsByIDs(ctx context.Context, channelID int64, ids []int64) ([]domain.StarsTransaction, error) {
+	if s == nil || s.lifecycle == nil {
+		return nil, nil
+	}
+	return s.lifecycle.ChannelStarsTransactionsByIDs(ctx, channelID, ids)
+}
+
 func (s *Service) ChannelTonBalance(ctx context.Context, channelID int64) (int64, error) {
 	if s == nil || s.lifecycle == nil {
 		return 0, nil
@@ -1063,6 +1077,13 @@ func (s *Service) ChannelTonTransactions(ctx context.Context, channelID int64, q
 		return domain.TonTransactionPage{}, err
 	}
 	return s.lifecycle.ChannelTonTransactions(ctx, channelID, query)
+}
+
+func (s *Service) ChannelTonTransactionsByIDs(ctx context.Context, channelID int64, ids []int64) ([]domain.TonTransaction, error) {
+	if s == nil || s.lifecycle == nil {
+		return nil, nil
+	}
+	return s.lifecycle.ChannelTonTransactionsByIDs(ctx, channelID, ids)
 }
 
 // BotStarsBalance returns a bot's own revenue wallet balance. Without the
@@ -1093,6 +1114,13 @@ func (s *Service) BotStarsTransactions(ctx context.Context, botUserID int64, que
 		return domain.StarsTransactionPage{}, err
 	}
 	return s.lifecycle.BotStarsTransactions(ctx, botUserID, query)
+}
+
+func (s *Service) BotStarsTransactionsByIDs(ctx context.Context, botUserID int64, ids []int64) ([]domain.StarsTransaction, error) {
+	if s == nil || s.lifecycle == nil {
+		return nil, nil
+	}
+	return s.lifecycle.BotStarsTransactionsByIDs(ctx, botUserID, ids)
 }
 
 // CreditBotStarsWallet settles one invoice into the bot's own wallet. The

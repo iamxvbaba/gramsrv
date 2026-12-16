@@ -212,6 +212,14 @@ func TestBotStarsWalletTransactionsPageAndRejectsInvalidCredit(t *testing.T) {
 				txn.UserID, txn.Reason, bot.ID, domain.StarsReasonBotInvoice)
 		}
 	}
+	byID, err := lifecycle.BotStarsTransactionsByIDs(ctx, bot.ID, []int64{page.Transactions[1].ID, page.Transactions[0].ID, 999999999})
+	if err != nil {
+		t.Fatalf("bot transactions by id: %v", err)
+	}
+	if len(byID) != 2 || byID[0].ID != page.Transactions[1].ID || byID[0].Amount != 30 ||
+		byID[1].ID != page.Transactions[0].ID || byID[1].Amount != 20 {
+		t.Fatalf("bot transactions by id = %+v, want amount 30 then 20 in request order", byID)
+	}
 
 	// A malformed credit must never reach SQL.
 	if _, _, err := lifecycle.CreditBotStarsWallet(ctx, domain.BotStarsCredit{

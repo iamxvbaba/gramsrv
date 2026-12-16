@@ -33,17 +33,24 @@ func TestStarGiftLedgerTransactionDirectionsPostgres(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO channel_ton_balances(channel_id,balance_nanoton) VALUES($1,70)`, channelID); err != nil {
 		t.Fatalf("insert channel ton balance: %v", err)
 	}
+	tonIDs := make([]int64, 0, 4)
+	channelStarsIDs := make([]int64, 0, 4)
+	channelTonIDs := make([]int64, 0, 4)
 	for i, amount := range []int64{100, -40, 20, -10} {
 		date := 1_800_000_000 + i
-		if _, err := pool.Exec(ctx, `INSERT INTO ton_transactions(user_id,amount_nanoton,reason,date) VALUES($1,$2,'adjust',$3)`, ownerID, amount, date); err != nil {
+		var tonID, channelStarsID, channelTonID int64
+		if err := pool.QueryRow(ctx, `INSERT INTO ton_transactions(user_id,amount_nanoton,reason,date) VALUES($1,$2,'adjust',$3) RETURNING id`, ownerID, amount, date).Scan(&tonID); err != nil {
 			t.Fatalf("insert ton transaction %d: %v", i, err)
 		}
-		if _, err := pool.Exec(ctx, `INSERT INTO channel_stars_transactions(channel_id,actor_user_id,amount,reason,date) VALUES($1,$2,$3,'adjust',$4)`, channelID, ownerID, amount, date); err != nil {
+		if err := pool.QueryRow(ctx, `INSERT INTO channel_stars_transactions(channel_id,actor_user_id,amount,reason,date) VALUES($1,$2,$3,'adjust',$4) RETURNING id`, channelID, ownerID, amount, date).Scan(&channelStarsID); err != nil {
 			t.Fatalf("insert channel stars transaction %d: %v", i, err)
 		}
-		if _, err := pool.Exec(ctx, `INSERT INTO channel_ton_transactions(channel_id,actor_user_id,amount_nanoton,reason,date) VALUES($1,$2,$3,'adjust',$4)`, channelID, ownerID, amount, date); err != nil {
+		if err := pool.QueryRow(ctx, `INSERT INTO channel_ton_transactions(channel_id,actor_user_id,amount_nanoton,reason,date) VALUES($1,$2,$3,'adjust',$4) RETURNING id`, channelID, ownerID, amount, date).Scan(&channelTonID); err != nil {
 			t.Fatalf("insert channel ton transaction %d: %v", i, err)
 		}
+		tonIDs = append(tonIDs, tonID)
+		channelStarsIDs = append(channelStarsIDs, channelStarsID)
+		channelTonIDs = append(channelTonIDs, channelTonID)
 	}
 
 	tonIncoming, err := lifecycle.TonTransactions(ctx, ownerID, domain.StarsTransactionQuery{
@@ -90,6 +97,40 @@ func TestStarGiftLedgerTransactionDirectionsPostgres(t *testing.T) {
 		t.Fatalf("channel ton outgoing: %v", err)
 	}
 	assertTonTransactionAmounts(t, channelTonOutgoing.Transactions, []int64{-10, -40})
+
+	tonByID, err := lifecycle.TonTransactionsByIDs(ctx, ownerID, []int64{tonIDs[2], tonIDs[0], 999999999})
+	if err != nil {
+		t.Fatalf("personal ton by id: %v", err)
+	}
+	assertTonTransactionIDsAndAmounts(t, tonByID, []int64{tonIDs[2], tonIDs[0]}, []int64{20, 100})
+
+	channelStarsByID, err := lifecycle.ChannelStarsTransactionsByIDs(ctx, channelID, []int64{channelStarsIDs[1], channelStarsIDs[3]})
+	if err != nil {
+		t.Fatalf("channel stars by id: %v", err)
+	}
+	if len(channelStarsByID) != 2 || channelStarsByID[0].ID != channelStarsIDs[1] || channelStarsByID[0].Amount != -40 ||
+		channelStarsByID[1].ID != channelStarsIDs[3] || channelStarsByID[1].Amount != -10 {
+		t.Fatalf("channel stars by id = %+v, want order/amounts for entries 1 and 3", channelStarsByID)
+	}
+
+	channelTonByID, err := lifecycle.ChannelTonTransactionsByIDs(ctx, channelID, []int64{channelTonIDs[2], channelTonIDs[0]})
+	if err != nil {
+		t.Fatalf("channel ton by id: %v", err)
+	}
+	assertTonTransactionIDsAndAmounts(t, channelTonByID, []int64{channelTonIDs[2], channelTonIDs[0]}, []int64{20, 100})
+}
+
+func assertTonTransactionIDsAndAmounts(t *testing.T, transactions []domain.TonTransaction, wantIDs, wantAmounts []int64) {
+	t.Helper()
+	if len(transactions) != len(wantIDs) || len(wantIDs) != len(wantAmounts) {
+		t.Fatalf("ton lookup count = %d, want %d", len(transactions), len(wantIDs))
+	}
+	for i := range transactions {
+		if transactions[i].ID != wantIDs[i] || transactions[i].Amount != wantAmounts[i] {
+			t.Fatalf("ton lookup[%d] = id %d amount %d, want id %d amount %d",
+				i, transactions[i].ID, transactions[i].Amount, wantIDs[i], wantAmounts[i])
+		}
+	}
 }
 
 func assertPostgresStarsAmounts(t *testing.T, transactions []domain.StarsTransaction, want []int64) {

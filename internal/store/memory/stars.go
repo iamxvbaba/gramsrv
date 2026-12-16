@@ -142,6 +142,79 @@ func (s *StarsStore) ListTransactions(_ context.Context, userID int64, query dom
 	return page, nil
 }
 
+func (s *StarsStore) TransactionsByIDs(_ context.Context, userID int64, ids []int64) ([]domain.StarsTransaction, error) {
+	if userID == 0 || len(ids) == 0 {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.states[userID]
+	if st == nil {
+		return nil, nil
+	}
+	byID := make(map[int64]domain.StarsTransaction, len(st.txns))
+	for _, txn := range st.txns {
+		byID[txn.ID] = txn
+	}
+	out := make([]domain.StarsTransaction, 0, len(ids))
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, duplicate := seen[id]; duplicate {
+			continue
+		}
+		seen[id] = struct{}{}
+		if txn, ok := byID[id]; ok {
+			out = append(out, txn)
+		}
+	}
+	return out, nil
+}
+
+func (s *StarsStore) PaidMessagesRevenue(_ context.Context, ownerUserID, payerUserID int64) (int64, error) {
+	if ownerUserID <= 0 || payerUserID <= 0 {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.states[ownerUserID]
+	if st == nil {
+		return 0, nil
+	}
+	var total int64
+	for _, txn := range st.txns {
+		if txn.Reason != domain.StarsReasonPaidMessage || txn.Amount <= 0 ||
+			txn.Peer.Type != domain.PeerTypeUser || txn.Peer.ID != payerUserID {
+			continue
+		}
+		total += txn.Amount
+	}
+	return total, nil
+}
+
+func (s *StarsStore) PaidMessagesChannelRevenue(_ context.Context, payerUserID, channelID int64) (int64, error) {
+	if payerUserID <= 0 || channelID <= 0 {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.states[payerUserID]
+	if st == nil {
+		return 0, nil
+	}
+	var total int64
+	for _, txn := range st.txns {
+		if txn.Reason != domain.StarsReasonPaidMessage || txn.Amount >= 0 ||
+			txn.Peer.Type != domain.PeerTypeChannel || txn.Peer.ID != channelID {
+			continue
+		}
+		total += (-txn.Amount * domain.PaidMessagesChannelCommissionPermille) / 1000
+	}
+	return total, nil
+}
+
 func (s *StarsStore) appendTxn(st *starsState, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) {
 	s.nextID++
 	st.txns = append(st.txns, domain.StarsTransaction{

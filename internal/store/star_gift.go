@@ -134,12 +134,15 @@ type StarGiftLifecycleStore interface {
 	// idempotent on commandKey.
 	CreditWalletTon(ctx context.Context, userID, amountNanoton int64, commandKey string, date int) (int64, error)
 	TonTransactions(ctx context.Context, userID int64, query domain.StarsTransactionQuery) (domain.TonTransactionPage, error)
+	TonTransactionsByIDs(ctx context.Context, userID int64, ids []int64) ([]domain.TonTransaction, error)
 	ChannelStarsBalance(ctx context.Context, channelID int64) (int64, error)
 	ChannelStarsOverallRevenue(ctx context.Context, channelID int64) (int64, error)
 	ChannelStarsTransactions(ctx context.Context, channelID int64, query domain.StarsTransactionQuery) (domain.StarsTransactionPage, error)
+	ChannelStarsTransactionsByIDs(ctx context.Context, channelID int64, ids []int64) ([]domain.StarsTransaction, error)
 	ChannelTonBalance(ctx context.Context, channelID int64) (int64, error)
 	ChannelTonOverallRevenue(ctx context.Context, channelID int64) (int64, error)
 	ChannelTonTransactions(ctx context.Context, channelID int64, query domain.StarsTransactionQuery) (domain.TonTransactionPage, error)
+	ChannelTonTransactionsByIDs(ctx context.Context, channelID int64, ids []int64) ([]domain.TonTransaction, error)
 	// BotStarsBalance reads a bot's own revenue wallet, which is deliberately
 	// separate from the bot user identity's personal Stars balance.
 	BotStarsBalance(ctx context.Context, botUserID int64) (int64, error)
@@ -147,6 +150,7 @@ type StarGiftLifecycleStore interface {
 	// and stays monotonic across refunds and spends.
 	BotStarsOverallRevenue(ctx context.Context, botUserID int64) (int64, error)
 	BotStarsTransactions(ctx context.Context, botUserID int64, query domain.StarsTransactionQuery) (domain.StarsTransactionPage, error)
+	BotStarsTransactionsByIDs(ctx context.Context, botUserID int64, ids []int64) ([]domain.StarsTransaction, error)
 	// CreditBotStarsWallet applies one settled invoice atomically and reports
 	// whether the credit was new. A replay of the same InvoiceKey returns the
 	// stored balance with false instead of minting a second credit.

@@ -88,7 +88,13 @@ point-in-time baseline, and the method-gap guard test in
   `messages.translateRichMessage` over the existing AI compose/translation
   services (blocks/HTML/Markdown flatten to plain text for the provider, and
   results return a plain paragraph `richMessage` or `textWithEntities`; message
-  IDs are resolved for private chats and channels).
+  IDs are resolved for private chats and channels); `payments.getStarsTransactionsByID`
+  (ordered exact-ID lookups across personal Stars/TON, channel Stars/TON and
+  the bot wallet, with strict `TRANSACTION_ID_INVALID` handling for missing,
+  malformed or unmodelled linked-refund ids); `account.getPaidMessagesRevenue`
+  (direct private paid-message credits and monoforum parent-channel revenue
+  computed from the per-message creator share actually credited, accepting
+  either the parent channel or the monoforum peer).
 - **Stage 2 Stats-A**: channel statistics existing-data and graph
   infrastructure: graph emitter supports line/bar/stacked-bar/pie with
   light/dark palettes and signed bounded zoom tokens (`stats.loadAsyncGraph`

@@ -10,7 +10,7 @@ import (
 	"telesrv/internal/store"
 )
 
-const paidMessageChannelCommissionPermille int64 = 850
+const paidMessageChannelCommissionPermille = domain.PaidMessagesChannelCommissionPermille
 
 // SendMonoforumMessage sends a message to the monoforum (channel DMs) virtual channel,
 // splitting per-subscriber sub-conversations by saved_peer. Matching postgres behaviour: it
