@@ -110,7 +110,7 @@ Markers the gateway can return directly:
 | `WEBPAGE_MEDIA_EMPTY` | 400 | rich HTML referenced remote media the local blob backend cannot materialize |
 | `EFFECT_ID_INVALID`, `VALUE_INVALID` | 400 | bad numeric parameter |
 | `BOT_COMMAND_INVALID` | 400 | malformed or oversized `commands` |
-| `BOT_COMMAND_SCOPE_UNSUPPORTED` | 400 | non-default scope, or any `language_code` |
+| `BOT_COMMAND_SCOPE_UNSUPPORTED` | 400 | malformed/unknown scope shape, or oversized `language_code` |
 | `EPHEMERAL_MESSAGE_ID_INVALID`, `EPHEMERAL_TARGET_REQUIRED`, `EPHEMERAL_ACTION_EXPIRED` | 400 | ephemeral addressing problems |
 | `QUERY_ID_INVALID`, `USER_ID_INVALID`, `RESULT_ID_INVALID`, `RESULT_ID_EMPTY`, `RESULT_TYPE_INVALID` | 400 | query/user/result problems |
 | `OFFSET_INVALID` | 400 | `getUpdates` offset below `-10000` |
@@ -225,21 +225,27 @@ optional `language_code` must be empty.
 | Parameter | Type | Notes |
 |---|---|---|
 | `commands` | JSON array | up to 100 entries of `{command, description, is_ephemeral}` |
-| `scope` | object | only `{"type":"default"}` is accepted |
-| `language_code` | string | must be empty |
+| `scope` | object | `default`, `all_private_chats`, `all_group_chats`, `all_chat_administrators`, `chat` (`chat_id`), `chat_administrator` (`chat_id`), or `chat_member` (`chat_id` + `user_id`) |
+| `language_code` | string | optional, up to 32 characters, normalized to lowercase; empty means the default-language bucket |
 
 `is_ephemeral=true` marks the command as an ephemeral one: invoking it in a
 group produces a message only the caller can see, and the bot must answer
-inside the ephemeral action window. Returns `true`.
+inside the ephemeral action window. Each scope + language bucket is stored
+independently (default with empty language remains the bot profile's global
+command list); `chat_id` uses the usual Bot API encoding, with positive ids for
+private users and `-1000000000000 - channel_id` for supergroups/channels.
+Returns `true`.
 
 ### `deleteMyCommands`
 
-Same scope rules as `setMyCommands`; clears the list. Returns `true`.
+Supports the same `scope` and `language_code` buckets as `setMyCommands`;
+clears only the addressed bucket. Returns `true`.
 
 ### `getMyCommands`
 
-Same scope rules. Returns the stored array; entries include
-`is_ephemeral: true` only when the flag is set.
+Supports the same `scope` and `language_code` buckets. Returns the stored array
+for exactly that bucket (empty when unset; no implicit fallback); entries
+include `is_ephemeral: true` only when the flag is set.
 
 ## Methods: sending
 
@@ -557,9 +563,11 @@ still running.
 `menu_button` is `{"type": "default"}`, `{"type": "commands"}`, or
 `{"type": "web_app", "text": "...", "web_app": {"url": "..."}}`. A flat body
 that carries `type` at the top level is also accepted, which keeps older
-library serializers working. Setting returns `true`; getting returns the
-current button (never `null` — an unset button reads as `{"type":
-"default"}`).
+library serializers working. Omitting `chat_id` sets/reads the global button;
+passing a positive private-chat `chat_id` sets/reads a per-user override that
+takes precedence for that user's `botInfo`/menu-webview projection. Setting
+returns `true`; getting returns the current button (never `null` — an unset
+button reads as `{"type": "default"}`).
 
 ### `setUserEmojiStatus`
 

@@ -109,7 +109,7 @@ credential, ровно как на официальном шлюзе.
 | `WEBPAGE_MEDIA_EMPTY` | 400 | rich HTML сослался на удалённое медиа, которое локальный blob-backend не может материализовать |
 | `EFFECT_ID_INVALID`, `VALUE_INVALID` | 400 | некорректный числовой параметр |
 | `BOT_COMMAND_INVALID` | 400 | некорректный или слишком большой `commands` |
-| `BOT_COMMAND_SCOPE_UNSUPPORTED` | 400 | не-default scope или задан `language_code` |
+| `BOT_COMMAND_SCOPE_UNSUPPORTED` | 400 | некорректный/неизвестный `scope` или слишком длинный `language_code` |
 | `EPHEMERAL_MESSAGE_ID_INVALID`, `EPHEMERAL_TARGET_REQUIRED`, `EPHEMERAL_ACTION_EXPIRED` | 400 | проблемы адресации ephemeral-сообщений |
 | `QUERY_ID_INVALID`, `USER_ID_INVALID`, `RESULT_ID_INVALID`, `RESULT_ID_EMPTY`, `RESULT_TYPE_INVALID` | 400 | проблемы query/user/result |
 | `OFFSET_INVALID` | 400 | offset в `getUpdates` меньше `-10000` |
@@ -226,21 +226,25 @@ Ephemeral-сообщения (Bot API 10.2) приходят как обычны
 | Параметр | Тип | Комментарий |
 |---|---|---|
 | `commands` | JSON-массив | до 100 записей вида `{command, description, is_ephemeral}` |
-| `scope` | объект | принимается только `{"type":"default"}` |
-| `language_code` | строка | должно быть пустым |
+| `scope` | объект | `default`, `all_private_chats`, `all_group_chats`, `all_chat_administrators`, `chat` (`chat_id`), `chat_administrator` (`chat_id`) или `chat_member` (`chat_id` + `user_id`) |
+| `language_code` | строка | необязателен, до 32 символов, нормализуется в нижний регистр; пустое значение — бакет языка по умолчанию |
 
 `is_ephemeral=true` помечает команду как ephemeral: её вызов в группе создаёт
 сообщение, видимое только вызвавшему, и бот должен ответить в пределах
-ephemeral-окна. Возвращает `true`.
+ephemeral-окна. Каждый бакет scope + язык хранится независимо (default с пустым
+языком остаётся глобальным списком профиля бота); `chat_id` использует обычную
+кодировку Bot API: положительный id для приватного пользователя и
+`-1000000000000 - channel_id` для супергрупп/каналов. Возвращает `true`.
 
 ### `deleteMyCommands`
 
-Те же правила по `scope`, что и у `setMyCommands`; очищает список. Возвращает
-`true`.
+Поддерживает те же `scope` и `language_code`, что и `setMyCommands`; очищает
+только указанный бакет. Возвращает `true`.
 
 ### `getMyCommands`
 
-Те же правила по `scope`. Возвращает сохранённый массив; поле
+Поддерживает те же `scope` и `language_code`. Возвращает сохранённый массив
+именно для этого бакета (пустой, если он не задан; без неявного fallback); поле
 `is_ephemeral: true` присутствует только у помеченных команд.
 
 ## Методы: отправка
@@ -560,7 +564,10 @@ Ephemeral-сообщения (Bot API 10.2) видны только получа
 `menu_button` — это `{"type": "default"}`, `{"type": "commands"}` или
 `{"type": "web_app", "text": "...", "web_app": {"url": "..."}}`. Также
 принимается «плоское» тело с `type` на верхнем уровне — это держит
-работоспособность старых сериализаторов библиотек. Установка возвращает `true`,
+работоспособность старых сериализаторов библиотек. Без `chat_id` метод
+устанавливает/читает глобальную кнопку; положительный `chat_id` приватного чата
+устанавливает/читает персональный override, который имеет приоритет в
+`botInfo`/меню-webview этого пользователя. Установка возвращает `true`,
 чтение — текущую кнопку (никогда не `null`: незаданная кнопка читается как
 `{"type": "default"}`).
 

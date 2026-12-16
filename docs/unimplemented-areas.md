@@ -67,7 +67,14 @@ point-in-time baseline, and the method-gap guard test in
   `help.setBotUpdatesStatus` bot status logging; truthful empty
   `payments.getSavedInfo` / `payments.clearSavedInfo` for the XTR-only model;
   crypto-donation watcher reorg/orphan handling (pending and confirmed
-  non-canonical transfers transition to `orphaned` and are never credited).
+  non-canonical transfers transition to `orphaned` and are never credited);
+  scoped and localized bot command persistence (`bots.setBotCommands`/
+  `resetBotCommands`/`getBotCommands` and Bot API `setMyCommands`/
+  `deleteMyCommands`/`getMyCommands` for default/private/group/admin/peer scopes
+  with `language_code`) and per-user bot menu button overrides
+  (`bots.setBotMenuButton`/`getBotMenuButton` and Bot API
+  `setChatMenuButton`/`getChatMenuButton`, with viewer-specific `botInfo` and
+  menu-webview resolution; migration `20261203040020`).
 - **Stage 2 Stats-A**: channel statistics existing-data and graph
   infrastructure: graph emitter supports line/bar/stacked-bar/pie with
   light/dark palettes and signed bounded zoom tokens (`stats.loadAsyncGraph`

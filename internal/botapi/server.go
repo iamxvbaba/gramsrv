@@ -25,8 +25,12 @@ type BotsService interface {
 	BotInfo(ctx context.Context, botUserID int64) (domain.BotProfile, bool, error)
 	SetBotCommands(ctx context.Context, botUserID int64, commands []domain.BotCommand) (int, error)
 	GetBotCommands(ctx context.Context, botUserID int64) ([]domain.BotCommand, error)
+	SetBotCommandsForScope(ctx context.Context, botUserID int64, scope domain.BotCommandScope, commands []domain.BotCommand) (int, error)
+	GetBotCommandsForScope(ctx context.Context, botUserID int64, scope domain.BotCommandScope) ([]domain.BotCommand, error)
 	SetBotMenuButton(ctx context.Context, botUserID int64, button domain.BotMenuButton) (int, error)
 	GetBotMenuButton(ctx context.Context, botUserID int64) (domain.BotMenuButton, error)
+	SetBotMenuButtonForUser(ctx context.Context, botUserID, userID int64, button domain.BotMenuButton) (int, error)
+	GetBotMenuButtonForUser(ctx context.Context, botUserID, userID int64) (domain.BotMenuButton, error)
 	GetBotInfo(ctx context.Context, botUserID int64) (name, about, description string, err error)
 	SetBotInfo(ctx context.Context, botUserID int64, upd domain.BotInfoUpdate) (int, error)
 	BotEmojiStatusPermission(ctx context.Context, botUserID, userID int64) (bool, error)
@@ -1666,7 +1670,17 @@ func (h *handler) setChatMenuButton(w http.ResponseWriter, r *http.Request, botI
 		writeAPIError(w, http.StatusBadRequest, "BUTTON_INVALID")
 		return
 	}
-	if _, err := h.bots.SetBotMenuButton(r.Context(), botID, button); err != nil {
+	chatID, hasChatID, err := botAPICommandMenuChatID(values)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if hasChatID {
+		_, err = h.bots.SetBotMenuButtonForUser(r.Context(), botID, chatID, button)
+	} else {
+		_, err = h.bots.SetBotMenuButton(r.Context(), botID, button)
+	}
+	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BUTTON_INVALID")
 		return
 	}
@@ -1678,7 +1692,22 @@ func (h *handler) getChatMenuButton(w http.ResponseWriter, r *http.Request, botI
 		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR")
 		return
 	}
-	button, err := h.bots.GetBotMenuButton(r.Context(), botID)
+	values, err := requestValues(r)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
+		return
+	}
+	chatID, hasChatID, err := botAPICommandMenuChatID(values)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var button domain.BotMenuButton
+	if hasChatID {
+		button, err = h.bots.GetBotMenuButtonForUser(r.Context(), botID, chatID)
+	} else {
+		button, err = h.bots.GetBotMenuButton(r.Context(), botID)
+	}
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR")
 		return

@@ -18,6 +18,8 @@ type BotStore struct {
 	mu             sync.RWMutex
 	users          *UserStore
 	byID           map[int64]domain.BotProfile
+	commandScopes  map[botCommandScopeKey][]domain.BotCommand
+	menuOverrides  map[[2]int64]domain.BotMenuButton
 	states         map[[2]int64]domain.BotChatState
 	permissions    map[[2]int64]bool
 	appsByID       map[int64]domain.BotApp
@@ -41,6 +43,26 @@ type botAppShortKey struct {
 	shortName string
 }
 
+type botCommandScopeKey struct {
+	botUserID int64
+	scopeType string
+	peerType  string
+	peerID    int64
+	viewerID  int64
+	langCode  string
+}
+
+func botCommandScopeKeyFor(botUserID int64, scope domain.BotCommandScope) botCommandScopeKey {
+	return botCommandScopeKey{
+		botUserID: botUserID,
+		scopeType: string(scope.Kind),
+		peerType:  string(scope.Peer.Type),
+		peerID:    scope.Peer.ID,
+		viewerID:  scope.UserID,
+		langCode:  scope.LangCode,
+	}
+}
+
 type requestedButtonKey struct {
 	botUserID int64
 	userID    int64
@@ -52,6 +74,8 @@ func NewBotStore(users *UserStore) *BotStore {
 	s := &BotStore{
 		users:          users,
 		byID:           make(map[int64]domain.BotProfile),
+		commandScopes:  make(map[botCommandScopeKey][]domain.BotCommand),
+		menuOverrides:  make(map[[2]int64]domain.BotMenuButton),
 		states:         make(map[[2]int64]domain.BotChatState),
 		permissions:    make(map[[2]int64]bool),
 		appsByID:       make(map[int64]domain.BotApp),
@@ -262,6 +286,82 @@ func (s *BotStore) UpdateBotCommands(_ context.Context, botUserID int64, command
 	return s.editProfile(botUserID, func(p *domain.BotProfile) {
 		p.Commands = append([]domain.BotCommand(nil), commands...)
 	})
+}
+
+func (s *BotStore) UpdateBotScopedCommands(ctx context.Context, botUserID int64, scope domain.BotCommandScope, commands []domain.BotCommand) (int, error) {
+	normalized, ok := domain.NormalizeBotCommandScope(scope)
+	if !ok {
+		return 0, domain.ErrBotCommandInvalid
+	}
+	if normalized.IsDefault() {
+		return s.UpdateBotCommands(ctx, botUserID, commands)
+	}
+	key := botCommandScopeKeyFor(botUserID, normalized)
+	s.mu.Lock()
+	if _, exists := s.byID[botUserID]; !exists {
+		s.mu.Unlock()
+		return 0, domain.ErrBotNotFound
+	}
+	if len(commands) == 0 {
+		delete(s.commandScopes, key)
+	} else {
+		s.commandScopes[key] = append([]domain.BotCommand(nil), commands...)
+	}
+	s.mu.Unlock()
+	version, ok := s.users.bumpBotInfoVersion(botUserID)
+	if !ok {
+		return 0, domain.ErrBotNotFound
+	}
+	return version, nil
+}
+
+func (s *BotStore) GetBotScopedCommands(_ context.Context, botUserID int64, scope domain.BotCommandScope) ([]domain.BotCommand, error) {
+	normalized, ok := domain.NormalizeBotCommandScope(scope)
+	if !ok {
+		return nil, domain.ErrBotCommandInvalid
+	}
+	if normalized.IsDefault() {
+		s.mu.RLock()
+		p, exists := s.byID[botUserID]
+		s.mu.RUnlock()
+		if !exists {
+			return nil, domain.ErrBotNotFound
+		}
+		return append([]domain.BotCommand(nil), p.Commands...), nil
+	}
+	key := botCommandScopeKeyFor(botUserID, normalized)
+	s.mu.RLock()
+	commands := append([]domain.BotCommand(nil), s.commandScopes[key]...)
+	s.mu.RUnlock()
+	return commands, nil
+}
+
+func (s *BotStore) UpdateBotMenuButtonForUser(_ context.Context, botUserID, userID int64, button domain.BotMenuButton) (int, error) {
+	if userID <= 0 {
+		return 0, domain.ErrBotMenuButtonInvalid
+	}
+	s.mu.Lock()
+	if _, exists := s.byID[botUserID]; !exists {
+		s.mu.Unlock()
+		return 0, domain.ErrBotNotFound
+	}
+	s.menuOverrides[[2]int64{botUserID, userID}] = button
+	s.mu.Unlock()
+	version, ok := s.users.bumpBotInfoVersion(botUserID)
+	if !ok {
+		return 0, domain.ErrBotNotFound
+	}
+	return version, nil
+}
+
+func (s *BotStore) GetBotMenuButtonForUser(_ context.Context, botUserID, userID int64) (domain.BotMenuButton, bool, error) {
+	if botUserID <= 0 || userID <= 0 {
+		return domain.BotMenuButton{}, false, nil
+	}
+	s.mu.RLock()
+	button, ok := s.menuOverrides[[2]int64{botUserID, userID}]
+	s.mu.RUnlock()
+	return button, ok, nil
 }
 
 func (s *BotStore) UpdateBotInfo(_ context.Context, botUserID int64, upd domain.BotInfoUpdate) (int, error) {

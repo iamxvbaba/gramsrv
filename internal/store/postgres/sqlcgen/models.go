@@ -516,6 +516,17 @@ type BotChatState struct {
 	UpdatedAt pgtype.Timestamptz
 }
 
+type BotCommandScope struct {
+	BotUserID    int64
+	ScopeType    string
+	PeerType     string
+	PeerID       int64
+	ViewerUserID int64
+	LangCode     string
+	Commands     []byte
+	UpdatedAt    pgtype.Timestamptz
+}
+
 type BotDefaultAdminRight struct {
 	BotUserID   int64
 	ForChannels bool
@@ -596,6 +607,15 @@ type BotLoginNativeApp struct {
 	Enabled             bool
 	CreatedAt           pgtype.Timestamptz
 	UpdatedAt           pgtype.Timestamptz
+}
+
+type BotMenuButtonOverride struct {
+	BotUserID      int64
+	UserID         int64
+	MenuButtonType int16
+	MenuButtonText string
+	MenuButtonUrl  string
+	UpdatedAt      pgtype.Timestamptz
 }
 
 type BotProfileWidget struct {

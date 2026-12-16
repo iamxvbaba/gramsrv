@@ -111,6 +111,7 @@ type verificationApplications interface {
 type RouterHooks interface {
 	RevokeBotSessions(ctx context.Context, botUserID int64) error
 	PushBotCommandsChanged(ctx context.Context, botUserID int64, commands []domain.BotCommand)
+	PushBotScopedCommandsChanged(ctx context.Context, botUserID int64, scope domain.BotCommandScope, commands []domain.BotCommand)
 	PushStickerSetsChanged(ctx context.Context, userID int64, kind domain.StickerSetKind)
 }
 
@@ -771,45 +772,77 @@ func (s *Service) RevokeBotToken(ctx context.Context, ownerUserID, botUserID int
 }
 
 // SetBotCommands overwrites the bot's default scope commands (the shared convergence point for
-// bots.setBotCommands / BotFather /setcommands). It validates command names/descriptions/count; after a
-// successful write (including the version bump) it pushes updateBotCommands to the relevant online users.
-// Returns the bumped bot_info_version.
+// bots.setBotCommands / BotFather /setcommands).
 func (s *Service) SetBotCommands(ctx context.Context, botUserID int64, commands []domain.BotCommand) (int, error) {
-	if len(commands) > domain.MaxBotCommands {
+	return s.SetBotCommandsForScope(ctx, botUserID, domain.BotCommandScope{}, commands)
+}
+
+// SetBotCommandsForScope overwrites the command list of one scope/language bucket
+// (the shared convergence point for bots.setBotCommands / Bot API setMyCommands).
+// It validates command names/descriptions/count; after a successful write (including
+// the version bump) it pushes updateBotCommands to the relevant online users.
+// Returns the bumped bot_info_version.
+func (s *Service) SetBotCommandsForScope(ctx context.Context, botUserID int64, scope domain.BotCommandScope, commands []domain.BotCommand) (int, error) {
+	normalized, ok := domain.NormalizeBotCommandScope(scope)
+	if !ok {
 		return 0, domain.ErrBotCommandInvalid
 	}
-	clean := make([]domain.BotCommand, 0, len(commands))
-	for _, c := range commands {
-		cmd := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(c.Command, "/")))
-		desc := strings.TrimSpace(c.Description)
-		if !domain.ValidBotCommandName(cmd) || desc == "" || len(desc) > domain.MaxBotCommandDescriptionLen {
-			return 0, domain.ErrBotCommandInvalid
-		}
-		clean = append(clean, domain.BotCommand{Command: cmd, Description: desc, Ephemeral: c.Ephemeral})
+	clean, err := validateBotCommands(commands)
+	if err != nil {
+		return 0, err
 	}
-	// Same-value short-circuit: bot frameworks commonly resend the identical command set unconditionally on
-	// startup; skipping avoids a pointless bot_info_version bump (which drives every client to make another
-	// getFullUser round) and redundant pushes. Non-atomic (a concurrent write after the read does not affect
-	// correctness: either the other side already bumped, or we bump once more).
-	cur, found, err := s.botProfile(ctx, botUserID)
+	profile, found, err := s.botProfile(ctx, botUserID)
 	if err != nil {
 		return 0, err
 	}
 	if !found {
 		return 0, domain.ErrBotNotFound
 	}
-	if botCommandsEqual(cur.Commands, clean) {
+	// Same-value short-circuit: bot frameworks commonly resend the identical command set unconditionally on
+	// startup; skipping avoids a pointless bot_info_version bump (which drives every client to make another
+	// getFullUser round) and redundant pushes. Non-atomic (a concurrent write after the read does not affect
+	// correctness: either the other side already bumped, or we bump once more).
+	var current []domain.BotCommand
+	if normalized.IsDefault() {
+		current = profile.Commands
+	} else {
+		current, err = s.bots.GetBotScopedCommands(ctx, botUserID, normalized)
+		if err != nil {
+			return 0, err
+		}
+	}
+	if botCommandsEqual(current, clean) {
 		return 0, nil // no change; the caller ignores the returned version
 	}
-	version, err := s.bots.UpdateBotCommands(ctx, botUserID, clean)
+	version, err := s.bots.UpdateBotScopedCommands(ctx, botUserID, normalized, clean)
 	if err != nil {
 		return 0, err
 	}
 	s.invalidateBotReadCaches(ctx, botUserID)
 	if s.hooks != nil {
-		s.hooks.PushBotCommandsChanged(ctx, botUserID, clean)
+		if normalized.IsDefault() {
+			s.hooks.PushBotCommandsChanged(ctx, botUserID, clean)
+		} else {
+			s.hooks.PushBotScopedCommandsChanged(ctx, botUserID, normalized, clean)
+		}
 	}
 	return version, nil
+}
+
+func validateBotCommands(commands []domain.BotCommand) ([]domain.BotCommand, error) {
+	if len(commands) > domain.MaxBotCommands {
+		return nil, domain.ErrBotCommandInvalid
+	}
+	clean := make([]domain.BotCommand, 0, len(commands))
+	for _, c := range commands {
+		cmd := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(c.Command, "/")))
+		desc := strings.TrimSpace(c.Description)
+		if !domain.ValidBotCommandName(cmd) || desc == "" || len(desc) > domain.MaxBotCommandDescriptionLen {
+			return nil, domain.ErrBotCommandInvalid
+		}
+		clean = append(clean, domain.BotCommand{Command: cmd, Description: desc, Ephemeral: c.Ephemeral})
+	}
+	return clean, nil
 }
 
 func botCommandsEqual(a, b []domain.BotCommand) bool {
@@ -826,6 +859,15 @@ func botCommandsEqual(a, b []domain.BotCommand) bool {
 
 // GetBotCommands returns the bot's default scope commands.
 func (s *Service) GetBotCommands(ctx context.Context, botUserID int64) ([]domain.BotCommand, error) {
+	return s.GetBotCommandsForScope(ctx, botUserID, domain.BotCommandScope{})
+}
+
+// GetBotCommandsForScope returns the command list stored for one scope/language bucket.
+func (s *Service) GetBotCommandsForScope(ctx context.Context, botUserID int64, scope domain.BotCommandScope) ([]domain.BotCommand, error) {
+	normalized, ok := domain.NormalizeBotCommandScope(scope)
+	if !ok {
+		return nil, domain.ErrBotCommandInvalid
+	}
 	profile, found, err := s.botProfile(ctx, botUserID)
 	if err != nil {
 		return nil, err
@@ -833,7 +875,10 @@ func (s *Service) GetBotCommands(ctx context.Context, botUserID int64) ([]domain
 	if !found {
 		return nil, domain.ErrBotNotFound
 	}
-	return profile.Commands, nil
+	if normalized.IsDefault() {
+		return profile.Commands, nil
+	}
+	return s.bots.GetBotScopedCommands(ctx, botUserID, normalized)
 }
 
 // SetBotInfo updates the bot's name (users.first_name)/about (users.about)/description
@@ -882,26 +927,11 @@ func (s *Service) GetBotInfo(ctx context.Context, botUserID int64) (name, about,
 	return u.FirstName, u.About, profile.Description, nil
 }
 
-// SetBotMenuButton sets the bot's menu button (per-bot global) and returns the new bot_info_version.
+// SetBotMenuButton sets the bot's global menu button and returns the new bot_info_version.
 func (s *Service) SetBotMenuButton(ctx context.Context, botUserID int64, button domain.BotMenuButton) (int, error) {
-	switch button.Type {
-	case domain.BotMenuButtonDefault, domain.BotMenuButtonCommands:
-		button.Text, button.URL = "", ""
-	case domain.BotMenuButtonWebView:
-		button.Text = strings.TrimSpace(button.Text)
-		button.URL = strings.TrimSpace(button.URL)
-		if button.Text == "" || len(button.Text) > domain.MaxBotMenuButtonTextLen ||
-			button.URL == "" || len(button.URL) > domain.MaxBotMenuButtonURLLen {
-			return 0, domain.ErrBotMenuButtonInvalid
-		}
-		// Force https (matching the official BUTTON_URL_INVALID): the menu button URL is delivered via
-		// userFull.bot_info.menu_button to every interacting user's client webview entry, so reject non-https
-		// schemes like javascript:/file:/intent:, preventing bot poisoning.
-		if u, err := url.Parse(button.URL); err != nil || u.Scheme != "https" || u.Host == "" {
-			return 0, domain.ErrBotMenuButtonInvalid
-		}
-	default:
-		return 0, domain.ErrBotMenuButtonInvalid
+	button, err := normalizeBotMenuButton(button)
+	if err != nil {
+		return 0, err
 	}
 	version, err := s.bots.UpdateBotMenuButton(ctx, botUserID, button)
 	if err != nil {
@@ -916,14 +946,73 @@ func (s *Service) SetBotMenuButton(ctx context.Context, botUserID int64, button 
 	return version, nil
 }
 
-// GetBotMenuButton returns the bot's menu button.
+// SetBotMenuButtonForUser sets a per-user menu button override (bots.setBotMenuButton
+// target user / Bot API setChatMenuButton chat_id) and returns the new bot_info_version.
+func (s *Service) SetBotMenuButtonForUser(ctx context.Context, botUserID, userID int64, button domain.BotMenuButton) (int, error) {
+	if userID <= 0 {
+		return 0, domain.ErrBotMenuButtonInvalid
+	}
+	button, err := normalizeBotMenuButton(button)
+	if err != nil {
+		return 0, err
+	}
+	version, err := s.bots.UpdateBotMenuButtonForUser(ctx, botUserID, userID, button)
+	if err != nil {
+		return 0, err
+	}
+	if button.Type == domain.BotMenuButtonWebView {
+		if _, _, err := s.EnsureMenuBotApp(ctx, botUserID, button); err != nil {
+			return 0, err
+		}
+	}
+	s.invalidateBotReadCaches(ctx, botUserID)
+	return version, nil
+}
+
+func normalizeBotMenuButton(button domain.BotMenuButton) (domain.BotMenuButton, error) {
+	switch button.Type {
+	case domain.BotMenuButtonDefault, domain.BotMenuButtonCommands:
+		button.Text, button.URL = "", ""
+	case domain.BotMenuButtonWebView:
+		button.Text = strings.TrimSpace(button.Text)
+		button.URL = strings.TrimSpace(button.URL)
+		if button.Text == "" || len(button.Text) > domain.MaxBotMenuButtonTextLen ||
+			button.URL == "" || len(button.URL) > domain.MaxBotMenuButtonURLLen {
+			return domain.BotMenuButton{}, domain.ErrBotMenuButtonInvalid
+		}
+		// Force https (matching the official BUTTON_URL_INVALID): the menu button URL is delivered via
+		// userFull.bot_info.menu_button to every interacting user's client webview entry, so reject non-https
+		// schemes like javascript:/file:/intent:, preventing bot poisoning.
+		if u, err := url.Parse(button.URL); err != nil || u.Scheme != "https" || u.Host == "" {
+			return domain.BotMenuButton{}, domain.ErrBotMenuButtonInvalid
+		}
+	default:
+		return domain.BotMenuButton{}, domain.ErrBotMenuButtonInvalid
+	}
+	return button, nil
+}
+
+// GetBotMenuButton returns the bot's global menu button.
 func (s *Service) GetBotMenuButton(ctx context.Context, botUserID int64) (domain.BotMenuButton, error) {
+	return s.GetBotMenuButtonForUser(ctx, botUserID, 0)
+}
+
+// GetBotMenuButtonForUser returns the per-user override when one exists, else the
+// bot's global menu button. userID==0 resolves the global button.
+func (s *Service) GetBotMenuButtonForUser(ctx context.Context, botUserID, userID int64) (domain.BotMenuButton, error) {
 	profile, found, err := s.botProfile(ctx, botUserID)
 	if err != nil {
 		return domain.BotMenuButton{}, err
 	}
 	if !found {
 		return domain.BotMenuButton{}, domain.ErrBotNotFound
+	}
+	if userID > 0 {
+		if button, ok, err := s.bots.GetBotMenuButtonForUser(ctx, botUserID, userID); err != nil {
+			return domain.BotMenuButton{}, err
+		} else if ok {
+			return button, nil
+		}
 	}
 	return profile.MenuButton, nil
 }

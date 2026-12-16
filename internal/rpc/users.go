@@ -903,6 +903,9 @@ func (r *Router) tgBotInfo(ctx context.Context, u domain.User) tg.BotInfo {
 	info := tgBotInfoFromProfile(u.ID, domain.BotProfile{}, false)
 	if r.deps.Bots != nil {
 		if profile, found, err := r.deps.Bots.BotInfo(ctx, u.ID); err == nil && found {
+			if viewerID, _, err := r.currentUserID(ctx); err == nil && viewerID != 0 {
+				profile = r.botProfileForViewer(ctx, viewerID, profile)
+			}
 			info = tgBotInfoFromProfile(u.ID, profile, true)
 		}
 	}
@@ -910,6 +913,22 @@ func (r *Router) tgBotInfo(ctx context.Context, u domain.User) tg.BotInfo {
 	// itself an enabled verifier, and independent of the bot profile above.
 	r.applyVerifierSettingsToOneBotInfo(ctx, &info, u.ID)
 	return info
+}
+
+// botProfileForViewer overlays a per-user menu button override on a bot profile.
+// The profile cache holds the global profile, so the override is resolved per viewer.
+func (r *Router) botProfileForViewer(ctx context.Context, viewerUserID int64, profile domain.BotProfile) domain.BotProfile {
+	if viewerUserID == 0 || profile.BotUserID == 0 || r.deps.Bots == nil {
+		return profile
+	}
+	svc, ok := r.deps.Bots.(botMenuButtonForUserService)
+	if !ok {
+		return profile
+	}
+	if button, err := svc.GetBotMenuButtonForUser(ctx, profile.BotUserID, viewerUserID); err == nil {
+		profile.MenuButton = button
+	}
+	return profile
 }
 
 type botProfileBatchResolver interface {
@@ -939,9 +958,13 @@ func (r *Router) tgBotInfos(ctx context.Context, userIDs []int64) []tg.BotInfo {
 	// above: channelFull.bot_info must not turn into an N+1 just to carry
 	// verifier_settings:flags.9.
 	verifiers := r.verifierSettingsBatch(ctx, ids)
+	viewerID, _, _ := r.currentUserID(ctx)
 	out := make([]tg.BotInfo, 0, len(userIDs))
 	for _, id := range userIDs {
 		profile, found := profiles[id]
+		if found && viewerID != 0 {
+			profile = r.botProfileForViewer(ctx, viewerID, profile)
+		}
 		info := tgBotInfoFromProfile(id, profile, found)
 		if settings, ok := verifiers[id]; ok {
 			applyVerifierSettingsToBotInfo(&info, id, settings)

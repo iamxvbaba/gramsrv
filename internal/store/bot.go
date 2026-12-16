@@ -23,8 +23,17 @@ type BotStore interface {
 	// re-fetch getFullUser) and returns the new bumped version. UpdateBotInfo spans both the
 	// users (first_name/about) and bots (description) tables, so it lives in one atomic method.
 	UpdateBotCommands(ctx context.Context, botUserID int64, commands []domain.BotCommand) (newVersion int, err error)
+	// UpdateBotScopedCommands persists a command list for a non-default or
+	// localized scope key (bots.setBotCommands / Bot API setMyCommands); the
+	// default+empty-language key delegates to UpdateBotCommands.
+	UpdateBotScopedCommands(ctx context.Context, botUserID int64, scope domain.BotCommandScope, commands []domain.BotCommand) (newVersion int, err error)
+	// GetBotScopedCommands returns the command list stored for a scope key; an
+	// absent key is an empty list (callers fall back to broader scopes).
+	GetBotScopedCommands(ctx context.Context, botUserID int64, scope domain.BotCommandScope) ([]domain.BotCommand, error)
 	UpdateBotInfo(ctx context.Context, botUserID int64, upd domain.BotInfoUpdate) (newVersion int, err error)
 	UpdateBotMenuButton(ctx context.Context, botUserID int64, button domain.BotMenuButton) (newVersion int, err error)
+	UpdateBotMenuButtonForUser(ctx context.Context, botUserID, userID int64, button domain.BotMenuButton) (newVersion int, err error)
+	GetBotMenuButtonForUser(ctx context.Context, botUserID, userID int64) (domain.BotMenuButton, bool, error)
 	SetBotInlinePlaceholder(ctx context.Context, botUserID int64, placeholder string) (newVersion int, err error)
 	SetBotInlineGeo(ctx context.Context, botUserID int64, inlineGeo bool) (newVersion int, err error)
 	SetBotNochats(ctx context.Context, botUserID int64, nochats bool) (newVersion int, err error)

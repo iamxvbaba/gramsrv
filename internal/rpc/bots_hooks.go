@@ -67,6 +67,22 @@ func (r *Router) PushBotCommandsChanged(ctx context.Context, botUserID int64, co
 	go r.pushBotCommandsChanged(context.WithoutCancel(ctx), botUserID, cmds)
 }
 
+// PushBotScopedCommandsChanged pushes updateBotCommands for a non-default command scope.
+// Global private-chat scopes reuse the private-dialog fan-out; peer scopes target the
+// affected user/chat; global group scopes walk the bot's bounded group dialogs. Losses
+// remain recoverable via the bot_info_version bump / next command fetch.
+func (r *Router) PushBotScopedCommandsChanged(ctx context.Context, botUserID int64, scope domain.BotCommandScope, commands []domain.BotCommand) {
+	if r.deps.Sessions == nil || botUserID == 0 {
+		return
+	}
+	normalized, ok := domain.NormalizeBotCommandScope(scope)
+	if !ok {
+		return
+	}
+	cmds := append([]domain.BotCommand(nil), commands...)
+	go r.pushBotScopedCommandsChanged(context.WithoutCancel(ctx), botUserID, normalized, cmds)
+}
+
 // PushStickerSetsChanged pushes updateStickerSets to a single user's online sessions. This update
 // has no pts and is not part of getDifference; the authoritative installed state is already
 // written to user_sticker_sets, and offline clients rebuild it on the next
@@ -145,5 +161,120 @@ func (r *Router) pushBotCommandsChanged(ctx context.Context, botUserID int64, co
 	}
 	for _, userID := range candidates {
 		r.pushUserMessage(ctx, userID, "push bot commands", update)
+	}
+}
+
+const maxBotCommandsPushChannels = 20
+
+func (r *Router) pushBotScopedCommandsChanged(ctx context.Context, botUserID int64, scope domain.BotCommandScope, commands []domain.BotCommand) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			r.log.Error("push scoped bot commands panicked", zap.Int64("bot_user_id", botUserID), zap.String("scope", string(scope.Kind)), zap.Any("panic", rec))
+		}
+	}()
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	switch scope.Kind {
+	case domain.BotCommandScopeKindUsers:
+		r.pushBotCommandsChanged(ctx, botUserID, commands)
+	case domain.BotCommandScopeKindDefault:
+		// e.g. default scope with a language code still applies to private chats.
+		r.pushBotCommandsChanged(ctx, botUserID, commands)
+	case domain.BotCommandScopeKindChats, domain.BotCommandScopeKindChatAdmins:
+		if r.deps.Dialogs == nil {
+			return
+		}
+		list, err := r.deps.Dialogs.GetDialogs(ctx, botUserID, domain.DialogFilter{Limit: maxBotCommandsPushChannels})
+		if err != nil {
+			r.log.Warn("push scoped bot commands: list bot dialogs", zap.Int64("bot_user_id", botUserID), zap.Error(err))
+			return
+		}
+		for _, dialog := range list.Dialogs {
+			if dialog.Peer.Type != domain.PeerTypeChannel || dialog.Peer.ID == 0 {
+				continue
+			}
+			r.pushChannelBotCommands(ctx, botUserID, dialog.Peer.ID, scope.Kind == domain.BotCommandScopeKindChatAdmins, 0, commands)
+		}
+	case domain.BotCommandScopeKindPeer, domain.BotCommandScopeKindPeerAdmins:
+		switch scope.Peer.Type {
+		case domain.PeerTypeUser:
+			if scope.Peer.ID != 0 && scope.Peer.ID != botUserID {
+				r.pushUserBotCommands(ctx, scope.Peer.ID, botUserID, commands)
+			}
+		case domain.PeerTypeChannel:
+			r.pushChannelBotCommands(ctx, botUserID, scope.Peer.ID, scope.Kind == domain.BotCommandScopeKindPeerAdmins, 0, commands)
+		}
+	case domain.BotCommandScopeKindPeerUser:
+		switch scope.Peer.Type {
+		case domain.PeerTypeUser:
+			if scope.UserID != 0 && scope.UserID != botUserID {
+				r.pushUserBotCommands(ctx, scope.UserID, botUserID, commands)
+			}
+		case domain.PeerTypeChannel:
+			if scope.UserID != 0 {
+				r.pushChannelBotCommands(ctx, botUserID, scope.Peer.ID, false, scope.UserID, commands)
+			}
+		}
+	}
+}
+
+func (r *Router) pushUserBotCommands(ctx context.Context, userID, botUserID int64, commands []domain.BotCommand) {
+	if userID == 0 || userID == botUserID {
+		return
+	}
+	update := &tg.Updates{
+		Updates: []tg.UpdateClass{&tg.UpdateBotCommands{
+			Peer:     &tg.PeerUser{UserID: botUserID},
+			BotID:    botUserID,
+			Commands: tgBotCommands(commands),
+		}},
+		Date: int(r.clock.Now().Unix()),
+	}
+	r.pushUserMessage(ctx, userID, "push scoped bot commands", update)
+}
+
+func (r *Router) pushChannelBotCommands(ctx context.Context, botUserID, channelID int64, adminsOnly bool, onlyUserID int64, commands []domain.BotCommand) {
+	if channelID <= 0 {
+		return
+	}
+	recipients := []int64{}
+	if onlyUserID > 0 {
+		recipients = []int64{onlyUserID}
+	} else if r.deps.Channels != nil {
+		filter := domain.ChannelParticipantsFilter{Kind: domain.ChannelParticipantsRecent}
+		if adminsOnly {
+			filter.Kind = domain.ChannelParticipantsAdmins
+		}
+		list, err := r.deps.Channels.GetParticipants(ctx, botUserID, channelID, filter, 0, maxBotCommandsPushPeers)
+		if err != nil {
+			r.log.Debug("push scoped bot commands: list channel participants",
+				zap.Int64("bot_user_id", botUserID), zap.Int64("channel_id", channelID), zap.Error(err))
+			return
+		}
+		for _, member := range list.Participants {
+			if member.UserID != 0 {
+				recipients = append(recipients, member.UserID)
+			}
+		}
+	}
+	if len(recipients) == 0 {
+		return
+	}
+	if provider, ok := r.deps.Sessions.(OnlineUserProvider); ok {
+		recipients = provider.OnlineUserIDsForCandidates(recipients, maxBotCommandsPushPeers)
+	}
+	if len(recipients) == 0 {
+		return
+	}
+	update := &tg.Updates{
+		Updates: []tg.UpdateClass{&tg.UpdateBotCommands{
+			Peer:     &tg.PeerChannel{ChannelID: channelID},
+			BotID:    botUserID,
+			Commands: tgBotCommands(commands),
+		}},
+		Date: int(r.clock.Now().Unix()),
+	}
+	for _, userID := range recipients {
+		r.pushUserMessage(ctx, userID, "push scoped bot commands", update)
 	}
 }
