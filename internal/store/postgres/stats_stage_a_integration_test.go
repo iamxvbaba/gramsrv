@@ -122,13 +122,13 @@ func TestChannelStatsPostgresStageAStoryReactionNotify(t *testing.T) {
 	passwords := NewPasswordStore(pool)
 	muteUntil := period.MaxDate + 3600
 	zero := 0
-	if err := passwords.SaveNotifySettings(ctx, viewer.ID, domain.NotifyScope{Kind: domain.NotifyScopeBroadcasts}, domain.PeerNotifySettings{MuteUntil: &muteUntil}); err != nil {
+	if err := passwords.SaveNotifySettingsAt(ctx, viewer.ID, domain.NotifyScope{Kind: domain.NotifyScopeBroadcasts}, domain.PeerNotifySettings{MuteUntil: &muteUntil}, period.MinDate+100); err != nil {
 		t.Fatalf("save category mute: %v", err)
 	}
-	if err := passwords.SaveNotifySettings(ctx, viewer2.ID, domain.NotifyScope{Kind: domain.NotifyScopeBroadcasts}, domain.PeerNotifySettings{MuteUntil: &muteUntil}); err != nil {
+	if err := passwords.SaveNotifySettingsAt(ctx, viewer2.ID, domain.NotifyScope{Kind: domain.NotifyScopeBroadcasts}, domain.PeerNotifySettings{MuteUntil: &muteUntil}, period.MinDate+100); err != nil {
 		t.Fatalf("save category mute viewer2: %v", err)
 	}
-	if err := passwords.SaveNotifySettings(ctx, viewer2.ID, domain.NotifyScope{Kind: domain.NotifyScopePeer, Peer: channelPeer}, domain.PeerNotifySettings{MuteUntil: &zero}); err != nil {
+	if err := passwords.SaveNotifySettingsAt(ctx, viewer2.ID, domain.NotifyScope{Kind: domain.NotifyScopePeer, Peer: channelPeer}, domain.PeerNotifySettings{MuteUntil: &zero}, period.MinDate+200); err != nil {
 		t.Fatalf("save peer unmute: %v", err)
 	}
 
@@ -587,6 +587,11 @@ func TestChannelStatsPostgresMuteHistoryReplay(t *testing.T) {
 	if err := passwords.ResetNotifySettingsAt(ctx, memberA.ID, period.MinDate+6*86400+100); err != nil {
 		t.Fatalf("reset memberA: %v", err)
 	}
+	// A post-period setting changes current state but must not rewrite the
+	// historical period-end EnabledNotifications snapshot.
+	if err := passwords.SaveNotifySettingsAt(ctx, memberA.ID, category, domain.PeerNotifySettings{MuteUntil: &untilAfterPeriod}, period.MaxDate+100); err != nil {
+		t.Fatalf("post-period mute memberA: %v", err)
+	}
 	stats, err := channels.GetChannelStats(ctx, domain.ChannelStatsRequest{
 		ViewerUserID: owner.ID, ChannelID: channelID, Period: period,
 	})
@@ -597,7 +602,7 @@ func TestChannelStatsPostgresMuteHistoryReplay(t *testing.T) {
 		t.Fatal("postgres mute history should be complete for the chosen period")
 	}
 	if stats.EnabledNotifications.Part != 3 || stats.EnabledNotifications.Total != 3 {
-		t.Fatalf("enabled notifications = %+v, want 3/3", stats.EnabledNotifications)
+		t.Fatalf("enabled notifications = %+v, want historical period-end 3/3", stats.EnabledNotifications)
 	}
 	dayMap := make(map[int]domain.ChannelStatsDay, len(stats.Days))
 	for _, day := range stats.Days {

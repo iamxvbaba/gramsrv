@@ -54,12 +54,16 @@ func (s *ChannelStore) RefreshChannelStatsRollups(ctx context.Context, req domai
 		if len(stats.Days) == 0 {
 			continue
 		}
-		enabled := stats.EnabledNotifications
+		var enabled *domain.StatsPercentValue
+		if stats.MuteHistoryComplete {
+			value := stats.EnabledNotifications
+			enabled = &value
+		}
 		rollup := domain.ChannelStatsRollupDay{
 			Day:                  domain.CloneChannelStatsDay(stats.Days[0]),
 			Hours:                append([]int(nil), stats.TopHours...),
 			MuteHistoryComplete:  stats.MuteHistoryComplete,
-			EnabledNotifications: &domain.StatsPercentValue{Part: enabled.Part, Total: enabled.Total},
+			EnabledNotifications: enabled,
 		}
 		raw, err := json.Marshal(rollup)
 		if err != nil {

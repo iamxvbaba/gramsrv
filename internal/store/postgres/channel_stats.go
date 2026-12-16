@@ -108,10 +108,26 @@ func (s *ChannelStore) buildChannelStats(ctx context.Context, channel domain.Cha
 		}
 	}
 	stats.MuteHistoryComplete = muteComplete
+	notifyResolvedFromHistory := false
 	if muteComplete && !skipDayBuckets {
 		mutedByDay := domain.MutedMembersByDay(membership, days, req.Period, req.ChannelID, category, muteEvents)
 		for i := range days {
 			days[i].MutedMembers = mutedByDay[i]
+		}
+		if len(days) > 0 {
+			total := len(activeMemberIDs)
+			muted := mutedByDay[len(mutedByDay)-1]
+			if muted < 0 {
+				muted = 0
+			}
+			if muted > total {
+				muted = total
+			}
+			stats.EnabledNotifications = domain.StatsPercentValue{
+				Part:  float64(total - muted),
+				Total: float64(total),
+			}
+			notifyResolvedFromHistory = true
 		}
 	}
 
@@ -509,8 +525,10 @@ GROUP BY hour`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
 			Part:  options.EnabledNotifications.Part,
 			Total: options.EnabledNotifications.Total,
 		}
-	} else if err := s.populatePGChannelNotifications(ctx, req, channel, activeMemberIDs, &stats); err != nil {
-		return domain.ChannelStats{}, err
+	} else if !notifyResolvedFromHistory {
+		if err := s.populatePGChannelNotifications(ctx, req, channel, activeMemberIDs, &stats); err != nil {
+			return domain.ChannelStats{}, err
+		}
 	}
 	sortPGStatsReactions(days)
 	stats.Days = days

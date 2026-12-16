@@ -204,9 +204,12 @@ point-in-time baseline, and the method-gap guard test in
   (`62d..365d`, default 90 days): the retention worker prunes old
   `channel_stats_daily` rollups, expired `channel_stats_rollup_leases`, and old
   `poll_vote_events` in bounded batches while leaving product source tables
-  under their owning feature retention rules. Remaining Stats-B/C dimensions
-  (those remaining period-level metrics and event-replayed historical
-  notification state) are still open.
+  under their owning feature retention rules. When notification history covers
+  the period, `EnabledNotifications` is replayed from `notify_setting_events`
+  at the period-end boundary (and rollup days snapshot that historical state)
+  instead of reading current settings; periods predating history retain the
+  explicit current-state fallback. Remaining Stats-B/C dimensions are the
+  remaining cohort/distinct/top/recent period-level metrics.
 - **Still open**: story live/startLive, poll subscribers-only/country vote
   restrictions (product policy), TON proof (already verified in app/wallet;
   OAuth session path uses the session
@@ -782,9 +785,11 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 > notification-history/state queries. Stats-only retention is bounded by
 > `TELESRV_STATS_RETENTION` (default 90 days) for old rollups, expired rollup
 > leases, and poll vote events; product source tables are intentionally left to
-> their owning feature retention rules. Remaining Stage-B/C rows stay open: IV
-> telemetry, remaining cohort/distinct/top/recent period queries, and
-> historical event-replayed notifications.
+> their owning feature retention rules. `EnabledNotifications` now replays
+> notification-change events at the period-end boundary when history covers the
+> period, with historical rollup snapshots and a current-state fallback only for
+> periods predating history. Remaining Stage-B/C rows stay open: IV telemetry
+> and remaining cohort/distinct/top/recent period queries.
 
 #### `stats.broadcastStats`
 
@@ -794,7 +799,7 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 | `Followers` | Current/previous active snapshots replayed from `channel_member_events` (legacy rows backfill final interval; earlier pre-ledger churn unknown) | Exact boundary snapshots from join/leave event history | B (implemented 2026-12-16) |
 | `ViewsPerPost` / `SharesPerPost` / `ReactionsPerPost` | Present; reactions event-dated by post date; shares limited to public-channel forwards | Correct event-time/cohort definitions, public shares, previous period | A |
 | `ViewsPerStory` / `SharesPerStory` / `ReactionsPerStory` | Zero | Aggregate channel stories over current/previous period from `stories`, `story_views`, story shares/reposts | A/B |
-| `EnabledNotifications` | Present from active-member snapshots + peer/category notify defaults; fully-covered aligned periods use the materialized rollup snapshot (including mute-history metadata) | Active members with effective notifications enabled (resolve peer/category/global notify defaults) | A (current), B (rollup snapshot implemented 2026-12-16; event-replayed historical state open) |
+| `EnabledNotifications` | Present from active-member snapshots; when notification history covers the period, active members' effective peer/category mute state is replayed at the period-end boundary (historical rollup days snapshot it); periods predating history fall back to current-state notify settings | Active members with effective notifications enabled (resolve peer/category/global notify defaults) | A/B (historical event replay + rollup snapshot implemented 2026-12-16; pre-history fallback documented) |
 | `GrowthGraph` / `FollowersGraph` | Line graphs from event-replayed daily active member counts and daily join events | Joins/leaves per day, correct relative follower growth | B (implemented 2026-12-16) |
 | `MuteGraph` | Line graph of daily muted active-member counts replayed from `notify_setting_events` at day-end boundaries; unavailable when the period predates legacy notification history | Muted share/count per day from notification-state snapshots/events | B (implemented 2026-12-16) |
 | `TopHoursGraph` | `GRAPH_NOT_AVAILABLE` | Activity distribution by hour (defined activity metric) | A |
@@ -902,6 +907,13 @@ migration 0123; current working-tree migrations reach
      (including category/global scope changes affecting many channels) and
      replay them into day buckets. Define whether `EnabledNotifications` uses
      active members with `MuteUntil` in the future or silent settings.
+   - Status (2026-12-16): notification history is recorded in
+     `notify_setting_events`; `MuteGraph` and `EnabledNotifications` replay
+     event-time mute state at day/period boundaries (`MuteUntil` expiry), and
+     rollup days carry the resolved mute-history flag plus historical
+     `EnabledNotifications` snapshot. Periods before history coverage remain
+     explicitly marked incomplete for mute history and use the documented
+     current-state fallback for `EnabledNotifications`.
 
 5. **Story event dates and shares**
    - Separate view date from reaction date: stop overwriting

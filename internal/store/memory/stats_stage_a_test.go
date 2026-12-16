@@ -429,6 +429,11 @@ func TestChannelStatsMemoryMuteHistoryReplay(t *testing.T) {
 	if err := passwords.ResetNotifySettingsAt(ctx, memberA, period.MinDate+6*86400+100); err != nil {
 		t.Fatalf("reset memberA: %v", err)
 	}
+	// A post-period setting changes current state but must not rewrite the
+	// historical period-end EnabledNotifications snapshot.
+	if err := passwords.SaveNotifySettingsAt(ctx, memberA, category, domain.PeerNotifySettings{MuteUntil: &untilAfterPeriod}, period.MaxDate+100); err != nil {
+		t.Fatalf("post-period mute memberA: %v", err)
+	}
 	stats, err := channels.GetChannelStats(ctx, domain.ChannelStatsRequest{
 		ViewerUserID: owner, ChannelID: channelID, Period: period,
 	})
@@ -437,6 +442,9 @@ func TestChannelStatsMemoryMuteHistoryReplay(t *testing.T) {
 	}
 	if !stats.MuteHistoryComplete {
 		t.Fatal("memory mute history must be complete")
+	}
+	if stats.EnabledNotifications.Part != 3 || stats.EnabledNotifications.Total != 3 {
+		t.Fatalf("enabled notifications = %+v, want historical period-end 3/3", stats.EnabledNotifications)
 	}
 	days := newMemoryStatsDayLookup(stats.Days)
 	want := []int{0, 2, 2, 1, 0, 1, 0}
@@ -513,7 +521,7 @@ func TestChannelStatsMemoryNotifyStoriesAdminAndHours(t *testing.T) {
 	group := created.Channel
 	peer := domain.Peer{Type: domain.PeerTypeChannel, ID: group.ID}
 	muteUntil := period.MaxDate + 3600
-	if err := passwords.SaveNotifySettings(ctx, member, domain.NotifyScope{Kind: domain.NotifyScopeChats}, domain.PeerNotifySettings{MuteUntil: &muteUntil}); err != nil {
+	if err := passwords.SaveNotifySettingsAt(ctx, member, domain.NotifyScope{Kind: domain.NotifyScopeChats}, domain.PeerNotifySettings{MuteUntil: &muteUntil}, period.MinDate+100); err != nil {
 		t.Fatalf("save category mute: %v", err)
 	}
 	msg, err := channels.SendChannelMessage(ctx, domain.SendChannelMessageRequest{

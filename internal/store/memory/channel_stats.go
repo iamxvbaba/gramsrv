@@ -329,14 +329,23 @@ func (s *ChannelStore) getChannelStats(ctx context.Context, req domain.ChannelSt
 	category := domain.ChannelNotifyScopeKind(channel)
 	stats.MuteHistoryComplete = true
 	if notifyStore != nil {
-		total := len(activeMemberIDs)
-		enabled := memoryStatsEnabledNotifications(notifyStore, activeMemberIDs, channelPeer, category, req.Period.MaxDate)
-		stats.EnabledNotifications = domain.StatsPercentValue{Part: float64(enabled), Total: float64(total)}
 		events := notifyStore.notifySettingEventsForStats(membership.ActiveUserUnion(), req.Period.MaxDate)
 		mutedByDay := domain.MutedMembersByDay(membership, days, req.Period, req.ChannelID, category, events)
 		for i := range days {
 			days[i].MutedMembers = mutedByDay[i]
 		}
+		total := len(activeMemberIDs)
+		muted := 0
+		if len(mutedByDay) > 0 {
+			muted = mutedByDay[len(mutedByDay)-1]
+		}
+		if muted < 0 {
+			muted = 0
+		}
+		if muted > total {
+			muted = total
+		}
+		stats.EnabledNotifications = domain.StatsPercentValue{Part: float64(total - muted), Total: float64(total)}
 	} else {
 		total := len(activeMemberIDs)
 		stats.EnabledNotifications = domain.StatsPercentValue{Part: float64(total), Total: float64(total)}
@@ -753,30 +762,6 @@ func addMemoryStatsMessageKind(day *domain.ChannelStatsDay, kind string) {
 		}
 	}
 	day.MessageKinds = append(day.MessageKinds, domain.StatsMessageKindCount{Kind: kind, Count: 1})
-}
-
-func memoryStatsEnabledNotifications(notify *PasswordStore, userIDs []int64, peer domain.Peer, category domain.NotifyScopeKind, at int) int {
-	if notify == nil || len(userIDs) == 0 {
-		return len(userIDs)
-	}
-	notify.mu.RLock()
-	defer notify.mu.RUnlock()
-	enabled := 0
-	for _, userID := range userIDs {
-		var muteUntil *int
-		if settings, ok := notify.notifySettings[notifySettingsKeyOf(userID, domain.NotifyScope{Kind: domain.NotifyScopePeer, Peer: peer})]; ok {
-			muteUntil = settings.MuteUntil
-		}
-		if muteUntil == nil {
-			if settings, ok := notify.notifySettings[notifySettingsKeyOf(userID, domain.NotifyScope{Kind: category})]; ok {
-				muteUntil = settings.MuteUntil
-			}
-		}
-		if muteUntil == nil || *muteUntil <= at {
-			enabled++
-		}
-	}
-	return enabled
 }
 
 func memoryStatsReactionCount(byUser map[int64][]domain.ChannelMessagePeerReaction) int {
