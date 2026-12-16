@@ -303,6 +303,34 @@ func TestRetentionWorkerReclaimsChannelUpdates(t *testing.T) {
 	}
 }
 
+type fakeStatsGraphCacheRetention struct {
+	calls int
+	now   int
+	limit int
+}
+
+func (f *fakeStatsGraphCacheRetention) DeleteExpiredStatsGraphCache(_ context.Context, now int, limit int) (int, error) {
+	f.calls++
+	f.now = now
+	f.limit = limit
+	return 6, nil
+}
+
+func TestRetentionWorkerReclaimsExpiredStatsGraphCache(t *testing.T) {
+	cache := &fakeStatsGraphCacheRetention{}
+	w := NewRetentionWorker(&fakeOutboxRetention{}, nil, zap.NewNop(), time.Hour, time.Hour, 77).
+		WithStatsGraphCacheRetention(cache)
+	before := int(time.Now().Unix())
+	w.runRetentionOnce(context.Background())
+	after := int(time.Now().Unix())
+	if cache.calls != 1 || cache.limit != 77 {
+		t.Fatalf("stats graph cache retention calls/limit = %d/%d, want 1/77", cache.calls, cache.limit)
+	}
+	if cache.now < before || cache.now > after {
+		t.Fatalf("stats graph cache cleanup boundary = %d, want within [%d,%d]", cache.now, before, after)
+	}
+}
+
 type fakeOrphanAuthKeyRetention struct {
 	calls     int
 	olderThan time.Duration

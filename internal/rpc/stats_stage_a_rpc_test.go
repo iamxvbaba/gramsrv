@@ -214,10 +214,12 @@ func TestStatsBroadcastStageAFieldsStoryNotifyDarkAndZoom(t *testing.T) {
 		t.Fatalf("save peer unmute: %v", err)
 	}
 
+	statsCache := memory.NewStatsGraphCacheStore()
 	router := New(Config{}, Deps{
-		Users:    appusers.NewService(users),
-		Channels: appchannels.NewService(channels),
-		Stories:  appstories.NewService(storyStore),
+		Users:           appusers.NewService(users),
+		Channels:        appchannels.NewService(channels),
+		Stories:         appstories.NewService(storyStore),
+		StatsGraphCache: statsCache,
 	}, zaptest.NewLogger(t), fixedClock{now: time.Unix(now, 0)})
 	ctxOwner := WithUserID(ctx, owner.ID)
 	inputSource := &tg.InputChannel{ChannelID: source.ID, AccessHash: source.AccessHash}
@@ -387,6 +389,25 @@ func TestStatsBroadcastStageAFieldsStoryNotifyDarkAndZoom(t *testing.T) {
 		return !ok
 	}() {
 		t.Fatalf("expired token = %T, want *tg.StatsGraphError", got)
+	}
+	cacheKey := statsGraphCacheKey(claim)
+	if cachedData, ok, err := statsCache.GetStatsGraphCache(ctx, cacheKey, now); err != nil || !ok || cachedData == "" {
+		t.Fatalf("async graph cache after load = ok:%v err:%v data:%q, want stored entry", ok, err, cachedData)
+	}
+	const sentinelGraph = `{"columns":[["x"]],"types":{},"names":{},"colors":{}}`
+	if err := statsCache.PutStatsGraphCache(ctx, cacheKey, sentinelGraph, now+statsGraphCacheTTLSeconds); err != nil {
+		t.Fatalf("seed shared graph cache: %v", err)
+	}
+	cached, err := router.onStatsLoadAsyncGraph(ctxOwner, &tg.StatsLoadAsyncGraphRequest{Token: token})
+	if err != nil {
+		t.Fatalf("load cached graph: %v", err)
+	}
+	cachedTyped, ok := cached.(*tg.StatsGraph)
+	if !ok || cachedTyped.JSON.Data != sentinelGraph {
+		t.Fatalf("load cached graph = %#v, want cached sentinel JSON", cached)
+	}
+	if token, ok := cachedTyped.GetZoomToken(); !ok || token == "" {
+		t.Fatalf("cached graph missing fresh zoom_token")
 	}
 }
 

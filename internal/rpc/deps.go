@@ -1336,6 +1336,9 @@ type Deps struct {
 	// dialog.spam and peerSettings.spam (Layer 235). When nil the marking is
 	// skipped: reportSpam/reportNotSpam still succeed and the flags stay false.
 	PeerSpam store.PeerSpamStore
+	// StatsGraphCache is the shared short-lived async graph cache used by
+	// stats.loadAsyncGraph. When nil each load recomputes from the source store.
+	StatsGraphCache store.StatsGraphCacheStore
 	// SIMBind owns the Layer 237 account SIM-bind state machine. When nil the
 	// account.*simBind* methods fail closed with SIM_BIND_UNAVAILABLE rather
 	// than reaching the unhandled-RPC trace.

@@ -86,6 +86,11 @@ type ModerationRetentionStore interface {
 	DeleteExpiredModerationAppealLinks(ctx context.Context, olderThan time.Time, limit int) (int, error)
 }
 
+// StatsGraphCacheRetentionStore reclaims expired async stats graph cache rows.
+type StatsGraphCacheRetentionStore interface {
+	DeleteExpiredStatsGraphCache(ctx context.Context, now int, limit int) (int, error)
+}
+
 // botAPIConfirmedGrace is the deletion grace for confirmed Bot API update rows: rows below
 // the confirmation watermark are no longer read by getUpdates (fromID is always > confirmed);
 // the grace only defends against offset rollback debugging, and the reclamation goal is to
@@ -128,6 +133,7 @@ type RetentionWorker struct {
 	clientTelemetry             ClientTelemetryRetentionStore
 	authDeliveryReports         AuthDeliveryReportRetentionStore
 	moderation                  ModerationRetentionStore
+	statsGraphCache             StatsGraphCacheRetentionStore
 	orphanAuthKeys              OrphanAuthKeyRetentionStore
 	activeAuthKeys              ActiveRawAuthKeyProvider
 	activeAuthKeyHeartbeat      ActiveAuthKeyHeartbeatStore
@@ -245,6 +251,12 @@ func (w *RetentionWorker) WithAuthDeliveryReportRetention(store AuthDeliveryRepo
 
 func (w *RetentionWorker) WithModerationRetention(store ModerationRetentionStore) *RetentionWorker {
 	w.moderation = store
+	return w
+}
+
+// WithStatsGraphCacheRetention reclaims expired async stats graph cache entries.
+func (w *RetentionWorker) WithStatsGraphCacheRetention(store StatsGraphCacheRetentionStore) *RetentionWorker {
+	w.statsGraphCache = store
 	return w
 }
 
@@ -370,6 +382,14 @@ func (w *RetentionWorker) runRetentionOnce(ctx context.Context) {
 			w.logger.Warn("failed to reclaim expired moderation appeal links", zap.Error(err))
 		} else if links > 0 {
 			w.logger.Info("reclaimed expired moderation appeal links", zap.Int("deleted", links))
+		}
+	}
+	if w.statsGraphCache != nil {
+		deleted, err := w.statsGraphCache.DeleteExpiredStatsGraphCache(ctx, int(time.Now().Unix()), w.batch)
+		if err != nil {
+			w.logger.Warn("failed to reclaim expired stats graph cache", zap.Error(err))
+		} else if deleted > 0 {
+			w.logger.Info("reclaimed expired stats graph cache", zap.Int("deleted", deleted))
 		}
 	}
 	if w.tempKeys != nil {

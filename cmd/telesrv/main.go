@@ -1058,6 +1058,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 	moderationReportStore := postgres.NewModerationReportStore(pool)
 	authDeliveryReportStore := postgres.NewAuthDeliveryReportStore(pool)
 	clientTelemetryStore := postgres.NewClientTelemetryStore(pool)
+	statsGraphCacheStore := postgres.NewStatsGraphCacheStore(pool)
 	boxIDAllocator := redisstore.NewBoxIDAllocator(rdb, postgres.NewMessageBoxCounterSource(pool))
 	channelIDAllocator := redisstore.NewChannelIDAllocator(rdb, postgres.NewChannelIDCounterSource(pool))
 	channelMessageIDAllocator := postgres.NewChannelMessageIDAllocator(pool)
@@ -1386,6 +1387,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		WithClientTelemetryRetention(clientTelemetryStore, 30*24*time.Hour).
 		WithAuthDeliveryReportRetention(authDeliveryReportStore, 30*24*time.Hour).
 		WithModerationRetention(moderationReportStore).
+		WithStatsGraphCacheRetention(statsGraphCacheStore).
 		WithUserUpdateRetention(updateEventStore).
 		WithChannelUpdateRetention(channelStore).
 		WithOrphanAuthKeyRetention(authKeyStore, activeSessions, cfg.OrphanAuthKeyRetention).
@@ -2492,6 +2494,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		Feed:                         feedStore,
 		NewsFeed:                     cfg.NewsFeed,
 		PeerSpam:                     postgres.NewPeerSpamStore(pool),
+		StatsGraphCache:              statsGraphCacheStore,
 		SIMBind: func() rpc.SIMBindService {
 			// Off unless an operator explicitly opts in (TELESRV_SIM_BIND_ENABLE):
 			// the bind verifies the deployment's fixed development code, which is

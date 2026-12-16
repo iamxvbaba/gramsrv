@@ -175,8 +175,13 @@ point-in-time baseline, and the method-gap guard test in
   `poll_votes` rows backfill one vote event at their stored `vote_date`, while
   earlier overwritten re-votes and retractions cannot be reconstructed.
   `stats.getPollStats` now counts `vote` events per UTC day (retractions are
-  recorded honestly but are not counted as votes). Remaining Stats-B/C
-  dimensions (rollups/caching and retention) are still open.
+  recorded honestly but are not counted as votes). Async stats graph reloads
+  share a bounded-TTL cache (`stats_graph_cache`, migration
+  `20261203040029_stats_graph_cache`) keyed by the signed zoom-token claim;
+  ownership/channel checks still run before a cache hit, expired rows are
+  reclaimed by the retention worker, and `TELESRV_STATS_TOKEN_SECRET` can be
+  shared across instances so tokens validate cluster-wide. Remaining Stats-B/C
+  dimensions (daily rollups and broader event-table retention) are still open.
 - **Still open**: story live/startLive, poll subscribers-only/country vote
   restrictions (product policy), TON proof (already verified in app/wallet;
   OAuth session path uses the session
@@ -736,8 +741,12 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 > from those rows. Poll vote actions are recorded in `poll_vote_events`
 > (migration `20261203040028`; existing rows backfill the latest stored
 > `vote_date`), so `stats.getPollStats` shows event-day vote activity instead
-> of only the current vote snapshot. Remaining Stage-B/C rows stay open: IV
-> telemetry, rollups/retention, and multi-instance token secret/caching.
+> of only the current vote snapshot. Async graph reloads now use a shared
+> bounded-TTL cache (`stats_graph_cache`, migration `20261203040029`) with
+> ownership revalidation before hits and retention-worker cleanup, and the
+> signing secret is configurable via `TELESRV_STATS_TOKEN_SECRET` for
+> multi-instance token validation. Remaining Stage-B/C rows stay open: IV
+> telemetry, daily rollups, and broader event-table retention.
 
 #### `stats.broadcastStats`
 
@@ -795,7 +804,7 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 |---|---|---|---|
 | Graph JSON emitter | Line charts only | Line, bar, stacked bar, pie shapes matching official client expectations; deterministic golden fixtures | A |
 | Dark theme | Ignored | Palette selection based on `dark` flag | A |
-| `loadAsyncGraph` / `zoom_token` | Always `GRAPH_INVALID_RELOAD` | Signed/bounded token encoding query parameters + zoom `X`, validated ownership, cache/DB-backed result, `statsGraphAsync` support where needed | A/B |
+| `loadAsyncGraph` / `zoom_token` | Signed/bounded token encoding query parameters + zoom `X`, ownership/channel checks on every load, and a shared bounded-TTL `stats_graph_cache` result cache (`TELESRV_STATS_TOKEN_SECRET` enables cross-instance token validation; expired entries reclaimed by retention) | Signed/bounded token, validated ownership, DB-backed bounded cache; `statsGraphAsync` only if generation becomes asynchronous | B (implemented 2026-12-16) |
 | Period/zoom bounds | Fixed 7 days / max 31 | Client-compatible period/zoom with bounded horizon and query budgets | A/B |
 | Large-channel scaling | Ad-hoc scans, member loop in Go, correlated subqueries | Day buckets/dimension rollups, required indexes, cached/async generation, query-count tests | B |
 | Retention/backfill | None | Decide stats horizon (e.g. 31/90 days or official client range), backfill existing schema, prune event/rollup tables safely | B/C |
@@ -978,8 +987,9 @@ infrastructure always; IV only if Instant View product exists.**
   documented `GRAPH_NOT_AVAILABLE`/explicit empty contract and do not claim
   parity for a feature the server does not offer.
 - Full period/zoom behavior verified against current TDesktop/Android clients;
-  async graph caching across instances; dark/light JSON fixtures; chart
-  interaction/zoom edge cases.
+  async graph caching across instances (shared bounded-TTL cache implemented
+  2026-12-16; `statsGraphAsync` still unused because generation is synchronous);
+  dark/light JSON fixtures; chart interaction/zoom edge cases.
 - Story/poll edge cases (public story repost counts, reaction changes,
   revote history if required), rollup retention/cleanup, multi-instance
   backfills, large-channel load tests.

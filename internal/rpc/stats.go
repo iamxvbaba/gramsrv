@@ -25,6 +25,7 @@ const (
 	maxStatsGraphTokenLength    = 1024
 	statsGraphTokenVersion      = 1
 	statsGraphTokenTTLSeconds   = 3600
+	statsGraphCacheTTLSeconds   = 300
 )
 
 func (r *Router) registerStats(d *tlprofile.Dispatcher) {
@@ -248,6 +249,9 @@ func (r *Router) onStatsLoadAsyncGraph(ctx context.Context, req *tg.StatsLoadAsy
 		if claim.Kind == statsTokenKindMegagroup && !view.Channel.Megagroup {
 			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
 		}
+		if cached, ok := r.cachedStatsGraph(ctx, claim, now); ok {
+			return cached, nil
+		}
 		stats, err := r.deps.Channels.GetStats(ctx, userID, domain.ChannelStatsRequest{
 			ChannelID: claim.ChannelID, Period: period,
 		})
@@ -268,6 +272,9 @@ func (r *Router) onStatsLoadAsyncGraph(ctx context.Context, req *tg.StatsLoadAsy
 		if err != nil || (view.Self.Role != domain.ChannelRoleCreator && view.Self.Role != domain.ChannelRoleAdmin) {
 			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
 		}
+		if cached, ok := r.cachedStatsGraph(ctx, claim, now); ok {
+			return cached, nil
+		}
 		stats, err := r.deps.Channels.GetMessageStats(ctx, userID, domain.ChannelMessageStatsRequest{
 			ChannelID: claim.ChannelID, MessageID: claim.MessageID, Period: period,
 		})
@@ -287,6 +294,9 @@ func (r *Router) onStatsLoadAsyncGraph(ctx context.Context, req *tg.StatsLoadAsy
 		if !ok {
 			return statsGraphError("GRAPH_NOT_AVAILABLE"), nil
 		}
+		if cached, ok := r.cachedStatsGraph(ctx, claim, now); ok {
+			return cached, nil
+		}
 		stats, err := service.GetStats(ctx, userID, domain.StoryStatsRequest{Owner: peer, StoryID: claim.StoryID, Period: period})
 		if err != nil {
 			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
@@ -300,6 +310,9 @@ func (r *Router) onStatsLoadAsyncGraph(ctx context.Context, req *tg.StatsLoadAsy
 		if !ok {
 			return statsGraphError("GRAPH_NOT_AVAILABLE"), nil
 		}
+		if cached, ok := r.cachedStatsGraph(ctx, claim, now); ok {
+			return cached, nil
+		}
 		stats, err := service.GetStats(ctx, domain.PollStatsRequest{PollID: claim.PollID, Period: period})
 		if err != nil {
 			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
@@ -311,6 +324,7 @@ func (r *Router) onStatsLoadAsyncGraph(ctx context.Context, req *tg.StatsLoadAsy
 	if graph == nil {
 		return statsGraphError("GRAPH_INVALID_RELOAD"), nil
 	}
+	r.storeStatsGraphCache(ctx, claim, graph, now)
 	return graph, nil
 }
 
@@ -690,13 +704,59 @@ func (r *Router) statsGraphClass(claim statsGraphTokenClaim, shape statsGraphSha
 	if err != nil {
 		return statsGraphError("GRAPH_SERIALIZATION_FAILED")
 	}
-	out := &tg.StatsGraph{JSON: tg.DataJSON{Data: string(data)}}
+	return r.statsGraphFromJSON(claim, string(data))
+}
+
+func (r *Router) statsGraphFromJSON(claim statsGraphTokenClaim, data string) tg.StatsGraphClass {
+	out := &tg.StatsGraph{JSON: tg.DataJSON{Data: data}}
 	if claim.Graph != "" && claim.Kind != "" {
 		if token := signStatsGraphToken(claim, int(r.clock.Now().Unix())+statsGraphTokenTTLSeconds); token != "" {
 			out.SetZoomToken(token)
 		}
 	}
 	return out
+}
+
+func statsGraphCacheKey(claim statsGraphTokenClaim) string {
+	payload, err := json.Marshal(struct {
+		Version int                  `json:"v"`
+		Claim   statsGraphTokenClaim `json:"c"`
+	}{Version: statsGraphTokenVersion, Claim: claim})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(payload)
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func (r *Router) cachedStatsGraph(ctx context.Context, claim statsGraphTokenClaim, now int) (tg.StatsGraphClass, bool) {
+	if r.deps.StatsGraphCache == nil {
+		return nil, false
+	}
+	key := statsGraphCacheKey(claim)
+	if key == "" {
+		return nil, false
+	}
+	data, ok, err := r.deps.StatsGraphCache.GetStatsGraphCache(ctx, key, now)
+	if err != nil || !ok || strings.TrimSpace(data) == "" {
+		return nil, false
+	}
+	return r.statsGraphFromJSON(claim, data), true
+}
+
+func (r *Router) storeStatsGraphCache(ctx context.Context, claim statsGraphTokenClaim, graph tg.StatsGraphClass, now int) {
+	if r.deps.StatsGraphCache == nil {
+		return
+	}
+	rendered, ok := graph.(*tg.StatsGraph)
+	if !ok || strings.TrimSpace(rendered.JSON.Data) == "" {
+		return
+	}
+	key := statsGraphCacheKey(claim)
+	if key == "" {
+		return
+	}
+	_ = r.deps.StatsGraphCache.PutStatsGraphCache(ctx, key, rendered.JSON.Data, now+statsGraphCacheTTLSeconds)
 }
 
 func (r *Router) statsGraphForDays(claim statsGraphTokenClaim, shape statsGraphShape, days []domain.ChannelStatsDay, series []statsGraphSeries) tg.StatsGraphClass {

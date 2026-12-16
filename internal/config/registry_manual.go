@@ -25,6 +25,16 @@ func init() {
 		Type:        TypeEnum, Enum: []string{"debug", "info", "warn", "error"}, Default: "info",
 		Reload: ReloadHot, EnabledByDefault: true,
 	})
+	// Statistics zoom/async graph tokens are signed by the rpc layer directly
+	// from the process environment. Multi-instance deployments must share this
+	// secret so a token issued by one node validates on another; empty generates
+	// an in-process random key (single-instance use only).
+	register(Spec{
+		Key: "TELESRV_STATS_TOKEN_SECRET", Group: "Advanced: Connection & RPC Budgets", Feature: "server-networking",
+		Label:       "stats token secret",
+		Description: "HMAC secret for signed statistics zoom/async graph tokens. Set the same value on every instance so tokens issued by one node validate on another; empty uses a per-process random key.",
+		Type:        TypeString, Default: "", Secret: true, Reload: ReloadRestart, EnabledByDefault: false,
+	})
 
 	// ---- Configuration mode and Vault bootstrap (L0) ----------------------
 	register(Spec{

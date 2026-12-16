@@ -42,6 +42,7 @@
 | `TELESRV_CHECK_NUMBER_FORMAT` | bool / `false` | 登录身份格式策略。默认 `false` 按国家号码计划规范化可识别号码，并接受计划外 4-32 位、首位非 0 的身份（包括短号、未分配号段和未知国家码）。`true` 额外要求普通号码通过已分配号段校验。两种模式均拒绝前导 0，保留虚拟 `+888` 的独立 7-15 位规则，并禁止保留号 `+42777` 登录。server 与 Admin 必须配置一致；切换严格模式可能使之前接纳的身份无法再使用手机号相关操作，但不会重写存量号码。 |
 | `TELESRV_WEBSOCKET_ENABLE` | bool / `true` | 在 MTProto 监听端口启用 MTProto-over-WebSocket 分流。同一 HTTP 侧还公开提供 `GET /owpengram/server-info`（RSA 公钥、home DC、Server identity 名称/简介、`has_icon`）和 `GET /owpengram/server-icon`，OwpenGram 系客户端可凭 `host:port` 自动填写“添加服务器”；设为 `false` 时两者都不可用。 |
 | `TELESRV_WEBSOCKET_ALLOWED_ORIGINS` | list / `http://localhost:1234,http://127.0.0.1:1234` | 浏览器 WebSocket origin 白名单；`*` 只用于临时调试。 |
+| `TELESRV_STATS_TOKEN_SECRET` | string / 空 | 统计 zoom/async 图 token 的 HMAC 密钥。多实例部署必须在每个节点配置相同值，使一个节点签发的 token 可在其他节点校验；为空时使用进程级随机密钥（仅适用于单实例）。 |
 | `TELESRV_MTPROTO_MAX_CONNECTIONS` | int / `200000` | 全局物理连接 admission 上限；负数关闭该门禁。 |
 | `TELESRV_MTPROTO_MAX_CONNECTIONS_PER_IP` | int / `4096` | 单来源 IP 物理连接上限；负数关闭该门禁。 |
 | `TELESRV_MTPROTO_MAX_CONCURRENT_HANDSHAKES` | int / `256` | 高成本 RSA/DH 握手并发上限；负数关闭该门禁。 |
