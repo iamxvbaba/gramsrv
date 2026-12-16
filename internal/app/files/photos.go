@@ -421,26 +421,35 @@ func validateAvatarMarkupSize(size domain.PhotoSize) error {
 
 // CreateDocumentFromUpload assembles the uploaded file into a Document (file/video/audio/gif/sticker message), writing blob + documents.
 func (s *Service) CreateDocumentFromUpload(ctx context.Context, file domain.UploadedFileRef, spec domain.DocumentSpec) (domain.Document, error) {
+	doc, _, err := s.CreateDocumentFromUploadFresh(ctx, file, spec)
+	return doc, err
+}
+
+// CreateDocumentFromUploadFresh is CreateDocumentFromUpload with a freshness
+// signal: fresh is true only when this call materialized the returned document.
+// A replayed upload receipt or a concurrent receipt winner returns the existing
+// document with fresh=false so callers never roll back a shared document.
+func (s *Service) CreateDocumentFromUploadFresh(ctx context.Context, file domain.UploadedFileRef, spec domain.DocumentSpec) (domain.Document, bool, error) {
 	intentHash, err := uploadedMediaIntentHash(domain.UploadedMediaDocument, file, &spec)
 	if err != nil {
-		return domain.Document{}, err
+		return domain.Document{}, false, err
 	}
 	if doc, found, err := s.replayUploadedDocument(ctx, file, intentHash); err != nil || found {
-		return doc, err
+		return doc, false, err
 	}
 	if err := s.enforceUploadPartsPolicy(ctx, file.OwnerUserID, file.FileID, file.Parts, spec.MimeType); err != nil {
-		return domain.Document{}, err
+		return domain.Document{}, false, err
 	}
 	body, err := s.assembleUploadBlob(ctx, file.OwnerUserID, file.FileID, file.Parts)
 	if err != nil {
-		return domain.Document{}, err
+		return domain.Document{}, false, err
 	}
 	if body.Size == 0 {
-		return domain.Document{}, domain.ErrDocumentInvalid
+		return domain.Document{}, false, domain.ErrDocumentInvalid
 	}
 	body, spec, err = s.normalizeUploadedGIF(ctx, body, spec)
 	if err != nil {
-		return domain.Document{}, err
+		return domain.Document{}, false, err
 	}
 	// faststart: if an MP4 video has moov at the end, move it to the file head to support streaming
 	// playback. Ordinary Telegram clients do this before upload; DrKLO sends story videos without
@@ -458,7 +467,7 @@ func (s *Service) CreateDocumentFromUpload(ctx context.Context, file domain.Uplo
 		SHA256:      body.SHA256,
 		MimeType:    spec.MimeType,
 	}); err != nil {
-		return domain.Document{}, err
+		return domain.Document{}, false, err
 	}
 	doc := domain.Document{
 		ID:            docID,
@@ -486,21 +495,23 @@ func (s *Service) CreateDocumentFromUpload(ctx context.Context, file domain.Uplo
 		}
 	}
 	if err := s.media.PutDocument(ctx, doc); err != nil {
-		return domain.Document{}, err
+		return domain.Document{}, false, err
 	}
 	receipt, err := s.commitUploadedMediaReceipt(ctx, file, domain.UploadedMediaDocument, intentHash, doc.ID)
 	if err != nil {
-		return domain.Document{}, err
+		return domain.Document{}, false, err
 	}
+	fresh := true
 	if receipt.MediaID != doc.ID {
 		winner, found, err := s.media.GetDocument(ctx, receipt.MediaID)
 		if err != nil {
-			return domain.Document{}, err
+			return domain.Document{}, false, err
 		}
 		if !found {
-			return domain.Document{}, fmt.Errorf("concurrent upload receipt references missing document %d", receipt.MediaID)
+			return domain.Document{}, false, fmt.Errorf("concurrent upload receipt references missing document %d", receipt.MediaID)
 		}
 		doc = winner
+		fresh = false
 	}
 	if _, nativeLookup := s.media.(interface {
 		GetDocumentByHash(context.Context, []byte, int64, string) (domain.Document, bool, error)
@@ -511,7 +522,7 @@ func (s *Service) CreateDocumentFromUpload(ctx context.Context, file domain.Uplo
 	if spec.Thumb != nil && thumbMaterialized {
 		s.cleanupMaterializedUpload(ctx, *spec.Thumb, "document thumbnail materialized")
 	}
-	return doc, nil
+	return doc, fresh, nil
 }
 
 func (s *Service) normalizeUploadedGIF(ctx context.Context, body assembledUploadBlob, spec domain.DocumentSpec) (assembledUploadBlob, domain.DocumentSpec, error) {

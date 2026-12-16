@@ -1,2 +1,1 @@
-DROP INDEX IF EXISTS public.message_transcriptions_done_transcription_id_idx;
-DROP INDEX IF EXISTS public.file_blobs_doc_hash_idx;
+DROP INDEX CONCURRENTLY IF EXISTS public.file_blobs_doc_hash_idx;

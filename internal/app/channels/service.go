@@ -2060,6 +2060,9 @@ func (s *Service) ListUnreadPollVotes(ctx context.Context, userID int64, filter 
 	if !ok {
 		return domain.ChannelHistory{}, false, nil
 	}
+	if readiness, ok := s.channels.(store.UnreadPollVotesReadiness); ok && !readiness.UnreadPollVotesReady() {
+		return domain.ChannelHistory{}, false, nil
+	}
 	filter.AddOffset = domain.ClampMessageHistoryAddOffset(filter.AddOffset)
 	filter.Limit = capLimit(filter.Limit, domain.MaxGetMessageIDs)
 	history, err := provider.ListChannelUnreadPollVoteMessages(ctx, userID, filter)

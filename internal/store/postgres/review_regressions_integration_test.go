@@ -150,6 +150,7 @@ func TestPurgeDeletedBotPrivateStateStatementsPostgres(t *testing.T) {
 		`INSERT INTO peer_spam (user_id, peer_type, peer_id) VALUES ($1, 'user', 99)`,
 		`INSERT INTO feed_settings (user_id) VALUES ($1)`,
 		`INSERT INTO feed_hidden_channels (user_id, peer_type, peer_id) VALUES ($1, 'channel', 99)`,
+		`INSERT INTO feed_news_channels (user_id, channel_id) VALUES ($1, 99)`,
 		`INSERT INTO sim_bind_state (user_id) VALUES ($1)`,
 		`INSERT INTO sim_bind_challenge (user_id, kind) VALUES ($1, 'code')`,
 		`INSERT INTO help_support_info (user_id, message) VALUES ($1, 'support')`,
@@ -162,7 +163,7 @@ func TestPurgeDeletedBotPrivateStateStatementsPostgres(t *testing.T) {
 	if err := purgeDeletedBotPrivateState(ctx, tx, user.ID, time.Now().UTC()); err != nil {
 		t.Fatalf("purgeDeletedBotPrivateState: %v", err)
 	}
-	for _, table := range []string{"peer_spam", "feed_settings", "feed_hidden_channels", "sim_bind_state", "sim_bind_challenge", "help_support_info", "featured_sticker_reads"} {
+	for _, table := range []string{"peer_spam", "feed_settings", "feed_hidden_channels", "feed_news_channels", "sim_bind_state", "sim_bind_challenge", "help_support_info", "featured_sticker_reads"} {
 		var count int
 		if err := tx.QueryRow(ctx, `SELECT count(*)::int FROM `+table+` WHERE user_id = $1`, user.ID).Scan(&count); err != nil {
 			t.Fatalf("count %s after purge: %v", table, err)

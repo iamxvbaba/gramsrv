@@ -213,13 +213,18 @@ func (s *MessageStore) ListUnreadPollVoteMessages(ctx context.Context, userID in
 	if total == 0 {
 		return out, nil
 	}
-	queryIDs := func(where string, qargs []any, order string, lim int) ([]int, error) {
+	queryIDs := func(where string, qargs []any, order string, lim, offset int) ([]int, error) {
 		if lim <= 0 {
 			return nil, nil
 		}
 		qargs = append(qargs, lim)
-		rows, err := s.db.Query(ctx, `SELECT mb.box_id FROM message_boxes mb WHERE `+where+
-			` ORDER BY mb.box_id `+order+fmt.Sprintf(" LIMIT $%d", len(qargs)), qargs...)
+		query := `SELECT mb.box_id FROM message_boxes mb WHERE ` + where +
+			` ORDER BY mb.box_id ` + order + fmt.Sprintf(" LIMIT $%d", len(qargs))
+		if offset > 0 {
+			qargs = append(qargs, offset)
+			query += fmt.Sprintf(" OFFSET $%d", len(qargs))
+		}
+		rows, err := s.db.Query(ctx, query, qargs...)
 		if err != nil {
 			return nil, fmt.Errorf("list unread poll vote ids: %w", err)
 		}
@@ -251,7 +256,7 @@ func (s *MessageStore) ListUnreadPollVoteMessages(ctx context.Context, userID in
 		} else {
 			fwdWhere += " AND false"
 		}
-		newer, err := queryIDs(fwdWhere, fwdArgs, "ASC", fwdLimit)
+		newer, err := queryIDs(fwdWhere, fwdArgs, "ASC", fwdLimit, 0)
 		if err != nil {
 			return domain.MessageList{}, err
 		}
@@ -261,7 +266,7 @@ func (s *MessageStore) ListUnreadPollVoteMessages(ctx context.Context, userID in
 			bwdArgs = append(bwdArgs, filter.OffsetID)
 			bwdWhere += fmt.Sprintf(" AND mb.box_id < $%d", len(bwdArgs))
 		}
-		older, err := queryIDs(bwdWhere, bwdArgs, "DESC", bwdLimit)
+		older, err := queryIDs(bwdWhere, bwdArgs, "DESC", bwdLimit, 0)
 		if err != nil {
 			return domain.MessageList{}, err
 		}
@@ -276,7 +281,10 @@ func (s *MessageStore) ListUnreadPollVoteMessages(ctx context.Context, userID in
 		} else {
 			fwdWhere += " AND false"
 		}
-		newer, err := queryIDs(fwdWhere, fwdArgs, "ASC", limit)
+		// Match private history forward pagination: skip the
+		// GREATEST(-add_offset-limit, 0) rows before taking the page.
+		skip := max(-addOffset-limit, 0)
+		newer, err := queryIDs(fwdWhere, fwdArgs, "ASC", limit, skip)
 		if err != nil {
 			return domain.MessageList{}, err
 		}
@@ -288,7 +296,7 @@ func (s *MessageStore) ListUnreadPollVoteMessages(ctx context.Context, userID in
 			bwdArgs = append(bwdArgs, filter.OffsetID)
 			bwdWhere += fmt.Sprintf(" AND mb.box_id < $%d", len(bwdArgs))
 		}
-		older, err := queryIDs(bwdWhere, bwdArgs, "DESC", addOffset+limit)
+		older, err := queryIDs(bwdWhere, bwdArgs, "DESC", addOffset+limit, 0)
 		if err != nil {
 			return domain.MessageList{}, err
 		}

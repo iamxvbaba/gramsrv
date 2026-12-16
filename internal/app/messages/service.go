@@ -439,6 +439,9 @@ func (s *Service) ListUnreadPollVotes(ctx context.Context, userID int64, filter 
 	if !ok {
 		return domain.MessageList{}, false, nil
 	}
+	if readiness, ok := s.messages.(store.UnreadPollVotesReadiness); ok && !readiness.UnreadPollVotesReady() {
+		return domain.MessageList{}, false, nil
+	}
 	filter.AddOffset = domain.ClampMessageHistoryAddOffset(filter.AddOffset)
 	if filter.Limit <= 0 || filter.Limit > domain.MaxGetMessageIDs {
 		filter.Limit = domain.MaxGetMessageIDs

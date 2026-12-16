@@ -22,6 +22,11 @@ func (s *ChannelStore) pollHasUnreadVotesLocked(ctx context.Context, pollID, cre
 	return counts[pollID] > 0
 }
 
+// UnreadPollVotesReady implements store.UnreadPollVotesReadiness.
+func (s *ChannelStore) UnreadPollVotesReady() bool {
+	return s != nil && s.polls != nil
+}
+
 // ListChannelUnreadPollVoteMessages implements store.ChannelUnreadPollVoteStore.
 func (s *ChannelStore) ListChannelUnreadPollVoteMessages(ctx context.Context, viewerUserID int64, filter domain.UnreadPollVotesFilter) (domain.ChannelHistory, error) {
 	if viewerUserID == 0 || filter.Peer.Type != domain.PeerTypeChannel || filter.Peer.ID == 0 {
@@ -139,6 +144,11 @@ func (s *ChannelStore) ListChannelUnreadPollVoteMessages(ctx context.Context, vi
 	s.populateChannelMessageRepliesLocked(viewerUserID, channelID, out.Messages)
 	s.populateChannelMessageReactionsLocked(viewerUserID, channel, out.Messages)
 	return out, nil
+}
+
+// UnreadPollVotesReady implements store.UnreadPollVotesReadiness.
+func (s *MessageStore) UnreadPollVotesReady() bool {
+	return s != nil && s.polls != nil
 }
 
 // ListUnreadPollVoteMessages implements store.MessageUnreadPollVoteStore.

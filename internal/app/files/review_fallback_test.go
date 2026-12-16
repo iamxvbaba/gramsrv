@@ -8,6 +8,25 @@ import (
 	"telesrv/internal/domain"
 )
 
+func TestCreateDocumentFromUploadFreshDistinguishesReplay(t *testing.T) {
+	ctx := context.Background()
+	media := newFakeMediaStore()
+	svc, _ := newUploadPartTestService(t, media, domain.UploadPartQuota{})
+	file := domain.UploadedFileRef{OwnerUserID: 10, FileID: 301, Parts: 1, Name: "fresh.bin"}
+	if _, err := svc.SaveFilePart(ctx, file.OwnerUserID, file.FileID, 0, []byte("fresh-document-body")); err != nil {
+		t.Fatalf("SaveFilePart: %v", err)
+	}
+	spec := domain.DocumentSpec{MimeType: "application/octet-stream"}
+	doc, fresh, err := svc.CreateDocumentFromUploadFresh(ctx, file, spec)
+	if err != nil || !fresh || doc.ID == 0 {
+		t.Fatalf("first materialization = doc %+v fresh=%v err=%v, want fresh document", doc, fresh, err)
+	}
+	replayed, fresh, err := svc.CreateDocumentFromUploadFresh(ctx, file, spec)
+	if err != nil || fresh || replayed.ID != doc.ID {
+		t.Fatalf("replay = doc %+v fresh=%v err=%v, want existing doc %d with fresh=false", replayed, fresh, err, doc.ID)
+	}
+}
+
 func TestGetDocumentByHashFallbackWorksForMemoryMediaStore(t *testing.T) {
 	ctx := context.Background()
 	media := newFakeMediaStore()

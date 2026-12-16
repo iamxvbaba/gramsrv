@@ -104,6 +104,33 @@ func TestForumGeneralReplyMentionAndMediaSearch(t *testing.T) {
 	}
 }
 
+func TestUnreadPollVoteStoresReportReadinessOnlyWithPollAuthority(t *testing.T) {
+	messages := NewMessageStore()
+	if messages.UnreadPollVotesReady() {
+		t.Fatal("memory MessageStore reported unread-poll readiness without poll authority")
+	}
+	if (*MessageStore)(nil).UnreadPollVotesReady() {
+		t.Fatal("nil MessageStore reported unread-poll readiness")
+	}
+	polls := NewPollStore()
+	messages.AttachPollStore(polls)
+	if !messages.UnreadPollVotesReady() {
+		t.Fatal("memory MessageStore not ready after AttachPollStore")
+	}
+
+	channels := NewChannelStore()
+	if channels.UnreadPollVotesReady() {
+		t.Fatal("memory ChannelStore reported unread-poll readiness without poll authority")
+	}
+	if (*ChannelStore)(nil).UnreadPollVotesReady() {
+		t.Fatal("nil ChannelStore reported unread-poll readiness")
+	}
+	channels.AttachPollStore(polls)
+	if !channels.UnreadPollVotesReady() {
+		t.Fatal("memory ChannelStore not ready after AttachPollStore")
+	}
+}
+
 func TestUnreadPollVoteQueriesFindPollsBeyondHistoryWindow(t *testing.T) {
 	ctx := context.Background()
 	polls := NewPollStore()
@@ -184,6 +211,47 @@ func TestUnreadPollVoteQueriesFindPollsBeyondHistoryWindow(t *testing.T) {
 	}
 	if channelList.Count != 1 || len(channelList.Messages) != 1 || channelList.Messages[0].ID != 1 {
 		t.Fatalf("channel unread polls = count %d messages %+v, want poll message 1", channelList.Count, channelList.Messages)
+	}
+}
+
+func TestPrivateUnreadPollVoteForwardPaginationSkipsGap(t *testing.T) {
+	ctx := context.Background()
+	polls := NewPollStore()
+	const owner, friend = int64(2011), int64(2012)
+	const pollID = int64(9011)
+	options := [][]byte{[]byte("a"), []byte("b")}
+	answers := []domain.MessagePollAnswer{{Option: []byte("a"), Text: "A"}, {Option: []byte("b"), Text: "B"}}
+	if err := polls.CreatePoll(ctx, domain.PollDefinition{ID: pollID, CreatorUserID: owner, Options: options, Answers: answers}); err != nil {
+		t.Fatalf("create poll: %v", err)
+	}
+	if err := polls.Vote(pollID, friend, [][]byte{[]byte("a")}, 50); err != nil {
+		t.Fatalf("vote: %v", err)
+	}
+	messages := NewMessageStore()
+	messages.AttachPollStore(polls)
+	peer := domain.Peer{Type: domain.PeerTypeUser, ID: friend}
+	rows := make([]domain.Message, 0, 8)
+	for id := 1; id <= 8; id++ {
+		rows = append(rows, domain.Message{
+			ID: id, OwnerUserID: owner, Peer: peer, From: domain.Peer{Type: domain.PeerTypeUser, ID: owner}, Date: 1000 + id,
+			Media: &domain.MessageMedia{Kind: domain.MessageMediaKindPoll, Poll: &domain.MessagePoll{ID: pollID, Answers: answers}},
+		})
+	}
+	messages.m[owner] = rows
+	// Matched ids [8..1]; forward from offset_id=3 selects [3..8], then
+	// add_offset=-4 with limit=2 skips -add_offset-limit=2 rows ([3,4]) and
+	// returns [6,5] newest-first.
+	list, err := messages.ListUnreadPollVoteMessages(ctx, owner, domain.UnreadPollVotesFilter{
+		Peer: peer, OffsetID: 3, AddOffset: -4, Limit: 2,
+	})
+	if err != nil {
+		t.Fatalf("list private unread polls: %v", err)
+	}
+	if len(list.Messages) != 2 || list.Messages[0].ID != 6 || list.Messages[1].ID != 5 {
+		t.Fatalf("forward page = %+v, want ids [6 5]", list.Messages)
+	}
+	if list.Count != 8 {
+		t.Fatalf("forward page count = %d, want 8", list.Count)
 	}
 }
 

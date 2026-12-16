@@ -257,7 +257,7 @@ WHERE e.target_user_id = $1
   AND NOT (
       e.target_auth_key_id = 0
       AND e.event_type = $4
-      AND sc.state = 'requested'
+      AND COALESCE(sc.state, '') = 'requested'
   )
 ORDER BY e.id ASC LIMIT $3`, targetUserID, deviceAuthKeyID, limit, int16(domain.EncryptedStateEventEncryption))
 	if err != nil {

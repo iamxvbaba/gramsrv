@@ -20,6 +20,14 @@ type uploadedDocumentDiscarder interface {
 	DiscardUploadedDocument(ctx context.Context, file domain.UploadedFileRef, docID int64) error
 }
 
+// uploadedDocumentFreshMaterializer is an optional FilesService capability that
+// reports whether a document was materialized by this call or replayed from an
+// existing upload receipt / concurrent request. Only fresh documents may be
+// rolled back by the caller.
+type uploadedDocumentFreshMaterializer interface {
+	CreateDocumentFromUploadFresh(ctx context.Context, file domain.UploadedFileRef, spec domain.DocumentSpec) (domain.Document, bool, error)
+}
+
 func (r *Router) accountAppearanceSvc() (AccountAppearanceService, bool) {
 	if r == nil || r.deps.Account == nil {
 		return nil, false
@@ -556,10 +564,16 @@ func (r *Router) onAccountUploadWallPaper(ctx context.Context, req *tg.AccountUp
 			fileName = "wallpaper.jpg"
 		}
 	}
-	doc, err := r.deps.Files.CreateDocumentFromUpload(ctx, ref, domain.DocumentSpec{
+	spec := domain.DocumentSpec{
 		MimeType:   mimeType,
 		Attributes: []domain.DocumentAttribute{{Kind: domain.DocAttrFilename, FileName: fileName}},
-	})
+	}
+	doc, fresh := domain.Document{}, true
+	if materializer, ok := r.deps.Files.(uploadedDocumentFreshMaterializer); ok {
+		doc, fresh, err = materializer.CreateDocumentFromUploadFresh(ctx, ref, spec)
+	} else {
+		doc, err = r.deps.Files.CreateDocumentFromUpload(ctx, ref, spec)
+	}
 	if err != nil {
 		return nil, mediaUploadErr(err)
 	}
@@ -577,10 +591,15 @@ func (r *Router) onAccountUploadWallPaper(ctx context.Context, req *tg.AccountUp
 	}
 	if hasSvc {
 		if err := svc.CreateCustomWallPaper(ctx, wallpaper); err != nil {
-			if cleaner, ok := r.deps.Files.(uploadedDocumentDiscarder); ok {
-				if cleanupErr := cleaner.DiscardUploadedDocument(ctx, ref, doc.ID); cleanupErr != nil {
-					r.log.Warn("discard failed wallpaper document",
-						zap.Int64("user_id", userID), zap.Int64("document_id", doc.ID), zap.Error(cleanupErr))
+			// Never discard a replayed or concurrently shared document: a retried
+			// upload can resolve to the document backing an already-created
+			// wallpaper, and deleting it would cascade that wallpaper row away.
+			if fresh && !r.customWallPaperDocumentReferenced(ctx, svc, userID, doc.ID) {
+				if cleaner, ok := r.deps.Files.(uploadedDocumentDiscarder); ok {
+					if cleanupErr := cleaner.DiscardUploadedDocument(ctx, ref, doc.ID); cleanupErr != nil {
+						r.log.Warn("discard failed wallpaper document",
+							zap.Int64("user_id", userID), zap.Int64("document_id", doc.ID), zap.Error(cleanupErr))
+					}
 				}
 			}
 			if errors.Is(err, domain.ErrWallPaperInvalid) {
@@ -602,6 +621,30 @@ func (r *Router) onAccountUploadWallPaper(ctx context.Context, req *tg.AccountUp
 	}
 	out.SetSettings(req.Settings)
 	return out, nil
+}
+
+// customWallPaperDocumentReferenced reports whether docID is already backing a
+// custom wallpaper. On lookup failure it errs on the side of keeping the
+// document: orphan maintenance can reclaim an unreferenced upload, while a
+// wrong delete cascades the wallpaper row away.
+func (r *Router) customWallPaperDocumentReferenced(ctx context.Context, svc AccountAppearanceService, userID, docID int64) bool {
+	if svc == nil || docID == 0 {
+		return false
+	}
+	owned, err := svc.ListCustomWallPapersByCreator(ctx, userID)
+	if err != nil {
+		if r.log != nil {
+			r.log.Warn("check wallpaper document reference failed",
+				zap.Int64("user_id", userID), zap.Int64("document_id", docID), zap.Error(err))
+		}
+		return true
+	}
+	for _, wallpaper := range owned {
+		if wallpaper.DocumentID == docID {
+			return true
+		}
+	}
+	return false
 }
 
 func accountRingtonesHash(ids []int64) int64 {

@@ -35,6 +35,16 @@ type PollUnreadVoteStore interface {
 	PollVoteCountAfter(ctx context.Context, pollIDs []int64, after int) (map[int64]int, error)
 }
 
+// UnreadPollVotesReadiness is optionally implemented by unread-poll-vote stores
+// whose direct query capability requires runtime wiring (the memory stores need
+// the shared poll authority attached). Services return supported=false while
+// the store reports not ready so the RPC layer uses its fallback scan instead
+// of silently returning an empty page. PostgreSQL stores always have direct
+// queries and need not implement this.
+type UnreadPollVotesReadiness interface {
+	UnreadPollVotesReady() bool
+}
+
 // PollStatsStore is the optional poll statistics capability. It aggregates
 // durable vote events into UTC-day buckets: each accepted non-empty vote
 // submission (including re-votes) counts on its event day, and retraction

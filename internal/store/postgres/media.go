@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
@@ -538,7 +539,28 @@ func (s *MediaStore) DeleteUploadedDocument(ctx context.Context, ownerUserID, fi
 		return nil, nil
 	}
 	var blobs []domain.FileBlob
+	skipped := false
 	err := withTx(ctx, s.db, "discard uploaded document", func(tx pgx.Tx) error {
+		// Serialize with CreateCustomWallPaper for this creator and never delete
+		// a document that backs an existing custom wallpaper: account_custom_wallpapers
+		// cascades on document delete, so removing a shared/replayed document would
+		// also remove the wallpaper row.
+		if ownerUserID > 0 {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+				"custom-wallpapers:"+strconv.FormatInt(ownerUserID, 10)); err != nil {
+				return fmt.Errorf("lock custom wallpaper creator: %w", err)
+			}
+		}
+		var referenced bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (
+  SELECT 1 FROM account_custom_wallpapers WHERE document_id = $1
+)`, docID).Scan(&referenced); err != nil {
+			return fmt.Errorf("check uploaded document references: %w", err)
+		}
+		if referenced {
+			skipped = true
+			return nil
+		}
 		if ownerUserID > 0 && fileID > 0 {
 			if _, err := tx.Exec(ctx, `
 DELETE FROM uploaded_media_receipts
@@ -580,7 +602,9 @@ RETURNING location_key, backend, object_key, size, sha256, mime_type`,
 	if err != nil {
 		return nil, err
 	}
-	s.documents.remove(docID)
+	if !skipped {
+		s.documents.remove(docID)
+	}
 	return blobs, nil
 }
 

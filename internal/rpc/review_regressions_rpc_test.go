@@ -469,6 +469,63 @@ func (s *rejectingWallpaperStore) CreateCustomWallPaper(context.Context, domain.
 	return domain.ErrWallPaperInvalid
 }
 
+type replayedWallpaperFiles struct {
+	*fakeFiles
+}
+
+func (f *replayedWallpaperFiles) CreateDocumentFromUploadFresh(ctx context.Context, file domain.UploadedFileRef, spec domain.DocumentSpec) (domain.Document, bool, error) {
+	doc, err := f.fakeFiles.CreateDocumentFromUpload(ctx, file, spec)
+	return doc, false, err
+}
+
+func TestAccountUploadWallPaperDoesNotDiscardReplayedDocument(t *testing.T) {
+	ctx := context.Background()
+	files := &replayedWallpaperFiles{fakeFiles: &fakeFiles{
+		docs:   map[int64]domain.Document{888: {ID: 888, AccessHash: 8, DCID: 2, MimeType: "image/jpeg", Size: 10}},
+		photos: map[int64]domain.Photo{},
+	}}
+	store := &rejectingWallpaperStore{PasswordStore: memory.NewPasswordStore()}
+	r := New(Config{}, Deps{
+		Account: appaccount.NewService(store, appaccount.WithAccountAppearance(store)),
+		Files:   files,
+	}, zaptest.NewLogger(t), clock.System)
+	req := &tg.AccountUploadWallPaperRequest{MimeType: "image/jpeg"}
+	req.File = &tg.InputFile{ID: 61, Parts: 1, Name: "wall.jpg"}
+	if _, err := r.onAccountUploadWallPaper(WithUserID(ctx, 1002302), req); !tgerr.Is(err, "WALLPAPER_INVALID") {
+		t.Fatalf("upload wallpaper err = %v, want WALLPAPER_INVALID", err)
+	}
+	if len(files.discardedDocuments) != 0 {
+		t.Fatalf("replayed document discarded = %v, want none", files.discardedDocuments)
+	}
+}
+
+func TestAccountUploadWallPaperDoesNotDiscardReferencedDocument(t *testing.T) {
+	ctx := context.Background()
+	files := &fakeFiles{
+		docs:   map[int64]domain.Document{888: {ID: 888, AccessHash: 8, DCID: 2, MimeType: "image/jpeg", Size: 10}},
+		photos: map[int64]domain.Photo{},
+	}
+	base := memory.NewPasswordStore()
+	if err := base.CreateCustomWallPaper(ctx, domain.CustomWallPaper{
+		ID: 77, AccessHash: 770, Slug: "existing-wall", CreatorUserID: 1002303, DocumentID: 888,
+	}); err != nil {
+		t.Fatalf("seed custom wallpaper: %v", err)
+	}
+	store := &rejectingWallpaperStore{PasswordStore: base}
+	r := New(Config{}, Deps{
+		Account: appaccount.NewService(store, appaccount.WithAccountAppearance(store)),
+		Files:   files,
+	}, zaptest.NewLogger(t), clock.System)
+	req := &tg.AccountUploadWallPaperRequest{MimeType: "image/jpeg"}
+	req.File = &tg.InputFile{ID: 61, Parts: 1, Name: "wall.jpg"}
+	if _, err := r.onAccountUploadWallPaper(WithUserID(ctx, 1002303), req); !tgerr.Is(err, "WALLPAPER_INVALID") {
+		t.Fatalf("upload wallpaper err = %v, want WALLPAPER_INVALID", err)
+	}
+	if len(files.discardedDocuments) != 0 {
+		t.Fatalf("referenced document discarded = %v, want none", files.discardedDocuments)
+	}
+}
+
 func TestAccountUploadWallPaperDiscardsDocumentOnInsertFailure(t *testing.T) {
 	ctx := context.Background()
 	files := &fakeFiles{

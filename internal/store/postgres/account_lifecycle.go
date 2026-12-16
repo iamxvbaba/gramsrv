@@ -493,6 +493,7 @@ func purgeDeletedBotPrivateState(ctx context.Context, tx pgx.Tx, userID int64, n
 		`DELETE FROM peer_spam WHERE user_id = $1`,
 		`DELETE FROM feed_settings WHERE user_id = $1`,
 		`DELETE FROM feed_hidden_channels WHERE user_id = $1`,
+		`DELETE FROM feed_news_channels WHERE user_id = $1`,
 		`DELETE FROM sim_bind_state WHERE user_id = $1`,
 		`DELETE FROM sim_bind_challenge WHERE user_id = $1`,
 		`DELETE FROM help_support_info WHERE user_id = $1`,
