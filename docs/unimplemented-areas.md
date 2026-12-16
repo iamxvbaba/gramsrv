@@ -222,8 +222,11 @@ point-in-time baseline, and the method-gap guard test in
   adds event-date indexes for channel reaction scans, story/view/reaction scans,
   and `poll_vote_events` retention cleanup. A PostgreSQL query-budget regression
   test verifies direct channel stats query count stays constant as message
-  volume grows (no per-message N+1 scans). Client-facing compatibility and
-  operational semantics are documented in `docs/channel-statistics.md`.
+  volume grows (no per-message N+1 scans). Prometheus counters expose async
+  graph cache lookups/stores and stats rollup refresh outcomes/cycle
+  throughput next to the generic per-method RPC database metrics.
+  Client-facing compatibility and operational semantics are documented in
+  `docs/channel-statistics.md`.
 - **Still open**: story live/startLive, poll subscribers-only/country vote
   restrictions (product policy), TON proof (already verified in app/wallet;
   OAuth session path uses the session

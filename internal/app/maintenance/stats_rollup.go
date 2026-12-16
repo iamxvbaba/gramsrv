@@ -16,6 +16,13 @@ type StatsRollupStore interface {
 	RefreshChannelStatsRollups(ctx context.Context, req domain.ChannelStatsRollupRefreshRequest) (domain.ChannelStatsRollupRefreshResult, error)
 }
 
+// StatsRollupMetrics receives bounded worker observability signals. Outcomes
+// are fixed strings: written, lease_held, empty, or error.
+type StatsRollupMetrics interface {
+	StatsRollupRefresh(outcome string)
+	StatsRollupCycle(listedChannels, writtenChannels, writtenDays int, err error)
+}
+
 // StatsRollupWorker periodically materializes recent complete UTC days for a
 // bounded page of channels. Each day refresh is lease-protected by the store,
 // so multiple instances can run the worker without duplicating a day snapshot.
@@ -23,6 +30,7 @@ type StatsRollupWorker struct {
 	store    StatsRollupStore
 	owner    string
 	logger   *zap.Logger
+	metrics  StatsRollupMetrics
 	interval time.Duration
 	days     int
 	batch    int
@@ -60,6 +68,13 @@ func NewStatsRollupWorker(store StatsRollupStore, owner string, logger *zap.Logg
 	}
 }
 
+func (w *StatsRollupWorker) WithStatsRollupMetrics(metrics StatsRollupMetrics) *StatsRollupWorker {
+	if w != nil {
+		w.metrics = metrics
+	}
+	return w
+}
+
 func (w *StatsRollupWorker) Run(ctx context.Context) {
 	if w == nil || w.store == nil {
 		return
@@ -86,6 +101,9 @@ func (w *StatsRollupWorker) runOnce(ctx context.Context) {
 	channels, err := w.store.ListChannelStatsRollupChannelIDs(ctx, w.cursor, w.batch)
 	if err != nil {
 		w.logger.Warn("failed to list channels for stats rollup", zap.Error(err))
+		if w.metrics != nil {
+			w.metrics.StatsRollupCycle(0, 0, 0, err)
+		}
 		return
 	}
 	if len(channels) < w.batch {
@@ -112,11 +130,26 @@ func (w *StatsRollupWorker) runOnce(ctx context.Context) {
 					zap.Int("day", dayStart),
 					zap.Error(err),
 				)
+				if w.metrics != nil {
+					w.metrics.StatsRollupRefresh("error")
+				}
 				continue
 			}
-			if result.Acquired && result.DaysWritten > 0 {
+			switch {
+			case !result.Acquired:
+				if w.metrics != nil {
+					w.metrics.StatsRollupRefresh("lease_held")
+				}
+			case result.DaysWritten > 0:
 				writtenChannels++
 				writtenDays += result.DaysWritten
+				if w.metrics != nil {
+					w.metrics.StatsRollupRefresh("written")
+				}
+			default:
+				if w.metrics != nil {
+					w.metrics.StatsRollupRefresh("empty")
+				}
 			}
 		}
 	}
@@ -125,5 +158,8 @@ func (w *StatsRollupWorker) runOnce(ctx context.Context) {
 			zap.Int("channels", writtenChannels),
 			zap.Int("days", writtenDays),
 		)
+	}
+	if w.metrics != nil {
+		w.metrics.StatsRollupCycle(len(channels), writtenChannels, writtenDays, nil)
 	}
 }

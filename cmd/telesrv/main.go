@@ -1401,7 +1401,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		2,
 		100,
 		300,
-	).Run(ctx)
+	).WithStatsRollupMetrics(metricRegistry).Run(ctx)
 	go filesapp.NewUploadPartGCWorker(filesService, logger.Named("files").Named("upload_gc"),
 		cfg.UploadPartTTL,
 		cfg.UploadPartGCInterval,

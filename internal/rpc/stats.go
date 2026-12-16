@@ -729,6 +729,18 @@ func statsGraphCacheKey(claim statsGraphTokenClaim) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
+type statsGraphCacheMetrics interface {
+	StatsGraphCacheLookup(hit bool)
+	StatsGraphCacheStore(err error)
+}
+
+func (r *Router) statsGraphCacheMetrics() statsGraphCacheMetrics {
+	if metrics, ok := r.deps.Metrics.(statsGraphCacheMetrics); ok {
+		return metrics
+	}
+	return nil
+}
+
 func (r *Router) cachedStatsGraph(ctx context.Context, claim statsGraphTokenClaim, now int) (tg.StatsGraphClass, bool) {
 	if r.deps.StatsGraphCache == nil {
 		return nil, false
@@ -739,7 +751,13 @@ func (r *Router) cachedStatsGraph(ctx context.Context, claim statsGraphTokenClai
 	}
 	data, ok, err := r.deps.StatsGraphCache.GetStatsGraphCache(ctx, key, now)
 	if err != nil || !ok || strings.TrimSpace(data) == "" {
+		if metrics := r.statsGraphCacheMetrics(); metrics != nil {
+			metrics.StatsGraphCacheLookup(false)
+		}
 		return nil, false
+	}
+	if metrics := r.statsGraphCacheMetrics(); metrics != nil {
+		metrics.StatsGraphCacheLookup(true)
 	}
 	return r.statsGraphFromJSON(claim, data), true
 }
@@ -756,7 +774,10 @@ func (r *Router) storeStatsGraphCache(ctx context.Context, claim statsGraphToken
 	if key == "" {
 		return
 	}
-	_ = r.deps.StatsGraphCache.PutStatsGraphCache(ctx, key, rendered.JSON.Data, now+statsGraphCacheTTLSeconds)
+	err := r.deps.StatsGraphCache.PutStatsGraphCache(ctx, key, rendered.JSON.Data, now+statsGraphCacheTTLSeconds)
+	if metrics := r.statsGraphCacheMetrics(); metrics != nil {
+		metrics.StatsGraphCacheStore(err)
+	}
 }
 
 func (r *Router) statsGraphForDays(claim statsGraphTokenClaim, shape statsGraphShape, days []domain.ChannelStatsDay, series []statsGraphSeries) tg.StatsGraphClass {

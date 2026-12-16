@@ -38,6 +38,77 @@ func (f *fakeStatsRollupStore) RefreshChannelStatsRollups(_ context.Context, req
 	return domain.ChannelStatsRollupRefreshResult{Acquired: true, DaysWritten: 1}, nil
 }
 
+type fakeStatsRollupMetrics struct {
+	refreshOutcomes []string
+	cycleCalls      int
+	listedChannels  int
+	writtenChannels int
+	writtenDays     int
+	cycleErr        error
+}
+
+func (f *fakeStatsRollupMetrics) StatsRollupRefresh(outcome string) {
+	f.refreshOutcomes = append(f.refreshOutcomes, outcome)
+}
+
+func (f *fakeStatsRollupMetrics) StatsRollupCycle(listedChannels, writtenChannels, writtenDays int, err error) {
+	f.cycleCalls++
+	f.listedChannels = listedChannels
+	f.writtenChannels = writtenChannels
+	f.writtenDays = writtenDays
+	f.cycleErr = err
+}
+
+type outcomeStatsRollupStore struct {
+	channels []int64
+}
+
+func (s *outcomeStatsRollupStore) ListChannelStatsRollupChannelIDs(_ context.Context, afterID int64, limit int) ([]int64, error) {
+	out := make([]int64, 0, len(s.channels))
+	for _, id := range s.channels {
+		if id > afterID && len(out) < limit {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+func (s *outcomeStatsRollupStore) RefreshChannelStatsRollups(_ context.Context, req domain.ChannelStatsRollupRefreshRequest) (domain.ChannelStatsRollupRefreshResult, error) {
+	switch req.ChannelID {
+	case 7:
+		return domain.ChannelStatsRollupRefreshResult{Acquired: true, DaysWritten: 1}, nil
+	case 8:
+		return domain.ChannelStatsRollupRefreshResult{Acquired: false}, nil
+	case 9:
+		return domain.ChannelStatsRollupRefreshResult{Acquired: true}, nil
+	default:
+		return domain.ChannelStatsRollupRefreshResult{}, context.DeadlineExceeded
+	}
+}
+
+func TestStatsRollupWorkerReportsBoundedMetricsOutcomes(t *testing.T) {
+	metrics := &fakeStatsRollupMetrics{}
+	store := &outcomeStatsRollupStore{channels: []int64{7, 8, 9, 10}}
+	w := NewStatsRollupWorker(store, "worker-metrics", zap.NewNop(), time.Hour, 1, 10, 30).
+		WithStatsRollupMetrics(metrics)
+	w.runOnce(context.Background())
+	wantOutcomes := []string{"written", "lease_held", "empty", "error"}
+	if len(metrics.refreshOutcomes) != len(wantOutcomes) {
+		t.Fatalf("refresh outcomes = %v, want %v", metrics.refreshOutcomes, wantOutcomes)
+	}
+	for i, want := range wantOutcomes {
+		if metrics.refreshOutcomes[i] != want {
+			t.Fatalf("refresh outcomes = %v, want %v", metrics.refreshOutcomes, wantOutcomes)
+		}
+	}
+	if metrics.cycleCalls != 1 || metrics.listedChannels != 4 || metrics.writtenChannels != 1 ||
+		metrics.writtenDays != 1 || metrics.cycleErr != nil {
+		t.Fatalf("cycle metrics = calls:%d listed:%d channels:%d days:%d err:%v",
+			metrics.cycleCalls, metrics.listedChannels, metrics.writtenChannels,
+			metrics.writtenDays, metrics.cycleErr)
+	}
+}
+
 func TestStatsRollupWorkerRefreshesRecentCompleteDaysAndAdvancesCursor(t *testing.T) {
 	store := &fakeStatsRollupStore{channels: []int64{101, 102}}
 	w := NewStatsRollupWorker(store, "worker-1", zap.NewNop(), time.Hour, 2, 1, 77)

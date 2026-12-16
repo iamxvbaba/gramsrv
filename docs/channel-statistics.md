@@ -79,6 +79,10 @@ mute list is exposed.
   history retention. The retention worker prunes old `channel_stats_daily`
   rollups, expired `channel_stats_rollup_leases`, and old `poll_vote_events`.
   Product source tables remain under their owning feature retention rules.
+- Prometheus metrics cover `stats.*` RPC outcomes/durations/database work via
+  the generic method labels, plus `telesrv_stats_graph_cache_lookups_total` /
+  `_stores_total` and `telesrv_stats_rollup_refresh_total` /
+  `_cycles_total` / `_channels_*` / `_days_written_total` worker counters.
 
 ## Deliberate limitations
 

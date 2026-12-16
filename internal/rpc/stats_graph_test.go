@@ -1,13 +1,63 @@
 package rpc
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
+	"github.com/iamxvbaba/td/clock"
 	"github.com/iamxvbaba/td/tg"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/store/memory"
 )
+
+type captureStatsGraphCacheMetrics struct {
+	NopMetrics
+	hits       int
+	misses     int
+	stores     int
+	storeError error
+}
+
+func (m *captureStatsGraphCacheMetrics) StatsGraphCacheLookup(hit bool) {
+	if hit {
+		m.hits++
+		return
+	}
+	m.misses++
+}
+
+func (m *captureStatsGraphCacheMetrics) StatsGraphCacheStore(err error) {
+	m.stores++
+	m.storeError = err
+}
+
+func TestStatsGraphCacheEmitsLookupAndStoreMetrics(t *testing.T) {
+	ctx := context.Background()
+	cache := memory.NewStatsGraphCacheStore()
+	metrics := &captureStatsGraphCacheMetrics{}
+	router := &Router{
+		deps:  Deps{Metrics: metrics, StatsGraphCache: cache},
+		clock: clock.System,
+	}
+	claim := statsGraphTokenClaim{
+		Kind: statsTokenKindBroadcast, ViewerUserID: 1, ChannelID: 2,
+		Graph: "interactions", MinDate: 86400, MaxDate: 2 * 86400,
+	}
+	if _, ok := router.cachedStatsGraph(ctx, claim, 100); ok {
+		t.Fatal("unexpected cache hit on empty cache")
+	}
+	graph := &tg.StatsGraph{JSON: tg.DataJSON{Data: `{"columns":[["x"]]}`}}
+	router.storeStatsGraphCache(ctx, claim, graph, 100)
+	if _, ok := router.cachedStatsGraph(ctx, claim, 100); !ok {
+		t.Fatal("expected cache hit after store")
+	}
+	if metrics.hits != 1 || metrics.misses != 1 || metrics.stores != 1 || metrics.storeError != nil {
+		t.Fatalf("cache metrics hits=%d misses=%d stores=%d err=%v, want 1/1/1/nil",
+			metrics.hits, metrics.misses, metrics.stores, metrics.storeError)
+	}
+}
 
 func TestStatsGraphJSONGoldenShapes(t *testing.T) {
 	x := []any{"x", int64(1000), int64(2000)}

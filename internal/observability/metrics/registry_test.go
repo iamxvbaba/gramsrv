@@ -20,6 +20,40 @@ var (
 	_ rpc.Metrics                         = (*Registry)(nil)
 )
 
+func TestRegistryExportsStatsObservability(t *testing.T) {
+	registry := New()
+	registry.StatsGraphCacheLookup(true)
+	registry.StatsGraphCacheLookup(false)
+	registry.StatsGraphCacheStore(nil)
+	registry.StatsGraphCacheStore(errors.New("temporary"))
+	registry.StatsRollupRefresh("written")
+	registry.StatsRollupRefresh("lease_held")
+	registry.StatsRollupRefresh("error")
+	registry.StatsRollupCycle(3, 1, 2, nil)
+	registry.StatsRollupCycle(0, 0, 0, errors.New("temporary"))
+	recorder := httptest.NewRecorder()
+	registry.ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
+	body := recorder.Body.String()
+	for _, want := range []string{
+		`telesrv_stats_graph_cache_lookups_total{outcome="hit"} 1`,
+		`telesrv_stats_graph_cache_lookups_total{outcome="miss"} 1`,
+		`telesrv_stats_graph_cache_stores_total{outcome="ok"} 1`,
+		`telesrv_stats_graph_cache_stores_total{outcome="error"} 1`,
+		`telesrv_stats_rollup_refresh_total{outcome="written"} 1`,
+		`telesrv_stats_rollup_refresh_total{outcome="lease_held"} 1`,
+		`telesrv_stats_rollup_refresh_total{outcome="error"} 1`,
+		`telesrv_stats_rollup_cycles_total{outcome="ok"} 1`,
+		`telesrv_stats_rollup_cycles_total{outcome="error"} 1`,
+		`telesrv_stats_rollup_channels_listed_total 3`,
+		`telesrv_stats_rollup_channels_written_total 1`,
+		`telesrv_stats_rollup_days_written_total 2`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q from:\n%s", want, body)
+		}
+	}
+}
+
 func TestRegistryExportsRPCDatabaseWork(t *testing.T) {
 	registry := New()
 	registry.RPCDatabase("messages.getDialogs", 17, 25*time.Millisecond, 0)
