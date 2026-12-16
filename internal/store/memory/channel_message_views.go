@@ -44,19 +44,20 @@ func (s *ChannelStore) GetChannelMessageViews(_ context.Context, req domain.Chan
 		s.msgViews[req.ChannelID] = make(map[int]int)
 	}
 	if s.msgViewers[req.ChannelID] == nil {
-		s.msgViewers[req.ChannelID] = make(map[int]map[int64]int)
+		s.msgViewers[req.ChannelID] = make(map[int]map[int64]memoryChannelMessageView)
 	}
 	viewedAt := req.Date
 	if viewedAt <= 0 {
 		viewedAt = int(time.Now().Unix())
 	}
+	source := domain.NormalizeChannelMessageViewSource(req.Source)
 	for id := range visible {
 		if req.Increment {
 			if s.msgViewers[req.ChannelID][id] == nil {
-				s.msgViewers[req.ChannelID][id] = make(map[int64]int)
+				s.msgViewers[req.ChannelID][id] = make(map[int64]memoryChannelMessageView)
 			}
 			if _, seen := s.msgViewers[req.ChannelID][id][req.UserID]; !seen {
-				s.msgViewers[req.ChannelID][id][req.UserID] = viewedAt
+				s.msgViewers[req.ChannelID][id][req.UserID] = memoryChannelMessageView{Date: viewedAt, Source: source}
 				s.msgViews[req.ChannelID][id]++
 				if idx, ok := s.findMessageIndexLocked(req.ChannelID, id); ok {
 					msg := s.messages[req.ChannelID][idx]

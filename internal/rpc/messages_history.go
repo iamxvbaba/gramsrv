@@ -73,6 +73,7 @@ func (r *Router) onMessagesGetMessagesViews(ctx context.Context, req *tg.Message
 			IDs:       req.ID,
 			Increment: req.Increment,
 			Date:      int(r.clock.Now().Unix()),
+			Source:    domain.ChannelMessageViewSourceUnknown,
 		})
 		if err != nil {
 			return nil, channelInvalidErr(err)

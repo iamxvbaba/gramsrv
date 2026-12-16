@@ -319,7 +319,11 @@ func TestStatsBroadcastStageAFieldsStoryNotifyDarkAndZoom(t *testing.T) {
 		t.Fatalf("mute graph values = %v, want seven days with one muted member each", mutedValues)
 	}
 	requireUnavailableGraph(t, "IvInteractionsGraph", broadcast.IvInteractionsGraph)
-	requireUnavailableGraph(t, "ViewsBySourceGraph", broadcast.ViewsBySourceGraph)
+	viewsBySource := decodeStatsGraph(t, broadcast.ViewsBySourceGraph)
+	if !viewsBySource.Stacked || viewsBySource.Types["y0"] != "bar" ||
+		sumStatsValues(statsGraphColumnByLabel(t, viewsBySource, "Unknown")) != 1 {
+		t.Fatalf("views-by-source graph = %+v, want one unknown-source view", viewsBySource)
+	}
 	followersBySource := decodeStatsGraph(t, broadcast.NewFollowersBySourceGraph)
 	if !followersBySource.Stacked || followersBySource.Types["y0"] != "bar" ||
 		sumStatsValues(statsGraphColumnByLabel(t, followersBySource, "Other")) != 0 {

@@ -1817,6 +1817,70 @@ type SaveChannelDefaultSendAsRequest struct {
 	SendAs    *Peer
 }
 
+// ChannelMessageViewSource classifies how a recorded first-time channel message
+// view originated. Unknown is the honest fallback when the protocol request
+// does not carry a derivable navigation source.
+type ChannelMessageViewSource string
+
+const (
+	ChannelMessageViewSourceUnknown        ChannelMessageViewSource = "unknown"
+	ChannelMessageViewSourceChannelHistory ChannelMessageViewSource = "channel_history"
+	ChannelMessageViewSourceSearch         ChannelMessageViewSource = "search"
+	ChannelMessageViewSourcePublicPreview  ChannelMessageViewSource = "public_preview"
+	ChannelMessageViewSourceForward        ChannelMessageViewSource = "forward"
+	ChannelMessageViewSourceStory          ChannelMessageViewSource = "story"
+	ChannelMessageViewSourceOther          ChannelMessageViewSource = "other"
+)
+
+// ChannelMessageViewSourceOrder is the deterministic stacked-bar series order
+// for ViewsBySourceGraph.
+var ChannelMessageViewSourceOrder = []ChannelMessageViewSource{
+	ChannelMessageViewSourceChannelHistory,
+	ChannelMessageViewSourceSearch,
+	ChannelMessageViewSourcePublicPreview,
+	ChannelMessageViewSourceForward,
+	ChannelMessageViewSourceStory,
+	ChannelMessageViewSourceOther,
+	ChannelMessageViewSourceUnknown,
+}
+
+// NormalizeChannelMessageViewSource folds empty or unrecognized source values
+// into the honest unknown bucket.
+func NormalizeChannelMessageViewSource(source ChannelMessageViewSource) ChannelMessageViewSource {
+	value := ChannelMessageViewSource(strings.ToLower(strings.TrimSpace(string(source))))
+	for _, known := range ChannelMessageViewSourceOrder {
+		if value == known {
+			return known
+		}
+	}
+	return ChannelMessageViewSourceUnknown
+}
+
+// ChannelStatsViewSourceCount is one view-source bucket for a daily stats point.
+type ChannelStatsViewSourceCount struct {
+	Source ChannelMessageViewSource
+	Count  int
+}
+
+// BuildChannelStatsViewSources normalizes raw view-source buckets and returns
+// non-zero counts in ChannelMessageViewSourceOrder.
+func BuildChannelStatsViewSources(counts map[ChannelMessageViewSource]int) []ChannelStatsViewSourceCount {
+	merged := make(map[ChannelMessageViewSource]int, len(counts))
+	for source, count := range counts {
+		if count <= 0 {
+			continue
+		}
+		merged[NormalizeChannelMessageViewSource(source)] += count
+	}
+	out := make([]ChannelStatsViewSourceCount, 0, len(merged))
+	for _, source := range ChannelMessageViewSourceOrder {
+		if count := merged[source]; count > 0 {
+			out = append(out, ChannelStatsViewSourceCount{Source: source, Count: count})
+		}
+	}
+	return out
+}
+
 // ChannelMessageViewsRequest reads and optionally increments channel-scoped message view counters.
 type ChannelMessageViewsRequest struct {
 	UserID    int64
@@ -1824,6 +1888,7 @@ type ChannelMessageViewsRequest struct {
 	IDs       []int
 	Increment bool
 	Date      int
+	Source    ChannelMessageViewSource
 }
 
 // ChannelMessageViewsResult returns current view counters and lightweight reply

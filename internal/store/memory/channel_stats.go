@@ -87,12 +87,14 @@ func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStat
 	currentViewerIDs := make(map[int64]struct{})
 	previousViewerIDs := make(map[int64]struct{})
 	dayViewerIDs := make(map[int]map[int64]struct{}, len(days))
+	viewSourcesByDay := make([]map[domain.ChannelMessageViewSource]int, len(days))
 	viewHours := make([]int, 24)
 	for messageID, viewers := range s.msgViewers[req.ChannelID] {
 		if _, ok := validMessages[messageID]; !ok {
 			continue
 		}
-		for userID, viewedAt := range viewers {
+		for userID, view := range viewers {
+			viewedAt := view.Date
 			switch {
 			case viewedAt >= req.Period.MinDate && viewedAt < req.Period.MaxDate:
 				currentViewerIDs[userID] = struct{}{}
@@ -102,6 +104,10 @@ func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStat
 					}
 					dayViewerIDs[i][userID] = struct{}{}
 					days[i].Views++
+					if viewSourcesByDay[i] == nil {
+						viewSourcesByDay[i] = make(map[domain.ChannelMessageViewSource]int)
+					}
+					viewSourcesByDay[i][domain.NormalizeChannelMessageViewSource(view.Source)]++
 				}
 				viewHours[memoryStatsHour(viewedAt)]++
 			case viewedAt >= prevMin && viewedAt < req.Period.MinDate:
@@ -181,6 +187,7 @@ func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStat
 			}
 		}
 		days[i].Posters = len(posters)
+		days[i].ViewSources = domain.BuildChannelStatsViewSources(viewSourcesByDay[i])
 		sort.Slice(days[i].ByReaction, func(a, b int) bool {
 			return days[i].ByReaction[a].Reaction.Key() < days[i].ByReaction[b].Reaction.Key()
 		})
@@ -543,7 +550,8 @@ func (s *ChannelStore) GetChannelMessageStats(_ context.Context, req domain.Chan
 		return domain.ChannelMessageStats{}, domain.ErrMessageIDInvalid
 	}
 	days, dayIndex := newMemoryStatsDays(req.Period)
-	for _, viewedAt := range s.msgViewers[req.ChannelID][req.MessageID] {
+	for _, view := range s.msgViewers[req.ChannelID][req.MessageID] {
+		viewedAt := view.Date
 		if i, ok := dayIndex[memoryStatsDay(viewedAt)]; ok && viewedAt >= req.Period.MinDate && viewedAt < req.Period.MaxDate {
 			days[i].Views++
 		}

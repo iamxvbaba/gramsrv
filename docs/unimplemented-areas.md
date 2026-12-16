@@ -162,8 +162,14 @@ point-in-time baseline, and the method-gap guard test in
   start. Broadcast `MuteGraph` now renders daily muted active-member counts
   replayed from peer/category mute events at the same day-end boundary as the
   membership snapshot, and returns `GRAPH_NOT_AVAILABLE` when a requested
-  period predates legacy history. Remaining Stats-B/C dimensions (view source
-  attribution, rollups/caching) are still open.
+  period predates legacy history. View source attribution is recorded on
+  first-time view rows (`channel_message_viewers.source_kind`, migration
+  `20261203040027_channel_message_view_sources`; existing rows backfill to
+  `unknown`, and the MTProto `messages.getMessagesViews` path currently records
+  the honest `unknown` bucket because the protocol request carries no
+  navigation source). Broadcast `ViewsBySourceGraph` now renders an event-time
+  stacked bar of recorded views by source. Remaining Stats-B/C dimensions
+  (rollups/caching and retention) are still open.
 - **Still open**: story live/startLive, poll subscribers-only/country vote
   restrictions (product policy), TON proof (already verified in app/wallet;
   OAuth session path uses the session
@@ -717,8 +723,11 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 > `20261203040026_notify_setting_events`) with a legacy snapshot/history-start
 > marker, and broadcast `MuteGraph` renders daily muted active-member counts
 > (returning `GRAPH_NOT_AVAILABLE` for periods predating legacy history).
-> Remaining Stage-B/C rows stay open: view source attribution, vote-event
-> history if required, IV telemetry, rollups/retention, and multi-instance token
+> View rows now record `source_kind` (migration `20261203040027`; legacy rows and
+> protocol requests without a derivable source stay in the honest `unknown`
+> bucket), and broadcast `ViewsBySourceGraph` renders event-time stacked bars
+> from those rows. Remaining Stage-B/C rows stay open: vote-event history if
+> required, IV telemetry, rollups/retention, and multi-instance token
 > secret/caching.
 
 #### `stats.broadcastStats`
@@ -735,7 +744,7 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 | `TopHoursGraph` | `GRAPH_NOT_AVAILABLE` | Activity distribution by hour (defined activity metric) | A |
 | `InteractionsGraph` | Views + shares lines | Full interactions series (views, shares, reactions; client graph shape) | A |
 | `IvInteractionsGraph` | `GRAPH_NOT_AVAILABLE` | Requires Instant View telemetry; instrument if IV product exists, otherwise keep explicit unavailable (do not fabricate) | C / product decision |
-| `ViewsBySourceGraph` | `GRAPH_NOT_AVAILABLE` | View source attribution plus per-day/source counts | B |
+| `ViewsBySourceGraph` | Event-time stacked bar of daily first-time views by persisted `channel_message_viewers.source_kind` (RPC requests without a derivable source record the honest `unknown` bucket; legacy rows backfilled to unknown) | View source attribution plus per-day/source counts | B (implemented 2026-12-16) |
 | `NewFollowersBySourceGraph` | Event-time stacked bar from `channel_member_events` join sources (search, invite link, join request, admin add, other/unknown; legacy rows backfilled as unknown) | Join source attribution (search, invite link, join request, admin add/import, other/unknown) | B (implemented 2026-12-16) |
 | `LanguagesGraph` | Active-member language pie from persisted normalized `users.language_code`, with `unknown` for never-observed/invalid languages | Persisted normalized user language, aggregated over active members | B (implemented 2026-12-16) |
 | `ReactionsByEmotionGraph` | Per-emoji series | Official emotion buckets (positive/negative/other mapping) over event dates | A |

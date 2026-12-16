@@ -91,10 +91,10 @@ type ChannelStore struct {
 	recent               map[int64]map[string]domain.RecentMessageReaction
 	mentions             map[int64]map[int64]map[int]memoryMention
 	msgViews             map[int64]map[int]int
-	// msgViewers stores the first durable view time for each unique viewer.
-	// Keeping the timestamp (instead of only a set membership bit) lets stats
-	// produce real event-time graphs while preserving idempotent view counts.
-	msgViewers map[int64]map[int]map[int64]int
+	// msgViewers stores the first durable view time and source for each unique
+	// viewer. Keeping the timestamp (instead of only a set membership bit) lets
+	// stats produce real event-time graphs while preserving idempotent counts.
+	msgViewers map[int64]map[int]map[int64]memoryChannelMessageView
 	events     map[int64][]domain.ChannelUpdateEvent
 	retention  map[int64]domain.ChannelUpdateRetentionCheckpoint
 	// historyClearDates is the no-PTS recovery timestamp for a future
@@ -131,6 +131,11 @@ type ChannelStore struct {
 	storyStore  *StoryStore
 	notifyStore *PasswordStore
 	userStore   *UserStore
+}
+
+type memoryChannelMessageView struct {
+	Date   int
+	Source domain.ChannelMessageViewSource
 }
 
 // AttachPollStore injects the shared poll authority.
@@ -189,7 +194,7 @@ func NewChannelStore() *ChannelStore {
 		recent:                 make(map[int64]map[string]domain.RecentMessageReaction),
 		mentions:               make(map[int64]map[int64]map[int]memoryMention),
 		msgViews:               make(map[int64]map[int]int),
-		msgViewers:             make(map[int64]map[int]map[int64]int),
+		msgViewers:             make(map[int64]map[int]map[int64]memoryChannelMessageView),
 		events:                 make(map[int64][]domain.ChannelUpdateEvent),
 		retention:              make(map[int64]domain.ChannelUpdateRetentionCheckpoint),
 		historyClearDates:      make(map[int64]map[int64]int),

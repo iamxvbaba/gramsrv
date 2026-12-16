@@ -612,6 +612,87 @@ func TestChannelStatsPostgresMuteHistoryReplay(t *testing.T) {
 	}
 }
 
+func TestChannelStatsPostgresViewSourceAttribution(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	suffix := randomSuffix(t)
+	users := NewUserStore(pool)
+	owner, err := users.Create(ctx, domain.User{AccessHash: 99801, Phone: "+1896" + suffix + "71", FirstName: "ViewOwner"})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	viewerA, err := users.Create(ctx, domain.User{AccessHash: 99802, Phone: "+1896" + suffix + "72", FirstName: "ViewA"})
+	if err != nil {
+		t.Fatalf("create viewerA: %v", err)
+	}
+	viewerB, err := users.Create(ctx, domain.User{AccessHash: 99803, Phone: "+1896" + suffix + "73", FirstName: "ViewB"})
+	if err != nil {
+		t.Fatalf("create viewerB: %v", err)
+	}
+	userIDs := []int64{owner.ID, viewerA.ID, viewerB.ID}
+	channels := NewChannelStore(pool)
+	channelIDs := make([]int64, 0, 1)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM channels WHERE id = ANY($1::bigint[])`, channelIDs)
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = ANY($1::bigint[])`, userIDs)
+	})
+	period := domain.StatsPeriod{MinDate: 1_700_006_400, MaxDate: 1_700_006_400 + 7*86400}
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner.ID, Title: "PG view sources " + suffix, Broadcast: true,
+		MemberUserIDs: []int64{viewerA.ID, viewerB.ID}, Date: period.MinDate - 100,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channelID := created.Channel.ID
+	channelIDs = append(channelIDs, channelID)
+	post, err := channels.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+		UserID: owner.ID, ChannelID: channelID, RandomID: 1, Message: "view me", Date: period.MinDate + 50,
+	})
+	if err != nil {
+		t.Fatalf("send post: %v", err)
+	}
+	day0 := period.MinDate + 100
+	day1 := period.MinDate + 86400 + 100
+	if _, err := channels.GetChannelMessageViews(ctx, domain.ChannelMessageViewsRequest{
+		UserID: viewerA.ID, ChannelID: channelID, IDs: []int{post.Message.ID}, Increment: true, Date: day0,
+		Source: domain.ChannelMessageViewSourceChannelHistory,
+	}); err != nil {
+		t.Fatalf("viewerA view: %v", err)
+	}
+	if _, err := channels.GetChannelMessageViews(ctx, domain.ChannelMessageViewsRequest{
+		UserID: viewerB.ID, ChannelID: channelID, IDs: []int{post.Message.ID}, Increment: true, Date: day0,
+		Source: domain.ChannelMessageViewSourceSearch,
+	}); err != nil {
+		t.Fatalf("viewerB view: %v", err)
+	}
+	if _, err := channels.GetChannelMessageViews(ctx, domain.ChannelMessageViewsRequest{
+		UserID: viewerA.ID, ChannelID: channelID, IDs: []int{post.Message.ID}, Increment: true, Date: day1,
+		Source: domain.ChannelMessageViewSourceForward,
+	}); err != nil {
+		t.Fatalf("duplicate viewerA view: %v", err)
+	}
+	stats, err := channels.GetChannelStats(ctx, domain.ChannelStatsRequest{
+		ViewerUserID: owner.ID, ChannelID: channelID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("get stats: %v", err)
+	}
+	dayMap := make(map[int]domain.ChannelStatsDay, len(stats.Days))
+	for _, day := range stats.Days {
+		dayMap[day.Date] = day
+	}
+	got0 := dayMap[pgStatsDay(day0)]
+	if got0.Views != 2 || len(got0.ViewSources) != 2 ||
+		got0.ViewSources[0] != (domain.ChannelStatsViewSourceCount{Source: domain.ChannelMessageViewSourceChannelHistory, Count: 1}) ||
+		got0.ViewSources[1] != (domain.ChannelStatsViewSourceCount{Source: domain.ChannelMessageViewSourceSearch, Count: 1}) {
+		t.Fatalf("day0 view sources = %+v", got0.ViewSources)
+	}
+	if got1 := dayMap[pgStatsDay(day1)]; got1.Views != 0 || len(got1.ViewSources) != 0 {
+		t.Fatalf("day1 view sources = %+v, want none after duplicate first-view attempt", got1)
+	}
+}
+
 func TestPollStatsPostgresVoteDateAndReVoteOverwrite(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()

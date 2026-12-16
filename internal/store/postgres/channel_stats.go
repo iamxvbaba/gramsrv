@@ -259,6 +259,44 @@ GROUP BY day`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
 	}
 	viewerRows.Close()
 
+	viewSourcesByDay := make([]map[domain.ChannelMessageViewSource]int, len(days))
+	sourceRows, err := s.db.Query(ctx, `
+SELECT (v.viewed_at / 86400) * 86400 AS day,
+       COALESCE(v.source_kind, 'unknown') AS source_kind,
+       count(*)::int
+FROM channel_message_viewers v
+JOIN channel_messages m
+  ON m.channel_id = v.channel_id AND m.id = v.message_id
+ AND NOT m.deleted AND m.action = '{}'::jsonb
+WHERE v.channel_id = $1 AND v.viewed_at >= $2 AND v.viewed_at < $3
+GROUP BY day, COALESCE(v.source_kind, 'unknown')
+ORDER BY day, COALESCE(v.source_kind, 'unknown')`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
+	if err != nil {
+		return domain.ChannelStats{}, fmt.Errorf("query channel stats view sources: %w", err)
+	}
+	for sourceRows.Next() {
+		var date, count int
+		var source string
+		if err := sourceRows.Scan(&date, &source, &count); err != nil {
+			sourceRows.Close()
+			return domain.ChannelStats{}, err
+		}
+		if i, ok := dayIndex[date]; ok {
+			if viewSourcesByDay[i] == nil {
+				viewSourcesByDay[i] = make(map[domain.ChannelMessageViewSource]int)
+			}
+			viewSourcesByDay[i][domain.NormalizeChannelMessageViewSource(domain.ChannelMessageViewSource(source))] += count
+		}
+	}
+	if err := sourceRows.Err(); err != nil {
+		sourceRows.Close()
+		return domain.ChannelStats{}, err
+	}
+	sourceRows.Close()
+	for i := range days {
+		days[i].ViewSources = domain.BuildChannelStatsViewSources(viewSourcesByDay[i])
+	}
+
 	reactionRows, err := s.db.Query(ctx, `
 SELECT (r.reaction_date / 86400) * 86400 AS day, r.reaction_type, r.reaction_value, count(*)::int
 FROM channel_message_reactions r

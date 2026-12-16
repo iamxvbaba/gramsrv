@@ -828,6 +828,65 @@ func (r *Router) statsNewMembersBySourceGraph(claim statsGraphTokenClaim, stats 
 	return r.statsGraphClass(claim, statsGraphShapeStackedBar, statsDaysX(stats.Days), series)
 }
 
+func (r *Router) statsViewsBySourceGraph(claim statsGraphTokenClaim, stats domain.ChannelStats) tg.StatsGraphClass {
+	present := make(map[domain.ChannelMessageViewSource]struct{})
+	for _, day := range stats.Days {
+		for _, item := range day.ViewSources {
+			if item.Count > 0 {
+				present[domain.NormalizeChannelMessageViewSource(item.Source)] = struct{}{}
+			}
+		}
+	}
+	order := make([]domain.ChannelMessageViewSource, 0, len(present))
+	for _, source := range domain.ChannelMessageViewSourceOrder {
+		if _, ok := present[source]; ok {
+			order = append(order, source)
+		}
+	}
+	if len(order) == 0 {
+		values := make([]int, len(stats.Days))
+		return r.statsGraphClass(claim, statsGraphShapeStackedBar, statsDaysX(stats.Days), []statsGraphValueSeries{{
+			Key: string(domain.ChannelMessageViewSourceOther), Label: "Other", Values: values,
+		}})
+	}
+	series := make([]statsGraphValueSeries, 0, len(order))
+	for _, source := range order {
+		values := make([]int, 0, len(stats.Days))
+		for _, day := range stats.Days {
+			count := 0
+			for _, item := range day.ViewSources {
+				if domain.NormalizeChannelMessageViewSource(item.Source) == source {
+					count += item.Count
+				}
+			}
+			values = append(values, count)
+		}
+		series = append(series, statsGraphValueSeries{
+			Key: string(source), Label: statsViewSourceLabel(source), Values: values,
+		})
+	}
+	return r.statsGraphClass(claim, statsGraphShapeStackedBar, statsDaysX(stats.Days), series)
+}
+
+func statsViewSourceLabel(source domain.ChannelMessageViewSource) string {
+	switch source {
+	case domain.ChannelMessageViewSourceChannelHistory:
+		return "Channel history"
+	case domain.ChannelMessageViewSourceSearch:
+		return "Search"
+	case domain.ChannelMessageViewSourcePublicPreview:
+		return "Public preview"
+	case domain.ChannelMessageViewSourceForward:
+		return "Forward"
+	case domain.ChannelMessageViewSourceStory:
+		return "Story"
+	case domain.ChannelMessageViewSourceOther:
+		return "Other"
+	default:
+		return "Unknown"
+	}
+}
+
 func statsMemberSourceLabel(source domain.ChannelMemberSource) string {
 	switch source {
 	case domain.ChannelMemberSourceSearch:
@@ -1018,6 +1077,8 @@ func (r *Router) broadcastGraph(claim statsGraphTokenClaim, stats domain.Channel
 		return r.statsGraphForDays(claim, statsGraphShapeLine, stats.Days, []statsGraphSeries{{
 			Key: "muted", Label: "Muted", Value: func(day domain.ChannelStatsDay) int { return day.MutedMembers },
 		}})
+	case "views_by_source":
+		return r.statsViewsBySourceGraph(claim, stats)
 	default:
 		return nil
 	}
@@ -1074,7 +1135,7 @@ func (r *Router) tgBroadcastStats(viewerUserID int64, dark bool, stats domain.Ch
 		TopHoursGraph:                r.broadcastGraph(claim.withGraph("top_hours"), stats),
 		InteractionsGraph:            r.broadcastGraph(claim.withGraph("interactions"), stats),
 		IvInteractionsGraph:          statsGraphUnavailable(),
-		ViewsBySourceGraph:           statsGraphUnavailable(),
+		ViewsBySourceGraph:           r.broadcastGraph(claim.withGraph("views_by_source"), stats),
 		NewFollowersBySourceGraph:    r.broadcastGraph(claim.withGraph("followers_by_source"), stats),
 		LanguagesGraph:               r.broadcastGraph(claim.withGraph("languages"), stats),
 		ReactionsByEmotionGraph:      r.broadcastGraph(claim.withGraph("reactions_by_emotion"), stats),

@@ -43,7 +43,8 @@ func (s *ChannelStore) GetChannelMessageViews(ctx context.Context, req domain.Ch
 		if date <= 0 {
 			date = nowUnix()
 		}
-		args := []any{req.ChannelID, id32, req.UserID, date, member.AvailableMinID}
+		source := domain.NormalizeChannelMessageViewSource(req.Source)
+		args := []any{req.ChannelID, id32, req.UserID, date, member.AvailableMinID, string(source)}
 		visibility := ""
 		if channel.Monoforum && !member.CanManageDirectMessages() {
 			args = append(args, string(domain.PeerTypeUser), req.UserID)
@@ -55,8 +56,8 @@ func (s *ChannelStore) GetChannelMessageViews(ctx context.Context, req domain.Ch
 		}
 		rows, err := s.db.Query(ctx, `
 WITH inserted AS (
-    INSERT INTO channel_message_viewers (channel_id, message_id, viewer_user_id, viewed_at)
-    SELECT m.channel_id, m.id, $3, $4
+    INSERT INTO channel_message_viewers (channel_id, message_id, viewer_user_id, viewed_at, source_kind)
+    SELECT m.channel_id, m.id, $3, $4, $6
     FROM channel_messages m
     WHERE m.channel_id = $1
       AND m.id = ANY($2::int[])

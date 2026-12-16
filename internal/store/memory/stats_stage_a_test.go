@@ -343,6 +343,57 @@ func TestChannelStatsMemoryMembershipExitAndRejoinLedger(t *testing.T) {
 	}
 }
 
+func TestChannelStatsMemoryViewSourceAttribution(t *testing.T) {
+	ctx := context.Background()
+	const owner, viewerA, viewerB, viewerC int64 = 80, 81, 82, 83
+	period := domain.StatsPeriod{MinDate: 1_700_006_400, MaxDate: 1_700_006_400 + 7*86400}
+	channels := NewChannelStore()
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner, Title: "view sources", Broadcast: true,
+		MemberUserIDs: []int64{viewerA, viewerB, viewerC}, Date: period.MinDate - 100,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channelID := created.Channel.ID
+	post, err := channels.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+		UserID: owner, ChannelID: channelID, RandomID: 1, Message: "view me", Date: period.MinDate + 50,
+	})
+	if err != nil {
+		t.Fatalf("send post: %v", err)
+	}
+	recordView := func(userID int64, date int, source domain.ChannelMessageViewSource) {
+		t.Helper()
+		if _, err := channels.GetChannelMessageViews(ctx, domain.ChannelMessageViewsRequest{
+			UserID: userID, ChannelID: channelID, IDs: []int{post.Message.ID}, Increment: true, Date: date, Source: source,
+		}); err != nil {
+			t.Fatalf("record %s view: %v", source, err)
+		}
+	}
+	day0 := period.MinDate + 100
+	day1 := period.MinDate + 86400 + 100
+	recordView(viewerA, day0, domain.ChannelMessageViewSourceChannelHistory)
+	recordView(viewerB, day0, domain.ChannelMessageViewSourceSearch)
+	recordView(viewerC, day1, domain.ChannelMessageViewSourceUnknown)
+	recordView(viewerA, day1, domain.ChannelMessageViewSourceForward) // duplicate first view must not rewrite source/date
+	stats, err := channels.GetChannelStats(ctx, domain.ChannelStatsRequest{
+		ViewerUserID: owner, ChannelID: channelID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("get stats: %v", err)
+	}
+	days := newMemoryStatsDayLookup(stats.Days)
+	if got := days[memoryStatsDay(day0)]; got.Views != 2 || len(got.ViewSources) != 2 ||
+		got.ViewSources[0] != (domain.ChannelStatsViewSourceCount{Source: domain.ChannelMessageViewSourceChannelHistory, Count: 1}) ||
+		got.ViewSources[1] != (domain.ChannelStatsViewSourceCount{Source: domain.ChannelMessageViewSourceSearch, Count: 1}) {
+		t.Fatalf("day0 view sources = %+v", got.ViewSources)
+	}
+	if got := days[memoryStatsDay(day1)]; got.Views != 1 || len(got.ViewSources) != 1 ||
+		got.ViewSources[0] != (domain.ChannelStatsViewSourceCount{Source: domain.ChannelMessageViewSourceUnknown, Count: 1}) {
+		t.Fatalf("day1 view sources = %+v", got.ViewSources)
+	}
+}
+
 func TestChannelStatsMemoryMuteHistoryReplay(t *testing.T) {
 	ctx := context.Background()
 	const owner, memberA, memberB int64 = 70, 71, 72
