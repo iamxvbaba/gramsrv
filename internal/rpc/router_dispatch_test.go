@@ -965,14 +965,14 @@ func TestDispatchUnwrapsInvokeAfterWrappers(t *testing.T) {
 func TestDispatchUnknownReturnsError(t *testing.T) {
 	r := New(Config{DC: 2, IP: "127.0.0.1", Port: 2398}, Deps{}, zaptest.NewLogger(t), clock.System)
 
-	// help.getCdnConfig is not registered in the first phase, so it should go
-	// through the fallback.
+	// account.toggleSponsoredMessages is still intentionally unregistered, so an
+	// authenticated request goes through the fallback.
 	var b bin.Buffer
-	if err := (&tg.HelpGetCDNConfigRequest{}).Encode(&b); err != nil {
+	if err := (&tg.AccountToggleSponsoredMessagesRequest{Enabled: true}).Encode(&b); err != nil {
 		t.Fatalf("encode: %v", err)
 	}
 
-	_, err := r.Dispatch(context.Background(), [8]byte{}, 0, &b)
+	_, err := r.Dispatch(WithUserID(context.Background(), 1), [8]byte{}, 0, &b)
 	if err == nil {
 		t.Fatal("expected error for unregistered RPC")
 	}
@@ -1286,6 +1286,10 @@ func TestTDesktopStartupRPCsEncode(t *testing.T) {
 		{name: "help.getPeerProfileColors", req: &tg.HelpGetPeerProfileColorsRequest{}},
 		{name: "help.getPromoData", req: &tg.HelpGetPromoDataRequest{}},
 		{name: "help.getTermsOfServiceUpdate", req: &tg.HelpGetTermsOfServiceUpdateRequest{}},
+		{name: "help.getCdnConfig", req: &tg.HelpGetCDNConfigRequest{}},
+		{name: "help.getPassportConfig", req: &tg.HelpGetPassportConfigRequest{}},
+		{name: "help.getRecentMeUrls", req: &tg.HelpGetRecentMeURLsRequest{Referer: "referral"}},
+		{name: "help.acceptTermsOfService", req: &tg.HelpAcceptTermsOfServiceRequest{ID: tg.DataJSON{Data: `{"id":"v1"}`}}},
 		{name: "help.getPremiumPromo", req: &tg.HelpGetPremiumPromoRequest{}},
 		{name: "help.getInviteText", req: &tg.HelpGetInviteTextRequest{}},
 		{name: "help.getAppUpdate", req: &tg.HelpGetAppUpdateRequest{}},

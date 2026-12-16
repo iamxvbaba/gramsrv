@@ -101,7 +101,11 @@ point-in-time baseline, and the method-gap guard test in
   exemption tokens via `contacts.exportNoPaidMessagesToken` /
   `contacts.importNoPaidMessagesToken` (memory/PostgreSQL store parity,
   migration `20261203040024_no_paid_messages_tokens`, temporary expiry and
-  revoke support).
+  revoke support); `help.getCdnConfig` (empty CDN key list), `help.getRecentMeUrls`
+  (empty referral lists), `help.getPassportConfig` (empty Passport countries/langs
+  map), `help.acceptTermsOfService` (validated idempotent ack because no TOS
+  update is published) and `help.hidePromoData` (peer-validated idempotent ack
+  because `getPromoData` answers empty).
 - **Stage 2 Stats-A**: channel statistics existing-data and graph
   infrastructure: graph emitter supports line/bar/stacked-bar/pie with
   light/dark palettes and signed bounded zoom tokens (`stats.loadAsyncGraph`
