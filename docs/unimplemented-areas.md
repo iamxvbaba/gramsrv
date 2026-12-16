@@ -212,7 +212,9 @@ point-in-time baseline, and the method-gap guard test in
   remaining cohort/distinct/top/recent period-level metrics. `TopInviters` is
   now derived from the durable membership join ledger (admin adds, invite-link
   creators, and join-request creators) in both stores rather than only
-  admin-log invite rows.
+  admin-log invite rows. Migration `20261203040031_channel_stats_event_indexes`
+  adds event-date indexes for channel reaction scans, story/view/reaction scans,
+  and `poll_vote_events` retention cleanup.
 - **Still open**: story live/startLive, poll subscribers-only/country vote
   restrictions (product policy), TON proof (already verified in app/wallet;
   OAuth session path uses the session
@@ -792,8 +794,10 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 > notification-change events at the period-end boundary when history covers the
 > period, with historical rollup snapshots and a current-state fallback only for
 > periods predating history. `TopInviters` is derived from the durable join
-> ledger. Remaining Stage-B/C rows stay open: product-gated IV telemetry and
-> remaining cohort/distinct/top/recent period queries.
+> ledger. Migration `20261203040031_channel_stats_event_indexes` adds the
+> remaining event-date indexes for bounded reaction/story scans and poll
+> vote-event retention. Remaining Stage-B/C rows stay open: product-gated IV
+> telemetry and remaining cohort/distinct/top/recent period queries.
 
 #### `stats.broadcastStats`
 
