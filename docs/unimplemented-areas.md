@@ -219,13 +219,15 @@ point-in-time baseline, and the method-gap guard test in
   adds event-date indexes for channel reaction scans, story/view/reaction scans,
   and `poll_vote_events` retention cleanup. A PostgreSQL query-budget regression
   test verifies direct channel stats query count stays constant as message
-  volume grows (no per-message N+1 scans).
+  volume grows (no per-message N+1 scans). Client-facing compatibility and
+  operational semantics are documented in `docs/channel-statistics.md`.
 - **Still open**: story live/startLive, poll subscribers-only/country vote
   restrictions (product policy), TON proof (already verified in app/wallet;
   OAuth session path uses the session
   challenge), TON NFT owner/auction indexers, donations
   `/deposit` QR, Chainlink feeds and operator sweep, **remaining channel
-  statistics attribution/rollup parity (Stats-B/C, see section 2)**, and the large
+  statistics cohort/distinct period-level rollup metrics and product-gated IV
+  telemetry (Stats-B/C, see section 2)**, and the large
   Stage 3 product areas (games, business accounts,
   payments/Passport/takeout/history import, group-call messaging, CDN files,
   serverless pooling, `.ton` minting).
