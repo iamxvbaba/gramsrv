@@ -1,7 +1,7 @@
 # Unimplemented and partial areas
 
 Snapshot date: 2026-12-16
-Branch: `feat/unimplemented-stage2-continued`
+Branch: `feat/stage1-stage2-parity-stats-review-fixes`
 Updated: current re-inventory after Stage 0/1 and the implementable Stage 2 work
 
 This document inventories unimplemented or partially implemented areas in the
