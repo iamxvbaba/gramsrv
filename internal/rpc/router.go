@@ -241,6 +241,10 @@ type Router struct {
 	// DB only once every few seconds.
 	lastSeenPersist sync.Map // userID(int64) -> int64(unix)
 	lastSeenBatch   *presenceLastSeenBatchDispatcher
+	// observedUserLanguagesMu bounds and protects the last successfully persisted
+	// client language per user so repeated RPCs do not write every request.
+	observedUserLanguagesMu sync.Mutex
+	observedUserLanguages   map[int64]string
 	// tempKeyResolveCache caches rawTempKeyID -> resolved perm (with expiry), with a
 	// bounded capacity.
 	tempKeyResolveCache          *tempKeyResolveCache
@@ -1074,6 +1078,9 @@ func (r *Router) rememberClientInfoAt(ctx context.Context, info ClientInfo, admi
 	// advances the auth-key-wide durable default.
 	if publishAuthMetadata {
 		r.persistAuthKeyClientInfo(ctx, clientSessionInfo{clientInfo: info, hasClientInfo: true})
+	}
+	if userID, ok := UserIDFrom(ctx); ok && userID != 0 {
+		r.observeUserLanguage(ctx, userID, info)
 	}
 }
 

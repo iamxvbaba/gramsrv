@@ -68,6 +68,35 @@ WHERE channel_id = $1
 	}
 	memberRows.Close()
 
+	languageRows, err := s.db.Query(ctx, `
+SELECT COALESCE(u.language_code, ''), count(*)::int
+FROM channel_members m
+LEFT JOIN users u ON u.id = m.user_id
+WHERE m.channel_id = $1
+  AND m.joined_at > 0
+  AND m.joined_at <= $2
+  AND (m.left_at = 0 OR m.left_at > $2)
+GROUP BY COALESCE(u.language_code, '')`, req.ChannelID, req.Period.MaxDate-1)
+	if err != nil {
+		return domain.ChannelStats{}, fmt.Errorf("query channel stats languages: %w", err)
+	}
+	languageCounts := make(map[string]int)
+	for languageRows.Next() {
+		var language string
+		var count int
+		if err := languageRows.Scan(&language, &count); err != nil {
+			languageRows.Close()
+			return domain.ChannelStats{}, err
+		}
+		languageCounts[language] += count
+	}
+	if err := languageRows.Err(); err != nil {
+		languageRows.Close()
+		return domain.ChannelStats{}, err
+	}
+	languageRows.Close()
+	stats.Languages = domain.BuildChannelStatsLanguages(languageCounts)
+
 	var currentMessages, previousMessages int
 	var currentViews, previousViews int64
 	var currentPosters, previousPosters int

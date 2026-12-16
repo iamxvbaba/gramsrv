@@ -119,13 +119,16 @@ type User struct {
 	About       string
 	Username    string
 	CountryCode string
-	Verified    bool
-	Scam        bool
-	Fake        bool
-	Support     bool
-	Contact     bool
-	Mutual      bool
-	CloseFriend bool
+	// LanguageCode is the normalized primary client language persisted for
+	// aggregate channel statistics only; it is never exposed as a profile fact.
+	LanguageCode string
+	Verified     bool
+	Scam         bool
+	Fake         bool
+	Support      bool
+	Contact      bool
+	Mutual       bool
+	CloseFriend  bool
 	// RestrictionReasons are transient, viewer-scoped unavailability reasons.
 	// They are produced after loading the viewer-independent base user and must
 	// never be persisted in users or the base-user cache.

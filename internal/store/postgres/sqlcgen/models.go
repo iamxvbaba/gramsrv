@@ -3722,6 +3722,7 @@ type User struct {
 	Fake                          bool
 	PremiumUpdatedAt              pgtype.Timestamptz
 	ColorCollectible              []byte
+	LanguageCode                  string
 }
 
 type UserBusinessProfile struct {

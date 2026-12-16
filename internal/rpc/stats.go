@@ -788,6 +788,18 @@ func (r *Router) statsTopHoursGraph(claim statsGraphTokenClaim, period domain.St
 	})
 }
 
+func (r *Router) statsLanguagesGraph(claim statsGraphTokenClaim, stats domain.ChannelStats) tg.StatsGraphClass {
+	labels := make([]string, 0, len(stats.Languages))
+	values := make([]int, 0, len(stats.Languages))
+	for _, item := range stats.Languages {
+		labels = append(labels, item.Language)
+		values = append(values, item.Count)
+	}
+	return r.statsPieGraph(claim, labels, []statsGraphValueSeries{{
+		Key: "followers", Label: "Followers", Values: values,
+	}})
+}
+
 func (r *Router) statsWeekdaysGraph(claim statsGraphTokenClaim, period domain.StatsPeriod, weekdays []int) tg.StatsGraphClass {
 	if len(weekdays) != 7 {
 		normalized := make([]int, 7)
@@ -936,6 +948,8 @@ func (r *Router) broadcastGraph(claim statsGraphTokenClaim, stats domain.Channel
 		return r.statsStoryInteractionsGraph(claim, stats)
 	case "story_reactions_by_emotion":
 		return r.statsStoryReactionEmotionGraph(claim, stats.Days)
+	case "languages":
+		return r.statsLanguagesGraph(claim, stats)
 	default:
 		return nil
 	}
@@ -994,7 +1008,7 @@ func (r *Router) tgBroadcastStats(viewerUserID int64, dark bool, stats domain.Ch
 		IvInteractionsGraph:          statsGraphUnavailable(),
 		ViewsBySourceGraph:           statsGraphUnavailable(),
 		NewFollowersBySourceGraph:    statsGraphUnavailable(),
-		LanguagesGraph:               statsGraphUnavailable(),
+		LanguagesGraph:               r.broadcastGraph(claim.withGraph("languages"), stats),
 		ReactionsByEmotionGraph:      r.broadcastGraph(claim.withGraph("reactions_by_emotion"), stats),
 		StoryInteractionsGraph:       r.broadcastGraph(claim.withGraph("story_interactions"), stats),
 		StoryReactionsByEmotionGraph: r.broadcastGraph(claim.withGraph("story_reactions_by_emotion"), stats),
@@ -1020,6 +1034,8 @@ func (r *Router) megagroupGraph(claim statsGraphTokenClaim, stats domain.Channel
 		return r.statsTopHoursGraph(claim, stats.Period, "Messages", stats.TopHours)
 	case "weekdays":
 		return r.statsWeekdaysGraph(claim, stats.Period, stats.Weekdays)
+	case "languages":
+		return r.statsLanguagesGraph(claim, stats)
 	default:
 		return nil
 	}
@@ -1063,7 +1079,7 @@ func (r *Router) tgMegagroupStats(ctx context.Context, viewerUserID int64, dark 
 		GrowthGraph:             r.megagroupGraph(claim.withGraph("growth"), stats),
 		MembersGraph:            r.megagroupGraph(claim.withGraph("members"), stats),
 		NewMembersBySourceGraph: statsGraphUnavailable(),
-		LanguagesGraph:          statsGraphUnavailable(),
+		LanguagesGraph:          r.megagroupGraph(claim.withGraph("languages"), stats),
 		MessagesGraph:           r.megagroupGraph(claim.withGraph("messages"), stats),
 		ActionsGraph:            r.megagroupGraph(claim.withGraph("actions"), stats),
 		TopHoursGraph:           r.megagroupGraph(claim.withGraph("top_hours"), stats),

@@ -43,6 +43,14 @@ type UserStore interface {
 	UpdatePersonalChannel(ctx context.Context, userID int64, channelID int64) (domain.User, error)
 }
 
+// UserLanguageStore is the optional aggregate-stats capability that persists a
+// normalized client language on the user row. Stores that do not implement it
+// simply leave language buckets as unknown. An empty or invalid language is a
+// no-op so absent client metadata never erases a previously observed language.
+type UserLanguageStore interface {
+	UpdateUserLanguage(ctx context.Context, userID int64, languageCode string) error
+}
+
 // SignupIPRecorder is the optional production capability that persists the
 // client IP observed at signup so a one-time starting grant can be locked to a
 // single account per address (see package internal/startinggrant). The

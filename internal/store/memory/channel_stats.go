@@ -21,6 +21,7 @@ func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStat
 	}
 	storyStore := s.storyStore
 	notifyStore := s.notifyStore
+	userStore := s.userStore
 
 	stats := domain.ChannelStats{Channel: cloneChannel(channel), Period: req.Period}
 	days, dayIndex := newMemoryStatsDays(req.Period)
@@ -325,6 +326,7 @@ func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStat
 	}
 	s.mu.RUnlock()
 
+	stats.Languages = memoryStatsLanguages(userStore, activeMemberIDs)
 	if storyStore != nil {
 		s.populateMemoryChannelStoryStats(storyStore, req, channelPeer, days, dayIndex, messageStoryShares, &stats)
 		stats.StoryStatsResolved = true
@@ -666,6 +668,29 @@ func memoryStatsWeekday(date int) int {
 
 func memoryStatsMemberActiveAt(member domain.ChannelMember, at int) bool {
 	return member.JoinedAt > 0 && member.JoinedAt <= at && (member.LeftAt == 0 || member.LeftAt > at)
+}
+
+func memoryStatsLanguages(users *UserStore, activeMemberIDs []int64) []domain.ChannelStatsLanguageCount {
+	if len(activeMemberIDs) == 0 {
+		return nil
+	}
+	counts := make(map[string]int, len(activeMemberIDs))
+	if users == nil {
+		counts[domain.UnknownStatsLanguage] = len(activeMemberIDs)
+		return domain.BuildChannelStatsLanguages(counts)
+	}
+	users.mu.RLock()
+	for _, userID := range activeMemberIDs {
+		language := domain.UnknownStatsLanguage
+		if user, ok := users.byID[userID]; ok && !user.Deleted {
+			if normalized := domain.NormalizeUserLanguage(user.LanguageCode); normalized != "" {
+				language = normalized
+			}
+		}
+		counts[language]++
+	}
+	users.mu.RUnlock()
+	return domain.BuildChannelStatsLanguages(counts)
 }
 
 func memoryStatsAverage(current, currentCount, previous, previousCount int) domain.StatsValueAndPrev {

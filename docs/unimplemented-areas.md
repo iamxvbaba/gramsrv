@@ -109,8 +109,16 @@ point-in-time baseline, and the method-gap guard test in
   `20261203040019`), `TopHoursGraph`/`WeekdaysGraph`, all referenced users
   hydrated; message emotion buckets; story stats event-time best effort; poll
   vote series from `poll_votes.vote_date` with documented overwrite/re-vote
-  semantics. Source/language/mute-history/IV graphs remain explicit
+  semantics. Source/mute-history/IV graphs remain explicit
   `GRAPH_NOT_AVAILABLE` and are Stats-B/C.
+- **Stage 2 Stats-B slice**: persisted normalized aggregate language code on
+  users (migration `20261203040021_user_language_stats`) observed from
+  `initConnection`/auth-key metadata with per-user write suppression; empty or
+  invalid metadata never clears a previously observed language. Broadcast and
+  megagroup `LanguagesGraph` now aggregate active members' languages with an
+  honest `unknown` bucket for never-observed members. Remaining Stats-B/C
+  dimensions (join/view source attribution, mute history, exact membership
+  ledger, story reaction-date separation, rollups/caching) are still open.
 - **Still open**: story live/startLive, poll subscribers-only/country vote
   restrictions (product policy), TON proof (already verified in app/wallet;
   OAuth session path uses the session
@@ -646,10 +654,13 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 > (`story_views.date` conflates view/reaction dates; `poll_votes` overwrites on
 > re-vote; `EnabledNotifications` is current state without history; memory
 > notification overrides need `AttachNotifySettingsStore` for explicit mute
-> resolution). Stage-B/C rows remain open: source attribution, language, mute
-> history, exact membership/inviter ledger, story reaction-date separation,
-> vote-event history if required, IV telemetry, rollups/retention, and
-> multi-instance token secret/caching.
+> resolution). A first Stats-B slice (2026-12-16) persists normalized aggregate
+> user language (`users.language_code`, migration `20261203040021`) and populates
+> `LanguagesGraph` for broadcast/megagroup from active members (unknown bucket
+> for never-observed languages). Remaining Stage-B/C rows stay open: join/view
+> source attribution, mute history, exact membership/inviter ledger, story
+> reaction-date separation, vote-event history if required, IV telemetry,
+> rollups/retention, and multi-instance token secret/caching.
 
 #### `stats.broadcastStats`
 
@@ -667,7 +678,7 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 | `IvInteractionsGraph` | `GRAPH_NOT_AVAILABLE` | Requires Instant View telemetry; instrument if IV product exists, otherwise keep explicit unavailable (do not fabricate) | C / product decision |
 | `ViewsBySourceGraph` | `GRAPH_NOT_AVAILABLE` | View source attribution plus per-day/source counts | B |
 | `NewFollowersBySourceGraph` | `GRAPH_NOT_AVAILABLE` | Join source attribution (search, invite link, join request, admin add/import, other/unknown) | B |
-| `LanguagesGraph` | `GRAPH_NOT_AVAILABLE` | Persisted normalized user language, aggregated over active members | B |
+| `LanguagesGraph` | Active-member language pie from persisted normalized `users.language_code`, with `unknown` for never-observed/invalid languages | Persisted normalized user language, aggregated over active members | B (implemented 2026-12-16) |
 | `ReactionsByEmotionGraph` | Per-emoji series | Official emotion buckets (positive/negative/other mapping) over event dates | A |
 | `StoryInteractionsGraph` | `GRAPH_NOT_AVAILABLE` | Story views + shares per day | A/B |
 | `StoryReactionsByEmotionGraph` | `GRAPH_NOT_AVAILABLE` | Story reactions grouped by emotion, event-time | A/B |
@@ -680,7 +691,7 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 | `Members` / `Messages` / `Viewers` / `Posters` | Present from current rows; membership history limited | Exact current/previous-period snapshots, event-time counts | A/B |
 | `GrowthGraph` / `MembersGraph` | Line graphs | Joins/leaves per day with correct relative/absolute values | A/B |
 | `NewMembersBySourceGraph` | `GRAPH_NOT_AVAILABLE` | Join source attribution/event ledger | B |
-| `LanguagesGraph` | `GRAPH_NOT_AVAILABLE` | Persisted language aggregation | B |
+| `LanguagesGraph` | Active-member language pie from persisted normalized `users.language_code`, with `unknown` for never-observed/invalid languages | Persisted language aggregation | B (implemented 2026-12-16) |
 | `MessagesGraph` | Single line | Stacked bar by message type (text, media category, service/action; existing `channel_message_media`/media JSON) | A |
 | `ActionsGraph` | `GRAPH_NOT_AVAILABLE` | Deleted/edited messages and blocked/kicked users per day from admin log or stats events | A/B |
 | `TopHoursGraph` / `WeekdaysGraph` | `GRAPH_NOT_AVAILABLE` | Activity by hour and weekday (defined event metric) | A |

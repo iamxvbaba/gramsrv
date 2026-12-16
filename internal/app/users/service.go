@@ -732,6 +732,22 @@ func (s *Service) UpdatePersonalChannel(ctx context.Context, userID int64, chann
 	return u, nil
 }
 
+// ObserveUserLanguage persists the latest normalized client language for
+// aggregate channel statistics. It is best-effort telemetry: stores without
+// the optional capability are ignored, and empty/invalid codes never clear a
+// previously observed language.
+func (s *Service) ObserveUserLanguage(ctx context.Context, userID int64, languageCode string) error {
+	language := domain.NormalizeUserLanguage(languageCode)
+	if userID == 0 || language == "" {
+		return nil
+	}
+	store, ok := s.users.(store.UserLanguageStore)
+	if !ok {
+		return nil
+	}
+	return store.UpdateUserLanguage(ctx, userID, language)
+}
+
 // UpdateColor updates the user's message accent or profile background color.
 func (s *Service) UpdateColor(ctx context.Context, userID int64, forProfile bool, color domain.PeerColor) (domain.User, error) {
 	self, err := s.loadSelf(ctx, userID)

@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -22,7 +23,45 @@ const (
 	MaxChannelStatsTopInviters = 10
 	// MaxChannelMessagePublicForwards is Telegram's public-forwards page cap.
 	MaxChannelMessagePublicForwards = 100
+	// UnknownStatsLanguage is the honest aggregate bucket for members whose
+	// client language has never been observed or is invalid.
+	UnknownStatsLanguage = "unknown"
 )
+
+// ChannelStatsLanguageCount is one active-member language bucket for
+// stats.broadcastStats / stats.megagroupStats LanguagesGraph.
+type ChannelStatsLanguageCount struct {
+	Language string
+	Count    int
+}
+
+// BuildChannelStatsLanguages normalizes raw language buckets, folds empty or
+// invalid values into UnknownStatsLanguage, and returns deterministic
+// descending counts with language code tie-breaking.
+func BuildChannelStatsLanguages(counts map[string]int) []ChannelStatsLanguageCount {
+	merged := make(map[string]int, len(counts)+1)
+	for language, count := range counts {
+		if count <= 0 {
+			continue
+		}
+		key := NormalizeUserLanguage(language)
+		if key == "" {
+			key = UnknownStatsLanguage
+		}
+		merged[key] += count
+	}
+	out := make([]ChannelStatsLanguageCount, 0, len(merged))
+	for language, count := range merged {
+		out = append(out, ChannelStatsLanguageCount{Language: language, Count: count})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].Language < out[j].Language
+	})
+	return out
+}
 
 var ErrStatsOffsetInvalid = errors.New("stats offset invalid")
 
@@ -264,6 +303,7 @@ type ChannelStats struct {
 	TopPosters           []ChannelStatsTopPoster
 	TopAdmins            []ChannelStatsTopAdmin
 	TopInviters          []ChannelStatsTopInviter
+	Languages            []ChannelStatsLanguageCount
 	RecentPosts          []ChannelStatsRecentPost
 	RecentStories        []ChannelStatsRecentStory
 	// StoryStatsResolved reports that the channel store filled story metrics

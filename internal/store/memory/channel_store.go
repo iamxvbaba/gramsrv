@@ -124,10 +124,12 @@ type ChannelStore struct {
 	// polls is the shared poll authority (the same instance as MessageStore); when nil the poll path is treated as not wired up.
 	polls            *PollStore
 	usernameRegistry *CollectibleUsernameStore
-	// storyStore/notifyStore are optional stats enrichments (story metrics and
-	// EnabledNotifications). Production PostgreSQL reads the same tables directly.
+	// storyStore/notifyStore/userStore are optional stats enrichments (story
+	// metrics, EnabledNotifications and LanguagesGraph). Production PostgreSQL
+	// reads the same tables directly.
 	storyStore  *StoryStore
 	notifyStore *PasswordStore
+	userStore   *UserStore
 }
 
 // AttachPollStore injects the shared poll authority.
@@ -157,6 +159,15 @@ func (s *ChannelStore) AttachStoryStore(stories *StoryStore) {
 func (s *ChannelStore) AttachNotifySettingsStore(notify *PasswordStore) {
 	s.mu.Lock()
 	s.notifyStore = notify
+	s.mu.Unlock()
+}
+
+// AttachUserStore enables LanguagesGraph aggregation from persisted memory
+// user language codes. Without it every active member falls into the honest
+// "unknown" bucket, matching users whose language was never observed.
+func (s *ChannelStore) AttachUserStore(users *UserStore) {
+	s.mu.Lock()
+	s.userStore = users
 	s.mu.Unlock()
 }
 

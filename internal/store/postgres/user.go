@@ -1011,6 +1011,23 @@ func (s *UserStore) UpdateBirthday(ctx context.Context, userID int64, birthday d
 }
 
 // UpdatePersonalChannel sets/clears the profile-page personal channel (channelID=0 clears it).
+// UpdateUserLanguage persists a normalized primary client language for
+// aggregate channel statistics. Invalid/empty input or missing/deleted users
+// are no-ops so telemetry never fails the calling RPC.
+func (s *UserStore) UpdateUserLanguage(ctx context.Context, userID int64, languageCode string) error {
+	language := domain.NormalizeUserLanguage(languageCode)
+	if userID == 0 || language == "" {
+		return nil
+	}
+	if err := s.q.UpdateUserLanguage(ctx, sqlcgen.UpdateUserLanguageParams{
+		ID:           userID,
+		LanguageCode: language,
+	}); err != nil {
+		return fmt.Errorf("update user language: %w", err)
+	}
+	return nil
+}
+
 func (s *UserStore) UpdatePersonalChannel(ctx context.Context, userID int64, channelID int64) (domain.User, error) {
 	row, err := s.q.UpdateUserPersonalChannel(ctx, sqlcgen.UpdateUserPersonalChannelParams{
 		ID:                userID,
@@ -1100,6 +1117,7 @@ func userFromModel(r sqlcgen.User) domain.User {
 		About:                  r.About,
 		Username:               r.Username,
 		CountryCode:            r.CountryCode,
+		LanguageCode:           r.LanguageCode,
 		Verified:               r.Verified,
 		Scam:                   r.Scam,
 		Fake:                   r.Fake,

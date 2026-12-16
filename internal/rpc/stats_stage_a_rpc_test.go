@@ -111,6 +111,16 @@ func TestStatsBroadcastStageAFieldsStoryNotifyDarkAndZoom(t *testing.T) {
 	channels := memory.NewChannelStore()
 	passwordStore := memory.NewPasswordStore()
 	channels.AttachNotifySettingsStore(passwordStore)
+	channels.AttachUserStore(users)
+	if err := users.UpdateUserLanguage(ctx, owner.ID, "EN-us"); err != nil {
+		t.Fatalf("set owner language: %v", err)
+	}
+	if err := users.UpdateUserLanguage(ctx, viewer.ID, "ru-RU"); err != nil {
+		t.Fatalf("set viewer language: %v", err)
+	}
+	if err := users.UpdateUserLanguage(ctx, muted.ID, "ru"); err != nil {
+		t.Fatalf("set muted language: %v", err)
+	}
 	storyStore := memory.NewStoryStore(channels)
 	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
 		CreatorUserID: owner.ID, Title: "stage-a broadcast", Broadcast: true,
@@ -289,11 +299,21 @@ func TestStatsBroadcastStageAFieldsStoryNotifyDarkAndZoom(t *testing.T) {
 	if recentMessages != 1 || recentStories != 1 {
 		t.Fatalf("recent interactions messages=%d stories=%d", recentMessages, recentStories)
 	}
+	languages := decodeStatsGraph(t, broadcast.LanguagesGraph)
+	if !languages.Percentage || languages.Types["y0"] != "area" {
+		t.Fatalf("languages graph shape = %+v", languages)
+	}
+	if len(languages.Columns) != 2 || len(languages.Columns[0]) != 3 ||
+		languages.Columns[0][1] != "ru" || languages.Columns[0][2] != "en" {
+		t.Fatalf("languages x labels = %+v, want ru/en", languages.Columns)
+	}
+	if values := statsGraphColumnByLabel(t, languages, "Followers"); len(values) != 2 || values[0] != 2 || values[1] != 1 {
+		t.Fatalf("languages follower counts = %v, want [2 1]", values)
+	}
 	requireUnavailableGraph(t, "MuteGraph", broadcast.MuteGraph)
 	requireUnavailableGraph(t, "IvInteractionsGraph", broadcast.IvInteractionsGraph)
 	requireUnavailableGraph(t, "ViewsBySourceGraph", broadcast.ViewsBySourceGraph)
 	requireUnavailableGraph(t, "NewFollowersBySourceGraph", broadcast.NewFollowersBySourceGraph)
-	requireUnavailableGraph(t, "LanguagesGraph", broadcast.LanguagesGraph)
 
 	// Zoom token round-trip, zoom, tamper, expiry, and ownership denial.
 	graph, ok := broadcast.InteractionsGraph.(*tg.StatsGraph)
@@ -364,6 +384,13 @@ func TestStatsMegagroupStageAMessagesActionsAdminsInvitersHoursUsers(t *testing.
 	member, _ := users.Create(ctx, domain.User{AccessHash: 9202, Phone: "15550009202", FirstName: "Member"})
 	invitee, _ := users.Create(ctx, domain.User{AccessHash: 9203, Phone: "15550009203", FirstName: "Invitee"})
 	channels := memory.NewChannelStore()
+	channels.AttachUserStore(users)
+	if err := users.UpdateUserLanguage(ctx, owner.ID, "de"); err != nil {
+		t.Fatalf("set owner language: %v", err)
+	}
+	if err := users.UpdateUserLanguage(ctx, member.ID, "de-DE"); err != nil {
+		t.Fatalf("set member language: %v", err)
+	}
 	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
 		CreatorUserID: owner.ID, Title: "stage-a megagroup", Megagroup: true,
 		MemberUserIDs: []int64{member.ID}, Date: periodMin - 100,
@@ -474,8 +501,15 @@ func TestStatsMegagroupStageAMessagesActionsAdminsInvitersHoursUsers(t *testing.
 	if !seenUsers[owner.ID] || !seenUsers[member.ID] {
 		t.Fatalf("hydrated users = %v, want owner and member", seenUsers)
 	}
+	languages := decodeStatsGraph(t, stats.LanguagesGraph)
+	if !languages.Percentage || languages.Types["y0"] != "area" ||
+		len(languages.Columns) != 2 || len(languages.Columns[0]) != 2 || languages.Columns[0][1] != "de" {
+		t.Fatalf("megagroup languages graph = %+v", languages)
+	}
+	if values := statsGraphColumnByLabel(t, languages, "Followers"); len(values) != 1 || values[0] != 2 {
+		t.Fatalf("megagroup language counts = %v, want [2] for active owner+member", values)
+	}
 	requireUnavailableGraph(t, "NewMembersBySourceGraph", stats.NewMembersBySourceGraph)
-	requireUnavailableGraph(t, "LanguagesGraph", stats.LanguagesGraph)
 }
 
 func TestStatsMessageEmotionBucketsAndPollSeries(t *testing.T) {

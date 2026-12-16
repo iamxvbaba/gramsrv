@@ -106,6 +106,81 @@ func newMemoryStatsDayLookup(days []domain.ChannelStatsDay) map[int]domain.Chann
 	return out
 }
 
+func TestChannelStatsMemoryLanguagesAggregateActiveMembers(t *testing.T) {
+	ctx := context.Background()
+	period := domain.StatsPeriod{MinDate: 1_700_006_400, MaxDate: 1_700_006_400 + 7*86400}
+	users := NewUserStore()
+	ownerUser, err := users.Create(ctx, domain.User{AccessHash: 301, Phone: "15550000301", FirstName: "LangOwner"})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	memberUser, err := users.Create(ctx, domain.User{AccessHash: 302, Phone: "15550000302", FirstName: "LangMember"})
+	if err != nil {
+		t.Fatalf("create member: %v", err)
+	}
+	unknownUser, err := users.Create(ctx, domain.User{AccessHash: 303, Phone: "15550000303", FirstName: "LangUnknown"})
+	if err != nil {
+		t.Fatalf("create unknown member: %v", err)
+	}
+	owner, member, unknownMember := ownerUser.ID, memberUser.ID, unknownUser.ID
+	channels := NewChannelStore()
+	channels.AttachUserStore(users)
+	if err := users.UpdateUserLanguage(ctx, owner, "EN-us"); err != nil {
+		t.Fatalf("update owner language: %v", err)
+	}
+	if err := users.UpdateUserLanguage(ctx, member, "ru_RU"); err != nil {
+		t.Fatalf("update member language: %v", err)
+	}
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner, Title: "language stats", Broadcast: true,
+		MemberUserIDs: []int64{member}, Date: period.MinDate - 100,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	if _, err := channels.InviteToChannel(ctx, created.Channel.ID, owner, []int64{unknownMember}, period.MinDate+100); err != nil {
+		t.Fatalf("invite unknown-language member: %v", err)
+	}
+	stats, err := channels.GetChannelStats(ctx, domain.ChannelStatsRequest{
+		ViewerUserID: owner, ChannelID: created.Channel.ID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("get stats: %v", err)
+	}
+	want := []domain.ChannelStatsLanguageCount{
+		{Language: "en", Count: 1},
+		{Language: "ru", Count: 1},
+		{Language: domain.UnknownStatsLanguage, Count: 1},
+	}
+	if len(stats.Languages) != len(want) {
+		t.Fatalf("languages = %+v, want %+v", stats.Languages, want)
+	}
+	for i := range want {
+		if stats.Languages[i] != want[i] {
+			t.Fatalf("languages[%d] = %+v, want %+v (all=%+v)", i, stats.Languages[i], want[i], stats.Languages)
+		}
+	}
+
+	// Without an attached user store every active member is honestly unknown.
+	unwired := NewChannelStore()
+	createdUnwired, err := unwired.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner, Title: "language stats unwired", Broadcast: true,
+		MemberUserIDs: []int64{member}, Date: period.MinDate - 100,
+	})
+	if err != nil {
+		t.Fatalf("create unwired channel: %v", err)
+	}
+	stats, err = unwired.GetChannelStats(ctx, domain.ChannelStatsRequest{
+		ViewerUserID: owner, ChannelID: createdUnwired.Channel.ID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("get unwired stats: %v", err)
+	}
+	if len(stats.Languages) != 1 || stats.Languages[0].Language != domain.UnknownStatsLanguage || stats.Languages[0].Count != 2 {
+		t.Fatalf("unwired languages = %+v, want 2 unknown", stats.Languages)
+	}
+}
+
 func TestChannelStatsMemoryNotifyStoriesAdminAndHours(t *testing.T) {
 	ctx := context.Background()
 	const owner, member, invitee int64 = 10, 11, 12

@@ -24,6 +24,10 @@ func TestStatsRPCProjectsRealGraphsAndPublicForwardPages(t *testing.T) {
 		t.Fatalf("create owner: %v", err)
 	}
 	channels := memory.NewChannelStore()
+	channels.AttachUserStore(users)
+	if err := users.UpdateUserLanguage(ctx, owner.ID, "en-US"); err != nil {
+		t.Fatalf("set owner language: %v", err)
+	}
 	source, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
 		CreatorUserID: owner.ID, Title: "stats source", Broadcast: true, Date: now - 100,
 	})
@@ -97,8 +101,12 @@ func TestStatsRPCProjectsRealGraphsAndPublicForwardPages(t *testing.T) {
 	if len(payload.Columns) != 4 || payload.Colors["y0"] != "#4A90E2" || payload.Colors["y2"] != "#F5A623" {
 		t.Fatalf("interactions graph payload = %+v", payload)
 	}
-	if _, ok := broadcast.LanguagesGraph.(*tg.StatsGraphError); !ok {
-		t.Fatalf("unsupported language graph = %T, want explicit statsGraphError", broadcast.LanguagesGraph)
+	languages := decodeStatsGraph(t, broadcast.LanguagesGraph)
+	if !languages.Percentage || len(languages.Columns) != 2 || len(languages.Columns[0]) != 2 || languages.Columns[0][1] != "en" {
+		t.Fatalf("language graph = %+v, want single en bucket", languages)
+	}
+	if values := statsGraphColumnByLabel(t, languages, "Followers"); len(values) != 1 || values[0] != 1 {
+		t.Fatalf("language graph counts = %v, want [1]", values)
 	}
 
 	messageStats, err := r.onStatsGetMessageStats(requestCtx, &tg.StatsGetMessageStatsRequest{

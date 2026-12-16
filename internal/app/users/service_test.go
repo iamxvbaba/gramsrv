@@ -341,6 +341,33 @@ func TestServiceUpdatePersonalChannel(t *testing.T) {
 	}
 }
 
+func TestServiceObserveUserLanguageNormalizesAndIgnoresInvalid(t *testing.T) {
+	ctx := context.Background()
+	users := memory.NewUserStore()
+	owner, err := users.Create(ctx, domain.User{AccessHash: 1, Phone: "15550000021", FirstName: "Owner"})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	svc := NewService(users)
+	if err := svc.ObserveUserLanguage(ctx, owner.ID, "PT-br"); err != nil {
+		t.Fatalf("observe language: %v", err)
+	}
+	got, found, err := users.ByID(ctx, owner.ID)
+	if err != nil || !found || got.LanguageCode != "pt" {
+		t.Fatalf("stored language = %q found=%v err=%v, want pt", got.LanguageCode, found, err)
+	}
+	if err := svc.ObserveUserLanguage(ctx, owner.ID, "not a language!"); err != nil {
+		t.Fatalf("observe invalid language: %v", err)
+	}
+	if err := svc.ObserveUserLanguage(ctx, owner.ID, ""); err != nil {
+		t.Fatalf("observe empty language: %v", err)
+	}
+	got, _, err = users.ByID(ctx, owner.ID)
+	if err != nil || got.LanguageCode != "pt" {
+		t.Fatalf("language after invalid/empty = %q err=%v, want pt preserved", got.LanguageCode, err)
+	}
+}
+
 func TestServiceByIDDoesNotReloadSelf(t *testing.T) {
 	ctx := context.Background()
 	base := memory.NewUserStore()
