@@ -229,8 +229,11 @@ func (s *ChannelStore) SearchJoinedMessages(_ context.Context, viewerUserID int6
 	if viewerUserID == 0 || (query == "" && !req.MusicOnly && len(req.MediaCategories) == 0) {
 		return domain.ChannelHistory{}, domain.ErrChannelInvalid
 	}
-	if req.Limit <= 0 || req.Limit > domain.MaxChannelGlobalSearchLimit {
+	if req.Limit <= 0 {
 		req.Limit = domain.MaxChannelGlobalSearchLimit
+	}
+	if req.Limit > domain.MaxSearchSentMediaLimit {
+		req.Limit = domain.MaxSearchSentMediaLimit
 	}
 	var mediaCategories map[domain.MediaCategory]bool
 	if len(req.MediaCategories) > 0 {
@@ -277,6 +280,9 @@ func (s *ChannelStore) SearchJoinedMessages(_ context.Context, viewerUserID int6
 		}
 		for _, msg := range s.messages[channelID] {
 			if msg.Deleted {
+				continue
+			}
+			if req.SenderUserID != 0 && msg.SenderUserID != req.SenderUserID {
 				continue
 			}
 			if query == "" && !req.MusicOnly && len(mediaCategories) == 0 || query != "" && strings.TrimSpace(msg.Body) == "" {

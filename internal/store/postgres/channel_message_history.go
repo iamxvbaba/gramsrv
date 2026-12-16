@@ -354,8 +354,11 @@ func (s *ChannelStore) SearchJoinedMessages(ctx context.Context, viewerUserID in
 		return domain.ChannelHistory{}, domain.ErrChannelInvalid
 	}
 	limit := req.Limit
-	if limit <= 0 || limit > domain.MaxChannelGlobalSearchLimit {
+	if limit <= 0 {
 		limit = domain.MaxChannelGlobalSearchLimit
+	}
+	if limit > domain.MaxSearchSentMediaLimit {
+		limit = domain.MaxSearchSentMediaLimit
 	}
 	args := []any{viewerUserID, req.AllowPublicPreview}
 	where := `NOT deleted`
@@ -368,6 +371,10 @@ func (s *ChannelStore) SearchJoinedMessages(ctx context.Context, viewerUserID in
 		where += fmt.Sprintf(`
 AND body <> ''
 AND body ILIKE $%d ESCAPE '\'`, len(args))
+	}
+	if req.SenderUserID > 0 {
+		args = append(args, req.SenderUserID)
+		where += fmt.Sprintf("\nAND sender_user_id = $%d", len(args))
 	}
 	if req.MusicOnly {
 		where += `

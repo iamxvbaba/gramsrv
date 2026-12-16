@@ -2054,7 +2054,10 @@ func (s *Service) SearchJoinedMessages(ctx context.Context, userID int64, req do
 	if utf8.RuneCountInString(req.Query) > domain.MaxChannelHistoryQueryLength {
 		return domain.ChannelHistory{}, domain.ErrChannelInvalid
 	}
-	req.Limit = capLimit(req.Limit, domain.MaxChannelGlobalSearchLimit)
+	if req.Limit <= 0 {
+		req.Limit = domain.MaxChannelGlobalSearchLimit
+	}
+	req.Limit = capLimit(req.Limit, domain.MaxSearchSentMediaLimit)
 	return s.channels.SearchJoinedMessages(ctx, userID, req)
 }
 

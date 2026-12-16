@@ -65,10 +65,14 @@ const (
 	MaxChannelAdminLogQueryLength = 128
 	// MaxChannelHistoryQueryLength limits channel history/search query strings before LIKE scans.
 	MaxChannelHistoryQueryLength = 256
+	// MaxChannelHistoryPageLimit limits one channel history page.
+	MaxChannelHistoryPageLimit = 100
 	// MaxChannelSearchPostsLimit limits one global public posts search page.
 	MaxChannelSearchPostsLimit = 50
 	// MaxChannelGlobalSearchLimit limits one messages.searchGlobal channel page.
 	MaxChannelGlobalSearchLimit = 50
+	// MaxSearchSentMediaLimit limits one messages.searchSentMedia response (official max 100).
+	MaxSearchSentMediaLimit = 100
 	// MaxPublicChannelSearchLimit limits one contacts.search public peer lookup page.
 	MaxPublicChannelSearchLimit = 50
 	// MaxPublicChannelSearchQueryLength bounds public channel peer search strings.
@@ -2338,6 +2342,7 @@ type ChannelSearchPostsRequest struct {
 // over channel/supergroup messages visible to the current account.
 type ChannelGlobalSearchRequest struct {
 	Query              string
+	SenderUserID       int64
 	ChannelIDs         []int64
 	RestrictChannelIDs bool
 	// AllowPublicPreview includes linked public channels that the account can

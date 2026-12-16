@@ -672,6 +672,12 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.MessagesGetRecentLocationsRequest](d, tlprofile.SemanticMethodMessagesGetRecentLocations, func(ctx context.Context, layerRequest *tg.MessagesGetRecentLocationsRequest) (any, error) {
 		return r.onMessagesGetRecentLocations(ctx, layerRequest)
 	})
+	registerRPC[*tg.MessagesSearchSentMediaRequest](d, tlprofile.SemanticMethodMessagesSearchSentMedia, func(ctx context.Context, layerRequest *tg.MessagesSearchSentMediaRequest) (any, error) {
+		return r.onMessagesSearchSentMedia(ctx, layerRequest)
+	})
+	registerRPC[*tg.MessagesGetPersonalChannelHistoryRequest](d, tlprofile.SemanticMethodMessagesGetPersonalChannelHistory, func(ctx context.Context, layerRequest *tg.MessagesGetPersonalChannelHistoryRequest) (any, error) {
+		return r.onMessagesGetPersonalChannelHistory(ctx, layerRequest)
+	})
 	registerRPC[*tg.MessagesReadHistoryRequest](d, tlprofile.SemanticMethodMessagesReadHistory, func(ctx context.Context, req *tg.MessagesReadHistoryRequest) (any, error) {
 		id, _ := AuthKeyIDFrom(ctx)
 		userID, _, err := r.currentUserID(ctx)

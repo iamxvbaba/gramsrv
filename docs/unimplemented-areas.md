@@ -74,7 +74,11 @@ point-in-time baseline, and the method-gap guard test in
   with `language_code`) and per-user bot menu button overrides
   (`bots.setBotMenuButton`/`getBotMenuButton` and Bot API
   `setChatMenuButton`/`getChatMenuButton`, with viewer-specific `botInfo` and
-  menu-webview resolution; migration `20261203040020`).
+  menu-webview resolution; migration `20261203040020`); `messages.searchSentMedia`
+  (author-filtered sent media across private chats and joined
+  channels/supergroups with shared-media filters, no pagination, max 100);
+  `messages.getPersonalChannelHistory` (bounded history of a user's visible
+  profile personal channel).
 - **Stage 2 Stats-A**: channel statistics existing-data and graph
   infrastructure: graph emitter supports line/bar/stacked-bar/pie with
   light/dark palettes and signed bounded zoom tokens (`stats.loadAsyncGraph`
