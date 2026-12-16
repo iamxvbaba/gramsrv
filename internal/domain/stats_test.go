@@ -37,12 +37,24 @@ func TestAggregateChannelStatsRollupPeriod(t *testing.T) {
 			Hours:                hours,
 			MuteHistoryComplete:  true,
 			EnabledNotifications: &StatsPercentValue{Part: 1, Total: 2},
+			ActorListsComplete:   true,
+			AdminActors: []ChannelStatsTopAdmin{
+				{UserID: 7, Deleted: 2, Kicked: 1},
+				{UserID: 8, Banned: 1},
+			},
+			InviterActors: []ChannelStatsTopInviter{{UserID: 7, Invitations: 2}},
 		},
 		{
 			Day:                  ChannelStatsDay{Date: base + 86400, Members: 11, Messages: 3, Reactions: 4},
 			Hours:                hours,
 			MuteHistoryComplete:  true,
 			EnabledNotifications: &enabled,
+			ActorListsComplete:   true,
+			AdminActors: []ChannelStatsTopAdmin{
+				{UserID: 7, Deleted: 1, Banned: 2},
+				{UserID: 9, Kicked: 3},
+			},
+			InviterActors: []ChannelStatsTopInviter{{UserID: 7, Invitations: 1}, {UserID: 9, Invitations: 4}},
 		},
 	}
 	previous := []ChannelStatsRollupDay{
@@ -63,19 +75,30 @@ func TestAggregateChannelStatsRollupPeriod(t *testing.T) {
 		aggregate.Messages.Current != 5 || aggregate.Messages.Previous != 5 ||
 		aggregate.ReactionsPerPost.Current != 1.4 || aggregate.ReactionsPerPost.Previous != 1.6 ||
 		aggregate.EnabledNotifications == nil || aggregate.EnabledNotifications.Part != 7 ||
-		aggregate.EnabledNotifications.Total != 11 || !aggregate.MuteHistoryComplete {
+		aggregate.EnabledNotifications.Total != 11 || !aggregate.MuteHistoryComplete ||
+		!aggregate.ActorListsComplete || len(aggregate.TopAdmins) != 3 ||
+		aggregate.TopAdmins[0] != (ChannelStatsTopAdmin{UserID: 7, Deleted: 3, Kicked: 1, Banned: 2}) ||
+		aggregate.TopAdmins[1] != (ChannelStatsTopAdmin{UserID: 9, Kicked: 3}) ||
+		aggregate.TopAdmins[2] != (ChannelStatsTopAdmin{UserID: 8, Banned: 1}) ||
+		len(aggregate.TopInviters) != 2 ||
+		aggregate.TopInviters[0] != (ChannelStatsTopInviter{UserID: 9, Invitations: 4}) ||
+		aggregate.TopInviters[1] != (ChannelStatsTopInviter{UserID: 7, Invitations: 3}) {
 		t.Fatalf("aggregate = %+v", aggregate)
 	}
 	stats := ChannelStats{
 		Period:               period,
 		MuteHistoryComplete:  false,
 		EnabledNotifications: StatsPercentValue{Part: 1, Total: 1},
+		TopAdmins:            []ChannelStatsTopAdmin{{UserID: 99, Deleted: 9}},
+		TopInviters:          []ChannelStatsTopInviter{{UserID: 99, Invitations: 9}},
 	}
 	ApplyChannelStatsRollupPeriodAggregate(&stats, aggregate)
 	if stats.Members.Current != 11 || stats.Members.Previous != 6 ||
 		stats.Messages.Current != 5 || stats.Messages.Previous != 5 ||
 		stats.ReactionsPerPost.Current != 1.4 || stats.ReactionsPerPost.Previous != 1.6 ||
-		stats.EnabledNotifications != enabled || !stats.MuteHistoryComplete {
+		stats.EnabledNotifications != enabled || !stats.MuteHistoryComplete ||
+		len(stats.TopAdmins) != 3 || stats.TopAdmins[0].UserID != 7 ||
+		len(stats.TopInviters) != 2 || stats.TopInviters[0].UserID != 9 {
 		t.Fatalf("stats after aggregate = %+v", stats)
 	}
 	aggregate.EnabledNotifications.Part = 99
@@ -90,13 +113,13 @@ func TestAggregateChannelStatsRollupPeriod(t *testing.T) {
 		{Day: ChannelStatsDay{Date: base + 86400, Members: 11, Messages: 3}, Hours: hours},
 	}
 	aggregate, ok = AggregateChannelStatsRollupPeriod(period, incompleteMute, previous)
-	if !ok || aggregate.MuteHistoryComplete {
-		t.Fatalf("incomplete mute history aggregate = %+v ok=%v, want false", aggregate, ok)
+	if !ok || aggregate.MuteHistoryComplete || aggregate.ActorListsComplete {
+		t.Fatalf("incomplete metadata aggregate = %+v ok=%v, want mute/actor false", aggregate, ok)
 	}
 	stats.MuteHistoryComplete = true
 	ApplyChannelStatsRollupPeriodAggregate(&stats, aggregate)
-	if !stats.MuteHistoryComplete {
-		t.Fatal("applying an incomplete mute aggregate cleared a complete history flag")
+	if !stats.MuteHistoryComplete || len(stats.TopAdmins) != 3 || len(stats.TopInviters) != 2 {
+		t.Fatalf("applying an incomplete aggregate cleared complete fields: %+v", stats)
 	}
 }
 

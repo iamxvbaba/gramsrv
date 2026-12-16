@@ -43,6 +43,9 @@ func (s *ChannelStore) GetChannelStats(ctx context.Context, req domain.ChannelSt
 				hasPeriodAggregate = true
 				options.SkipReactionTotals = true
 				options.MuteHistoryComplete = aggregate.MuteHistoryComplete
+				if aggregate.ActorListsComplete {
+					options.SkipActorLists = true
+				}
 				if aggregate.EnabledNotifications != nil {
 					options.SkipNotifications = true
 					value := *aggregate.EnabledNotifications
@@ -70,6 +73,8 @@ type channelStatsBuildOptions struct {
 	SkipReactionTotals   bool
 	SkipNotifications    bool
 	SkipMembershipReplay bool
+	SkipActorLists       bool
+	FullActorLists       bool
 	MuteHistoryComplete  bool
 	EnabledNotifications *domain.StatsPercentValue
 }
@@ -553,7 +558,7 @@ GROUP BY hour`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
 		}
 	}
 
-	if err := s.populatePGChannelAdminStats(ctx, req, days, dayIndex, &stats, skipDayBuckets); err != nil {
+	if err := s.populatePGChannelAdminStats(ctx, req, days, dayIndex, &stats, options); err != nil {
 		return domain.ChannelStats{}, err
 	}
 	if err := s.populatePGChannelStoryStats(ctx, req, channel, days, dayIndex, &stats, skipDayBuckets); err != nil {
@@ -642,9 +647,9 @@ func (s *ChannelStore) populatePGChannelAdminStats(
 	days []domain.ChannelStatsDay,
 	dayIndex map[int]int,
 	stats *domain.ChannelStats,
-	skipDayBuckets bool,
+	options channelStatsBuildOptions,
 ) error {
-	if !skipDayBuckets {
+	if !options.SkipDayBuckets {
 		actionRows, err := s.db.Query(ctx, `
 SELECT (event_date / 86400) * 86400 AS day,
        count(*) FILTER (WHERE event_type = 'delete_message')::int,
@@ -675,7 +680,8 @@ GROUP BY day`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
 		actionRows.Close()
 	}
 
-	adminRows, err := s.db.Query(ctx, `
+	if !options.SkipActorLists {
+		adminRows, err := s.db.Query(ctx, `
 SELECT actor_user_id,
        count(*) FILTER (WHERE event_type = 'delete_message')::int,
        count(*) FILTER (WHERE event_type = 'participant_kick')::int,
@@ -685,50 +691,53 @@ WHERE channel_id = $1 AND event_date >= $2 AND event_date < $3 AND actor_user_id
   AND event_type IN ('delete_message', 'participant_kick', 'participant_ban')
 GROUP BY actor_user_id
 ORDER BY (count(*) FILTER (WHERE event_type = 'delete_message') + count(*) FILTER (WHERE event_type = 'participant_kick') + count(*) FILTER (WHERE event_type = 'participant_ban')) DESC,
-         actor_user_id ASC
-LIMIT $4`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate, domain.MaxChannelStatsTopAdmins)
-	if err != nil {
-		return fmt.Errorf("query channel stats top admins: %w", err)
-	}
-	for adminRows.Next() {
-		var item domain.ChannelStatsTopAdmin
-		if err := adminRows.Scan(&item.UserID, &item.Deleted, &item.Kicked, &item.Banned); err != nil {
+         actor_user_id ASC`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
+		if err != nil {
+			return fmt.Errorf("query channel stats top admins: %w", err)
+		}
+		for adminRows.Next() {
+			var item domain.ChannelStatsTopAdmin
+			if err := adminRows.Scan(&item.UserID, &item.Deleted, &item.Kicked, &item.Banned); err != nil {
+				adminRows.Close()
+				return err
+			}
+			if options.FullActorLists || len(stats.TopAdmins) < domain.MaxChannelStatsTopAdmins {
+				stats.TopAdmins = append(stats.TopAdmins, item)
+			}
+		}
+		if err := adminRows.Err(); err != nil {
 			adminRows.Close()
 			return err
 		}
-		stats.TopAdmins = append(stats.TopAdmins, item)
-	}
-	if err := adminRows.Err(); err != nil {
 		adminRows.Close()
-		return err
-	}
-	adminRows.Close()
 
-	inviterRows, err := s.db.Query(ctx, `
+		inviterRows, err := s.db.Query(ctx, `
 SELECT inviter_user_id, count(*)::int
 FROM channel_member_events
 WHERE channel_id = $1 AND event_type = 'join'
   AND event_date >= $2 AND event_date < $3
   AND inviter_user_id <> 0 AND inviter_user_id <> user_id
 GROUP BY inviter_user_id
-ORDER BY count(*) DESC, inviter_user_id ASC
-LIMIT $4`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate, domain.MaxChannelStatsTopInviters)
-	if err != nil {
-		return fmt.Errorf("query channel stats top inviters: %w", err)
-	}
-	for inviterRows.Next() {
-		var item domain.ChannelStatsTopInviter
-		if err := inviterRows.Scan(&item.UserID, &item.Invitations); err != nil {
+ORDER BY count(*) DESC, inviter_user_id ASC`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
+		if err != nil {
+			return fmt.Errorf("query channel stats top inviters: %w", err)
+		}
+		for inviterRows.Next() {
+			var item domain.ChannelStatsTopInviter
+			if err := inviterRows.Scan(&item.UserID, &item.Invitations); err != nil {
+				inviterRows.Close()
+				return err
+			}
+			if options.FullActorLists || len(stats.TopInviters) < domain.MaxChannelStatsTopInviters {
+				stats.TopInviters = append(stats.TopInviters, item)
+			}
+		}
+		if err := inviterRows.Err(); err != nil {
 			inviterRows.Close()
 			return err
 		}
-		stats.TopInviters = append(stats.TopInviters, item)
-	}
-	if err := inviterRows.Err(); err != nil {
 		inviterRows.Close()
-		return err
 	}
-	inviterRows.Close()
 	return nil
 }
 

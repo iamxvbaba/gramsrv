@@ -353,10 +353,13 @@ type ChannelStatsRequest struct {
 // day was materialized so fully-covered aligned periods can avoid direct
 // notification queries.
 type ChannelStatsRollupDay struct {
-	Day                  ChannelStatsDay    `json:"day"`
-	Hours                []int              `json:"hours,omitempty"`
-	MuteHistoryComplete  bool               `json:"mute_history_complete,omitempty"`
-	EnabledNotifications *StatsPercentValue `json:"enabled_notifications,omitempty"`
+	Day                  ChannelStatsDay          `json:"day"`
+	Hours                []int                    `json:"hours,omitempty"`
+	MuteHistoryComplete  bool                     `json:"mute_history_complete,omitempty"`
+	EnabledNotifications *StatsPercentValue       `json:"enabled_notifications,omitempty"`
+	ActorListsComplete   bool                     `json:"actor_lists_complete,omitempty"`
+	AdminActors          []ChannelStatsTopAdmin   `json:"admin_actors,omitempty"`
+	InviterActors        []ChannelStatsTopInviter `json:"inviter_actors,omitempty"`
 }
 
 // ChannelStatsRollupRefreshRequest asks a store to materialize complete UTC
@@ -394,6 +397,9 @@ func CloneChannelStatsRollupDay(rollup ChannelStatsRollupDay) ChannelStatsRollup
 		Day:                 CloneChannelStatsDay(rollup.Day),
 		Hours:               append([]int(nil), rollup.Hours...),
 		MuteHistoryComplete: rollup.MuteHistoryComplete,
+		ActorListsComplete:  rollup.ActorListsComplete,
+		AdminActors:         append([]ChannelStatsTopAdmin(nil), rollup.AdminActors...),
+		InviterActors:       append([]ChannelStatsTopInviter(nil), rollup.InviterActors...),
 	}
 	if rollup.EnabledNotifications != nil {
 		value := *rollup.EnabledNotifications
@@ -450,6 +456,9 @@ type ChannelStatsRollupPeriodAggregate struct {
 	ReactionsPerPost     StatsValueAndPrev
 	EnabledNotifications *StatsPercentValue
 	MuteHistoryComplete  bool
+	ActorListsComplete   bool
+	TopAdmins            []ChannelStatsTopAdmin
+	TopInviters          []ChannelStatsTopInviter
 }
 
 func statsAverage(current, currentCount, previous, previousCount int) StatsValueAndPrev {
@@ -486,11 +495,34 @@ func AggregateChannelStatsRollupPeriod(
 	}
 	var currentMessages, previousMessages, currentReactions, previousReactions int
 	muteComplete := true
+	actorListsComplete := true
+	adminsByID := make(map[int64]ChannelStatsTopAdmin)
+	invitersByID := make(map[int64]int)
 	for _, rollup := range current {
 		currentMessages += rollup.Day.Messages
 		currentReactions += rollup.Day.Reactions
 		if !rollup.MuteHistoryComplete {
 			muteComplete = false
+		}
+		if !rollup.ActorListsComplete {
+			actorListsComplete = false
+		}
+		for _, item := range rollup.AdminActors {
+			if item.UserID == 0 {
+				continue
+			}
+			merged := adminsByID[item.UserID]
+			merged.UserID = item.UserID
+			merged.Deleted += item.Deleted
+			merged.Kicked += item.Kicked
+			merged.Banned += item.Banned
+			adminsByID[item.UserID] = merged
+		}
+		for _, item := range rollup.InviterActors {
+			if item.UserID == 0 || item.Invitations <= 0 {
+				continue
+			}
+			invitersByID[item.UserID] += item.Invitations
 		}
 	}
 	for _, rollup := range previous {
@@ -508,6 +540,39 @@ func AggregateChannelStatsRollupPeriod(
 		},
 		ReactionsPerPost:    statsAverage(currentReactions, currentMessages, previousReactions, previousMessages),
 		MuteHistoryComplete: muteComplete,
+		ActorListsComplete:  actorListsComplete,
+	}
+	if actorListsComplete {
+		admins := make([]ChannelStatsTopAdmin, 0, len(adminsByID))
+		for _, item := range adminsByID {
+			admins = append(admins, item)
+		}
+		sort.Slice(admins, func(i, j int) bool {
+			left := admins[i].Deleted + admins[i].Kicked + admins[i].Banned
+			right := admins[j].Deleted + admins[j].Kicked + admins[j].Banned
+			if left != right {
+				return left > right
+			}
+			return admins[i].UserID < admins[j].UserID
+		})
+		if len(admins) > MaxChannelStatsTopAdmins {
+			admins = admins[:MaxChannelStatsTopAdmins]
+		}
+		inviters := make([]ChannelStatsTopInviter, 0, len(invitersByID))
+		for userID, count := range invitersByID {
+			inviters = append(inviters, ChannelStatsTopInviter{UserID: userID, Invitations: count})
+		}
+		sort.Slice(inviters, func(i, j int) bool {
+			if inviters[i].Invitations != inviters[j].Invitations {
+				return inviters[i].Invitations > inviters[j].Invitations
+			}
+			return inviters[i].UserID < inviters[j].UserID
+		})
+		if len(inviters) > MaxChannelStatsTopInviters {
+			inviters = inviters[:MaxChannelStatsTopInviters]
+		}
+		aggregate.TopAdmins = admins
+		aggregate.TopInviters = inviters
 	}
 	if last := current[len(current)-1]; last.EnabledNotifications != nil {
 		value := *last.EnabledNotifications
@@ -533,6 +598,10 @@ func ApplyChannelStatsRollupPeriodAggregate(stats *ChannelStats, aggregate Chann
 	}
 	if aggregate.MuteHistoryComplete {
 		stats.MuteHistoryComplete = true
+	}
+	if aggregate.ActorListsComplete {
+		stats.TopAdmins = append([]ChannelStatsTopAdmin(nil), aggregate.TopAdmins...)
+		stats.TopInviters = append([]ChannelStatsTopInviter(nil), aggregate.TopInviters...)
 	}
 }
 

@@ -47,7 +47,7 @@ func (s *ChannelStore) RefreshChannelStatsRollups(ctx context.Context, req domai
 	written := 0
 	for dayStart := req.Period.MinDate; dayStart < req.Period.MaxDate; dayStart += 86400 {
 		dayPeriod := domain.StatsPeriod{MinDate: dayStart, MaxDate: dayStart + 86400}
-		stats, err := s.buildChannelStats(ctx, channel, dayPeriod, channelStatsBuildOptions{})
+		stats, err := s.buildChannelStats(ctx, channel, dayPeriod, channelStatsBuildOptions{FullActorLists: true})
 		if err != nil {
 			return domain.ChannelStatsRollupRefreshResult{}, err
 		}
@@ -64,6 +64,9 @@ func (s *ChannelStore) RefreshChannelStatsRollups(ctx context.Context, req domai
 			Hours:                append([]int(nil), stats.TopHours...),
 			MuteHistoryComplete:  stats.MuteHistoryComplete,
 			EnabledNotifications: enabled,
+			ActorListsComplete:   true,
+			AdminActors:          append([]domain.ChannelStatsTopAdmin(nil), stats.TopAdmins...),
+			InviterActors:        append([]domain.ChannelStatsTopInviter(nil), stats.TopInviters...),
 		}
 		raw, err := json.Marshal(rollup)
 		if err != nil {

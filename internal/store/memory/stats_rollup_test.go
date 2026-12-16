@@ -221,8 +221,9 @@ func TestChannelStatsRollupPeriodAggregateMemory(t *testing.T) {
 	}
 	rollups, err := channels.GetChannelStatsRollups(ctx, channelID, period)
 	if err != nil || len(rollups) != 1 || !rollups[0].MuteHistoryComplete ||
-		rollups[0].EnabledNotifications == nil || rollups[0].EnabledNotifications.Total != 2 {
-		t.Fatalf("current rollups = %+v/%v, want notification metadata", rollups, err)
+		!rollups[0].ActorListsComplete || rollups[0].EnabledNotifications == nil ||
+		rollups[0].EnabledNotifications.Total != 2 {
+		t.Fatalf("current rollups = %+v/%v, want notification and actor metadata", rollups, err)
 	}
 
 	hours := make([]int, 24)
@@ -237,6 +238,11 @@ func TestChannelStatsRollupPeriodAggregateMemory(t *testing.T) {
 		Hours:                hours,
 		MuteHistoryComplete:  true,
 		EnabledNotifications: currentEnabled,
+		ActorListsComplete:   true,
+		AdminActors: []domain.ChannelStatsTopAdmin{
+			{UserID: 11, Deleted: 2, Kicked: 1, Banned: 3},
+		},
+		InviterActors: []domain.ChannelStatsTopInviter{{UserID: 12, Invitations: 4}},
 	}
 	channels.statsRollups[channelID][previousStart] = domain.ChannelStatsRollupDay{
 		Day: domain.ChannelStatsDay{
@@ -257,7 +263,9 @@ func TestChannelStatsRollupPeriodAggregateMemory(t *testing.T) {
 		stats.Messages.Current != 13 || stats.Messages.Previous != 6 ||
 		stats.ReactionsPerPost.Current != 17.0/13.0 || stats.ReactionsPerPost.Previous != 8.0/6.0 ||
 		stats.EnabledNotifications.Part != 7 || stats.EnabledNotifications.Total != 11 ||
-		!stats.MuteHistoryComplete {
+		!stats.MuteHistoryComplete ||
+		len(stats.TopAdmins) != 1 || stats.TopAdmins[0] != (domain.ChannelStatsTopAdmin{UserID: 11, Deleted: 2, Kicked: 1, Banned: 3}) ||
+		len(stats.TopInviters) != 1 || stats.TopInviters[0] != (domain.ChannelStatsTopInviter{UserID: 12, Invitations: 4}) {
 		t.Fatalf("rollup period stats = %+v", stats)
 	}
 }

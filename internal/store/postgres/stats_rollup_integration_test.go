@@ -272,6 +272,10 @@ func TestChannelStatsRollupsPostgresPeriodAggregatesFastPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create member: %v", err)
 	}
+	invitee, err := users.Create(ctx, domain.User{AccessHash: 99733, Phone: "+1888" + suffix + "58", FirstName: "RollupPeriodInvitee"})
+	if err != nil {
+		t.Fatalf("create invitee: %v", err)
+	}
 	if err := users.UpdateUserLanguage(ctx, member.ID, "RU-ru"); err != nil {
 		t.Fatalf("set member language: %v", err)
 	}
@@ -281,7 +285,7 @@ func TestChannelStatsRollupsPostgresPeriodAggregatesFastPath(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = pool.Exec(ctx, `DELETE FROM channel_stats_rollup_leases WHERE owner LIKE $1`, leasePrefix+"%")
 		_, _ = pool.Exec(ctx, `DELETE FROM channels WHERE id = ANY($1::bigint[])`, channelIDs)
-		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = ANY($1::bigint[])`, []int64{owner.ID, member.ID})
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = ANY($1::bigint[])`, []int64{owner.ID, member.ID, invitee.ID})
 	})
 	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
 		CreatorUserID: owner.ID, Title: "PG rollup period " + suffix, Broadcast: true,
@@ -317,6 +321,17 @@ func TestChannelStatsRollupsPostgresPeriodAggregatesFastPath(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("react current: %v", err)
 	}
+	if _, err := channels.InviteToChannel(ctx, channelID, owner.ID, []int64{invitee.ID}, base+300); err != nil {
+		t.Fatalf("invite invitee: %v", err)
+	}
+	if _, err := channels.EditChannelBanned(ctx, domain.EditChannelBannedRequest{
+		UserID: owner.ID, ChannelID: channelID,
+		Participant:  domain.Peer{Type: domain.PeerTypeUser, ID: invitee.ID},
+		BannedRights: domain.ChannelBannedRights{ViewMessages: true, UntilDate: period.MaxDate + 3600},
+		Date:         base + 400,
+	}); err != nil {
+		t.Fatalf("kick invitee: %v", err)
+	}
 	directCtx, directTrace := dbtrace.WithStats(ctx)
 	directStats, err := channels.GetChannelStats(directCtx, domain.ChannelStatsRequest{
 		ViewerUserID: owner.ID, ChannelID: channelID, Period: period,
@@ -329,7 +344,9 @@ func TestChannelStatsRollupsPostgresPeriodAggregatesFastPath(t *testing.T) {
 		directStats.ReactionsPerPost.Current != 1 || directStats.ReactionsPerPost.Previous != 1 ||
 		directStats.EnabledNotifications.Part != 2 || directStats.EnabledNotifications.Total != 2 ||
 		len(directStats.Languages) != 2 || directStats.Languages[0].Language != "ru" ||
-		directStats.Languages[0].Count != 1 || directStats.Languages[1].Language != domain.UnknownStatsLanguage {
+		directStats.Languages[0].Count != 1 || directStats.Languages[1].Language != domain.UnknownStatsLanguage ||
+		len(directStats.TopAdmins) != 1 || directStats.TopAdmins[0] != (domain.ChannelStatsTopAdmin{UserID: owner.ID, Kicked: 1}) ||
+		len(directStats.TopInviters) != 1 || directStats.TopInviters[0] != (domain.ChannelStatsTopInviter{UserID: owner.ID, Invitations: 1}) {
 		t.Fatalf("direct stats = %+v", directStats)
 	}
 	for i, refreshPeriod := range []domain.StatsPeriod{
@@ -346,8 +363,10 @@ func TestChannelStatsRollupsPostgresPeriodAggregatesFastPath(t *testing.T) {
 	}
 	rollups, err := channels.GetChannelStatsRollups(ctx, channelID, period)
 	if err != nil || len(rollups) != 1 || !rollups[0].MuteHistoryComplete ||
-		rollups[0].EnabledNotifications == nil || rollups[0].EnabledNotifications.Total != 2 {
-		t.Fatalf("current rollups = %+v/%v, want notification metadata", rollups, err)
+		!rollups[0].ActorListsComplete || rollups[0].EnabledNotifications == nil ||
+		rollups[0].EnabledNotifications.Total != 2 || len(rollups[0].AdminActors) != 1 ||
+		len(rollups[0].InviterActors) != 1 {
+		t.Fatalf("current rollups = %+v/%v, want notification and actor metadata", rollups, err)
 	}
 	fastCtx, fastTrace := dbtrace.WithStats(ctx)
 	fastStats, err := channels.GetChannelStats(fastCtx, domain.ChannelStatsRequest{
@@ -366,6 +385,8 @@ func TestChannelStatsRollupsPostgresPeriodAggregatesFastPath(t *testing.T) {
 		len(fastStats.Languages) != len(directStats.Languages) ||
 		fastStats.Languages[0] != directStats.Languages[0] ||
 		fastStats.Languages[1] != directStats.Languages[1] ||
+		len(fastStats.TopAdmins) != 1 || fastStats.TopAdmins[0] != directStats.TopAdmins[0] ||
+		len(fastStats.TopInviters) != 1 || fastStats.TopInviters[0] != directStats.TopInviters[0] ||
 		!fastStats.MuteHistoryComplete || len(fastStats.Days) != 1 ||
 		fastStats.Days[0].Messages != 1 || fastStats.Days[0].Reactions != 1 {
 		t.Fatalf("rollup stats = %+v, direct = %+v", fastStats, directStats)
@@ -373,13 +394,22 @@ func TestChannelStatsRollupsPostgresPeriodAggregatesFastPath(t *testing.T) {
 
 	hours := make([]int, 24)
 	hours[3] = 5
-	updateRollup := func(day int, dayStats domain.ChannelStatsDay, enabled domain.StatsPercentValue) {
+	updateRollup := func(
+		day int,
+		dayStats domain.ChannelStatsDay,
+		enabled domain.StatsPercentValue,
+		admins []domain.ChannelStatsTopAdmin,
+		inviters []domain.ChannelStatsTopInviter,
+	) {
 		t.Helper()
 		raw, err := json.Marshal(domain.ChannelStatsRollupDay{
 			Day:                  dayStats,
 			Hours:                hours,
 			MuteHistoryComplete:  true,
 			EnabledNotifications: &enabled,
+			ActorListsComplete:   true,
+			AdminActors:          admins,
+			InviterActors:        inviters,
 		})
 		if err != nil {
 			t.Fatalf("marshal sentinel rollup: %v", err)
@@ -392,10 +422,12 @@ WHERE channel_id = $1 AND day = $2`, channelID, day, string(raw)); err != nil {
 	}
 	updateRollup(base, domain.ChannelStatsDay{
 		Date: base, Members: 11, Messages: 13, Reactions: 17,
-	}, domain.StatsPercentValue{Part: 7, Total: 11})
+	}, domain.StatsPercentValue{Part: 7, Total: 11},
+		[]domain.ChannelStatsTopAdmin{{UserID: 21, Deleted: 4}},
+		[]domain.ChannelStatsTopInviter{{UserID: 22, Invitations: 5}})
 	updateRollup(previousStart, domain.ChannelStatsDay{
 		Date: previousStart, Members: 5, Messages: 6, Reactions: 8,
-	}, domain.StatsPercentValue{Part: 5, Total: 6})
+	}, domain.StatsPercentValue{Part: 5, Total: 6}, nil, nil)
 	sentinel, err := channels.GetChannelStats(ctx, domain.ChannelStatsRequest{
 		ViewerUserID: owner.ID, ChannelID: channelID, Period: period,
 	})
@@ -406,7 +438,9 @@ WHERE channel_id = $1 AND day = $2`, channelID, day, string(raw)); err != nil {
 		sentinel.Messages.Current != 13 || sentinel.Messages.Previous != 6 ||
 		sentinel.ReactionsPerPost.Current != 17.0/13.0 || sentinel.ReactionsPerPost.Previous != 8.0/6.0 ||
 		sentinel.EnabledNotifications.Part != 7 || sentinel.EnabledNotifications.Total != 11 ||
-		!sentinel.MuteHistoryComplete {
+		!sentinel.MuteHistoryComplete ||
+		len(sentinel.TopAdmins) != 1 || sentinel.TopAdmins[0] != (domain.ChannelStatsTopAdmin{UserID: 21, Deleted: 4}) ||
+		len(sentinel.TopInviters) != 1 || sentinel.TopInviters[0] != (domain.ChannelStatsTopInviter{UserID: 22, Invitations: 5}) {
 		t.Fatalf("sentinel period stats = %+v", sentinel)
 	}
 }

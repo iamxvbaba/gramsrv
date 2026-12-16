@@ -66,10 +66,11 @@ mute list is exposed.
   serve day series, `TopHours`, and `Weekdays` from rollups. When current and
   previous aligned periods are fully covered, additive period aggregates
   (`Members`, `Messages`, `ReactionsPerPost`) and the notification snapshot are
-  served from rollups; reaction-total, notification-history metadata,
-  notification-state, and (when complete) membership-replay queries are
-  skipped. Languages are then aggregated directly from the active membership
-  ledger in SQL.
+  served from rollups, together with complete per-day `TopAdmins`/`TopInviters`
+  actor counters; reaction-total, notification-history metadata,
+  notification-state, actor-list, and (when complete) membership-replay queries
+  are skipped. Languages are then aggregated directly from the active
+  membership ledger in SQL.
 - Async graph reloads use the shared bounded-TTL `stats_graph_cache`, keyed by
   the signed token claim and still revalidating ownership/channel access before
   a cache hit. Set the same `TELESRV_STATS_TOKEN_SECRET` on every instance so
@@ -83,8 +84,10 @@ mute list is exposed.
 
 - `IvInteractionsGraph` returns `GRAPH_NOT_AVAILABLE`: the server does not
   implement Instant View telemetry, so zero-valued data is not fabricated.
-- Remaining distinct/cohort period metrics and top/recent lists use bounded
-  direct queries; they are not all materialized in daily rollups.
+- Remaining distinct/cohort period metrics, top posters, and recent lists use
+  bounded direct queries; they are not all materialized in daily rollups
+  because distinct-across-days identities and live interaction/cohort counters
+  cannot be snapshotted exactly without per-user sets or stale counters.
 - Historical dimensions that were never recorded (pre-ledger membership churn,
   overwritten poll re-votes/retractions, legacy view/invite sources, and
   notification state before history start) are not guessed.

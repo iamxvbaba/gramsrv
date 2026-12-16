@@ -200,8 +200,11 @@ point-in-time baseline, and the method-gap guard test in
   reaction-total, notification-history metadata, notification-state, and
   membership-replay queries when the rollup notification snapshot and mute
   history are complete; languages are then aggregated directly from the active
-  membership ledger in SQL instead of materializing every member ID. Distinct/
-  cohort period metrics, top/recent lists, partial boundary days, and
+  membership ledger in SQL instead of materializing every member ID. Rollup
+  days also snapshot complete per-day `TopAdmins`/`TopInviters` actor counters
+  (bounded by channel admin/inviter sets), so aligned periods aggregate those
+  top lists from rollups and skip the direct actor queries too. Distinct/cohort
+  period metrics, top-poster/recent lists, partial boundary days, and
   unavailable rollup days still use bounded direct queries.
   Stats-only history retention is bounded by `TELESRV_STATS_RETENTION`
   (`62d..365d`, default 90 days): the retention worker prunes old
@@ -792,9 +795,10 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 > migration `20261203040030`) are written by a lease-protected worker/backfill
 > path and overlaid for complete UTC-day buckets in both stores; fully-covered
 > day-aligned PostgreSQL reads skip direct day-bucket queries, and fully-covered
-> current+previous aligned periods also serve additive period aggregates and
-> notification snapshots from rollups while skipping reaction-total and
-> notification-history/state queries. Stats-only retention is bounded by
+> current+previous aligned periods also serve additive period aggregates,
+> notification snapshots, and complete `TopAdmins`/`TopInviters` actor counters
+> from rollups while skipping reaction-total, notification-history/state, and
+> actor-list queries. Stats-only retention is bounded by
 > `TELESRV_STATS_RETENTION` (default 90 days) for old rollups, expired rollup
 > leases, and poll vote events; product source tables are intentionally left to
 > their owning feature retention rules. `EnabledNotifications` now replays
@@ -840,8 +844,8 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 | `ActionsGraph` | Stacked bar of daily deleted/edited messages and blocked/kicked users from `channel_admin_log_events` (indexed by channel/date/actor/type) | Deleted/edited messages and blocked/kicked users per day from admin log or stats events | A/B (implemented 2026-12-16) |
 | `TopHoursGraph` / `WeekdaysGraph` | Bar graphs of UTC message activity by hour and weekday, rollup-backed for covered aligned periods | Activity by hour and weekday (defined event metric) | A (implemented 2026-12-16) |
 | `TopPosters` | Bounded top N by messages with UTF-8 character average | Keep; ensure UTF-8 char average and bounded top N | A (implemented 2026-12-16) |
-| `TopAdmins` | Deleted/kicked/banned counts per admin over period from indexed admin-log actor/events | Deleted/kicked/banned counts per admin over period from admin-log actor/events | A/B (implemented 2026-12-16) |
-| `TopInviters` | Invitations per inviter over period from durable `channel_member_events` join ledger (admin adds, invite-link creators, join-request creators; self-joins excluded) | Invitations per inviter over period from join/invite event history | A/B (implemented 2026-12-16) |
+| `TopAdmins` | Deleted/kicked/banned counts per admin over period from indexed admin-log actor/events; complete per-day actor counters are also materialized in rollups and aggregated for covered aligned periods | Deleted/kicked/banned counts per admin over period from admin-log actor/events | A/B (implemented 2026-12-16) |
+| `TopInviters` | Invitations per inviter over period from durable `channel_member_events` join ledger (admin adds, invite-link creators, join-request creators; self-joins excluded); complete per-day counters are rollup-backed for covered aligned periods | Invitations per inviter over period from join/invite event history | A/B (implemented 2026-12-16) |
 | `Users` | Hydrated for all referenced posters, admins, and inviters | Hydrate all referenced users (posters, admins, inviters) | A (implemented 2026-12-16) |
 
 #### Message, story, poll stats
@@ -864,7 +868,7 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 | Dark theme | Light/dark palette selection based on the `dark` flag and signed token bit | Palette selection based on `dark` flag | A (implemented 2026-12-16) |
 | `loadAsyncGraph` / `zoom_token` | Signed/bounded token encoding query parameters + zoom `X`, ownership/channel checks on every load, and a shared bounded-TTL `stats_graph_cache` result cache (`TELESRV_STATS_TOKEN_SECRET` enables cross-instance token validation; expired entries reclaimed by retention) | Signed/bounded token, validated ownership, DB-backed bounded cache; `statsGraphAsync` only if generation becomes asynchronous | B (implemented 2026-12-16) |
 | Period/zoom bounds | Official fixed 7-day window with equal previous period; max 31-day domain horizon; signed/expiring zoom tokens bound reloads to one UTC day and reject out-of-range/tampered/foreign/expired loads | Client-compatible period/zoom with bounded horizon and query budgets | A/B (implemented 2026-12-16) |
-| Large-channel scaling | Complete UTC-day buckets are served from `channel_stats_daily` rollups written by a lease-protected worker/explicit backfill; fully-covered day-aligned PostgreSQL periods skip direct day-bucket queries, and fully-covered current+previous aligned periods serve additive period aggregates (`Members`, `Messages`, `ReactionsPerPost`) plus the rollup notification snapshot from both stores while skipping reaction-total, notification-history metadata, notification-state, and (when snapshot+mute metadata are complete) membership-replay queries, with languages aggregated from the active ledger in SQL (verified by query-count delta). Distinct/cohort period metrics, top/recent lists, and partial boundary days still run bounded direct queries | Remaining cohort/distinct/top/recent period-level metrics and broader large-channel load/query budgets | B (day + additive-period fast path implemented 2026-12-16; partial) |
+| Large-channel scaling | Complete UTC-day buckets are served from `channel_stats_daily` rollups written by a lease-protected worker/explicit backfill; fully-covered day-aligned PostgreSQL periods skip direct day-bucket queries, and fully-covered current+previous aligned periods serve additive period aggregates (`Members`, `Messages`, `ReactionsPerPost`), the rollup notification snapshot, and complete `TopAdmins`/`TopInviters` actor counters from both stores while skipping reaction-total, notification-history metadata, notification-state, actor-list, and (when snapshot+mute metadata are complete) membership-replay queries, with languages aggregated from the active ledger in SQL (verified by query-count delta). Distinct/cohort period metrics, top-poster/recent lists, and partial boundary days still run bounded direct queries | Remaining cohort/distinct/top-poster/recent period-level metrics and broader large-channel load/query budgets | B (day + additive/actor-period fast path implemented 2026-12-16; partial) |
 | Retention/backfill | Explicit `RefreshChannelStatsRollups` backfill + worker refresh of recent days; async graph cache cleanup wired; `TELESRV_STATS_RETENTION` (`62d..365d`, default 90 days) drives bounded retention-worker cleanup of old `channel_stats_daily` rollups, expired `channel_stats_rollup_leases`, and old `poll_vote_events`; product source tables remain under owning feature retention rules | Stats-only horizon and safe bounded pruning (backfill API and cleanup implemented 2026-12-16) | B/C (implemented 2026-12-16) |
 
 ### 2.3 Required data model and telemetry changes (Stats-B)

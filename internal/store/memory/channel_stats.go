@@ -10,10 +10,10 @@ import (
 )
 
 func (s *ChannelStore) GetChannelStats(ctx context.Context, req domain.ChannelStatsRequest) (domain.ChannelStats, error) {
-	return s.getChannelStats(ctx, req, true)
+	return s.getChannelStats(ctx, req, true, false)
 }
 
-func (s *ChannelStore) getChannelStats(ctx context.Context, req domain.ChannelStatsRequest, applyRollups bool) (domain.ChannelStats, error) {
+func (s *ChannelStore) getChannelStats(ctx context.Context, req domain.ChannelStatsRequest, applyRollups bool, fullActorLists bool) (domain.ChannelStats, error) {
 	if req.ViewerUserID == 0 || req.ChannelID == 0 || !req.Period.Valid() {
 		return domain.ChannelStats{}, domain.ErrChannelInvalid
 	}
@@ -285,7 +285,7 @@ func (s *ChannelStore) getChannelStats(ctx context.Context, req domain.ChannelSt
 		}
 		return stats.TopAdmins[i].UserID < stats.TopAdmins[j].UserID
 	})
-	if len(stats.TopAdmins) > domain.MaxChannelStatsTopAdmins {
+	if !fullActorLists && len(stats.TopAdmins) > domain.MaxChannelStatsTopAdmins {
 		stats.TopAdmins = stats.TopAdmins[:domain.MaxChannelStatsTopAdmins]
 	}
 	for userID, count := range inviters {
@@ -297,7 +297,7 @@ func (s *ChannelStore) getChannelStats(ctx context.Context, req domain.ChannelSt
 		}
 		return stats.TopInviters[i].UserID < stats.TopInviters[j].UserID
 	})
-	if len(stats.TopInviters) > domain.MaxChannelStatsTopInviters {
+	if !fullActorLists && len(stats.TopInviters) > domain.MaxChannelStatsTopInviters {
 		stats.TopInviters = stats.TopInviters[:domain.MaxChannelStatsTopInviters]
 	}
 
