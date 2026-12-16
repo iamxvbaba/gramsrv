@@ -83,7 +83,12 @@ point-in-time baseline, and the method-gap guard test in
   preserving position with document-state persistence), and
   `stickers.setStickerSetThumb` (normal document thumbnails and custom-emoji
   selection) with persisted `documentAttributeSticker.mask_coords` fields and
-  set/update document round-trips.
+  set/update document round-trips; rich-message AI helpers
+  `messages.composeRichMessageWithAI`, `messages.summarizeText`, and
+  `messages.translateRichMessage` over the existing AI compose/translation
+  services (blocks/HTML/Markdown flatten to plain text for the provider, and
+  results return a plain paragraph `richMessage` or `textWithEntities`; message
+  IDs are resolved for private chats and channels).
 - **Stage 2 Stats-A**: channel statistics existing-data and graph
   infrastructure: graph emitter supports line/bar/stacked-bar/pie with
   light/dark palettes and signed bounded zoom tokens (`stats.loadAsyncGraph`

@@ -412,6 +412,7 @@ func New(cfg Config, deps Deps, log *zap.Logger, clk clock.Clock) *Router {
 	r.registerStats(d)
 	r.registerPremium(d)
 	r.registerAiCompose(d)
+	r.registerRichAIHandlers(d)
 	r.registerBots(d)
 	r.registerWidgets(d)
 	r.registerFragment(d)
