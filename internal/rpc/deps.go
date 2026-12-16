@@ -1045,6 +1045,9 @@ type FilesService interface {
 	AddStickerToSet(ctx context.Context, actorUserID int64, ref domain.StickerSetRef, item domain.StickerSetItemInput) (domain.StickerSet, []domain.Document, error)
 	RemoveStickerFromSet(ctx context.Context, actorUserID int64, documentID int64, accessHash int64) (domain.StickerSet, []domain.Document, error)
 	ChangeStickerPosition(ctx context.Context, actorUserID int64, documentID int64, accessHash int64, position int) (domain.StickerSet, []domain.Document, error)
+	ChangeSticker(ctx context.Context, actorUserID int64, documentID int64, accessHash int64, change domain.StickerChange) (domain.StickerSet, []domain.Document, error)
+	ReplaceSticker(ctx context.Context, actorUserID int64, documentID int64, accessHash int64, item domain.StickerSetItemInput) (domain.StickerSet, []domain.Document, error)
+	SetStickerSetThumb(ctx context.Context, actorUserID int64, ref domain.StickerSetRef, update domain.StickerSetThumbUpdate) (domain.StickerSet, []domain.Document, error)
 	RenameStickerSet(ctx context.Context, actorUserID int64, ref domain.StickerSetRef, title string) (domain.StickerSet, []domain.Document, error)
 	DeleteStickerSet(ctx context.Context, actorUserID int64, ref domain.StickerSetRef) (domain.StickerSetKind, error)
 	// Avatar (profile photo) and message media assembly.

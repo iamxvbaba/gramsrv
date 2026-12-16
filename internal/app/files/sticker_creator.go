@@ -168,6 +168,10 @@ func (s *Service) createStickerSet(ctx context.Context, req domain.CreateSticker
 		if err != nil {
 			return domain.StickerSet{}, nil, err
 		}
+		doc, err = applyStickerMaskCoords(doc, set, item.MaskCoords)
+		if err != nil {
+			return domain.StickerSet{}, nil, err
+		}
 		set.DocumentIDs = append(set.DocumentIDs, doc.ID)
 		set.Packs = addDocumentToStickerPacks(set.Packs, item.Emoji, doc.ID)
 		set.Keywords = upsertStickerKeywords(set.Keywords, parseStickerKeywords(doc.ID, item.Keywords))

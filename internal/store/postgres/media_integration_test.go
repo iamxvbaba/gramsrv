@@ -529,3 +529,78 @@ func TestMediaStoreAvatarSeedConcurrencySerialized(t *testing.T) {
 		t.Fatalf("expected exactly 1 bound profile_photos row (no orphan), got %d", totalRows)
 	}
 }
+
+func TestMediaStoreStickerSetUpdateAndMaskCoordsRoundTripPostgres(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	s := NewMediaStore(pool)
+
+	const docA = int64(9100000000000000801)
+	const docB = int64(9100000000000000802)
+	const setID = int64(9100000000000000803)
+	const shortName = "telesrv_test_mask_set_9100000000000000803"
+	cleanup := func() {
+		_, _ = pool.Exec(context.Background(), "DELETE FROM sticker_sets WHERE id = $1 OR short_name = $2", setID, shortName)
+		_, _ = pool.Exec(context.Background(), "DELETE FROM documents WHERE id = ANY($1::bigint[])", []int64{docA, docB})
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+
+	mask := &domain.StickerMaskCoords{N: 2, X: 0.25, Y: -0.5, Zoom: 1.5}
+	if err := s.CreateStickerSet(ctx, domain.StickerSet{
+		ID: setID, AccessHash: 81, ShortName: shortName, Title: "Mask Set", Count: 2,
+		Kind: domain.StickerSetKindMasks, Masks: true, CreatorUserID: 123,
+		DocumentIDs: []int64{docA, docB},
+		Packs:       []domain.StickerPack{{Emoticon: "a", DocumentIDs: []int64{docA}}, {Emoticon: "b", DocumentIDs: []int64{docB}}},
+	}, []domain.Document{
+		{ID: docA, AccessHash: 801, DCID: 2, Attributes: []domain.DocumentAttribute{{Kind: domain.DocAttrSticker, Mask: true, Alt: "a", MaskCoords: mask, StickerSetID: setID, StickerSetAccessHash: 81}}},
+		{ID: docB, AccessHash: 802, DCID: 2, Attributes: []domain.DocumentAttribute{{Kind: domain.DocAttrSticker, Mask: true, Alt: "b", StickerSetID: setID, StickerSetAccessHash: 81}}},
+	}); err != nil {
+		t.Fatalf("create sticker set: %v", err)
+	}
+
+	updatedMask := &domain.StickerMaskCoords{N: 3, X: 0.5, Y: 0.75, Zoom: 2}
+	err := s.UpdateStickerSet(ctx, domain.StickerSet{
+		ID: setID, AccessHash: 81, ShortName: shortName, Title: "Mask Set Updated", Count: 1,
+		Kind: domain.StickerSetKindMasks, Masks: true, CreatorUserID: 123,
+		DocumentIDs:     []int64{docA},
+		Packs:           []domain.StickerPack{{Emoticon: "c", DocumentIDs: []int64{docA}}},
+		Keywords:        []domain.StickerKeyword{{DocumentID: docA, Keywords: []string{"mask", "face"}}},
+		ThumbDocumentID: docA, ThumbDCID: 2, ThumbVersion: 1,
+		Thumbs: []domain.PhotoSize{{Kind: domain.PhotoSizeKindPath, Type: "j", Bytes: []byte{7, 8}}},
+	}, []domain.Document{
+		{ID: docA, AccessHash: 801, DCID: 2, Attributes: []domain.DocumentAttribute{{Kind: domain.DocAttrSticker, Mask: true, Alt: "c", MaskCoords: updatedMask, StickerSetID: setID, StickerSetAccessHash: 81}}},
+		{ID: docB, AccessHash: 802, DCID: 2, Attributes: []domain.DocumentAttribute{{Kind: domain.DocAttrSticker, Alt: "b"}}},
+	})
+	if err != nil {
+		t.Fatalf("update sticker set: %v", err)
+	}
+	set, ok, err := s.GetStickerSetByID(ctx, setID)
+	if err != nil || !ok {
+		t.Fatalf("get updated set: ok=%v err=%v", ok, err)
+	}
+	if set.Title != "Mask Set Updated" || set.Count != 1 || len(set.DocumentIDs) != 1 || set.DocumentIDs[0] != docA {
+		t.Fatalf("updated set mismatch: %+v", set)
+	}
+	if len(set.Packs) != 1 || set.Packs[0].Emoticon != "c" || len(set.Keywords) != 1 || len(set.Keywords[0].Keywords) != 2 {
+		t.Fatalf("updated packs/keywords = %+v / %+v", set.Packs, set.Keywords)
+	}
+	if set.ThumbDocumentID != docA || set.ThumbDCID != 2 || set.ThumbVersion != 1 || len(set.Thumbs) != 1 || len(set.Thumbs[0].Bytes) != 2 {
+		t.Fatalf("updated thumb = id:%d dc:%d v:%d thumbs:%+v", set.ThumbDocumentID, set.ThumbDCID, set.ThumbVersion, set.Thumbs)
+	}
+	docs, err := s.GetDocuments(ctx, []int64{docA, docB})
+	if err != nil || len(docs) != 2 {
+		t.Fatalf("get updated docs: n=%d err=%v", len(docs), err)
+	}
+	byID := map[int64]domain.Document{}
+	for _, doc := range docs {
+		byID[doc.ID] = doc
+	}
+	attr := byID[docA].Attributes[0]
+	if attr.Alt != "c" || attr.MaskCoords == nil || *attr.MaskCoords != *updatedMask {
+		t.Fatalf("updated mask doc attributes = %+v", attr)
+	}
+	if id, hash, ok := byID[docB].StickerSetRef(); ok || id != 0 || hash != 0 {
+		t.Fatalf("detached doc still references set: %d/%d/%v", id, hash, ok)
+	}
+}

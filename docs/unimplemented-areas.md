@@ -78,7 +78,12 @@ point-in-time baseline, and the method-gap guard test in
   (author-filtered sent media across private chats and joined
   channels/supergroups with shared-media filters, no pagination, max 100);
   `messages.getPersonalChannelHistory` (bounded history of a user's visible
-  profile personal channel).
+  profile personal channel); `stickers.changeSticker` (emoji, keywords, mask
+  coordinates), `stickers.replaceSticker` (in-place document replacement
+  preserving position with document-state persistence), and
+  `stickers.setStickerSetThumb` (normal document thumbnails and custom-emoji
+  selection) with persisted `documentAttributeSticker.mask_coords` fields and
+  set/update document round-trips.
 - **Stage 2 Stats-A**: channel statistics existing-data and graph
   infrastructure: graph emitter supports line/bar/stacked-bar/pie with
   light/dark palettes and signed bounded zoom tokens (`stats.loadAsyncGraph`

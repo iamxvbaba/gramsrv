@@ -534,11 +534,15 @@ func tgDocumentAttributes(mimeType string, attrs []domain.DocumentAttribute) []t
 			}
 			out = append(out, &tg.DocumentAttributeAnimated{})
 		case domain.DocAttrSticker:
-			out = append(out, &tg.DocumentAttributeSticker{
+			sticker := &tg.DocumentAttributeSticker{
 				Mask:       a.Mask,
 				Alt:        a.Alt,
 				Stickerset: tgInputStickerSetFromIDs(a.StickerSetID, a.StickerSetAccessHash),
-			})
+			}
+			if a.MaskCoords != nil {
+				sticker.SetMaskCoords(tg.MaskCoords{N: a.MaskCoords.N, X: a.MaskCoords.X, Y: a.MaskCoords.Y, Zoom: a.MaskCoords.Zoom})
+			}
+			out = append(out, sticker)
 		case domain.DocAttrVideo:
 			video := &tg.DocumentAttributeVideo{
 				RoundMessage:      a.RoundMessage,

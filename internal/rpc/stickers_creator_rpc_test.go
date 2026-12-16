@@ -245,6 +245,145 @@ func TestStickersManageCreatedStickerSetRejectsNonCreator(t *testing.T) {
 	}
 }
 
+func TestStickersChangeReplaceAndThumbRPCs(t *testing.T) {
+	r, files, _, sessions := stickerCreatorRouter(t)
+	files.docs[103] = domain.Document{ID: 103, AccessHash: 13, Attributes: []domain.DocumentAttribute{{Kind: domain.DocAttrSticker}}}
+	files.docs[301] = domain.Document{
+		ID: 301, AccessHash: 301, DCID: 2,
+		Thumbs: []domain.PhotoSize{{Kind: domain.PhotoSizeKindPath, Type: "j", Bytes: []byte{1}}},
+	}
+	files.docs[501] = domain.Document{ID: 501, AccessHash: 51, Attributes: []domain.DocumentAttribute{{Kind: domain.DocAttrCustomEmoji}}}
+	files.docs[502] = domain.Document{ID: 502, AccessHash: 52, Attributes: []domain.DocumentAttribute{{Kind: domain.DocAttrCustomEmoji}}}
+	ctx := WithUserID(context.Background(), 1000000001)
+
+	created, err := r.onStickersCreateStickerSet(ctx, &tg.StickersCreateStickerSetRequest{
+		UserID:    &tg.InputUserSelf{},
+		Title:     "Fresh Pack",
+		ShortName: "fresh_pack",
+		Stickers: []tg.InputStickerSetItem{
+			{Document: &tg.InputDocument{ID: 101, AccessHash: 11}, Emoji: "a"},
+			{Document: &tg.InputDocument{ID: 102, AccessHash: 12}, Emoji: "b"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create sticker set: %v", err)
+	}
+	createdFull := created.(*tg.MessagesStickerSet)
+	oldHash := createdFull.Set.Hash
+	setInput := &tg.InputStickerSetID{ID: createdFull.Set.ID, AccessHash: createdFull.Set.AccessHash}
+
+	change := &tg.StickersChangeStickerRequest{Sticker: &tg.InputDocument{ID: 101, AccessHash: 11}}
+	change.SetEmoji("c")
+	change.SetKeywords("one, two")
+	changed, err := r.onStickersChangeSticker(ctx, change)
+	if err != nil {
+		t.Fatalf("change sticker: %v", err)
+	}
+	changedFull := changed.(*tg.MessagesStickerSet)
+	if changedFull.Set.Hash == oldHash {
+		t.Fatalf("change sticker hash unchanged")
+	}
+	if len(changedFull.Packs) != 2 || changedFull.Packs[0].Emoticon != "b" || changedFull.Packs[1].Emoticon != "c" {
+		t.Fatalf("packs after change = %+v", changedFull.Packs)
+	}
+	if len(changedFull.Keywords) != 1 || len(changedFull.Keywords[0].Keyword) != 2 {
+		t.Fatalf("keywords after change = %+v", changedFull.Keywords)
+	}
+	firstDoc := changedFull.Documents[0].(*tg.Document)
+	stickerAttr, ok := firstDoc.Attributes[0].(*tg.DocumentAttributeSticker)
+	if !ok || stickerAttr.Alt != "c" {
+		t.Fatalf("document attribute after change = %+v", firstDoc.Attributes)
+	}
+	assertStickerSetsUpdate(t, sessions.lastUserPush(), domain.StickerSetKindStickers, nil)
+
+	badMask := &tg.StickersChangeStickerRequest{Sticker: &tg.InputDocument{ID: 101, AccessHash: 11}}
+	badMask.SetMaskCoords(tg.MaskCoords{N: 1, Zoom: 1})
+	if out, err := r.onStickersChangeSticker(ctx, badMask); out != nil || !tgerr.Is(err, "STICKER_MASK_COORDS_INVALID") {
+		t.Fatalf("mask coords on normal set = %T %v, want STICKER_MASK_COORDS_INVALID", out, err)
+	}
+
+	replaced, err := r.onStickersReplaceSticker(ctx, &tg.StickersReplaceStickerRequest{
+		Sticker: &tg.InputDocument{ID: 101, AccessHash: 11},
+		NewSticker: tg.InputStickerSetItem{
+			Document: &tg.InputDocument{ID: 103, AccessHash: 13},
+			Emoji:    "d",
+			Keywords: "fresh",
+		},
+	})
+	if err != nil {
+		t.Fatalf("replace sticker: %v", err)
+	}
+	replacedFull := replaced.(*tg.MessagesStickerSet)
+	if len(replacedFull.Documents) != 2 || tgDocumentID(replacedFull.Documents[0]) != 103 || tgDocumentID(replacedFull.Documents[1]) != 102 {
+		t.Fatalf("documents after replace = %+v", replacedFull.Documents)
+	}
+	if len(replacedFull.Packs) != 2 || replacedFull.Packs[1].Emoticon != "d" {
+		t.Fatalf("packs after replace = %+v", replacedFull.Packs)
+	}
+	if len(replacedFull.Keywords) != 1 || replacedFull.Keywords[0].DocumentID != 103 {
+		t.Fatalf("keywords after replace = %+v", replacedFull.Keywords)
+	}
+
+	thumbReq := &tg.StickersSetStickerSetThumbRequest{Stickerset: setInput}
+	thumbReq.SetThumb(&tg.InputDocument{ID: 301, AccessHash: 301})
+	thumbed, err := r.onStickersSetStickerSetThumb(ctx, thumbReq)
+	if err != nil {
+		t.Fatalf("set sticker set thumb: %v", err)
+	}
+	thumbedFull := thumbed.(*tg.MessagesStickerSet)
+	if id, ok := thumbedFull.Set.GetThumbDocumentID(); !ok || id != 301 {
+		t.Fatalf("thumb document id = %d/%v, want 301", id, ok)
+	}
+	if len(thumbedFull.Set.Thumbs) != 1 {
+		t.Fatalf("thumb payload = %+v, want one path size", thumbedFull.Set.Thumbs)
+	}
+	cleared, err := r.onStickersSetStickerSetThumb(ctx, &tg.StickersSetStickerSetThumbRequest{Stickerset: setInput})
+	if err != nil {
+		t.Fatalf("clear sticker set thumb: %v", err)
+	}
+	if id, ok := cleared.(*tg.MessagesStickerSet).Set.GetThumbDocumentID(); ok || id != 0 {
+		t.Fatalf("cleared thumb document id = %d/%v, want absent", id, ok)
+	}
+
+	emojiCreated, err := r.onStickersCreateStickerSet(ctx, &tg.StickersCreateStickerSetRequest{
+		UserID:    &tg.InputUserSelf{},
+		Title:     "Emoji Pack",
+		ShortName: "emoji_pack",
+		Emojis:    true,
+		Stickers: []tg.InputStickerSetItem{
+			{Document: &tg.InputDocument{ID: 501, AccessHash: 51}, Emoji: "x"},
+			{Document: &tg.InputDocument{ID: 502, AccessHash: 52}, Emoji: "y"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create emoji sticker set: %v", err)
+	}
+	emojiSetInput := &tg.InputStickerSetID{ID: emojiCreated.(*tg.MessagesStickerSet).Set.ID, AccessHash: emojiCreated.(*tg.MessagesStickerSet).Set.AccessHash}
+	emojiReq := &tg.StickersSetStickerSetThumbRequest{Stickerset: emojiSetInput}
+	emojiReq.SetThumbDocumentID(502)
+	emojiThumb, err := r.onStickersSetStickerSetThumb(ctx, emojiReq)
+	if err != nil {
+		t.Fatalf("select custom emoji thumb: %v (set=%+v flags=%v)", err, emojiCreated, emojiReq.Flags)
+	}
+	if id, ok := emojiThumb.(*tg.MessagesStickerSet).Set.GetThumbDocumentID(); !ok || id != 502 {
+		t.Fatalf("custom emoji thumb id = %d/%v, want 502", id, ok)
+	}
+	fallbackReq := &tg.StickersSetStickerSetThumbRequest{Stickerset: emojiSetInput}
+	fallbackReq.SetThumbDocumentID(0)
+	fallback, err := r.onStickersSetStickerSetThumb(ctx, fallbackReq)
+	if err != nil {
+		t.Fatalf("fallback custom emoji thumb: %v", err)
+	}
+	if id, ok := fallback.(*tg.MessagesStickerSet).Set.GetThumbDocumentID(); !ok || id != 501 {
+		t.Fatalf("fallback custom emoji thumb id = %d/%v, want 501", id, ok)
+	}
+	badEmojiReq := &tg.StickersSetStickerSetThumbRequest{Stickerset: emojiSetInput}
+	badEmojiReq.SetThumb(&tg.InputDocument{ID: 301, AccessHash: 301})
+	if out, err := r.onStickersSetStickerSetThumb(ctx, badEmojiReq); out != nil || !tgerr.Is(err, "PACK_TYPE_INVALID") {
+		t.Fatalf("normal thumb on emoji set = %T %v, want PACK_TYPE_INVALID", out, err)
+	}
+}
+
 func tgDocumentID(doc tg.DocumentClass) int64 {
 	if d, ok := doc.(*tg.Document); ok && d != nil {
 		return d.ID

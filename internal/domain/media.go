@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"math"
 	"path/filepath"
 	"strings"
 	"time"
@@ -229,6 +230,31 @@ const (
 	DocAttrCustomEmoji DocumentAttributeKind = "custom_emoji"
 )
 
+// StickerMaskCoords is the protocol-neutral mask placement of a mask sticker.
+// N selects the face part, X/Y shift by mask-scaled face widths, Zoom scales
+// the mask relative to the face.
+type StickerMaskCoords struct {
+	N    int     `json:"n"`
+	X    float64 `json:"x"`
+	Y    float64 `json:"y"`
+	Zoom float64 `json:"zoom"`
+}
+
+// Valid reports whether the coordinates are finite and within the bounded
+// mask placement range accepted by clients.
+func (c StickerMaskCoords) Valid() bool {
+	if c.N < 0 || c.N > 4 || c.Zoom <= 0 || c.Zoom > 100 {
+		return false
+	}
+	if math.IsNaN(c.X) || math.IsInf(c.X, 0) || math.IsNaN(c.Y) || math.IsInf(c.Y, 0) {
+		return false
+	}
+	if math.IsNaN(c.Zoom) || math.IsInf(c.Zoom, 0) {
+		return false
+	}
+	return c.X >= -100 && c.X <= 100 && c.Y >= -100 && c.Y <= 100
+}
+
 // DocumentAttribute is the union of the TL DocumentAttribute variants used on the main path.
 type DocumentAttribute struct {
 	Kind DocumentAttributeKind `json:"kind"`
@@ -238,12 +264,13 @@ type DocumentAttribute struct {
 	H int `json:"h,omitempty"`
 
 	// sticker / custom_emoji
-	Alt                  string `json:"alt,omitempty"`
-	Mask                 bool   `json:"mask,omitempty"`
-	StickerSetID         int64  `json:"sticker_set_id,omitempty"`
-	StickerSetAccessHash int64  `json:"sticker_set_access_hash,omitempty"`
-	Free                 bool   `json:"free,omitempty"`       // custom_emoji
-	TextColor            bool   `json:"text_color,omitempty"` // custom_emoji
+	Alt                  string             `json:"alt,omitempty"`
+	Mask                 bool               `json:"mask,omitempty"`
+	MaskCoords           *StickerMaskCoords `json:"mask_coords,omitempty"`
+	StickerSetID         int64              `json:"sticker_set_id,omitempty"`
+	StickerSetAccessHash int64              `json:"sticker_set_access_hash,omitempty"`
+	Free                 bool               `json:"free,omitempty"`       // custom_emoji
+	TextColor            bool               `json:"text_color,omitempty"` // custom_emoji
 
 	// video
 	Duration          float64 `json:"duration,omitempty"`
@@ -1030,6 +1057,27 @@ type StickerSetItemInput struct {
 	DocumentAccessHash int64
 	Emoji              string
 	Keywords           string
+	MaskCoords         *StickerMaskCoords
+}
+
+// StickerChange is the partial update of stickers.changeSticker. Nil fields
+// leave the existing sticker property untouched.
+type StickerChange struct {
+	Emoji      *string
+	Keywords   *string
+	MaskCoords *StickerMaskCoords
+}
+
+// StickerSetThumbUpdate is the parsed stickers.setStickerSetThumb request.
+// HasThumb means the normal-sticker InputDocument thumbnail was supplied;
+// HasCustomEmojiDocumentID means the custom-emoji selection field was supplied
+// (zero selects the first emoji in the set).
+type StickerSetThumbUpdate struct {
+	ThumbDocumentID          int64
+	ThumbAccessHash          int64
+	HasThumb                 bool
+	CustomEmojiDocumentID    int64
+	HasCustomEmojiDocumentID bool
 }
 
 type CreateStickerSetRequest struct {

@@ -226,17 +226,28 @@ func (f *fakeFiles) CreateStickerSet(_ context.Context, req domain.CreateSticker
 		if item.Keywords != "" {
 			keywords = append(keywords, domain.StickerKeyword{DocumentID: item.DocumentID, Keywords: []string{strings.TrimSpace(item.Keywords)}})
 		}
-		doc.Attributes = []domain.DocumentAttribute{{Kind: domain.DocAttrSticker, Alt: item.Emoji, StickerSetID: 9000, StickerSetAccessHash: 9001}}
+		doc.Attributes = []domain.DocumentAttribute{{Kind: domain.DocAttrSticker, Alt: item.Emoji, Mask: kind == domain.StickerSetKindMasks, StickerSetID: 9000, StickerSetAccessHash: 9001}}
 		if kind == domain.StickerSetKindEmoji {
 			doc.Attributes[0].Kind = domain.DocAttrCustomEmoji
 			doc.Attributes[0].TextColor = req.TextColor
 		}
+		if item.MaskCoords != nil {
+			if kind != domain.StickerSetKindMasks || !item.MaskCoords.Valid() {
+				return domain.StickerSet{}, nil, domain.ErrStickerSetMaskCoordsInvalid
+			}
+			copied := *item.MaskCoords
+			doc.Attributes[0].MaskCoords = &copied
+		}
 		f.docs[item.DocumentID] = doc
 		docs = append(docs, doc)
 	}
+	totalSets := 0
+	for _, sets := range f.sets {
+		totalSets += len(sets)
+	}
 	set := domain.StickerSet{
-		ID:            9000 + int64(len(f.sets[kind])),
-		AccessHash:    9001 + int64(len(f.sets[kind])),
+		ID:            9000 + int64(totalSets),
+		AccessHash:    9001 + int64(totalSets),
 		ShortName:     shortName,
 		Title:         req.Title,
 		Kind:          kind,
@@ -246,7 +257,7 @@ func (f *fakeFiles) CreateStickerSet(_ context.Context, req domain.CreateSticker
 		Creator:       true,
 		CreatorUserID: req.CreatorUserID,
 		Count:         len(docIDs),
-		Hash:          77 + len(f.sets[kind]),
+		Hash:          77 + totalSets,
 		DocumentIDs:   docIDs,
 		Packs:         packs,
 		Keywords:      keywords,
@@ -304,6 +315,12 @@ func (f *fakeFiles) AddStickerToSet(_ context.Context, actorUserID int64, ref do
 		return domain.StickerSet{}, nil, domain.ErrStickerSetEmojiInvalid
 	}
 	doc = fakeAttachStickerSet(doc, set, emoji)
+	if item.MaskCoords != nil {
+		if (set.Kind != domain.StickerSetKindMasks && !set.Masks) || !item.MaskCoords.Valid() {
+			return domain.StickerSet{}, nil, domain.ErrStickerSetMaskCoordsInvalid
+		}
+		doc = fakeSetStickerMaskCoords(doc, item.MaskCoords)
+	}
 	f.docs[doc.ID] = doc
 	set.DocumentIDs = append(set.DocumentIDs, doc.ID)
 	set.Count = len(set.DocumentIDs)
@@ -374,6 +391,218 @@ func (f *fakeFiles) ChangeStickerPosition(_ context.Context, actorUserID int64, 
 	set.Hash++
 	f.sets[kind][idx] = set
 	return set, f.fakeStickerSetDocs(set), nil
+}
+
+func (f *fakeFiles) ChangeSticker(_ context.Context, actorUserID int64, documentID int64, accessHash int64, change domain.StickerChange) (domain.StickerSet, []domain.Document, error) {
+	doc, ok := f.docs[documentID]
+	if !ok || doc.AccessHash != accessHash || !doc.IsStickerLike() {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetFileInvalid
+	}
+	setID, setAccessHash, ok := doc.StickerSetRef()
+	if !ok {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetFileInvalid
+	}
+	kind, idx, ok := f.fakeStickerSetIndex(domain.StickerSetRef{Kind: domain.StickerSetRefByID, ID: setID, AccessHash: setAccessHash})
+	if !ok {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetInvalid
+	}
+	set := f.sets[kind][idx]
+	if set.CreatorUserID != actorUserID {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetNotOwned
+	}
+	if fakeIndexInt64(set.DocumentIDs, documentID) < 0 {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetFileInvalid
+	}
+	isMask := set.Kind == domain.StickerSetKindMasks || set.Masks
+	if change.MaskCoords != nil {
+		if !isMask || !change.MaskCoords.Valid() {
+			return domain.StickerSet{}, nil, domain.ErrStickerSetMaskCoordsInvalid
+		}
+		if change.Keywords != nil && strings.TrimSpace(*change.Keywords) != "" {
+			return domain.StickerSet{}, nil, domain.ErrStickerSetMaskCoordsInvalid
+		}
+	}
+	if change.Keywords != nil && isMask && strings.TrimSpace(*change.Keywords) != "" {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetMaskCoordsInvalid
+	}
+	if change.Emoji != nil {
+		emoji := strings.TrimSpace(*change.Emoji)
+		if emoji == "" {
+			return domain.StickerSet{}, nil, domain.ErrStickerSetEmojiInvalid
+		}
+		set.Packs = fakeRemoveStickerPackDoc(set.Packs, documentID)
+		set.Packs = fakeAddStickerPackDoc(set.Packs, emoji, documentID)
+		doc = fakeSetStickerAlt(doc, emoji)
+	}
+	if change.Keywords != nil {
+		set.Keywords = fakeUpsertStickerKeyword(set.Keywords, fakeParseStickerKeywords(documentID, *change.Keywords))
+	}
+	if change.MaskCoords != nil {
+		doc = fakeSetStickerMaskCoords(doc, change.MaskCoords)
+	}
+	f.docs[documentID] = doc
+	set.Hash++
+	f.sets[kind][idx] = set
+	return set, f.fakeStickerSetDocs(set), nil
+}
+
+func (f *fakeFiles) ReplaceSticker(_ context.Context, actorUserID int64, documentID int64, accessHash int64, item domain.StickerSetItemInput) (domain.StickerSet, []domain.Document, error) {
+	oldDoc, ok := f.docs[documentID]
+	if !ok || oldDoc.AccessHash != accessHash || !oldDoc.IsStickerLike() {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetFileInvalid
+	}
+	setID, setAccessHash, ok := oldDoc.StickerSetRef()
+	if !ok {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetFileInvalid
+	}
+	kind, idx, ok := f.fakeStickerSetIndex(domain.StickerSetRef{Kind: domain.StickerSetRefByID, ID: setID, AccessHash: setAccessHash})
+	if !ok {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetInvalid
+	}
+	set := f.sets[kind][idx]
+	if set.CreatorUserID != actorUserID {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetNotOwned
+	}
+	pos := fakeIndexInt64(set.DocumentIDs, documentID)
+	if pos < 0 {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetFileInvalid
+	}
+	newDoc, ok := f.docs[item.DocumentID]
+	if !ok || newDoc.AccessHash != item.DocumentAccessHash || !newDoc.IsStickerSetMaterial() {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetFileInvalid
+	}
+	emoji := strings.TrimSpace(item.Emoji)
+	if emoji == "" {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetEmojiInvalid
+	}
+	if newDoc.ID == documentID || fakeContainsInt64(set.DocumentIDs, newDoc.ID) {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetFileInvalid
+	}
+	newDoc = fakeAttachStickerSet(newDoc, set, emoji)
+	if item.MaskCoords != nil {
+		if (set.Kind != domain.StickerSetKindMasks && !set.Masks) || !item.MaskCoords.Valid() {
+			return domain.StickerSet{}, nil, domain.ErrStickerSetMaskCoordsInvalid
+		}
+		newDoc = fakeSetStickerMaskCoords(newDoc, item.MaskCoords)
+	}
+	f.docs[newDoc.ID] = newDoc
+	f.docs[documentID] = fakeDetachStickerSet(oldDoc)
+	set.DocumentIDs[pos] = newDoc.ID
+	set.Packs = fakeRemoveStickerPackDoc(set.Packs, documentID)
+	set.Packs = fakeAddStickerPackDoc(set.Packs, emoji, newDoc.ID)
+	set.Keywords = fakeRemoveStickerKeyword(set.Keywords, documentID)
+	if kw := fakeParseStickerKeywords(newDoc.ID, item.Keywords); len(kw.Keywords) > 0 {
+		set.Keywords = fakeUpsertStickerKeyword(set.Keywords, kw)
+	}
+	if set.ThumbDocumentID == documentID {
+		set.ThumbDocumentID = newDoc.ID
+		set.Thumbs = append([]domain.PhotoSize(nil), newDoc.Thumbs...)
+		set.ThumbDCID = newDoc.DCID
+	}
+	set.Hash++
+	f.sets[kind][idx] = set
+	return set, f.fakeStickerSetDocs(set), nil
+}
+
+func (f *fakeFiles) SetStickerSetThumb(_ context.Context, actorUserID int64, ref domain.StickerSetRef, update domain.StickerSetThumbUpdate) (domain.StickerSet, []domain.Document, error) {
+	kind, idx, ok := f.fakeStickerSetIndex(ref)
+	if !ok {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetInvalid
+	}
+	set := f.sets[kind][idx]
+	if set.CreatorUserID != actorUserID {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetNotOwned
+	}
+	docs := f.fakeStickerSetDocs(set)
+	isEmoji := set.Kind == domain.StickerSetKindEmoji || set.Emojis
+	if isEmoji {
+		if update.HasThumb {
+			return domain.StickerSet{}, nil, domain.ErrStickerSetTypeInvalid
+		}
+		if update.HasCustomEmojiDocumentID && update.CustomEmojiDocumentID != 0 {
+			found := false
+			for _, doc := range docs {
+				if doc.ID == update.CustomEmojiDocumentID {
+					found = true
+					set.ThumbDocumentID = doc.ID
+					set.Thumbs = append([]domain.PhotoSize(nil), doc.Thumbs...)
+					set.ThumbDCID = doc.DCID
+					break
+				}
+			}
+			if !found {
+				return domain.StickerSet{}, nil, domain.ErrStickerSetFileInvalid
+			}
+		} else if len(docs) > 0 {
+			set.ThumbDocumentID = docs[0].ID
+			set.Thumbs = append([]domain.PhotoSize(nil), docs[0].Thumbs...)
+			set.ThumbDCID = docs[0].DCID
+		}
+	} else {
+		if update.HasCustomEmojiDocumentID {
+			return domain.StickerSet{}, nil, domain.ErrStickerSetTypeInvalid
+		}
+		if update.HasThumb {
+			doc, ok := f.docs[update.ThumbDocumentID]
+			if !ok || doc.AccessHash != update.ThumbAccessHash {
+				return domain.StickerSet{}, nil, domain.ErrStickerSetFileInvalid
+			}
+			set.ThumbDocumentID = doc.ID
+			set.Thumbs = append([]domain.PhotoSize(nil), doc.Thumbs...)
+			set.ThumbDCID = doc.DCID
+		} else {
+			set.ThumbDocumentID = 0
+			set.Thumbs = nil
+			set.ThumbDCID = 0
+		}
+	}
+	set.Hash++
+	f.sets[kind][idx] = set
+	return set, f.fakeStickerSetDocs(set), nil
+}
+
+func fakeSetStickerAlt(doc domain.Document, emoji string) domain.Document {
+	attrs := append([]domain.DocumentAttribute(nil), doc.Attributes...)
+	for i := range attrs {
+		if attrs[i].Kind == domain.DocAttrSticker || attrs[i].Kind == domain.DocAttrCustomEmoji {
+			attrs[i].Alt = emoji
+		}
+	}
+	doc.Attributes = attrs
+	return doc
+}
+
+func fakeSetStickerMaskCoords(doc domain.Document, coords *domain.StickerMaskCoords) domain.Document {
+	if coords == nil {
+		return doc
+	}
+	copied := *coords
+	attrs := append([]domain.DocumentAttribute(nil), doc.Attributes...)
+	for i := range attrs {
+		if attrs[i].Kind == domain.DocAttrSticker || attrs[i].Kind == domain.DocAttrCustomEmoji {
+			attrs[i].MaskCoords = &copied
+			attrs[i].Mask = true
+		}
+	}
+	doc.Attributes = attrs
+	return doc
+}
+
+func fakeParseStickerKeywords(documentID int64, raw string) domain.StickerKeyword {
+	seen := map[string]struct{}{}
+	out := []string{}
+	for _, part := range strings.Split(raw, ",") {
+		kw := strings.ToLower(strings.TrimSpace(part))
+		if kw == "" {
+			continue
+		}
+		if _, ok := seen[kw]; ok {
+			continue
+		}
+		seen[kw] = struct{}{}
+		out = append(out, kw)
+	}
+	return domain.StickerKeyword{DocumentID: documentID, Keywords: out}
 }
 func (f *fakeFiles) RenameStickerSet(_ context.Context, actorUserID int64, ref domain.StickerSetRef, title string) (domain.StickerSet, []domain.Document, error) {
 	kind, idx, ok := f.fakeStickerSetIndex(ref)
@@ -452,6 +681,7 @@ func fakeAttachStickerSet(doc domain.Document, set domain.StickerSet, emoji stri
 		}
 		attrs[i].Kind = want
 		attrs[i].Alt = emoji
+		attrs[i].Mask = set.Kind == domain.StickerSetKindMasks || set.Masks
 		attrs[i].StickerSetID = set.ID
 		attrs[i].StickerSetAccessHash = set.AccessHash
 		attrs[i].TextColor = set.TextColor
@@ -459,7 +689,7 @@ func fakeAttachStickerSet(doc domain.Document, set domain.StickerSet, emoji stri
 		break
 	}
 	if !replaced {
-		attrs = append(attrs, domain.DocumentAttribute{Kind: want, Alt: emoji, StickerSetID: set.ID, StickerSetAccessHash: set.AccessHash, TextColor: set.TextColor})
+		attrs = append(attrs, domain.DocumentAttribute{Kind: want, Alt: emoji, Mask: set.Kind == domain.StickerSetKindMasks || set.Masks, StickerSetID: set.ID, StickerSetAccessHash: set.AccessHash, TextColor: set.TextColor})
 	}
 	doc.Attributes = attrs
 	return doc
@@ -470,6 +700,8 @@ func fakeDetachStickerSet(doc domain.Document) domain.Document {
 		if attrs[i].Kind == domain.DocAttrSticker || attrs[i].Kind == domain.DocAttrCustomEmoji {
 			attrs[i].StickerSetID = 0
 			attrs[i].StickerSetAccessHash = 0
+			attrs[i].Mask = false
+			attrs[i].MaskCoords = nil
 			attrs[i].TextColor = false
 			break
 		}

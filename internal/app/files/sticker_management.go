@@ -34,6 +34,10 @@ func (s *Service) AddStickerToSet(ctx context.Context, actorUserID int64, ref do
 	if err != nil {
 		return domain.StickerSet{}, nil, err
 	}
+	doc, err = applyStickerMaskCoords(doc, set, item.MaskCoords)
+	if err != nil {
+		return domain.StickerSet{}, nil, err
+	}
 	set.DocumentIDs = append(set.DocumentIDs, doc.ID)
 	set.Count = len(set.DocumentIDs)
 	set.Packs = addDocumentToStickerPacks(set.Packs, emoji, doc.ID)
@@ -342,6 +346,7 @@ func detachStickerSetFromDocument(doc domain.Document) domain.Document {
 		attrs[i].StickerSetID = 0
 		attrs[i].StickerSetAccessHash = 0
 		attrs[i].Mask = false
+		attrs[i].MaskCoords = nil
 		attrs[i].TextColor = false
 		break
 	}
@@ -424,4 +429,281 @@ func removeDocumentByID(docs []domain.Document, documentID int64) []domain.Docum
 		}
 	}
 	return out
+}
+
+// ChangeSticker applies stickers.changeSticker to one document owned by a
+// sticker set creator: emoji list, keywords, and mask coordinates. The set
+// hash changes even for metadata that is not part of the structural set hash
+// (keywords and mask coordinates) so clients discard cached set payloads.
+func (s *Service) ChangeSticker(ctx context.Context, actorUserID int64, documentID int64, accessHash int64, change domain.StickerChange) (domain.StickerSet, []domain.Document, error) {
+	doc, err := s.loadStickerInputDocument(ctx, documentID, accessHash)
+	if err != nil {
+		return domain.StickerSet{}, nil, err
+	}
+	setID, setAccessHash, ok := doc.StickerSetRef()
+	if !ok || setID == 0 {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetFileInvalid
+	}
+	set, docs, err := s.resolveOwnedStickerSet(ctx, actorUserID, domain.StickerSetRef{Kind: domain.StickerSetRefByID, ID: setID, AccessHash: setAccessHash})
+	if err != nil {
+		return domain.StickerSet{}, nil, err
+	}
+	docIdx := documentIndexByID(docs, documentID)
+	if docIdx < 0 || indexInt64(set.DocumentIDs, documentID) < 0 {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetFileInvalid
+	}
+	oldHash := set.Hash
+	isMaskSet := set.Kind == domain.StickerSetKindMasks || set.Masks
+	if change.MaskCoords != nil {
+		if !isMaskSet || !change.MaskCoords.Valid() {
+			return domain.StickerSet{}, nil, domain.ErrStickerSetMaskCoordsInvalid
+		}
+		if change.Keywords != nil && strings.TrimSpace(*change.Keywords) != "" {
+			return domain.StickerSet{}, nil, domain.ErrStickerSetMaskCoordsInvalid
+		}
+	}
+	if change.Keywords != nil && isMaskSet && strings.TrimSpace(*change.Keywords) != "" {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetMaskCoordsInvalid
+	}
+	changed := false
+	if change.Emoji != nil {
+		emoji := strings.TrimSpace(*change.Emoji)
+		if err := validateStickerEmoji(emoji); err != nil {
+			return domain.StickerSet{}, nil, err
+		}
+		set.Packs = removeDocumentFromStickerPacks(set.Packs, documentID)
+		set.Packs = addDocumentToStickerPacks(set.Packs, emoji, documentID)
+		doc = setStickerEmojiAlt(doc, emoji)
+		changed = true
+	}
+	if change.Keywords != nil {
+		set.Keywords = upsertStickerKeywords(set.Keywords, parseStickerKeywords(documentID, *change.Keywords))
+		changed = true
+	}
+	if change.MaskCoords != nil {
+		doc = setStickerMaskCoords(doc, change.MaskCoords)
+		changed = true
+	}
+	if !changed {
+		return set, docs, nil
+	}
+	docs[docIdx] = doc
+	set.Hash = stickerSetHash(set)
+	if set.Hash == oldHash {
+		set.Hash = oldHash + 1
+	}
+	return s.persistStickerSetMutation(ctx, set, docs, []domain.Document{doc})
+}
+
+// ReplaceSticker swaps one sticker document in place with a new material
+// document while preserving its position in the set. The old document is
+// detached and persisted, and a thumbnail that pointed at the old document
+// follows the replacement.
+func (s *Service) ReplaceSticker(ctx context.Context, actorUserID int64, documentID int64, accessHash int64, item domain.StickerSetItemInput) (domain.StickerSet, []domain.Document, error) {
+	oldDoc, err := s.loadStickerInputDocument(ctx, documentID, accessHash)
+	if err != nil {
+		return domain.StickerSet{}, nil, err
+	}
+	setID, setAccessHash, ok := oldDoc.StickerSetRef()
+	if !ok || setID == 0 {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetFileInvalid
+	}
+	set, docs, err := s.resolveOwnedStickerSet(ctx, actorUserID, domain.StickerSetRef{Kind: domain.StickerSetRefByID, ID: setID, AccessHash: setAccessHash})
+	if err != nil {
+		return domain.StickerSet{}, nil, err
+	}
+	idx := indexInt64(set.DocumentIDs, documentID)
+	if idx < 0 || documentIndexByID(docs, documentID) < 0 {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetFileInvalid
+	}
+	emoji := strings.TrimSpace(item.Emoji)
+	if err := validateStickerEmoji(emoji); err != nil {
+		return domain.StickerSet{}, nil, err
+	}
+	newDoc, err := s.loadStickerMaterialDocument(ctx, item.DocumentID, item.DocumentAccessHash)
+	if err != nil {
+		return domain.StickerSet{}, nil, err
+	}
+	if newDoc.ID == documentID || containsInt64(set.DocumentIDs, newDoc.ID) {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetFileInvalid
+	}
+	newDoc, err = s.materialDocumentForStickerSet(ctx, newDoc, set.ID)
+	if err != nil {
+		return domain.StickerSet{}, nil, err
+	}
+	if containsInt64(set.DocumentIDs, newDoc.ID) {
+		return domain.StickerSet{}, nil, domain.ErrStickerSetFileInvalid
+	}
+	newDoc, err = s.prepareStickerSetDocument(ctx, newDoc, set, emoji)
+	if err != nil {
+		return domain.StickerSet{}, nil, err
+	}
+	newDoc, err = applyStickerMaskCoords(newDoc, set, item.MaskCoords)
+	if err != nil {
+		return domain.StickerSet{}, nil, err
+	}
+	oldHash := set.Hash
+	oldDoc = detachStickerSetFromDocument(oldDoc)
+	docs = replaceDocumentByID(docs, documentID, newDoc)
+	set.DocumentIDs[idx] = newDoc.ID
+	set.Count = len(set.DocumentIDs)
+	set.Packs = removeDocumentFromStickerPacks(set.Packs, documentID)
+	set.Packs = addDocumentToStickerPacks(set.Packs, emoji, newDoc.ID)
+	set.Keywords = removeStickerKeywords(set.Keywords, documentID)
+	set.Keywords = upsertStickerKeywords(set.Keywords, parseStickerKeywords(newDoc.ID, item.Keywords))
+	if set.ThumbDocumentID == documentID {
+		clearStickerSetThumb(&set)
+		setStickerSetThumbFromDocument(&set, newDoc)
+	}
+	set.Hash = stickerSetHash(set)
+	if set.Hash == oldHash {
+		set.Hash = oldHash + 1
+	}
+	return s.persistStickerSetMutation(ctx, set, docs, []domain.Document{oldDoc, newDoc})
+}
+
+// SetStickerSetThumb updates or clears the thumbnail of an owned sticker set.
+// Normal sets accept an explicit document thumbnail (or clear it when absent);
+// custom emoji sets select one of their own emoji documents, with 0/absent
+// falling back to the first emoji.
+func (s *Service) SetStickerSetThumb(ctx context.Context, actorUserID int64, ref domain.StickerSetRef, update domain.StickerSetThumbUpdate) (domain.StickerSet, []domain.Document, error) {
+	set, docs, err := s.resolveOwnedStickerSet(ctx, actorUserID, ref)
+	if err != nil {
+		return domain.StickerSet{}, nil, err
+	}
+	isEmoji := set.Kind == domain.StickerSetKindEmoji || set.Emojis
+	oldThumbID := set.ThumbDocumentID
+	oldThumbDC := set.ThumbDCID
+	oldThumbVersion := set.ThumbVersion
+	oldThumbCount := len(set.Thumbs)
+	oldHash := set.Hash
+	if isEmoji {
+		if update.HasThumb {
+			return domain.StickerSet{}, nil, domain.ErrStickerSetTypeInvalid
+		}
+		var thumb domain.Document
+		found := false
+		if update.HasCustomEmojiDocumentID && update.CustomEmojiDocumentID != 0 {
+			for _, doc := range docs {
+				if doc.ID == update.CustomEmojiDocumentID {
+					thumb, found = doc, true
+					break
+				}
+			}
+			if !found {
+				return domain.StickerSet{}, nil, domain.ErrStickerSetFileInvalid
+			}
+		} else if len(docs) > 0 {
+			thumb, found = docs[0], true
+		}
+		if found {
+			setStickerSetThumbFromDocument(&set, thumb)
+		} else {
+			clearStickerSetThumb(&set)
+		}
+	} else {
+		if update.HasCustomEmojiDocumentID {
+			return domain.StickerSet{}, nil, domain.ErrStickerSetTypeInvalid
+		}
+		if update.HasThumb {
+			thumb, err := s.loadStickerDocumentByRef(ctx, update.ThumbDocumentID, update.ThumbAccessHash)
+			if err != nil {
+				return domain.StickerSet{}, nil, err
+			}
+			setStickerSetThumbFromDocument(&set, thumb)
+		} else {
+			clearStickerSetThumb(&set)
+		}
+	}
+	if oldThumbID == set.ThumbDocumentID && oldThumbDC == set.ThumbDCID && oldThumbVersion == set.ThumbVersion && oldThumbCount == len(set.Thumbs) {
+		return set, docs, nil
+	}
+	set.Hash = stickerSetHash(set)
+	if set.Hash == oldHash {
+		set.Hash = oldHash + 1
+	}
+	return s.persistStickerSetMutation(ctx, set, docs, nil)
+}
+
+func (s *Service) loadStickerDocumentByRef(ctx context.Context, documentID int64, accessHash int64) (domain.Document, error) {
+	if documentID == 0 || accessHash == 0 {
+		return domain.Document{}, domain.ErrStickerSetFileInvalid
+	}
+	docs, err := s.media.GetDocuments(ctx, []int64{documentID})
+	if err != nil {
+		return domain.Document{}, err
+	}
+	if len(docs) != 1 || docs[0].ID != documentID || docs[0].AccessHash != accessHash {
+		return domain.Document{}, domain.ErrStickerSetFileInvalid
+	}
+	return docs[0], nil
+}
+
+func documentIndexByID(docs []domain.Document, documentID int64) int {
+	for i, doc := range docs {
+		if doc.ID == documentID {
+			return i
+		}
+	}
+	return -1
+}
+
+func replaceDocumentByID(docs []domain.Document, oldID int64, newDoc domain.Document) []domain.Document {
+	out := make([]domain.Document, 0, len(docs)+1)
+	replaced := false
+	for _, doc := range docs {
+		if doc.ID == oldID {
+			out = append(out, newDoc)
+			replaced = true
+			continue
+		}
+		out = append(out, doc)
+	}
+	if !replaced {
+		out = append(out, newDoc)
+	}
+	return out
+}
+
+func applyStickerMaskCoords(doc domain.Document, set domain.StickerSet, coords *domain.StickerMaskCoords) (domain.Document, error) {
+	if coords == nil {
+		return doc, nil
+	}
+	if (set.Kind != domain.StickerSetKindMasks && !set.Masks) || !coords.Valid() {
+		return domain.Document{}, domain.ErrStickerSetMaskCoordsInvalid
+	}
+	return setStickerMaskCoords(doc, coords), nil
+}
+
+func setStickerMaskCoords(doc domain.Document, coords *domain.StickerMaskCoords) domain.Document {
+	if coords == nil {
+		return doc
+	}
+	attrs := append([]domain.DocumentAttribute(nil), doc.Attributes...)
+	copied := *coords
+	for i := range attrs {
+		if attrs[i].Kind != domain.DocAttrSticker && attrs[i].Kind != domain.DocAttrCustomEmoji {
+			continue
+		}
+		attrs[i].Mask = true
+		attrs[i].MaskCoords = &copied
+		doc.Attributes = attrs
+		return doc
+	}
+	doc.Attributes = attrs
+	return doc
+}
+
+func setStickerEmojiAlt(doc domain.Document, emoji string) domain.Document {
+	attrs := append([]domain.DocumentAttribute(nil), doc.Attributes...)
+	for i := range attrs {
+		if attrs[i].Kind != domain.DocAttrSticker && attrs[i].Kind != domain.DocAttrCustomEmoji {
+			continue
+		}
+		attrs[i].Alt = emoji
+		doc.Attributes = attrs
+		return doc
+	}
+	doc.Attributes = attrs
+	return doc
 }

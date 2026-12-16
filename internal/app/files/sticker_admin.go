@@ -169,6 +169,10 @@ func (s *Service) AdminAddStickerToSet(ctx context.Context, setID int64, item do
 	if err != nil {
 		return domain.StickerSet{}, nil, err
 	}
+	doc, err = applyStickerMaskCoords(doc, set, item.MaskCoords)
+	if err != nil {
+		return domain.StickerSet{}, nil, err
+	}
 	set.DocumentIDs = append(set.DocumentIDs, doc.ID)
 	set.Count = len(set.DocumentIDs)
 	set.Packs = addDocumentToStickerPacks(set.Packs, emoji, doc.ID)
