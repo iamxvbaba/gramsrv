@@ -13,7 +13,10 @@ import (
 	"telesrv/internal/store/postgres/sqlcgen"
 )
 
-var _ store.PrivacyStore = (*PrivacyStore)(nil)
+var (
+	_ store.PrivacyStore             = (*PrivacyStore)(nil)
+	_ store.NoPaidMessagesTokenStore = (*PrivacyStore)(nil)
+)
 
 // PrivacyStore persists account privacy rules in PostgreSQL.
 type PrivacyStore struct {
@@ -103,6 +106,56 @@ WHERE owner_user_id = ANY($1::bigint[])
 		return nil, err
 	}
 	return out, nil
+}
+
+func (s *PrivacyStore) SaveNoPaidMessagesToken(ctx context.Context, token domain.NoPaidMessagesToken) error {
+	if token.OwnerUserID == 0 {
+		return domain.ErrNoPaidMessagesTokenInvalid
+	}
+	if _, err := s.db.Exec(ctx, `
+INSERT INTO no_paid_messages_tokens (
+    owner_user_id, token_hash, expires, temporary, revoked, created_at
+)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (owner_user_id, token_hash) DO UPDATE SET
+    expires = EXCLUDED.expires,
+    temporary = EXCLUDED.temporary,
+    revoked = EXCLUDED.revoked,
+    created_at = EXCLUDED.created_at`,
+		token.OwnerUserID, token.TokenHash[:], token.Expires, token.Temporary, token.Revoked, token.CreatedAt); err != nil {
+		return fmt.Errorf("save no paid messages token: %w", err)
+	}
+	return nil
+}
+
+func (s *PrivacyStore) GetNoPaidMessagesToken(ctx context.Context, ownerUserID int64, tokenHash [32]byte) (domain.NoPaidMessagesToken, bool, error) {
+	row := s.db.QueryRow(ctx, `
+SELECT owner_user_id, token_hash, expires, temporary, revoked, created_at
+FROM no_paid_messages_tokens
+WHERE owner_user_id = $1 AND token_hash = $2`, ownerUserID, tokenHash[:])
+	var token domain.NoPaidMessagesToken
+	var rawHash []byte
+	if err := row.Scan(&token.OwnerUserID, &rawHash, &token.Expires, &token.Temporary, &token.Revoked, &token.CreatedAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NoPaidMessagesToken{}, false, nil
+		}
+		return domain.NoPaidMessagesToken{}, false, fmt.Errorf("get no paid messages token: %w", err)
+	}
+	if len(rawHash) != len(token.TokenHash) {
+		return domain.NoPaidMessagesToken{}, false, fmt.Errorf("get no paid messages token: invalid hash length %d", len(rawHash))
+	}
+	copy(token.TokenHash[:], rawHash)
+	return token, true, nil
+}
+
+func (s *PrivacyStore) RevokeNoPaidMessagesTokens(ctx context.Context, ownerUserID int64) error {
+	if _, err := s.db.Exec(ctx, `
+UPDATE no_paid_messages_tokens
+SET revoked = true
+WHERE owner_user_id = $1 AND NOT revoked`, ownerUserID); err != nil {
+		return fmt.Errorf("revoke no paid messages tokens: %w", err)
+	}
+	return nil
 }
 
 func privacyKeyStrings(keys []domain.PrivacyKey) []string {

@@ -13,13 +13,22 @@ type privacyStoreKey struct {
 }
 
 // PrivacyStore is an in-memory account privacy rule store for tests/dev mode.
+type noPaidMessagesTokenKey struct {
+	ownerUserID int64
+	tokenHash   [32]byte
+}
+
 type PrivacyStore struct {
-	mu    sync.RWMutex
-	rules map[privacyStoreKey]domain.PrivacyRules
+	mu     sync.RWMutex
+	rules  map[privacyStoreKey]domain.PrivacyRules
+	tokens map[noPaidMessagesTokenKey]domain.NoPaidMessagesToken
 }
 
 func NewPrivacyStore() *PrivacyStore {
-	return &PrivacyStore{rules: make(map[privacyStoreKey]domain.PrivacyRules)}
+	return &PrivacyStore{
+		rules:  make(map[privacyStoreKey]domain.PrivacyRules),
+		tokens: make(map[noPaidMessagesTokenKey]domain.NoPaidMessagesToken),
+	}
 }
 
 func (s *PrivacyStore) GetPrivacyRules(_ context.Context, ownerUserID int64, key domain.PrivacyKey) (domain.PrivacyRules, bool, error) {
@@ -61,6 +70,39 @@ func (s *PrivacyStore) ListPrivacyRules(_ context.Context, ownerUserIDs []int64,
 		out = append(out, clonePrivacyRules(rules))
 	}
 	return out, nil
+}
+
+func (s *PrivacyStore) SaveNoPaidMessagesToken(_ context.Context, token domain.NoPaidMessagesToken) error {
+	if token.OwnerUserID == 0 {
+		return domain.ErrNoPaidMessagesTokenInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tokens == nil {
+		s.tokens = make(map[noPaidMessagesTokenKey]domain.NoPaidMessagesToken)
+	}
+	s.tokens[noPaidMessagesTokenKey{ownerUserID: token.OwnerUserID, tokenHash: token.TokenHash}] = token
+	return nil
+}
+
+func (s *PrivacyStore) GetNoPaidMessagesToken(_ context.Context, ownerUserID int64, tokenHash [32]byte) (domain.NoPaidMessagesToken, bool, error) {
+	s.mu.RLock()
+	token, ok := s.tokens[noPaidMessagesTokenKey{ownerUserID: ownerUserID, tokenHash: tokenHash}]
+	s.mu.RUnlock()
+	return token, ok, nil
+}
+
+func (s *PrivacyStore) RevokeNoPaidMessagesTokens(_ context.Context, ownerUserID int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key, token := range s.tokens {
+		if key.ownerUserID != ownerUserID {
+			continue
+		}
+		token.Revoked = true
+		s.tokens[key] = token
+	}
+	return nil
 }
 
 func clonePrivacyRules(in domain.PrivacyRules) domain.PrivacyRules {

@@ -428,6 +428,7 @@ func New(cfg Config, deps Deps, log *zap.Logger, clk clock.Clock) *Router {
 	r.registerLayer236(d)
 	r.registerLayer237(d)
 	r.registerStage1Handlers(d)
+	r.registerNoPaidMessagesHandlers(d)
 	r.registerStarsLedgerLookupHandlers(d)
 
 	r.dispatcher = d

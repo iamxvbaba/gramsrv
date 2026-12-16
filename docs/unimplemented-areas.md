@@ -94,7 +94,14 @@ point-in-time baseline, and the method-gap guard test in
   malformed or unmodelled linked-refund ids); `account.getPaidMessagesRevenue`
   (direct private paid-message credits and monoforum parent-channel revenue
   computed from the per-message creator share actually credited, accepting
-  either the parent channel or the monoforum peer).
+  either the parent channel or the monoforum peer); user-level paid-message
+  exemptions via `account.toggleNoPaidMessagesException` (adds the target to
+  `PrivacyKeyNoPaidMessages`; monoforum `require_payment` transitions and
+  linked Star refunds fail explicitly with `UNSUPPORTED`) and durable hashed
+  exemption tokens via `contacts.exportNoPaidMessagesToken` /
+  `contacts.importNoPaidMessagesToken` (memory/PostgreSQL store parity,
+  migration `20261203040024_no_paid_messages_tokens`, temporary expiry and
+  revoke support).
 - **Stage 2 Stats-A**: channel statistics existing-data and graph
   infrastructure: graph emitter supports line/bar/stacked-bar/pie with
   light/dark palettes and signed bounded zoom tokens (`stats.loadAsyncGraph`
