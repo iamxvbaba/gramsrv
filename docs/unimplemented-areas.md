@@ -192,11 +192,17 @@ point-in-time baseline, and the method-gap guard test in
   (`domain.ApplyChannelStatsRollups`). Complete UTC-day buckets are overlaid
   from rollups; when an aligned period is fully covered (24-slot histograms
   included), PostgreSQL skips the direct day-bucket queries and serves day
-  series, `TopHours`, and `Weekdays` from rollups while still computing
-  bounded period-level aggregates. Partial boundary days and unavailable
-  rollup days still use direct queries. Remaining Stats-B/C dimensions
-  (rollup-backed period-level aggregates and broader event-table retention)
-  are still open.
+  series, `TopHours`, and `Weekdays` from rollups. When both the current and
+  previous aligned periods are fully covered, memory/PostgreSQL also serve
+  additive period aggregates (`Members`, `Messages`, `ReactionsPerPost`) and
+  the rollup `EnabledNotifications`/mute-history snapshot
+  (`domain.AggregateChannelStatsRollupPeriod`), and PostgreSQL skips the
+  reaction-total, notification-history metadata, and notification-state
+  queries. Distinct/cohort period metrics, top/recent lists, partial boundary
+  days, and unavailable rollup days still use bounded direct queries.
+  Remaining Stats-B/C dimensions (those remaining period-level metrics,
+  event-replayed historical notification state, and broader event-table
+  retention) are still open.
 - **Still open**: story live/startLive, poll subscribers-only/country vote
   restrictions (product policy), TON proof (already verified in app/wallet;
   OAuth session path uses the session
@@ -766,9 +772,12 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 > multi-instance token validation. Daily rollups (`channel_stats_daily`,
 > migration `20261203040030`) are written by a lease-protected worker/backfill
 > path and overlaid for complete UTC-day buckets in both stores; fully-covered
-> day-aligned PostgreSQL reads skip direct day-bucket queries. Remaining
-> Stage-B/C rows stay open: IV telemetry, rollup-backed period-level
-> aggregates, and broader event-table retention.
+> day-aligned PostgreSQL reads skip direct day-bucket queries, and fully-covered
+> current+previous aligned periods also serve additive period aggregates and
+> notification snapshots from rollups while skipping reaction-total and
+> notification-history/state queries. Remaining Stage-B/C rows stay open: IV
+> telemetry, remaining cohort/distinct/top/recent period queries, historical
+> event-replayed notifications, and broader event-table retention.
 
 #### `stats.broadcastStats`
 
@@ -778,7 +787,7 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 | `Followers` | Current/previous active snapshots replayed from `channel_member_events` (legacy rows backfill final interval; earlier pre-ledger churn unknown) | Exact boundary snapshots from join/leave event history | B (implemented 2026-12-16) |
 | `ViewsPerPost` / `SharesPerPost` / `ReactionsPerPost` | Present; reactions event-dated by post date; shares limited to public-channel forwards | Correct event-time/cohort definitions, public shares, previous period | A |
 | `ViewsPerStory` / `SharesPerStory` / `ReactionsPerStory` | Zero | Aggregate channel stories over current/previous period from `stories`, `story_views`, story shares/reposts | A/B |
-| `EnabledNotifications` | Present from active-member snapshots + peer/category notify defaults | Active members with effective notifications enabled (resolve peer/category/global notify defaults) | A (current), B (history/rollup) |
+| `EnabledNotifications` | Present from active-member snapshots + peer/category notify defaults; fully-covered aligned periods use the materialized rollup snapshot (including mute-history metadata) | Active members with effective notifications enabled (resolve peer/category/global notify defaults) | A (current), B (rollup snapshot implemented 2026-12-16; event-replayed historical state open) |
 | `GrowthGraph` / `FollowersGraph` | Line graphs from event-replayed daily active member counts and daily join events | Joins/leaves per day, correct relative follower growth | B (implemented 2026-12-16) |
 | `MuteGraph` | Line graph of daily muted active-member counts replayed from `notify_setting_events` at day-end boundaries; unavailable when the period predates legacy notification history | Muted share/count per day from notification-state snapshots/events | B (implemented 2026-12-16) |
 | `TopHoursGraph` | `GRAPH_NOT_AVAILABLE` | Activity distribution by hour (defined activity metric) | A |
@@ -828,7 +837,7 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 | Dark theme | Ignored | Palette selection based on `dark` flag | A |
 | `loadAsyncGraph` / `zoom_token` | Signed/bounded token encoding query parameters + zoom `X`, ownership/channel checks on every load, and a shared bounded-TTL `stats_graph_cache` result cache (`TELESRV_STATS_TOKEN_SECRET` enables cross-instance token validation; expired entries reclaimed by retention) | Signed/bounded token, validated ownership, DB-backed bounded cache; `statsGraphAsync` only if generation becomes asynchronous | B (implemented 2026-12-16) |
 | Period/zoom bounds | Fixed 7 days / max 31 | Client-compatible period/zoom with bounded horizon and query budgets | A/B |
-| Large-channel scaling | Complete UTC-day buckets are served from `channel_stats_daily` rollups written by a lease-protected worker/explicit backfill; fully-covered day-aligned PostgreSQL periods skip direct day-bucket queries (verified by query-count delta), while partial boundary days and period-level aggregates still run bounded direct queries | Rollup-backed period aggregates and broader large-channel load/query budgets | B (day fast path implemented 2026-12-16; partial) |
+| Large-channel scaling | Complete UTC-day buckets are served from `channel_stats_daily` rollups written by a lease-protected worker/explicit backfill; fully-covered day-aligned PostgreSQL periods skip direct day-bucket queries, and fully-covered current+previous aligned periods serve additive period aggregates (`Members`, `Messages`, `ReactionsPerPost`) plus the rollup notification snapshot from both stores while skipping reaction-total, notification-history metadata, and notification-state queries (verified by query-count delta). Distinct/cohort period metrics, top/recent lists, and partial boundary days still run bounded direct queries | Remaining period-level metrics, historical notification replay, and broader large-channel load/query budgets | B (day + additive-period fast path implemented 2026-12-16; partial) |
 | Retention/backfill | Explicit `RefreshChannelStatsRollups` backfill + worker refresh of recent days; async graph cache cleanup wired; broader event-table retention horizon not decided | Decide stats horizon (e.g. 31/90 days or official client range), backfill existing schema, prune event/rollup tables safely | B/C (partial) |
 
 ### 2.3 Required data model and telemetry changes (Stats-B)
@@ -935,9 +944,11 @@ migration 0123; current working-tree migrations reach
    - Make queries read rollups for ranges beyond the ad-hoc bounded window;
      retain direct queries for small windows/tests to compare parity.
      Status: complete UTC-day buckets overlay from rollups; fully-covered
-     day-aligned PostgreSQL periods skip day-bucket queries (period-level
-     aggregates remain direct), while partial boundary days use direct
-     queries.
+     day-aligned PostgreSQL periods skip day-bucket queries, and fully-covered
+     current+previous aligned periods serve additive period aggregates and the
+     notification snapshot from rollups while skipping reaction-total and
+     notification-history/state queries. Distinct/cohort period metrics, top
+     and recent lists, and partial boundary days remain direct.
 
 9. **Graph/Zoom infrastructure**
    - Move graph building out of ad hoc RPC helpers into a typed emitter

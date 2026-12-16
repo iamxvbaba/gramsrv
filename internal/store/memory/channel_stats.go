@@ -347,6 +347,16 @@ func (s *ChannelStore) getChannelStats(ctx context.Context, req domain.ChannelSt
 			return domain.ChannelStats{}, err
 		}
 		domain.ApplyChannelStatsRollups(&stats, rollups)
+		previousPeriod := domain.StatsPeriod{MinDate: req.Period.PreviousMinDate(), MaxDate: req.Period.MinDate}
+		if previousPeriod.Valid() {
+			previousRollups, prevErr := s.GetChannelStatsRollups(ctx, req.ChannelID, previousPeriod)
+			if prevErr != nil {
+				return domain.ChannelStats{}, prevErr
+			}
+			if aggregate, ok := domain.AggregateChannelStatsRollupPeriod(req.Period, rollups, previousRollups); ok {
+				domain.ApplyChannelStatsRollupPeriodAggregate(&stats, aggregate)
+			}
+		}
 	}
 	return stats, nil
 }

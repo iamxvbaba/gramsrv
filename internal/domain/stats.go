@@ -348,10 +348,15 @@ type ChannelStatsRequest struct {
 // ChannelStatsRollupDay is one materialized UTC-day snapshot for a channel.
 // Day is the same shape returned by direct stats aggregation, and Hours holds
 // the 24-slot activity histogram selected for the channel kind (view hours for
-// broadcast channels, message hours for megagroups).
+// broadcast channels, message hours for megagroups). MuteHistoryComplete and
+// EnabledNotifications snapshot the notification metadata resolved when the
+// day was materialized so fully-covered aligned periods can avoid direct
+// notification queries.
 type ChannelStatsRollupDay struct {
-	Day   ChannelStatsDay `json:"day"`
-	Hours []int           `json:"hours,omitempty"`
+	Day                  ChannelStatsDay    `json:"day"`
+	Hours                []int              `json:"hours,omitempty"`
+	MuteHistoryComplete  bool               `json:"mute_history_complete,omitempty"`
+	EnabledNotifications *StatsPercentValue `json:"enabled_notifications,omitempty"`
 }
 
 // ChannelStatsRollupRefreshRequest asks a store to materialize complete UTC
@@ -385,32 +390,150 @@ func CloneChannelStatsDay(day ChannelStatsDay) ChannelStatsDay {
 
 // CloneChannelStatsRollupDay returns a deep copy of one rollup row.
 func CloneChannelStatsRollupDay(rollup ChannelStatsRollupDay) ChannelStatsRollupDay {
-	return ChannelStatsRollupDay{
-		Day:   CloneChannelStatsDay(rollup.Day),
-		Hours: append([]int(nil), rollup.Hours...),
+	clone := ChannelStatsRollupDay{
+		Day:                 CloneChannelStatsDay(rollup.Day),
+		Hours:               append([]int(nil), rollup.Hours...),
+		MuteHistoryComplete: rollup.MuteHistoryComplete,
 	}
+	if rollup.EnabledNotifications != nil {
+		value := *rollup.EnabledNotifications
+		clone.EnabledNotifications = &value
+	}
+	return clone
+}
+
+func coveredChannelStatsRollups(period StatsPeriod, rollups []ChannelStatsRollupDay) ([]ChannelStatsRollupDay, bool) {
+	if !period.Valid() || period.MinDate%86400 != 0 || period.MaxDate%86400 != 0 {
+		return nil, false
+	}
+	needed := (period.MaxDate - period.MinDate) / 86400
+	if needed <= 0 {
+		return nil, false
+	}
+	byDay := make(map[int]ChannelStatsRollupDay, needed)
+	for _, rollup := range rollups {
+		day := rollup.Day.Date
+		if day < period.MinDate || day >= period.MaxDate || day%86400 != 0 || len(rollup.Hours) != 24 {
+			continue
+		}
+		byDay[day] = CloneChannelStatsRollupDay(rollup)
+	}
+	if len(byDay) != needed {
+		return nil, false
+	}
+	ordered := make([]ChannelStatsRollupDay, 0, needed)
+	for day := period.MinDate; day < period.MaxDate; day += 86400 {
+		rollup, ok := byDay[day]
+		if !ok {
+			return nil, false
+		}
+		ordered = append(ordered, rollup)
+	}
+	return ordered, true
 }
 
 // ChannelStatsRollupsCoverPeriod reports whether rollups contain a complete,
 // day-aligned snapshot (including its 24-slot activity histogram) for every day
 // in period. Only then can a stats read skip direct day-bucket queries.
 func ChannelStatsRollupsCoverPeriod(period StatsPeriod, rollups []ChannelStatsRollupDay) bool {
-	if !period.Valid() || period.MinDate%86400 != 0 || period.MaxDate%86400 != 0 {
-		return false
+	_, ok := coveredChannelStatsRollups(period, rollups)
+	return ok
+}
+
+// ChannelStatsRollupPeriodAggregate holds the period-level values that can be
+// derived exactly from materialized UTC-day snapshots when both the current and
+// previous periods are fully covered. Distinct-across-days metrics and
+// cohort-based averages still use bounded direct queries.
+type ChannelStatsRollupPeriodAggregate struct {
+	Members              StatsValueAndPrev
+	Messages             StatsValueAndPrev
+	ReactionsPerPost     StatsValueAndPrev
+	EnabledNotifications *StatsPercentValue
+	MuteHistoryComplete  bool
+}
+
+func statsAverage(current, currentCount, previous, previousCount int) StatsValueAndPrev {
+	var out StatsValueAndPrev
+	if currentCount > 0 {
+		out.Current = float64(current) / float64(currentCount)
 	}
-	needed := (period.MaxDate - period.MinDate) / 86400
-	if needed <= 0 {
-		return false
+	if previousCount > 0 {
+		out.Previous = float64(previous) / float64(previousCount)
 	}
-	seen := make(map[int]struct{}, needed)
-	for _, rollup := range rollups {
-		day := rollup.Day.Date
-		if day < period.MinDate || day >= period.MaxDate || day%86400 != 0 || len(rollup.Hours) != 24 {
-			continue
+	return out
+}
+
+// AggregateChannelStatsRollupPeriod derives additive period-level values from
+// complete day-aligned rollups for period and its equal-length previous period.
+// It returns false when either period is not fully covered, so callers can keep
+// the direct path on partial ranges or legacy rollup rows.
+func AggregateChannelStatsRollupPeriod(
+	period StatsPeriod,
+	currentRollups []ChannelStatsRollupDay,
+	previousRollups []ChannelStatsRollupDay,
+) (ChannelStatsRollupPeriodAggregate, bool) {
+	previousPeriod := StatsPeriod{MinDate: period.PreviousMinDate(), MaxDate: period.MinDate}
+	if !period.Valid() || !previousPeriod.Valid() {
+		return ChannelStatsRollupPeriodAggregate{}, false
+	}
+	current, ok := coveredChannelStatsRollups(period, currentRollups)
+	if !ok {
+		return ChannelStatsRollupPeriodAggregate{}, false
+	}
+	previous, ok := coveredChannelStatsRollups(previousPeriod, previousRollups)
+	if !ok {
+		return ChannelStatsRollupPeriodAggregate{}, false
+	}
+	var currentMessages, previousMessages, currentReactions, previousReactions int
+	muteComplete := true
+	for _, rollup := range current {
+		currentMessages += rollup.Day.Messages
+		currentReactions += rollup.Day.Reactions
+		if !rollup.MuteHistoryComplete {
+			muteComplete = false
 		}
-		seen[day] = struct{}{}
 	}
-	return len(seen) == needed
+	for _, rollup := range previous {
+		previousMessages += rollup.Day.Messages
+		previousReactions += rollup.Day.Reactions
+	}
+	aggregate := ChannelStatsRollupPeriodAggregate{
+		Members: StatsValueAndPrev{
+			Current:  float64(current[len(current)-1].Day.Members),
+			Previous: float64(previous[len(previous)-1].Day.Members),
+		},
+		Messages: StatsValueAndPrev{
+			Current:  float64(currentMessages),
+			Previous: float64(previousMessages),
+		},
+		ReactionsPerPost:    statsAverage(currentReactions, currentMessages, previousReactions, previousMessages),
+		MuteHistoryComplete: muteComplete,
+	}
+	if last := current[len(current)-1]; last.EnabledNotifications != nil {
+		value := *last.EnabledNotifications
+		aggregate.EnabledNotifications = &value
+	}
+	return aggregate, true
+}
+
+// ApplyChannelStatsRollupPeriodAggregate replaces period-level fields with the
+// rollup-derived aggregate. EnabledNotifications is only replaced when the
+// materialized rollup carried a snapshot; a complete mute history is only
+// upgraded to true, never cleared.
+func ApplyChannelStatsRollupPeriodAggregate(stats *ChannelStats, aggregate ChannelStatsRollupPeriodAggregate) {
+	if stats == nil {
+		return
+	}
+	stats.Members = aggregate.Members
+	stats.Messages = aggregate.Messages
+	stats.ReactionsPerPost = aggregate.ReactionsPerPost
+	if aggregate.EnabledNotifications != nil {
+		value := *aggregate.EnabledNotifications
+		stats.EnabledNotifications = value
+	}
+	if aggregate.MuteHistoryComplete {
+		stats.MuteHistoryComplete = true
+	}
 }
 
 // ApplyChannelStatsRollups overlays materialized day snapshots onto a

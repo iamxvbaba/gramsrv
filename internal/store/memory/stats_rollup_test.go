@@ -94,3 +94,89 @@ func TestChannelStatsRollupsMemoryRefreshLeaseAndOverlay(t *testing.T) {
 		t.Fatalf("refresh rollups = %+v/%v, want raw day recomputed without overlay", rollups, err)
 	}
 }
+
+func TestChannelStatsRollupPeriodAggregateMemory(t *testing.T) {
+	ctx := context.Background()
+	base := 1_700_006_400
+	previousStart := base - 86400
+	period := domain.StatsPeriod{MinDate: base, MaxDate: base + 86400}
+	channels := NewChannelStore()
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: 601, Title: "rollup period aggregate", Broadcast: true,
+		MemberUserIDs: []int64{602}, Date: previousStart - 100,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channelID := created.Channel.ID
+	if _, err := channels.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+		UserID: 601, ChannelID: channelID, RandomID: 1, Message: "previous", Date: previousStart + 100,
+	}); err != nil {
+		t.Fatalf("send previous message: %v", err)
+	}
+	currentPost, err := channels.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+		UserID: 601, ChannelID: channelID, RandomID: 2, Message: "current", Date: base + 100,
+	})
+	if err != nil {
+		t.Fatalf("send current message: %v", err)
+	}
+	if _, err := channels.SetChannelMessageReactions(ctx, domain.SetChannelMessageReactionsRequest{
+		UserID: 602, ChannelID: channelID, MessageID: currentPost.Message.ID,
+		Reactions: []domain.MessageReaction{{Type: domain.MessageReactionEmoji, Emoticon: "dY`?"}},
+		Date:      base + 200,
+	}); err != nil {
+		t.Fatalf("react current message: %v", err)
+	}
+	for _, refreshPeriod := range []domain.StatsPeriod{
+		{MinDate: previousStart, MaxDate: base},
+		period,
+	} {
+		result, err := channels.RefreshChannelStatsRollups(ctx, domain.ChannelStatsRollupRefreshRequest{
+			ChannelID: channelID, Period: refreshPeriod, Owner: "worker-period", LeaseTTL: 60, Now: base + 1000,
+		})
+		if err != nil || !result.Acquired || result.DaysWritten != 1 {
+			t.Fatalf("refresh %+v = %+v/%v", refreshPeriod, result, err)
+		}
+	}
+	rollups, err := channels.GetChannelStatsRollups(ctx, channelID, period)
+	if err != nil || len(rollups) != 1 || !rollups[0].MuteHistoryComplete ||
+		rollups[0].EnabledNotifications == nil || rollups[0].EnabledNotifications.Total != 2 {
+		t.Fatalf("current rollups = %+v/%v, want notification metadata", rollups, err)
+	}
+
+	hours := make([]int, 24)
+	hours[3] = 5
+	currentEnabled := &domain.StatsPercentValue{Part: 7, Total: 11}
+	previousEnabled := &domain.StatsPercentValue{Part: 5, Total: 6}
+	channels.mu.Lock()
+	channels.statsRollups[channelID][base] = domain.ChannelStatsRollupDay{
+		Day: domain.ChannelStatsDay{
+			Date: base, Members: 11, Messages: 13, Reactions: 17,
+		},
+		Hours:                hours,
+		MuteHistoryComplete:  true,
+		EnabledNotifications: currentEnabled,
+	}
+	channels.statsRollups[channelID][previousStart] = domain.ChannelStatsRollupDay{
+		Day: domain.ChannelStatsDay{
+			Date: previousStart, Members: 5, Messages: 6, Reactions: 8,
+		},
+		Hours:                hours,
+		MuteHistoryComplete:  true,
+		EnabledNotifications: previousEnabled,
+	}
+	channels.mu.Unlock()
+	stats, err := channels.GetChannelStats(ctx, domain.ChannelStatsRequest{
+		ViewerUserID: 601, ChannelID: channelID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("get stats: %v", err)
+	}
+	if stats.Members.Current != 11 || stats.Members.Previous != 5 ||
+		stats.Messages.Current != 13 || stats.Messages.Previous != 6 ||
+		stats.ReactionsPerPost.Current != 17.0/13.0 || stats.ReactionsPerPost.Previous != 8.0/6.0 ||
+		stats.EnabledNotifications.Part != 7 || stats.EnabledNotifications.Total != 11 ||
+		!stats.MuteHistoryComplete {
+		t.Fatalf("rollup period stats = %+v", stats)
+	}
+}

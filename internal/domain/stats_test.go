@@ -24,6 +24,82 @@ func TestStatsPeriodPreviousRangeIsHalfOpen(t *testing.T) {
 	}
 }
 
+func TestAggregateChannelStatsRollupPeriod(t *testing.T) {
+	base := 1_700_006_400
+	period := StatsPeriod{MinDate: base, MaxDate: base + 2*86400}
+	previousStart := base - 2*86400
+	hours := make([]int, 24)
+	hours[3] = 1
+	enabled := StatsPercentValue{Part: 7, Total: 11}
+	current := []ChannelStatsRollupDay{
+		{
+			Day:                  ChannelStatsDay{Date: base, Members: 9, Messages: 2, Reactions: 3},
+			Hours:                hours,
+			MuteHistoryComplete:  true,
+			EnabledNotifications: &StatsPercentValue{Part: 1, Total: 2},
+		},
+		{
+			Day:                  ChannelStatsDay{Date: base + 86400, Members: 11, Messages: 3, Reactions: 4},
+			Hours:                hours,
+			MuteHistoryComplete:  true,
+			EnabledNotifications: &enabled,
+		},
+	}
+	previous := []ChannelStatsRollupDay{
+		{
+			Day:   ChannelStatsDay{Date: previousStart, Members: 5, Messages: 1, Reactions: 2},
+			Hours: hours,
+		},
+		{
+			Day:   ChannelStatsDay{Date: previousStart + 86400, Members: 6, Messages: 4, Reactions: 6},
+			Hours: hours,
+		},
+	}
+	aggregate, ok := AggregateChannelStatsRollupPeriod(period, current, previous)
+	if !ok {
+		t.Fatal("complete aligned current and previous rollups were not aggregated")
+	}
+	if aggregate.Members.Current != 11 || aggregate.Members.Previous != 6 ||
+		aggregate.Messages.Current != 5 || aggregate.Messages.Previous != 5 ||
+		aggregate.ReactionsPerPost.Current != 1.4 || aggregate.ReactionsPerPost.Previous != 1.6 ||
+		aggregate.EnabledNotifications == nil || aggregate.EnabledNotifications.Part != 7 ||
+		aggregate.EnabledNotifications.Total != 11 || !aggregate.MuteHistoryComplete {
+		t.Fatalf("aggregate = %+v", aggregate)
+	}
+	stats := ChannelStats{
+		Period:               period,
+		MuteHistoryComplete:  false,
+		EnabledNotifications: StatsPercentValue{Part: 1, Total: 1},
+	}
+	ApplyChannelStatsRollupPeriodAggregate(&stats, aggregate)
+	if stats.Members.Current != 11 || stats.Members.Previous != 6 ||
+		stats.Messages.Current != 5 || stats.Messages.Previous != 5 ||
+		stats.ReactionsPerPost.Current != 1.4 || stats.ReactionsPerPost.Previous != 1.6 ||
+		stats.EnabledNotifications != enabled || !stats.MuteHistoryComplete {
+		t.Fatalf("stats after aggregate = %+v", stats)
+	}
+	aggregate.EnabledNotifications.Part = 99
+	if stats.EnabledNotifications.Part != 7 {
+		t.Fatalf("applied enabled notifications aliased rollup aggregate: %+v", stats.EnabledNotifications)
+	}
+	if _, ok := AggregateChannelStatsRollupPeriod(period, current, previous[:1]); ok {
+		t.Fatal("incomplete previous period rollups produced an aggregate")
+	}
+	incompleteMute := []ChannelStatsRollupDay{
+		{Day: ChannelStatsDay{Date: base, Members: 9, Messages: 2}, Hours: hours},
+		{Day: ChannelStatsDay{Date: base + 86400, Members: 11, Messages: 3}, Hours: hours},
+	}
+	aggregate, ok = AggregateChannelStatsRollupPeriod(period, incompleteMute, previous)
+	if !ok || aggregate.MuteHistoryComplete {
+		t.Fatalf("incomplete mute history aggregate = %+v ok=%v, want false", aggregate, ok)
+	}
+	stats.MuteHistoryComplete = true
+	ApplyChannelStatsRollupPeriodAggregate(&stats, aggregate)
+	if !stats.MuteHistoryComplete {
+		t.Fatal("applying an incomplete mute aggregate cleared a complete history flag")
+	}
+}
+
 func TestReactionEmotionMapping(t *testing.T) {
 	cases := []struct {
 		name     string

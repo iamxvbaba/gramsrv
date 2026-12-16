@@ -143,3 +143,152 @@ ON CONFLICT (channel_id, day) DO UPDATE SET rollup = EXCLUDED.rollup`,
 		t.Fatalf("refresh rollups = %+v/%v, want raw day recomputed without overlay", rollups, err)
 	}
 }
+
+func TestChannelStatsRollupsPostgresPeriodAggregatesFastPath(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	suffix := randomSuffix(t)
+	var historyStart int
+	if err := pool.QueryRow(ctx, `SELECT COALESCE(MAX(history_start), 0) FROM notify_setting_history_meta WHERE id = 1`).Scan(&historyStart); err != nil {
+		t.Fatalf("query notify history start: %v", err)
+	}
+	base := 1_700_006_400
+	if historyStart > base {
+		base = ((historyStart + 86399) / 86400) * 86400
+	}
+	previousStart := base - 86400
+	period := domain.StatsPeriod{MinDate: base, MaxDate: base + 86400}
+	users := NewUserStore(pool)
+	owner, err := users.Create(ctx, domain.User{AccessHash: 99731, Phone: "+1888" + suffix + "55", FirstName: "RollupPeriodOwner"})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	channels := NewChannelStore(pool)
+	channelIDs := make([]int64, 0, 1)
+	leasePrefix := "stats_rollup_period_test_" + suffix
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM channel_stats_rollup_leases WHERE owner LIKE $1`, leasePrefix+"%")
+		_, _ = pool.Exec(ctx, `DELETE FROM channels WHERE id = ANY($1::bigint[])`, channelIDs)
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, owner.ID)
+	})
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner.ID, Title: "PG rollup period " + suffix, Broadcast: true, Date: previousStart - 100,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channelID := created.Channel.ID
+	channelIDs = append(channelIDs, channelID)
+	previousPost, err := channels.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+		UserID: owner.ID, ChannelID: channelID, RandomID: 1, Message: "previous", Date: previousStart + 100,
+	})
+	if err != nil {
+		t.Fatalf("send previous: %v", err)
+	}
+	currentPost, err := channels.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+		UserID: owner.ID, ChannelID: channelID, RandomID: 2, Message: "current", Date: base + 100,
+	})
+	if err != nil {
+		t.Fatalf("send current: %v", err)
+	}
+	reaction := []domain.MessageReaction{{Type: domain.MessageReactionEmoji, Emoticon: "dY`?"}}
+	if _, err := channels.SetChannelMessageReactions(ctx, domain.SetChannelMessageReactionsRequest{
+		UserID: owner.ID, ChannelID: channelID, MessageID: previousPost.Message.ID,
+		Reactions: reaction, Date: previousStart + 200,
+	}); err != nil {
+		t.Fatalf("react previous: %v", err)
+	}
+	if _, err := channels.SetChannelMessageReactions(ctx, domain.SetChannelMessageReactionsRequest{
+		UserID: owner.ID, ChannelID: channelID, MessageID: currentPost.Message.ID,
+		Reactions: reaction, Date: base + 200,
+	}); err != nil {
+		t.Fatalf("react current: %v", err)
+	}
+	directCtx, directTrace := dbtrace.WithStats(ctx)
+	directStats, err := channels.GetChannelStats(directCtx, domain.ChannelStatsRequest{
+		ViewerUserID: owner.ID, ChannelID: channelID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("direct stats: %v", err)
+	}
+	directQueries := directTrace.Snapshot().Queries
+	if directStats.Messages.Current != 1 || directStats.Messages.Previous != 1 ||
+		directStats.ReactionsPerPost.Current != 1 || directStats.ReactionsPerPost.Previous != 1 ||
+		directStats.EnabledNotifications.Part != 1 || directStats.EnabledNotifications.Total != 1 {
+		t.Fatalf("direct stats = %+v", directStats)
+	}
+	for i, refreshPeriod := range []domain.StatsPeriod{
+		{MinDate: previousStart, MaxDate: base},
+		period,
+	} {
+		result, err := channels.RefreshChannelStatsRollups(ctx, domain.ChannelStatsRollupRefreshRequest{
+			ChannelID: channelID, Period: refreshPeriod, Owner: leasePrefix + strconv.Itoa(i),
+			LeaseTTL: 60, Now: base + 1000,
+		})
+		if err != nil || !result.Acquired || result.DaysWritten != 1 {
+			t.Fatalf("refresh %+v = %+v/%v", refreshPeriod, result, err)
+		}
+	}
+	rollups, err := channels.GetChannelStatsRollups(ctx, channelID, period)
+	if err != nil || len(rollups) != 1 || !rollups[0].MuteHistoryComplete ||
+		rollups[0].EnabledNotifications == nil || rollups[0].EnabledNotifications.Total != 1 {
+		t.Fatalf("current rollups = %+v/%v, want notification metadata", rollups, err)
+	}
+	fastCtx, fastTrace := dbtrace.WithStats(ctx)
+	fastStats, err := channels.GetChannelStats(fastCtx, domain.ChannelStatsRequest{
+		ViewerUserID: owner.ID, ChannelID: channelID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("rollup stats: %v", err)
+	}
+	fastQueries := fastTrace.Snapshot().Queries
+	if fastQueries >= directQueries {
+		t.Fatalf("rollup query count = %d, direct = %d, want fewer queries on period fast path", fastQueries, directQueries)
+	}
+	if fastStats.Members != directStats.Members || fastStats.Messages != directStats.Messages ||
+		fastStats.ReactionsPerPost != directStats.ReactionsPerPost ||
+		fastStats.EnabledNotifications != directStats.EnabledNotifications ||
+		!fastStats.MuteHistoryComplete || len(fastStats.Days) != 1 ||
+		fastStats.Days[0].Messages != 1 || fastStats.Days[0].Reactions != 1 {
+		t.Fatalf("rollup stats = %+v, direct = %+v", fastStats, directStats)
+	}
+
+	hours := make([]int, 24)
+	hours[3] = 5
+	updateRollup := func(day int, dayStats domain.ChannelStatsDay, enabled domain.StatsPercentValue) {
+		t.Helper()
+		raw, err := json.Marshal(domain.ChannelStatsRollupDay{
+			Day:                  dayStats,
+			Hours:                hours,
+			MuteHistoryComplete:  true,
+			EnabledNotifications: &enabled,
+		})
+		if err != nil {
+			t.Fatalf("marshal sentinel rollup: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `
+UPDATE channel_stats_daily SET rollup = $3::jsonb, updated_at = now()
+WHERE channel_id = $1 AND day = $2`, channelID, day, string(raw)); err != nil {
+			t.Fatalf("update sentinel rollup %d: %v", day, err)
+		}
+	}
+	updateRollup(base, domain.ChannelStatsDay{
+		Date: base, Members: 11, Messages: 13, Reactions: 17,
+	}, domain.StatsPercentValue{Part: 7, Total: 11})
+	updateRollup(previousStart, domain.ChannelStatsDay{
+		Date: previousStart, Members: 5, Messages: 6, Reactions: 8,
+	}, domain.StatsPercentValue{Part: 5, Total: 6})
+	sentinel, err := channels.GetChannelStats(ctx, domain.ChannelStatsRequest{
+		ViewerUserID: owner.ID, ChannelID: channelID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("sentinel period stats: %v", err)
+	}
+	if sentinel.Members.Current != 11 || sentinel.Members.Previous != 5 ||
+		sentinel.Messages.Current != 13 || sentinel.Messages.Previous != 6 ||
+		sentinel.ReactionsPerPost.Current != 17.0/13.0 || sentinel.ReactionsPerPost.Previous != 8.0/6.0 ||
+		sentinel.EnabledNotifications.Part != 7 || sentinel.EnabledNotifications.Total != 11 ||
+		!sentinel.MuteHistoryComplete {
+		t.Fatalf("sentinel period stats = %+v", sentinel)
+	}
+}

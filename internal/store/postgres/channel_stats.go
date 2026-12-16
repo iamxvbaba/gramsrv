@@ -28,18 +28,53 @@ func (s *ChannelStore) GetChannelStats(ctx context.Context, req domain.ChannelSt
 		return domain.ChannelStats{}, err
 	}
 	skipDayBuckets := domain.ChannelStatsRollupsCoverPeriod(req.Period, rollups)
-	stats, err := s.buildChannelStats(ctx, channel, req.Period, skipDayBuckets)
+	options := channelStatsBuildOptions{SkipDayBuckets: skipDayBuckets}
+	var periodAggregate domain.ChannelStatsRollupPeriodAggregate
+	hasPeriodAggregate := false
+	if skipDayBuckets {
+		previousPeriod := domain.StatsPeriod{MinDate: req.Period.PreviousMinDate(), MaxDate: req.Period.MinDate}
+		if previousPeriod.Valid() {
+			previousRollups, prevErr := s.GetChannelStatsRollups(ctx, req.ChannelID, previousPeriod)
+			if prevErr != nil {
+				return domain.ChannelStats{}, prevErr
+			}
+			if aggregate, ok := domain.AggregateChannelStatsRollupPeriod(req.Period, rollups, previousRollups); ok {
+				periodAggregate = aggregate
+				hasPeriodAggregate = true
+				options.SkipReactionTotals = true
+				options.MuteHistoryComplete = aggregate.MuteHistoryComplete
+				if aggregate.EnabledNotifications != nil {
+					options.SkipNotifications = true
+					value := *aggregate.EnabledNotifications
+					options.EnabledNotifications = &value
+				}
+			}
+		}
+	}
+	stats, err := s.buildChannelStats(ctx, channel, req.Period, options)
 	if err != nil {
 		return domain.ChannelStats{}, err
 	}
 	domain.ApplyChannelStatsRollups(&stats, rollups)
+	if hasPeriodAggregate {
+		domain.ApplyChannelStatsRollupPeriodAggregate(&stats, periodAggregate)
+	}
 	return stats, nil
+}
+
+type channelStatsBuildOptions struct {
+	SkipDayBuckets       bool
+	SkipReactionTotals   bool
+	SkipNotifications    bool
+	MuteHistoryComplete  bool
+	EnabledNotifications *domain.StatsPercentValue
 }
 
 // buildChannelStats computes channel statistics directly without caller
 // authorization. The rollup refresh path calls it with a single UTC-day
 // period, while GetChannelStats layers available rollups on top.
-func (s *ChannelStore) buildChannelStats(ctx context.Context, channel domain.Channel, period domain.StatsPeriod, skipDayBuckets bool) (domain.ChannelStats, error) {
+func (s *ChannelStore) buildChannelStats(ctx context.Context, channel domain.Channel, period domain.StatsPeriod, options channelStatsBuildOptions) (domain.ChannelStats, error) {
+	skipDayBuckets := options.SkipDayBuckets
 	req := domain.ChannelStatsRequest{ChannelID: channel.ID, Period: period}
 	stats := domain.ChannelStats{Channel: channel, Period: period}
 	days, dayIndex := newPGStatsDays(req.Period)
@@ -64,9 +99,13 @@ func (s *ChannelStore) buildChannelStats(ctx context.Context, channel domain.Cha
 	if !skipDayBuckets {
 		notifyUsers = membership.ActiveUserUnion()
 	}
-	muteComplete, muteEvents, err := s.loadPGNotifyHistory(ctx, req, channel.ID, category, notifyUsers)
-	if err != nil {
-		return domain.ChannelStats{}, err
+	muteComplete := options.MuteHistoryComplete
+	var muteEvents []domain.NotifySettingEvent
+	if !muteComplete {
+		muteComplete, muteEvents, err = s.loadPGNotifyHistory(ctx, req, channel.ID, category, notifyUsers)
+		if err != nil {
+			return domain.ChannelStats{}, err
+		}
 	}
 	stats.MuteHistoryComplete = muteComplete
 	if muteComplete && !skipDayBuckets {
@@ -141,7 +180,8 @@ WHERE v.channel_id = $1
 	}
 
 	var currentReactions, previousReactions int
-	if err := s.db.QueryRow(ctx, `
+	if !options.SkipReactionTotals {
+		if err := s.db.QueryRow(ctx, `
 SELECT
   count(*) FILTER (WHERE r.reaction_date >= $2)::int,
   count(*) FILTER (WHERE r.reaction_date < $2)::int
@@ -152,7 +192,8 @@ WHERE m.channel_id = $1
 	AND m.action = '{}'::jsonb
   AND r.reaction_date >= $3
   AND r.reaction_date < $4`, req.ChannelID, req.Period.MinDate, previousMin, req.Period.MaxDate).Scan(&currentReactions, &previousReactions); err != nil {
-		return domain.ChannelStats{}, fmt.Errorf("aggregate channel stats reactions: %w", err)
+			return domain.ChannelStats{}, fmt.Errorf("aggregate channel stats reactions: %w", err)
+		}
 	}
 
 	var currentShares, previousShares int
@@ -463,7 +504,12 @@ GROUP BY hour`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
 		return domain.ChannelStats{}, err
 	}
 	stats.StoryStatsResolved = true
-	if err := s.populatePGChannelNotifications(ctx, req, channel, activeMemberIDs, &stats); err != nil {
+	if options.SkipNotifications && options.EnabledNotifications != nil {
+		stats.EnabledNotifications = domain.StatsPercentValue{
+			Part:  options.EnabledNotifications.Part,
+			Total: options.EnabledNotifications.Total,
+		}
+	} else if err := s.populatePGChannelNotifications(ctx, req, channel, activeMemberIDs, &stats); err != nil {
 		return domain.ChannelStats{}, err
 	}
 	sortPGStatsReactions(days)
