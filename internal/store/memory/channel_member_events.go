@@ -20,3 +20,16 @@ func (s *ChannelStore) appendChannelMemberJoinLocked(channelID, userID int64, da
 		InviteHash:    inviteHash,
 	})
 }
+
+func (s *ChannelStore) appendChannelMemberExitLocked(channelID, userID int64, date int, eventType domain.ChannelMemberEventType) {
+	if channelID == 0 || userID == 0 || !eventType.IsExit() {
+		return
+	}
+	s.memberEvents[channelID] = append(s.memberEvents[channelID], domain.ChannelMemberEvent{
+		ChannelID: channelID,
+		UserID:    userID,
+		Date:      date,
+		Type:      eventType,
+		Source:    domain.ChannelMemberSourceUnknown,
+	})
+}

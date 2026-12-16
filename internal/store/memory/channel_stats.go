@@ -37,45 +37,13 @@ func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStat
 	top := make(map[int64]struct{ messages, chars int })
 	messageHours := make([]int, 24)
 	weekdays := make([]int, 7)
-	activeMemberIDs := make([]int64, 0)
-
-	for _, member := range s.members[req.ChannelID] {
-		if memoryStatsMemberActiveAt(member, req.Period.MaxDate-1) {
-			stats.Members.Current++
-			activeMemberIDs = append(activeMemberIDs, member.UserID)
-		}
-		if memoryStatsMemberActiveAt(member, req.Period.MinDate-1) {
-			stats.Members.Previous++
-		}
-		if i, ok := dayIndex[memoryStatsDay(member.JoinedAt)]; ok && member.JoinedAt >= req.Period.MinDate && member.JoinedAt < req.Period.MaxDate {
-			days[i].NewMembers++
-		}
-	}
-	sourceCountsByDay := make([]map[domain.ChannelMemberSource]int, len(days))
-	for _, event := range s.memberEvents[req.ChannelID] {
-		if event.Type != domain.ChannelMemberEventJoin || event.Date < req.Period.MinDate || event.Date >= req.Period.MaxDate {
-			continue
-		}
-		if i, ok := dayIndex[memoryStatsDay(event.Date)]; ok {
-			if sourceCountsByDay[i] == nil {
-				sourceCountsByDay[i] = make(map[domain.ChannelMemberSource]int)
-			}
-			sourceCountsByDay[i][domain.NormalizeChannelMemberSource(event.Source)]++
-		}
-	}
+	membership := domain.ReplayChannelMembership(s.memberEvents[req.ChannelID], req.Period, days)
+	stats.Members = domain.StatsValueAndPrev{Current: float64(membership.Current), Previous: float64(membership.Previous)}
+	activeMemberIDs := membership.ActiveUserIDs
 	for i := range days {
-		days[i].NewSources = domain.BuildChannelStatsSources(sourceCountsByDay[i])
-	}
-	for i := range days {
-		at := days[i].Date + 86400 - 1
-		if at >= req.Period.MaxDate {
-			at = req.Period.MaxDate - 1
-		}
-		for _, member := range s.members[req.ChannelID] {
-			if memoryStatsMemberActiveAt(member, at) {
-				days[i].Members++
-			}
-		}
+		days[i].Members = membership.DayMembers[i]
+		days[i].NewMembers = membership.DayNew[i]
+		days[i].NewSources = membership.DaySources[i]
 	}
 
 	for _, msg := range s.messages[req.ChannelID] {
@@ -220,6 +188,7 @@ func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStat
 
 	stats.Messages = domain.StatsValueAndPrev{Current: float64(currentMessages), Previous: float64(previousMessages)}
 	stats.Viewers = domain.StatsValueAndPrev{Current: float64(len(currentViewerIDs)), Previous: float64(len(previousViewerIDs))}
+
 	stats.Posters = domain.StatsValueAndPrev{Current: float64(len(currentPosters)), Previous: float64(len(previousPosters))}
 	stats.ViewsPerPost = memoryStatsAverage(currentViews, currentMessages, previousViews, previousMessages)
 	stats.SharesPerPost = memoryStatsAverage(currentShares, currentMessages, previousShares, previousMessages)
@@ -684,10 +653,6 @@ func memoryStatsWeekday(date int) int {
 		return 0
 	}
 	return (date/86400 + 4) % 7
-}
-
-func memoryStatsMemberActiveAt(member domain.ChannelMember, at int) bool {
-	return member.JoinedAt > 0 && member.JoinedAt <= at && (member.LeftAt == 0 || member.LeftAt > at)
 }
 
 func memoryStatsLanguages(users *UserStore, activeMemberIDs []int64) []domain.ChannelStatsLanguageCount {

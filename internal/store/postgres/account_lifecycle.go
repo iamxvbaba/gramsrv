@@ -563,6 +563,12 @@ WITH changed AS (
      SET status = 'left', left_at = $2, unread_mark = false, updated_at = $3
    WHERE user_id = $1 AND status = 'active'
    RETURNING channel_id, role
+), member_events AS (
+  INSERT INTO channel_member_events (
+      channel_id, user_id, event_type, event_date, source_kind, inviter_user_id, invite_hash
+  )
+  SELECT channel_id, $1, 'leave', $2, 'unknown', 0, ''
+  FROM changed
 ), counts AS (
   SELECT channel_id, count(*) AS participants,
          count(*) FILTER (WHERE role IN ('creator', 'admin')) AS admins

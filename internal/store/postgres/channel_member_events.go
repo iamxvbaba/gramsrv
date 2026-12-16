@@ -9,10 +9,11 @@ import (
 	"telesrv/internal/domain"
 )
 
-func insertChannelMemberJoinEventTx(
+func insertChannelMemberEventTx(
 	ctx context.Context,
 	tx pgx.Tx,
 	channelID, userID int64,
+	eventType domain.ChannelMemberEventType,
 	date int,
 	source domain.ChannelMemberSource,
 	inviterUserID int64,
@@ -29,11 +30,36 @@ func insertChannelMemberJoinEventTx(
 INSERT INTO channel_member_events (
     channel_id, user_id, event_type, event_date, source_kind, inviter_user_id, invite_hash
 )
-VALUES ($1, $2, 'join', $3, $4, $5, $6)`,
-		channelID, userID, date, string(source), inviterUserID, inviteHash); err != nil {
-		return fmt.Errorf("insert channel member join event: %w", err)
+VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		channelID, userID, string(eventType), date, string(source), inviterUserID, inviteHash); err != nil {
+		return fmt.Errorf("insert channel member %s event: %w", eventType, err)
 	}
 	return nil
+}
+
+func insertChannelMemberJoinEventTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	channelID, userID int64,
+	date int,
+	source domain.ChannelMemberSource,
+	inviterUserID int64,
+	inviteHash string,
+) error {
+	return insertChannelMemberEventTx(ctx, tx, channelID, userID, domain.ChannelMemberEventJoin, date, source, inviterUserID, inviteHash)
+}
+
+func insertChannelMemberExitEventTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	channelID, userID int64,
+	date int,
+	eventType domain.ChannelMemberEventType,
+) error {
+	if !eventType.IsExit() {
+		return nil
+	}
+	return insertChannelMemberEventTx(ctx, tx, channelID, userID, eventType, date, domain.ChannelMemberSourceUnknown, 0, "")
 }
 
 func insertChannelMemberJoinEventsBatchTx(

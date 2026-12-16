@@ -400,6 +400,128 @@ func TestChannelStatsPostgresJoinSources(t *testing.T) {
 	}
 }
 
+func TestChannelStatsPostgresMembershipExitAndRejoinLedger(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	suffix := randomSuffix(t)
+	users := NewUserStore(pool)
+	owner, err := users.Create(ctx, domain.User{AccessHash: 99601, Phone: "+1898" + suffix + "51", FirstName: "LedgerOwner"})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	member, err := users.Create(ctx, domain.User{AccessHash: 99602, Phone: "+1898" + suffix + "52", FirstName: "LedgerMember"})
+	if err != nil {
+		t.Fatalf("create member: %v", err)
+	}
+	added, err := users.Create(ctx, domain.User{AccessHash: 99603, Phone: "+1898" + suffix + "53", FirstName: "LedgerAdded"})
+	if err != nil {
+		t.Fatalf("create added: %v", err)
+	}
+	promoted, err := users.Create(ctx, domain.User{AccessHash: 99604, Phone: "+1898" + suffix + "54", FirstName: "LedgerPromoted"})
+	if err != nil {
+		t.Fatalf("create promoted: %v", err)
+	}
+	userIDs := []int64{owner.ID, member.ID, added.ID, promoted.ID}
+	channels := NewChannelStore(pool)
+	channelIDs := make([]int64, 0, 1)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM channels WHERE id = ANY($1::bigint[])`, channelIDs)
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = ANY($1::bigint[])`, userIDs)
+	})
+	period := domain.StatsPeriod{MinDate: 1_700_006_400, MaxDate: 1_700_006_400 + 7*86400}
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner.ID, Title: "PG membership ledger " + suffix, Megagroup: true,
+		MemberUserIDs: []int64{member.ID}, Date: period.MinDate - 100,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channelID := created.Channel.ID
+	channelIDs = append(channelIDs, channelID)
+	addedDay := period.MinDate + 86400 + 100
+	if _, err := channels.InviteToChannel(ctx, channelID, owner.ID, []int64{added.ID}, addedDay); err != nil {
+		t.Fatalf("admin add: %v", err)
+	}
+	leaveDay := period.MinDate + 2*86400 + 100
+	if _, err := channels.LeaveChannel(ctx, channelID, member.ID, leaveDay); err != nil {
+		t.Fatalf("leave: %v", err)
+	}
+	rejoinDay := period.MinDate + 3*86400 + 100
+	if _, err := channels.JoinChannel(ctx, channelID, member.ID, rejoinDay); err != nil {
+		t.Fatalf("rejoin: %v", err)
+	}
+	kickDay := period.MinDate + 4*86400 + 100
+	if _, err := channels.EditChannelBanned(ctx, domain.EditChannelBannedRequest{
+		UserID: owner.ID, ChannelID: channelID,
+		Participant:  domain.Peer{Type: domain.PeerTypeUser, ID: added.ID},
+		BannedRights: domain.ChannelBannedRights{ViewMessages: true, UntilDate: period.MaxDate + 3600},
+		Date:         kickDay,
+	}); err != nil {
+		t.Fatalf("kick: %v", err)
+	}
+	promoteDay := period.MinDate + 5*86400 + 100
+	if _, err := channels.EditChannelAdmin(ctx, domain.EditChannelAdminRequest{
+		UserID: owner.ID, ChannelID: channelID, MemberID: promoted.ID,
+		AdminRights: domain.ChannelAdminRights{PostMessages: true}, Date: promoteDay,
+	}); err != nil {
+		t.Fatalf("promote non-member: %v", err)
+	}
+	finalLeaveDay := period.MinDate + 6*86400 + 100
+	if _, err := channels.LeaveChannel(ctx, channelID, member.ID, finalLeaveDay); err != nil {
+		t.Fatalf("final leave: %v", err)
+	}
+	stats, err := channels.GetChannelStats(ctx, domain.ChannelStatsRequest{
+		ViewerUserID: owner.ID, ChannelID: channelID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("get stats: %v", err)
+	}
+	if stats.Members.Previous != 2 || stats.Members.Current != 2 {
+		t.Fatalf("members previous/current = %+v, want 2/2", stats.Members)
+	}
+	dayMap := make(map[int]domain.ChannelStatsDay, len(stats.Days))
+	for _, day := range stats.Days {
+		dayMap[day.Date] = day
+	}
+	type wantDay struct {
+		members int
+		new     int
+		source  domain.ChannelMemberSource
+	}
+	want := map[int]wantDay{
+		pgStatsDay(period.MinDate): {members: 2, new: 0},
+		pgStatsDay(addedDay):       {members: 3, new: 1, source: domain.ChannelMemberSourceAdminAdd},
+		pgStatsDay(leaveDay):       {members: 2, new: 0},
+		pgStatsDay(rejoinDay):      {members: 3, new: 1, source: domain.ChannelMemberSourceSearch},
+		pgStatsDay(kickDay):        {members: 2, new: 0},
+		pgStatsDay(promoteDay):     {members: 3, new: 1, source: domain.ChannelMemberSourceAdminAdd},
+		pgStatsDay(finalLeaveDay):  {members: 2, new: 0},
+	}
+	for day, expected := range want {
+		got := dayMap[day]
+		if got.Members != expected.members || got.NewMembers != expected.new {
+			t.Fatalf("day %d members/new = %d/%d, want %d/%d", day, got.Members, got.NewMembers, expected.members, expected.new)
+		}
+		if expected.source != "" {
+			if len(got.NewSources) != 1 || got.NewSources[0].Source != expected.source || got.NewSources[0].Count != 1 {
+				t.Fatalf("day %d sources = %+v, want [%+v]", day, got.NewSources, expected.source)
+			}
+		}
+	}
+	var leaveCount, kickCount int
+	if err := pool.QueryRow(ctx, `
+SELECT
+  count(*) FILTER (WHERE event_type = 'leave')::int,
+  count(*) FILTER (WHERE event_type = 'kick')::int
+FROM channel_member_events
+WHERE channel_id = $1`, channelID).Scan(&leaveCount, &kickCount); err != nil {
+		t.Fatalf("query ledger exit counts: %v", err)
+	}
+	if leaveCount != 2 || kickCount != 1 {
+		t.Fatalf("ledger exit counts leave=%d kick=%d, want 2/1", leaveCount, kickCount)
+	}
+}
+
 func TestPollStatsPostgresVoteDateAndReVoteOverwrite(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()

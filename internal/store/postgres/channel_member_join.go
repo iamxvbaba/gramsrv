@@ -184,6 +184,7 @@ func (s *ChannelStore) LeaveChannel(ctx context.Context, channelID, userID int64
 	if date == 0 {
 		date = nowUnix()
 	}
+	wasActive := member.Status == domain.ChannelMemberActive
 	members := []domain.ChannelMember{}
 	adminsDelta := 0
 	if isChannelAdmin(member) {
@@ -235,6 +236,12 @@ WHERE id = $1`, channelID, channel.CreatorUserID, adminsDelta); err != nil {
 	}
 	for _, changed := range members {
 		if err := upsertChannelMemberTx(ctx, tx, channel, changed); err != nil {
+			return domain.CreateChannelResult{}, err
+		}
+	}
+	if wasActive {
+		if err := insertChannelMemberExitEventTx(ctx, tx, channelID, userID, date,
+			domain.ChannelMemberExitEventType(member.Status, member.BannedRights)); err != nil {
 			return domain.CreateChannelResult{}, err
 		}
 	}

@@ -734,6 +734,7 @@ func (s *CommunityStore) ToggleCommunityParticipantBanned(_ context.Context, act
 					cm.LeftAt = date
 					cm.BannedRights = domain.ChannelBannedRights{ViewMessages: true}
 					s.channels.members[p.ID][participant] = cm
+					s.channels.appendChannelMemberExitLocked(p.ID, participant, date, domain.ChannelMemberEventKick)
 					ch.ParticipantsCount--
 					ch.KickedCount++
 					s.channels.channels[p.ID] = ch

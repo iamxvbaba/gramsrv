@@ -140,8 +140,18 @@ point-in-time baseline, and the method-gap guard test in
   legacy member rows are backfilled into the honest `unknown` bucket.
   Broadcast `NewFollowersBySourceGraph` and megagroup
   `NewMembersBySourceGraph` now render event-time stacked bar graphs from that
-  ledger. Remaining Stats-B/C dimensions (view source attribution, mute
-  history, full leave/kick ledger, rollups/caching) are still open.
+  ledger. Membership history now also records leave/kick/ban exits and
+  admin-promotion reactivations (migration
+  `20261203040025_channel_member_exit_events`), backfilling the final inactive
+  interval of existing rows from `left_at` where available; stats replay the
+  ledger from a baseline active snapshot plus period events in deterministic
+  `(event_date, id)` order so `Members` current/previous counts, daily
+  `GrowthGraph`/`MembersGraph` absolute member counts and daily new-member/source
+  buckets no longer rely on overwritten `channel_members` intervals. Memory and
+  PostgreSQL share the replay logic. Historical churn lost before this ledger
+  existed cannot be reconstructed and stays absent. Remaining Stats-B/C
+  dimensions (view source attribution, mute history, rollups/caching) are still
+  open.
 - **Still open**: story live/startLive, poll subscribers-only/country vote
   restrictions (product policy), TON proof (already verified in app/wallet;
   OAuth session path uses the session
@@ -686,20 +696,25 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 > `channel_member_events` (migration `20261203040023`) so broadcast
 > `NewFollowersBySourceGraph` and megagroup `NewMembersBySourceGraph` render
 > event-time stacked bars (legacy rows stay in the honest `unknown` bucket).
-> Remaining Stage-B/C rows stay open: view source attribution, mute history,
-> full leave/kick membership ledger, vote-event history if required, IV
-> telemetry, rollups/retention, and multi-instance token secret/caching.
+> Membership leave/kick/ban exits and admin-promotion joins are now recorded in
+> the same ledger (migration `20261203040025_channel_member_exit_events`;
+> existing rows with `left_at` backfill only their final inactive interval), and
+> stats replay the ledger for exact member snapshots and daily new-member
+> buckets instead of overwritten `channel_members` intervals. Remaining
+> Stage-B/C rows stay open: view source attribution, mute history, vote-event
+> history if required, IV telemetry, rollups/retention, and multi-instance token
+> secret/caching.
 
 #### `stats.broadcastStats`
 
 | TL field | Current | Required for parity | Stage |
 |---|---|---|---|
 | `Period` | Fixed 7 days | Client-compatible period/zoom semantics with bounded max horizon; previous period equal length | A |
-| `Followers` | Current/previous active count from current rows | Exact boundary snapshots from join/leave event history | A (rows/admin log), B (ledger) |
+| `Followers` | Current/previous active snapshots replayed from `channel_member_events` (legacy rows backfill final interval; earlier pre-ledger churn unknown) | Exact boundary snapshots from join/leave event history | B (implemented 2026-12-16) |
 | `ViewsPerPost` / `SharesPerPost` / `ReactionsPerPost` | Present; reactions event-dated by post date; shares limited to public-channel forwards | Correct event-time/cohort definitions, public shares, previous period | A |
 | `ViewsPerStory` / `SharesPerStory` / `ReactionsPerStory` | Zero | Aggregate channel stories over current/previous period from `stories`, `story_views`, story shares/reposts | A/B |
-| `EnabledNotifications` | Zero | Active members with effective notifications enabled (resolve peer/category/global notify defaults) | A (current), B (history/rollup) |
-| `GrowthGraph` / `FollowersGraph` | Line graphs from current rows | Joins/leaves per day, correct relative follower growth | A/B |
+| `EnabledNotifications` | Present from active-member snapshots + peer/category notify defaults | Active members with effective notifications enabled (resolve peer/category/global notify defaults) | A (current), B (history/rollup) |
+| `GrowthGraph` / `FollowersGraph` | Line graphs from event-replayed daily active member counts and daily join events | Joins/leaves per day, correct relative follower growth | B (implemented 2026-12-16) |
 | `MuteGraph` | `GRAPH_NOT_AVAILABLE` | Muted share/count per day from notification-state snapshots/events | B |
 | `TopHoursGraph` | `GRAPH_NOT_AVAILABLE` | Activity distribution by hour (defined activity metric) | A |
 | `InteractionsGraph` | Views + shares lines | Full interactions series (views, shares, reactions; client graph shape) | A |
@@ -716,8 +731,8 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 
 | TL field | Current | Required for parity | Stage |
 |---|---|---|---|
-| `Members` / `Messages` / `Viewers` / `Posters` | Present from current rows; membership history limited | Exact current/previous-period snapshots, event-time counts | A/B |
-| `GrowthGraph` / `MembersGraph` | Line graphs | Joins/leaves per day with correct relative/absolute values | A/B |
+| `Members` / `Messages` / `Viewers` / `Posters` | Members current/previous snapshots replayed from `channel_member_events`; messages/viewers/posters from event rows | Exact current/previous-period snapshots, event-time counts | B (implemented 2026-12-16) |
+| `GrowthGraph` / `MembersGraph` | Line graphs from event-replayed daily active member counts and daily join events | Joins/leaves per day with correct relative/absolute values | B (implemented 2026-12-16) |
 | `NewMembersBySourceGraph` | Event-time stacked bar from `channel_member_events` join sources (legacy rows in unknown) | Join source attribution/event ledger | B (implemented 2026-12-16) |
 | `LanguagesGraph` | Active-member language pie from persisted normalized `users.language_code`, with `unknown` for never-observed/invalid languages | Persisted language aggregation | B (implemented 2026-12-16) |
 | `MessagesGraph` | Single line | Stacked bar by message type (text, media category, service/action; existing `channel_message_media`/media JSON) | A |

@@ -1,6 +1,9 @@
 package domain
 
-import "strings"
+import (
+	"sort"
+	"strings"
+)
 
 // ChannelMemberEventType identifies one historical channel membership event.
 type ChannelMemberEventType string
@@ -9,7 +12,33 @@ const (
 	// ChannelMemberEventJoin records an active membership start, including a
 	// rejoin after leaving or being removed.
 	ChannelMemberEventJoin ChannelMemberEventType = "join"
+	// ChannelMemberEventLeave records a member leaving voluntarily.
+	ChannelMemberEventLeave ChannelMemberEventType = "leave"
+	// ChannelMemberEventKick records an administrator removing a member.
+	ChannelMemberEventKick ChannelMemberEventType = "kick"
+	// ChannelMemberEventBan records a member being moved out of the active
+	// membership by a ban restriction.
+	ChannelMemberEventBan ChannelMemberEventType = "ban"
 )
+
+// IsExit reports whether the event ends an active membership interval.
+func (t ChannelMemberEventType) IsExit() bool {
+	return t == ChannelMemberEventLeave || t == ChannelMemberEventKick || t == ChannelMemberEventBan
+}
+
+// ChannelMemberExitEventType classifies an active -> inactive membership
+// transition for the durable ledger. View-message restrictions are kicks;
+// other inactive bans are bans; everything else is a voluntary leave.
+func ChannelMemberExitEventType(status ChannelMemberStatus, bannedRights ChannelBannedRights) ChannelMemberEventType {
+	switch {
+	case status == ChannelMemberKicked || bannedRights.ViewMessages:
+		return ChannelMemberEventKick
+	case status == ChannelMemberBanned:
+		return ChannelMemberEventBan
+	default:
+		return ChannelMemberEventLeave
+	}
+}
 
 // ChannelMemberSource classifies how a user joined a channel. Unknown is the
 // honest fallback for historical/backfilled rows whose origin cannot be
@@ -50,8 +79,8 @@ func NormalizeChannelMemberSource(source ChannelMemberSource) ChannelMemberSourc
 	return ChannelMemberSourceUnknown
 }
 
-// ChannelMemberEvent is one durable join/leave history row. Only join events
-// are written today; the schema leaves room for later membership-ledger work.
+// ChannelMemberEvent is one durable membership history row. Join events carry
+// source/inviter attribution; exit events end the preceding active interval.
 type ChannelMemberEvent struct {
 	ChannelID     int64
 	UserID        int64
@@ -85,4 +114,104 @@ func BuildChannelStatsSources(counts map[ChannelMemberSource]int) []ChannelStats
 		}
 	}
 	return out
+}
+
+// ChannelMembershipReplay is the event-time membership snapshot derived from
+// the durable channel_member_events ledger for one stats period.
+type ChannelMembershipReplay struct {
+	Previous      int
+	Current       int
+	ActiveUserIDs []int64
+	DayMembers    []int
+	DayNew        []int
+	DaySources    [][]ChannelStatsSourceCount
+}
+
+// ReplayChannelMembership replays the full membership event ledger. Events for
+// the same timestamp must already be in insertion order; a stable sort by date
+// preserves that order while tolerating unsorted callers.
+func ReplayChannelMembership(events []ChannelMemberEvent, period StatsPeriod, days []ChannelStatsDay) ChannelMembershipReplay {
+	ordered := append([]ChannelMemberEvent(nil), events...)
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Date < ordered[j].Date })
+	active := make(map[int64]struct{})
+	baselineAt := period.MinDate - 1
+	idx := 0
+	for idx < len(ordered) && ordered[idx].Date <= baselineAt {
+		applyChannelMembershipEvent(active, ordered[idx])
+		idx++
+	}
+	return replayChannelMembershipPeriod(active, ordered[idx:], period, days)
+}
+
+// ReplayChannelMembershipFromBaseline replays period events on top of an
+// already resolved active-member snapshot at period.MinDate-1. This keeps the
+// PostgreSQL path from scanning unbounded pre-period event history.
+func ReplayChannelMembershipFromBaseline(baselineActive []int64, events []ChannelMemberEvent, period StatsPeriod, days []ChannelStatsDay) ChannelMembershipReplay {
+	active := make(map[int64]struct{}, len(baselineActive))
+	for _, userID := range baselineActive {
+		if userID != 0 {
+			active[userID] = struct{}{}
+		}
+	}
+	ordered := append([]ChannelMemberEvent(nil), events...)
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Date < ordered[j].Date })
+	return replayChannelMembershipPeriod(active, ordered, period, days)
+}
+
+func replayChannelMembershipPeriod(
+	active map[int64]struct{},
+	events []ChannelMemberEvent,
+	period StatsPeriod,
+	days []ChannelStatsDay,
+) ChannelMembershipReplay {
+	out := ChannelMembershipReplay{
+		Previous:   len(active),
+		DayMembers: make([]int, len(days)),
+		DayNew:     make([]int, len(days)),
+		DaySources: make([][]ChannelStatsSourceCount, len(days)),
+	}
+	eventIdx := 0
+	for i := range days {
+		dayEnd := days[i].Date + 86400 - 1
+		if dayEnd >= period.MaxDate {
+			dayEnd = period.MaxDate - 1
+		}
+		var sources map[ChannelMemberSource]int
+		for eventIdx < len(events) && events[eventIdx].Date <= dayEnd {
+			event := events[eventIdx]
+			eventIdx++
+			if event.Date < period.MinDate || event.Date >= period.MaxDate {
+				continue
+			}
+			applyChannelMembershipEvent(active, event)
+			if event.Type == ChannelMemberEventJoin {
+				out.DayNew[i]++
+				if sources == nil {
+					sources = make(map[ChannelMemberSource]int)
+				}
+				sources[NormalizeChannelMemberSource(event.Source)]++
+			}
+		}
+		out.DayMembers[i] = len(active)
+		out.DaySources[i] = BuildChannelStatsSources(sources)
+	}
+	out.Current = len(active)
+	out.ActiveUserIDs = make([]int64, 0, len(active))
+	for userID := range active {
+		out.ActiveUserIDs = append(out.ActiveUserIDs, userID)
+	}
+	sort.Slice(out.ActiveUserIDs, func(i, j int) bool { return out.ActiveUserIDs[i] < out.ActiveUserIDs[j] })
+	return out
+}
+
+func applyChannelMembershipEvent(active map[int64]struct{}, event ChannelMemberEvent) {
+	if event.UserID == 0 {
+		return
+	}
+	switch {
+	case event.Type == ChannelMemberEventJoin:
+		active[event.UserID] = struct{}{}
+	case event.Type.IsExit():
+		delete(active, event.UserID)
+	}
 }

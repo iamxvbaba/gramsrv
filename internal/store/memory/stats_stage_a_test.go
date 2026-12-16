@@ -252,6 +252,97 @@ func TestChannelStatsMemoryJoinSources(t *testing.T) {
 	}
 }
 
+func TestChannelStatsMemoryMembershipExitAndRejoinLedger(t *testing.T) {
+	ctx := context.Background()
+	const owner, member, added, promoted int64 = 60, 61, 62, 63
+	period := domain.StatsPeriod{MinDate: 1_700_006_400, MaxDate: 1_700_006_400 + 7*86400}
+	channels := NewChannelStore()
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner, Title: "membership ledger", Megagroup: true,
+		MemberUserIDs: []int64{member}, Date: period.MinDate - 100,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channelID := created.Channel.ID
+	addedDay := period.MinDate + 86400 + 100
+	if _, err := channels.InviteToChannel(ctx, channelID, owner, []int64{added}, addedDay); err != nil {
+		t.Fatalf("admin add: %v", err)
+	}
+	leaveDay := period.MinDate + 2*86400 + 100
+	if _, err := channels.LeaveChannel(ctx, channelID, member, leaveDay); err != nil {
+		t.Fatalf("leave: %v", err)
+	}
+	rejoinDay := period.MinDate + 3*86400 + 100
+	if _, err := channels.JoinChannel(ctx, channelID, member, rejoinDay); err != nil {
+		t.Fatalf("rejoin: %v", err)
+	}
+	kickDay := period.MinDate + 4*86400 + 100
+	if _, err := channels.EditChannelBanned(ctx, domain.EditChannelBannedRequest{
+		UserID: owner, ChannelID: channelID,
+		Participant:  domain.Peer{Type: domain.PeerTypeUser, ID: added},
+		BannedRights: domain.ChannelBannedRights{ViewMessages: true, UntilDate: period.MaxDate + 3600},
+		Date:         kickDay,
+	}); err != nil {
+		t.Fatalf("kick: %v", err)
+	}
+	promoteDay := period.MinDate + 5*86400 + 100
+	if _, err := channels.EditChannelAdmin(ctx, domain.EditChannelAdminRequest{
+		UserID: owner, ChannelID: channelID, MemberID: promoted,
+		AdminRights: domain.ChannelAdminRights{PostMessages: true}, Date: promoteDay,
+	}); err != nil {
+		t.Fatalf("promote non-member: %v", err)
+	}
+	finalLeaveDay := period.MinDate + 6*86400 + 100
+	if _, err := channels.LeaveChannel(ctx, channelID, member, finalLeaveDay); err != nil {
+		t.Fatalf("final leave: %v", err)
+	}
+	stats, err := channels.GetChannelStats(ctx, domain.ChannelStatsRequest{
+		ViewerUserID: owner, ChannelID: channelID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("get stats: %v", err)
+	}
+	if stats.Members.Previous != 2 || stats.Members.Current != 2 {
+		t.Fatalf("members previous/current = %+v, want 2/2", stats.Members)
+	}
+	days := newMemoryStatsDayLookup(stats.Days)
+	type wantDay struct {
+		members int
+		new     int
+		source  domain.ChannelMemberSource
+	}
+	want := map[int]wantDay{
+		memoryStatsDay(period.MinDate): {members: 2, new: 0},
+		memoryStatsDay(addedDay):       {members: 3, new: 1, source: domain.ChannelMemberSourceAdminAdd},
+		memoryStatsDay(leaveDay):       {members: 2, new: 0},
+		memoryStatsDay(rejoinDay):      {members: 3, new: 1, source: domain.ChannelMemberSourceSearch},
+		memoryStatsDay(kickDay):        {members: 2, new: 0},
+		memoryStatsDay(promoteDay):     {members: 3, new: 1, source: domain.ChannelMemberSourceAdminAdd},
+		memoryStatsDay(finalLeaveDay):  {members: 2, new: 0},
+	}
+	for day, expected := range want {
+		got := days[day]
+		if got.Members != expected.members || got.NewMembers != expected.new {
+			t.Fatalf("day %d members/new = %d/%d, want %d/%d", day, got.Members, got.NewMembers, expected.members, expected.new)
+		}
+		if expected.source != "" {
+			if len(got.NewSources) != 1 || got.NewSources[0].Source != expected.source || got.NewSources[0].Count != 1 {
+				t.Fatalf("day %d sources = %+v, want [%+v]", day, got.NewSources, expected.source)
+			}
+		}
+	}
+	exitCounts := map[domain.ChannelMemberEventType]int{}
+	for _, event := range channels.memberEvents[channelID] {
+		if event.Type.IsExit() {
+			exitCounts[event.Type]++
+		}
+	}
+	if exitCounts[domain.ChannelMemberEventLeave] != 2 || exitCounts[domain.ChannelMemberEventKick] != 1 {
+		t.Fatalf("exit event counts = %+v, want 2 leave and 1 kick", exitCounts)
+	}
+}
+
 func TestChannelStatsMemorySeparatesStoryViewAndReactionDates(t *testing.T) {
 	ctx := context.Background()
 	const owner, member int64 = 40, 41
