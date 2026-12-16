@@ -178,13 +178,27 @@ func (s *FileStore) writePrepared(userID int64, record walletRecord, prepare fun
 	if err = f.Close(); err != nil {
 		return err
 	}
+	dest := filepath.Join(s.dir, strconv.FormatInt(userID, 10)+".json")
+	oldData, oldErr := os.ReadFile(dest)
+	if oldErr != nil && !os.IsNotExist(oldErr) {
+		return oldErr
+	}
+	if err = os.Rename(name, dest); err != nil {
+		return err
+	}
 	if prepare != nil {
 		if err := prepare(*record.Link); err != nil {
+			// The database side effect failed after the wallet file swap; restore
+			// the previous record so the link and cleared status never diverge.
+			if oldErr == nil {
+				if restoreErr := os.WriteFile(dest, oldData, 0600); restoreErr != nil {
+					return errors.Join(err, restoreErr)
+				}
+			} else {
+				_ = os.Remove(dest)
+			}
 			return err
 		}
-	}
-	if err = os.Rename(name, filepath.Join(s.dir, strconv.FormatInt(userID, 10)+".json")); err != nil {
-		return err
 	}
 	dir, err := os.Open(s.dir)
 	if err != nil {

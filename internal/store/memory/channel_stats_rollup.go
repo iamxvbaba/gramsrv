@@ -28,33 +28,15 @@ func (s *ChannelStore) RefreshChannelStatsRollups(ctx context.Context, req domai
 	}
 	key := fmt.Sprintf("stats_rollup:%d:%d:%d", req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
 	s.mu.Lock()
-	// Validate the channel and admin viewer before acquiring the lease so invalid
-	// requests never leave an orphaned lease behind.
+	// Validate the channel before acquiring the lease so invalid/deleted channel
+	// ids never accumulate leases, matching the role-free PostgreSQL worker path.
 	channel, exists := s.channels[req.ChannelID]
 	if exists && channel.Deleted {
 		exists = false
 	}
-	var viewerID int64
-	if exists {
-		for userID, member := range s.members[req.ChannelID] {
-			if member.Status == domain.ChannelMemberActive &&
-				(member.Role == domain.ChannelRoleCreator || member.Role == domain.ChannelRoleAdmin) {
-				if viewerID == 0 || member.Role == domain.ChannelRoleCreator {
-					viewerID = userID
-					if member.Role == domain.ChannelRoleCreator {
-						break
-					}
-				}
-			}
-		}
-	}
 	if !exists {
 		s.mu.Unlock()
 		return domain.ChannelStatsRollupRefreshResult{}, domain.ErrChannelInvalid
-	}
-	if viewerID == 0 {
-		s.mu.Unlock()
-		return domain.ChannelStatsRollupRefreshResult{}, domain.ErrChannelAdminRequired
 	}
 	if existing, ok := s.statsRollupLeases[key]; ok && existing.expires > now {
 		s.mu.Unlock()
@@ -76,12 +58,13 @@ func (s *ChannelStore) RefreshChannelStatsRollups(ctx context.Context, req domai
 		}
 		s.mu.Unlock()
 	}()
+	started := time.Now()
 	written := 0
 	for dayStart := req.Period.MinDate; dayStart < req.Period.MaxDate; dayStart += 86400 {
 		dayPeriod := domain.StatsPeriod{MinDate: dayStart, MaxDate: dayStart + 86400}
-		stats, err := s.getChannelStats(ctx, domain.ChannelStatsRequest{
-			ViewerUserID: viewerID, ChannelID: req.ChannelID, Period: dayPeriod,
-		}, false, true)
+		stats, err := s.getChannelStatsForRollup(ctx, domain.ChannelStatsRequest{
+			ChannelID: req.ChannelID, Period: dayPeriod,
+		}, channel)
 		if err != nil {
 			return domain.ChannelStatsRollupRefreshResult{}, err
 		}
@@ -110,6 +93,16 @@ func (s *ChannelStore) RefreshChannelStatsRollups(ctx context.Context, req domai
 			s.statsRollups[req.ChannelID] = make(map[int]domain.ChannelStatsRollupDay)
 		}
 		s.statsRollups[req.ChannelID][rollup.Day.Date] = domain.CloneChannelStatsRollupDay(rollup)
+		leaseNow := now + int(time.Since(started).Seconds())
+		lease, ok := s.statsRollupLeases[key]
+		if !ok || lease.owner != req.Owner {
+			s.mu.Unlock()
+			return domain.ChannelStatsRollupRefreshResult{}, fmt.Errorf("channel stats rollup lease lost")
+		}
+		if expires := leaseNow + req.LeaseTTL; expires > lease.expires {
+			lease.expires = expires
+			s.statsRollupLeases[key] = lease
+		}
 		s.mu.Unlock()
 		written++
 	}

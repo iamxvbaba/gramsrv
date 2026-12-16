@@ -218,9 +218,11 @@ func (c *Chain) SendExternal(_ context.Context, msg *tlb.ExternalMessage) error 
 			if sender.balance < c.fee {
 				return ErrInsufficientBalance
 			}
+			priorBalance, priorSeqno := sender.balance, sender.seqno
 			sender.balance -= c.fee
 			sender.seqno = transfer.Seqno + 1
 			if _, err := c.applyStakingLocked(senderKey, stakingMsg); err != nil {
+				sender.balance, sender.seqno = priorBalance, priorSeqno
 				return err
 			}
 			hash := ""

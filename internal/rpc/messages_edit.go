@@ -71,6 +71,9 @@ func (r *Router) onMessagesEditMessage(ctx context.Context, req *tg.MessagesEdit
 		return nil, err
 	}
 	if hasScheduleDate {
+		if req.ReplyMarkup != nil {
+			return nil, messageEditForbiddenErr()
+		}
 		if media, ok := req.GetMedia(); ok && !editMessageMediaCanDegradeToText(media) {
 			return nil, mediaInvalidErr()
 		}

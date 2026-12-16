@@ -151,6 +151,19 @@ func TestPurgeDeletedBotPrivateStateStatementsPostgres(t *testing.T) {
 		`INSERT INTO feed_settings (user_id) VALUES ($1)`,
 		`INSERT INTO feed_hidden_channels (user_id, peer_type, peer_id) VALUES ($1, 'channel', 99)`,
 		`INSERT INTO feed_news_channels (user_id, channel_id) VALUES ($1, 99)`,
+		`INSERT INTO feed_read_state (user_id, filter_id) VALUES ($1, 1)`,
+		`INSERT INTO feed_post_feedback (user_id, peer_type, peer_id, msg_id, kind) VALUES ($1, 'channel', 99, 1, 'like')`,
+		`INSERT INTO feed_interest_categories (user_id) VALUES ($1)`,
+		`INSERT INTO bot_profile_widgets (bot_user_id) VALUES ($1)`,
+		`INSERT INTO bot_profile_widget_chat_data (bot_user_id, user_id) VALUES ($1, $1)`,
+		`INSERT INTO bot_api_webhooks (bot_user_id, url) VALUES ($1, 'https://bot.example/hook')`,
+		`INSERT INTO bot_widgets (widget_id, bot_user_id) VALUES ($1, $1)`,
+		`INSERT INTO bot_invoice_links (slug, bot_user_id, amount, date) VALUES ('purge-review-link', $1, 1, 1)`,
+		`INSERT INTO bot_invoices (bot_user_id, chat_id, message_id, amount, date) VALUES ($1, 1, 1, 1, 1)`,
+		`INSERT INTO serverless_apps (app_id, bot_id, secret) VALUES ('purge-review-test', $1, 'secret')`,
+		`INSERT INTO serverless_modules (app_id, name, source) SELECT 'purge-review-test', 'main', 'export default {}' WHERE $1::bigint >= 0`,
+		`INSERT INTO serverless_bundles (app_id, hash, manifest, expires_at) SELECT 'purge-review-test', 'h', '{}'::jsonb, now() WHERE $1::bigint >= 0`,
+		`INSERT INTO serverless_blobs (app_id, hash, data) SELECT 'purge-review-test', 'h', 'x'::bytea WHERE $1::bigint >= 0`,
 		`INSERT INTO sim_bind_state (user_id) VALUES ($1)`,
 		`INSERT INTO sim_bind_challenge (user_id, kind) VALUES ($1, 'code')`,
 		`INSERT INTO help_support_info (user_id, message) VALUES ($1, 'support')`,
@@ -163,13 +176,40 @@ func TestPurgeDeletedBotPrivateStateStatementsPostgres(t *testing.T) {
 	if err := purgeDeletedBotPrivateState(ctx, tx, user.ID, time.Now().UTC()); err != nil {
 		t.Fatalf("purgeDeletedBotPrivateState: %v", err)
 	}
-	for _, table := range []string{"peer_spam", "feed_settings", "feed_hidden_channels", "feed_news_channels", "sim_bind_state", "sim_bind_challenge", "help_support_info", "featured_sticker_reads"} {
+	for _, table := range []string{
+		"peer_spam", "feed_settings", "feed_hidden_channels", "feed_news_channels",
+		"feed_read_state", "feed_post_feedback", "feed_interest_categories",
+		"sim_bind_state", "sim_bind_challenge", "help_support_info", "featured_sticker_reads",
+	} {
 		var count int
 		if err := tx.QueryRow(ctx, `SELECT count(*)::int FROM `+table+` WHERE user_id = $1`, user.ID).Scan(&count); err != nil {
 			t.Fatalf("count %s after purge: %v", table, err)
 		}
 		if count != 0 {
 			t.Fatalf("%s rows after purge = %d, want 0", table, count)
+		}
+	}
+	for _, check := range []struct {
+		table string
+		query string
+	}{
+		{"bot_profile_widgets", `SELECT count(*)::int FROM bot_profile_widgets WHERE bot_user_id = $1`},
+		{"bot_profile_widget_chat_data", `SELECT count(*)::int FROM bot_profile_widget_chat_data WHERE bot_user_id = $1 OR user_id = $1`},
+		{"bot_api_webhooks", `SELECT count(*)::int FROM bot_api_webhooks WHERE bot_user_id = $1`},
+		{"bot_widgets", `SELECT count(*)::int FROM bot_widgets WHERE bot_user_id = $1`},
+		{"bot_invoice_links", `SELECT count(*)::int FROM bot_invoice_links WHERE bot_user_id = $1 OR payer_user_id = $1`},
+		{"bot_invoices", `SELECT count(*)::int FROM bot_invoices WHERE bot_user_id = $1 OR payer_user_id = $1`},
+		{"serverless_apps", `SELECT count(*)::int FROM serverless_apps WHERE bot_id = $1`},
+		{"serverless_modules", `SELECT count(*)::int FROM serverless_modules WHERE app_id = 'purge-review-test' AND $1::bigint >= 0`},
+		{"serverless_bundles", `SELECT count(*)::int FROM serverless_bundles WHERE app_id = 'purge-review-test' AND $1::bigint >= 0`},
+		{"serverless_blobs", `SELECT count(*)::int FROM serverless_blobs WHERE app_id = 'purge-review-test' AND $1::bigint >= 0`},
+	} {
+		var count int
+		if err := tx.QueryRow(ctx, check.query, user.ID).Scan(&count); err != nil {
+			t.Fatalf("count %s after purge: %v", check.table, err)
+		}
+		if count != 0 {
+			t.Fatalf("%s rows after purge = %d, want 0", check.table, count)
 		}
 	}
 }

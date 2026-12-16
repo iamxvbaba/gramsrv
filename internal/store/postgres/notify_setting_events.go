@@ -17,20 +17,29 @@ func (s *PasswordStore) CompactExpiredNotifySettingEvents(ctx context.Context, b
 WITH doomed AS (
     SELECT e.id
     FROM notify_setting_events e
-    WHERE e.event_date < $1
-      AND EXISTS (
-        SELECT 1
-        FROM notify_setting_events newer
-        WHERE newer.owner_user_id = e.owner_user_id
-          AND newer.scope_kind = e.scope_kind
-          AND newer.peer_type = e.peer_type
-          AND newer.peer_id = e.peer_id
-          AND newer.topic_id = e.topic_id
-          AND newer.event_date < $1
-          AND (
-            newer.event_date > e.event_date
-            OR (newer.event_date = e.event_date AND newer.id > e.id)
+    WHERE (
+        EXISTS (
+          SELECT 1 FROM channels c
+          WHERE c.deleted AND e.scope_kind = 'peer'
+            AND e.peer_type = 'channel' AND e.peer_id = c.id
+        )
+        OR (
+          e.event_date < $1
+          AND EXISTS (
+            SELECT 1
+            FROM notify_setting_events newer
+            WHERE newer.owner_user_id = e.owner_user_id
+              AND newer.scope_kind = e.scope_kind
+              AND newer.peer_type = e.peer_type
+              AND newer.peer_id = e.peer_id
+              AND newer.topic_id = e.topic_id
+              AND newer.event_date < $1
+              AND (
+                newer.event_date > e.event_date
+                OR (newer.event_date = e.event_date AND newer.id > e.id)
+              )
           )
+        )
       )
     ORDER BY e.event_date, e.id
     LIMIT $2

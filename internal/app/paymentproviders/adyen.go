@@ -107,35 +107,24 @@ func (p *Adyen) Create(ctx context.Context, req ChargeRequest) (Charge, error) {
 	return Charge{ProviderPaymentID: req.Token, PayURL: parsed.URL}, nil
 }
 
-func (p *Adyen) VerifyCallback(header http.Header, body []byte) (Callback, error) {
-	_ = header
-	var envelope struct {
-		NotificationItems []struct {
-			NotificationRequestItem struct {
-				PspReference        string          `json:"pspReference"`
-				OriginalReference   string          `json:"originalReference"`
-				MerchantAccountCode string          `json:"merchantAccountCode"`
-				MerchantReference   string          `json:"merchantReference"`
-				EventCode           string          `json:"eventCode"`
-				Success             json.RawMessage `json:"success"`
-				Amount              struct {
-					Value    int    `json:"value"`
-					Currency string `json:"currency"`
-				} `json:"amount"`
-				AdditionalData struct {
-					HMACSignature string `json:"hmacSignature"`
-					PaymentLinkID string `json:"paymentLinkId"`
-				} `json:"additionalData"`
-			} `json:"NotificationRequestItem"`
-		} `json:"notificationItems"`
-	}
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		return Callback{}, fmt.Errorf("adyen: decode callback: %w", err)
-	}
-	if len(envelope.NotificationItems) == 0 {
-		return Callback{}, fmt.Errorf("adyen: empty notification")
-	}
-	item := envelope.NotificationItems[0].NotificationRequestItem
+type adyenNotificationItem struct {
+	PspReference        string          `json:"pspReference"`
+	OriginalReference   string          `json:"originalReference"`
+	MerchantAccountCode string          `json:"merchantAccountCode"`
+	MerchantReference   string          `json:"merchantReference"`
+	EventCode           string          `json:"eventCode"`
+	Success             json.RawMessage `json:"success"`
+	Amount              struct {
+		Value    int    `json:"value"`
+		Currency string `json:"currency"`
+	} `json:"amount"`
+	AdditionalData struct {
+		HMACSignature string `json:"hmacSignature"`
+		PaymentLinkID string `json:"paymentLinkId"`
+	} `json:"additionalData"`
+}
+
+func (p *Adyen) verifyNotificationItem(item adyenNotificationItem) (Callback, error) {
 	payload := strings.Join([]string{
 		item.PspReference, item.OriginalReference, item.MerchantAccountCode,
 		item.MerchantReference, fmt.Sprintf("%d", item.Amount.Value), item.Amount.Currency,
@@ -150,8 +139,6 @@ func (p *Adyen) VerifyCallback(header http.Header, body []byte) (Callback, error
 	success := adyenBool(item.Success) == "true"
 	status := strings.ToUpper(strings.TrimSpace(item.EventCode))
 	paid := success && (status == "AUTHORISATION" || status == "CAPTURE")
-	// Create stored our reference as the provider id, and Adyen echoes it as
-	// merchantReference in every notification.
 	return Callback{
 		ProviderPaymentID: item.MerchantReference,
 		Status:            status,
@@ -160,6 +147,45 @@ func (p *Adyen) VerifyCallback(header http.Header, body []byte) (Callback, error
 		Currency:          strings.ToUpper(item.Amount.Currency),
 	}, nil
 }
+
+func (p *Adyen) VerifyCallbacks(header http.Header, body []byte) ([]Callback, error) {
+	_ = header
+	var envelope struct {
+		NotificationItems []struct {
+			NotificationRequestItem adyenNotificationItem `json:"NotificationRequestItem"`
+		} `json:"notificationItems"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return nil, fmt.Errorf("adyen: decode callback: %w", err)
+	}
+	if len(envelope.NotificationItems) == 0 {
+		return nil, fmt.Errorf("adyen: empty notification")
+	}
+	out := make([]Callback, 0, len(envelope.NotificationItems))
+	for _, entry := range envelope.NotificationItems {
+		cb, err := p.verifyNotificationItem(entry.NotificationRequestItem)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, cb)
+	}
+	return out, nil
+}
+
+func (p *Adyen) VerifyCallback(header http.Header, body []byte) (Callback, error) {
+	cbs, err := p.VerifyCallbacks(header, body)
+	if err != nil {
+		return Callback{}, err
+	}
+	if len(cbs) == 0 {
+		return Callback{}, fmt.Errorf("adyen: empty notification")
+	}
+	return cbs[0], nil
+}
+
+// CallbackAckBody is the exact acknowledgement Adyen expects for a handled
+// webhook batch; anything else makes Adyen retry the notification.
+func (p *Adyen) CallbackAckBody() string { return "[accepted]" }
 
 // adyenBool renders a JSON boolean or the string "true"/"false" as "true"/"false".
 func adyenBool(raw json.RawMessage) string {

@@ -249,6 +249,23 @@ func TestCheckoutWalletURLAcceptsNanoProviderCharges(t *testing.T) {
 	}
 }
 
+type ackPaymentHandler struct {
+	fakePaymentHandler
+	ack string
+}
+
+func (f *ackPaymentHandler) WebhookAckBody(string) string { return f.ack }
+
+func TestPaymentWebhookUsesProviderAcknowledgementBody(t *testing.T) {
+	handler := &ackPaymentHandler{ack: "[accepted]"}
+	h := newPaymentTestHandler(t, handler)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/payments/webhook/adyen", strings.NewReader(`{}`)))
+	if rr.Code != http.StatusOK || rr.Body.String() != "[accepted]" {
+		t.Fatalf("webhook = %d %q, want 200 [accepted]", rr.Code, rr.Body.String())
+	}
+}
+
 func TestPaymentWebhookAcceptsAndRejects(t *testing.T) {
 	handler := &fakePaymentHandler{}
 	h := newPaymentTestHandler(t, handler)

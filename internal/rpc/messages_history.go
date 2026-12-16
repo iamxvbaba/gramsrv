@@ -708,7 +708,7 @@ func (r *Router) onMessagesSearchSentMedia(ctx context.Context, req *tg.Messages
 		}
 		channelHistory = r.enrichChannelHistory(ctx, userID, channelHistory)
 	}
-	result := tgGlobalSearchMessages(userID, limit, private, channelHistory)
+	result := r.tgGlobalSearchMessages(ctx, userID, limit, private, channelHistory)
 	if slice, ok := result.(*tg.MessagesMessagesSlice); ok {
 		result = &tg.MessagesMessages{Messages: slice.Messages, Chats: slice.Chats, Users: slice.Users}
 	}

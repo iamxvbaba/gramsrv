@@ -234,9 +234,10 @@ func (s *Service) DiscardUploadedDocument(ctx context.Context, file domain.Uploa
 	if !ok {
 		return nil
 	}
+	currentBackend := domain.MediaBackend(s.blobs.Name())
 	seen := make(map[string]struct{}, len(blobs))
 	for _, blob := range blobs {
-		if blob.ObjectKey == "" || !validBlobObjectKey(blob.ObjectKey) {
+		if blob.ObjectKey == "" || !validBlobObjectKey(blob.ObjectKey) || blob.Backend != currentBackend {
 			continue
 		}
 		key := string(blob.Backend) + ":" + blob.ObjectKey
@@ -246,6 +247,16 @@ func (s *Service) DiscardUploadedDocument(ctx context.Context, file domain.Uploa
 		seen[key] = struct{}{}
 		refs, err := checker.CountFileBlobReferences(ctx, blob.Backend, blob.ObjectKey)
 		if err != nil || refs > 0 {
+			continue
+		}
+		// Match the orphan purge freshness floor: blobs.Put writes bytes before
+		// PutFileBlob inserts the reference, so an in-flight identical upload can
+		// share this content-addressed object and must not have it deleted.
+		_, modTime, statErr := maintenance.StatObject(ctx, blob.ObjectKey)
+		if statErr != nil {
+			continue
+		}
+		if !modTime.IsZero() && time.Since(modTime) < orphanPurgeMinAge {
 			continue
 		}
 		if err := maintenance.DeleteObject(ctx, blob.ObjectKey); err != nil && s.log != nil {

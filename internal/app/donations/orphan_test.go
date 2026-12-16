@@ -54,6 +54,16 @@ func (s *orphanTestStore) ConfirmedUncreditedDeposits(context.Context, string, i
 	return append([]domain.DonationDeposit(nil), s.confirmed...), nil
 }
 
+func (s *orphanTestStore) ConfirmedUncreditedDepositsAfter(_ context.Context, _ string, afterID int64, limit int) ([]domain.DonationDeposit, error) {
+	out := make([]domain.DonationDeposit, 0, limit)
+	for _, d := range s.confirmed {
+		if d.ID > afterID && len(out) < limit {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
 func (s *orphanTestStore) DonationTokens(context.Context, string) ([]domain.DonationToken, error) {
 	return append([]domain.DonationToken(nil), s.tokens...), nil
 }

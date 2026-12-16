@@ -109,6 +109,17 @@ func TestStatsRollupWorkerReportsBoundedMetricsOutcomes(t *testing.T) {
 	}
 }
 
+func TestStatsRollupWorkerCountsWrittenChannelOnceAcrossDays(t *testing.T) {
+	metrics := &fakeStatsRollupMetrics{}
+	store := &outcomeStatsRollupStore{channels: []int64{7}}
+	w := NewStatsRollupWorker(store, "worker-days", zap.NewNop(), time.Hour, 2, 10, 30).
+		WithStatsRollupMetrics(metrics)
+	w.runOnce(context.Background())
+	if metrics.writtenChannels != 1 || metrics.writtenDays != 2 {
+		t.Fatalf("cycle written channels/days = %d/%d, want 1/2", metrics.writtenChannels, metrics.writtenDays)
+	}
+}
+
 func TestStatsRollupWorkerRefreshesRecentCompleteDaysAndAdvancesCursor(t *testing.T) {
 	store := &fakeStatsRollupStore{channels: []int64{101, 102}}
 	w := NewStatsRollupWorker(store, "worker-1", zap.NewNop(), time.Hour, 2, 1, 77)

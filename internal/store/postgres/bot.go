@@ -153,6 +153,7 @@ UPDATE users SET
   color_set = false, color = 0, color_background_emoji_id = 0,
   profile_color_set = false, profile_color = 0, profile_color_background_emoji_id = 0,
   birthday_day = 0, birthday_month = 0, birthday_year = 0, personal_channel_id = 0,
+  color_collectible = '{}'::jsonb,
   deleted_at = $2, deletion_source = 'manual', deletion_reason = 'admin bot deletion',
   account_delete_at = NULL, updated_at = $2
 WHERE id = $1 AND deleted_at IS NULL`, botUserID, now); err != nil {

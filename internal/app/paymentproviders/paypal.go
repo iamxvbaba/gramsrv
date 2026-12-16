@@ -233,7 +233,9 @@ func (p *PayPal) VerifyCallback(header http.Header, body []byte) (Callback, erro
 	if err != nil {
 		return Callback{}, fmt.Errorf("paypal: decode signature: %w", err)
 	}
-	key, err := p.certPublicKey(context.Background(), certURL)
+	certCtx, cancelCert := context.WithTimeout(context.Background(), 5*time.Second)
+	key, err := p.certPublicKey(certCtx, certURL)
+	cancelCert()
 	if err != nil {
 		return Callback{}, err
 	}
@@ -434,7 +436,9 @@ func (p *PayPal) downloadCert(ctx context.Context, certURL string) (*rsa.PublicK
 	if err != nil {
 		return nil, err
 	}
-	resp, err := p.client.Do(req)
+	client := *p.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("paypal: fetch certificate: %w", err)
 	}

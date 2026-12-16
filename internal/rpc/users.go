@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"errors"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/iamxvbaba/td/tg"
@@ -905,6 +906,9 @@ func (r *Router) tgBotInfo(ctx context.Context, u domain.User) tg.BotInfo {
 		if profile, found, err := r.deps.Bots.BotInfo(ctx, u.ID); err == nil && found {
 			if viewerID, _, err := r.currentUserID(ctx); err == nil && viewerID != 0 {
 				profile = r.botProfileForViewer(ctx, viewerID, profile)
+				if commands := r.botCommandsForViewer(ctx, profile.BotUserID, domain.BotCommandScopeKindUsers); len(commands) > 0 {
+					profile.Commands = commands
+				}
 			}
 			info = tgBotInfoFromProfile(u.ID, profile, true)
 		}
@@ -913,6 +917,72 @@ func (r *Router) tgBotInfo(ctx context.Context, u domain.User) tg.BotInfo {
 	// itself an enabled verifier, and independent of the bot profile above.
 	r.applyVerifierSettingsToOneBotInfo(ctx, &info, u.ID)
 	return info
+}
+
+type botScopedCommandsForViewer interface {
+	GetBotCommandsForScope(ctx context.Context, botUserID int64, scope domain.BotCommandScope) ([]domain.BotCommand, error)
+}
+
+// botCommandsForViewer resolves the most specific stored command bucket for the
+// viewer's client language, falling back from the chat-kind scope to the
+// default scope and then to the ordinary default commands already on profile.
+func (r *Router) botCommandsForViewer(ctx context.Context, botUserID int64, kind domain.BotCommandScopeKind) []domain.BotCommand {
+	if botUserID == 0 || r.deps.Bots == nil {
+		return nil
+	}
+	resolver, ok := r.deps.Bots.(botScopedCommandsForViewer)
+	if !ok {
+		return nil
+	}
+	langs := botClientLanguageCandidates(ctx)
+	kinds := []domain.BotCommandScopeKind{kind, domain.BotCommandScopeKindDefault}
+	for _, candidateKind := range kinds {
+		for _, lang := range langs {
+			if candidateKind == domain.BotCommandScopeKindDefault && lang == "" {
+				continue
+			}
+			scope := domain.BotCommandScope{Kind: candidateKind, LangCode: lang}
+			normalized, ok := domain.NormalizeBotCommandScope(scope)
+			if !ok {
+				continue
+			}
+			commands, err := resolver.GetBotCommandsForScope(ctx, botUserID, normalized)
+			if err == nil && len(commands) > 0 {
+				return commands
+			}
+		}
+	}
+	return nil
+}
+
+func botClientLanguageCandidates(ctx context.Context) []string {
+	info, ok := ClientInfoFrom(ctx)
+	if !ok {
+		return []string{""}
+	}
+	raw := []string{info.LangCode, info.SystemLangCode}
+	out := make([]string, 0, 6)
+	seen := make(map[string]struct{}, 6)
+	add := func(value string) {
+		value = strings.ToLower(strings.TrimSpace(value))
+		if value == "" {
+			return
+		}
+		if _, exists := seen[value]; exists {
+			return
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+	}
+	for _, value := range raw {
+		add(value)
+		base := value
+		if i := strings.IndexAny(base, "-_"); i > 0 {
+			add(base[:i])
+		}
+	}
+	out = append(out, "")
+	return out
 }
 
 // botProfileForViewer overlays a per-user menu button override on a bot profile.
@@ -964,6 +1034,9 @@ func (r *Router) tgBotInfos(ctx context.Context, userIDs []int64) []tg.BotInfo {
 		profile, found := profiles[id]
 		if found && viewerID != 0 {
 			profile = r.botProfileForViewer(ctx, viewerID, profile)
+			if commands := r.botCommandsForViewer(ctx, profile.BotUserID, domain.BotCommandScopeKindChats); len(commands) > 0 {
+				profile.Commands = commands
+			}
 		}
 		info := tgBotInfoFromProfile(id, profile, found)
 		if settings, ok := verifiers[id]; ok {

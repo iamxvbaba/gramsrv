@@ -603,7 +603,7 @@ func (r *Router) resaleStarGiftsResult(ctx context.Context, page domain.StarGift
 }
 
 func (r *Router) onPaymentsGetResaleStarGifts(ctx context.Context, req *tg.PaymentsGetResaleStarGiftsRequest) (*tg.PaymentsResaleStarGifts, error) {
-	if req == nil || r.deps.Gifts == nil {
+	if req == nil || r.deps.Gifts == nil || req.GiftID <= 0 {
 		return nil, starGiftInvalidErr()
 	}
 	// Layer 234 adds ton_only/fragment_only. The self-hosted ledger lists only

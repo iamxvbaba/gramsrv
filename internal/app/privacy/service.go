@@ -195,24 +195,36 @@ func applyToggleAllowUser(rules domain.PrivacyRules, ownerUserID int64, key doma
 	if len(rules.Rules) == 0 {
 		rules.Rules = domain.DefaultPrivacyRules(key)
 	}
-	for i := range rules.Rules {
-		if rules.Rules[i].Kind != domain.PrivacyRuleAllowUsers {
+	changed := false
+	filtered := make([]domain.PrivacyRule, 0, len(rules.Rules))
+	for _, rule := range rules.Rules {
+		if rule.Kind != domain.PrivacyRuleAllowUsers {
+			filtered = append(filtered, rule)
 			continue
 		}
-		for j, userID := range rules.Rules[i].UserIDs {
-			if userID != targetUserID {
+		kept := rule.UserIDs[:0]
+		removed := false
+		for _, userID := range rule.UserIDs {
+			if userID == targetUserID {
+				changed = true
+				removed = true
 				continue
 			}
-			rules.Rules[i].UserIDs = append(rules.Rules[i].UserIDs[:j], rules.Rules[i].UserIDs[j+1:]...)
-			if len(rules.Rules[i].UserIDs) == 0 {
-				rules.Rules = append(rules.Rules[:i], rules.Rules[i+1:]...)
-			}
-			normalized, err := normalizedRules(ownerUserID, key, rules.Rules)
-			if err != nil {
-				return domain.PrivacyRules{}, false, err
-			}
-			return normalized, true, nil
+			kept = append(kept, userID)
 		}
+		if removed && len(kept) == 0 {
+			continue
+		}
+		rule.UserIDs = kept
+		filtered = append(filtered, rule)
+	}
+	if changed {
+		rules.Rules = filtered
+		normalized, err := normalizedRules(ownerUserID, key, rules.Rules)
+		if err != nil {
+			return domain.PrivacyRules{}, false, err
+		}
+		return normalized, true, nil
 	}
 	return applyAddAllowUser(rules, ownerUserID, key, targetUserID)
 }

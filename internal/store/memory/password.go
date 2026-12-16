@@ -883,7 +883,12 @@ func (s *PasswordStore) ListCustomWallPapersByCreator(_ context.Context, userID 
 		wallpaper.Settings = cloneWallPaperSettings(wallpaper.Settings)
 		out = append(out, wallpaper)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt != out[j].CreatedAt {
+			return out[i].CreatedAt > out[j].CreatedAt
+		}
+		return out[i].ID > out[j].ID
+	})
 	if len(out) > domain.MaxCustomWallPapersPerCreator {
 		out = out[:domain.MaxCustomWallPapersPerCreator]
 	}

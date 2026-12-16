@@ -28,6 +28,7 @@ const (
 	defaultAPNsSandboxBaseURL = "https://api.sandbox.push.apple.com"
 	defaultAPNsProviderTTL    = 50 * time.Minute
 	defaultAPNsRequestTimeout = 10 * time.Second
+	maxAPNsPayloadBytes       = 4096
 )
 
 // APNsSender delivers encrypted notifications through Apple's HTTP/2 provider
@@ -269,6 +270,53 @@ func APNsPayload(secret []byte, n Notification) ([]byte, error) {
 	if len(secret) < 128 {
 		return nil, errSecretTooShort
 	}
+	payload, err := buildAPNsPayload(secret, n)
+	if err != nil || len(payload) <= maxAPNsPayloadBytes {
+		return payload, err
+	}
+	// APNs rejects payloads over 4096 bytes. Keep the notification and IDs but
+	// bound the human-readable body so a long message still delivers and the
+	// full content remains available after the client syncs.
+	compact := n
+	compact.Title = truncatePushRunes(compact.Title, 128)
+	compact.Description = truncatePushRunes(compact.Description, 128)
+	if len(compact.LocArgs) > 0 {
+		args := append([]string(nil), compact.LocArgs...)
+		for i := range args {
+			args[i] = truncatePushRunes(args[i], 128)
+		}
+		compact.LocArgs = args
+	}
+	payload, err = buildAPNsPayload(secret, compact)
+	if err != nil || len(payload) <= maxAPNsPayloadBytes {
+		return payload, err
+	}
+	compact.LocArgs = nil
+	compact.Custom = nil
+	compact.Title = truncatePushRunes(compact.Title, 64)
+	compact.Description = ""
+	payload, err = buildAPNsPayload(secret, compact)
+	if err != nil {
+		return nil, err
+	}
+	if len(payload) > maxAPNsPayloadBytes {
+		return nil, fmt.Errorf("apns: payload exceeds %d bytes", maxAPNsPayloadBytes)
+	}
+	return payload, nil
+}
+
+func truncatePushRunes(value string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	runes := []rune(value)
+	if len(runes) <= max {
+		return value
+	}
+	return string(runes[:max])
+}
+
+func buildAPNsPayload(secret []byte, n Notification) ([]byte, error) {
 	plaintext, err := n.plaintext()
 	if err != nil {
 		return nil, err

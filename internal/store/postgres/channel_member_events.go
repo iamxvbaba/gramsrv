@@ -20,17 +20,23 @@ func (s *ChannelStore) CompactExpiredChannelMemberEvents(ctx context.Context, be
 WITH doomed AS (
     SELECT e.id
     FROM channel_member_events e
-    WHERE e.event_date < $1
-      AND EXISTS (
-        SELECT 1
-        FROM channel_member_events newer
-        WHERE newer.channel_id = e.channel_id
-          AND newer.user_id = e.user_id
-          AND newer.event_date < $1
-          AND (
-            newer.event_date > e.event_date
-            OR (newer.event_date = e.event_date AND newer.id > e.id)
+    LEFT JOIN channels c ON c.id = e.channel_id
+    WHERE (
+        c.deleted
+        OR (
+          e.event_date < $1
+          AND EXISTS (
+            SELECT 1
+            FROM channel_member_events newer
+            WHERE newer.channel_id = e.channel_id
+              AND newer.user_id = e.user_id
+              AND newer.event_date < $1
+              AND (
+                newer.event_date > e.event_date
+                OR (newer.event_date = e.event_date AND newer.id > e.id)
+              )
           )
+        )
       )
     ORDER BY e.event_date, e.id
     LIMIT $2

@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/ethclient"
 	"go.uber.org/zap"
 
@@ -184,24 +186,36 @@ func (s *Service) scanTokenTransfers(ctx context.Context, client *ethclient.Clie
 	if err != nil {
 		return fmt.Errorf("filter %s logs: %w", token.Symbol, err)
 	}
+	// Group by transaction and order by the block log index so the stored rank
+	// is the transaction-local ordinal among the watched token's Transfer logs;
+	// that ordinal is stable across a shallow reorg even when the block-wide log
+	// index changes.
+	byTx := make(map[string][]types.Log)
 	for _, lg := range logs {
 		if lg.Removed || len(lg.Topics) < 3 || len(lg.Data) == 0 {
 			continue // Removed: a reorg already dropped this log; incomplete: not a standard Transfer.
 		}
-		toAddr := common.HexToAddress(lg.Topics[2].Hex())
-		userID, isOurs, err := s.store.DonationUserByAddress(ctx, normalizeAddress(toAddr.Hex()))
-		if err != nil {
-			return err
-		}
-		if !isOurs {
-			continue
-		}
-		amount := new(big.Int).SetBytes(lg.Data)
-		if amount.Sign() <= 0 {
-			continue
-		}
-		if err := s.recordDeposit(ctx, chain, userID, token.Symbol, lg.TxHash.Hex(), int(lg.Index), int64(lg.BlockNumber), amount.String(), log); err != nil {
-			return err
+		key := strings.ToLower(lg.TxHash.Hex())
+		byTx[key] = append(byTx[key], lg)
+	}
+	for _, group := range byTx {
+		sort.SliceStable(group, func(i, j int) bool { return group[i].Index < group[j].Index })
+		for ordinal, lg := range group {
+			toAddr := common.HexToAddress(lg.Topics[2].Hex())
+			userID, isOurs, err := s.store.DonationUserByAddress(ctx, normalizeAddress(toAddr.Hex()))
+			if err != nil {
+				return err
+			}
+			if !isOurs {
+				continue
+			}
+			amount := new(big.Int).SetBytes(lg.Data)
+			if amount.Sign() <= 0 {
+				continue
+			}
+			if err := s.recordDeposit(ctx, chain, userID, token.Symbol, lg.TxHash.Hex(), ordinal, int64(lg.BlockNumber), amount.String(), log); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -324,97 +338,121 @@ func (s *Service) refreshConfirmationsAndCredit(ctx context.Context, client depo
 		}
 	}
 
-	confirmed, err := s.store.ConfirmedUncreditedDeposits(ctx, chain.Key, 100)
-	if err != nil {
-		return err
-	}
-	if len(confirmed) == 0 {
-		return nil
-	}
-	for _, d := range confirmed {
-		decimals := chain.NativeDecimals
-		if d.TokenSymbol != "" {
-			decimals = tokenBySymbol[d.TokenSymbol].Decimals
+	confirmedPager, hasPager := s.store.(interface {
+		ConfirmedUncreditedDepositsAfter(ctx context.Context, chainKey string, afterID int64, limit int) ([]domain.DonationDeposit, error)
+	})
+	afterID := int64(0)
+	for {
+		var (
+			confirmed []domain.DonationDeposit
+			err       error
+		)
+		if hasPager {
+			confirmed, err = confirmedPager.ConfirmedUncreditedDepositsAfter(ctx, chain.Key, afterID, 100)
+		} else {
+			if afterID > 0 {
+				return nil
+			}
+			confirmed, err = s.store.ConfirmedUncreditedDeposits(ctx, chain.Key, 100)
 		}
-		address, found, err := s.store.DonationAddressForUser(ctx, d.UserID)
 		if err != nil {
 			return err
 		}
-		if !found {
-			log.Warn("donation deposit skipped: user has no assigned address", zap.Int64("deposit_id", d.ID), zap.Int64("user_id", d.UserID))
-			continue
+		if len(confirmed) == 0 {
+			return nil
 		}
-		status, canonicalBlock, err := verifyDepositCanonicalStatus(ctx, client, d, address.Address, tokenBySymbol[d.TokenSymbol])
-		if err != nil {
-			return err
-		}
-		switch status {
-		case depositVerificationMissing:
-			if missingExpired(d) {
+		for _, d := range confirmed {
+			decimals := chain.NativeDecimals
+			if d.TokenSymbol != "" {
+				decimals = tokenBySymbol[d.TokenSymbol].Decimals
+			}
+			address, found, err := s.store.DonationAddressForUser(ctx, d.UserID)
+			if err != nil {
+				return err
+			}
+			if !found {
+				log.Warn("donation deposit skipped: user has no assigned address", zap.Int64("deposit_id", d.ID), zap.Int64("user_id", d.UserID))
+				continue
+			}
+			status, canonicalBlock, err := verifyDepositCanonicalStatus(ctx, client, d, address.Address, tokenBySymbol[d.TokenSymbol])
+			if err != nil {
+				return err
+			}
+			switch status {
+			case depositVerificationMissing:
+				if missingExpired(d) {
+					if err := orphanDeposit(d); err != nil {
+						return err
+					}
+				}
+				continue
+			case depositVerificationConfigDrift:
+				continue
+			case depositVerificationInvalid:
 				if err := orphanDeposit(d); err != nil {
 					return err
 				}
+				continue
 			}
-			continue
-		case depositVerificationConfigDrift:
-			continue
-		case depositVerificationInvalid:
-			if err := orphanDeposit(d); err != nil {
+			if err := applyCanonicalBlock(&d, canonicalBlock); err != nil {
 				return err
 			}
-			continue
-		}
-		if err := applyCanonicalBlock(&d, canonicalBlock); err != nil {
-			return err
-		}
-		// Confirmation-depth failures (including an operator raising the
-		// required depth, a lagging RPC returning a lower head, or a shallow
-		// reorg moving the tx to a newer block) must defer, never orphan.
-		if d.BlockNumber < 0 || chain.ConfirmationsRequired <= 0 ||
-			uint64(d.BlockNumber) > latest ||
-			latest-uint64(d.BlockNumber)+1 < uint64(chain.ConfirmationsRequired) {
-			continue
-		}
-		amount, ok := new(big.Int).SetString(d.AmountRaw, 10)
-		if !ok {
-			log.Error("donation deposit has unparseable amount, skipping credit", zap.Int64("deposit_id", d.ID), zap.String("amount_raw", d.AmountRaw))
-			continue
-		}
-		// Stablecoins are pegged 1:1 to USD; native currency uses the
-		// chain's manual admin-set rate until a Chainlink feed is wired in
-		// (see domain.DonationChain.PriceFeedAddress).
-		rateMicros := int64(microsPerWhole)
-		if d.TokenSymbol == "" {
-			rateMicros = chain.ManualUSDRateMicros
-		}
-		usdMicros := usdMicrosForAmount(amount, decimals, rateMicros)
-		stars := starsForUSDMicros(usdMicros)
-		if stars <= 0 {
-			log.Warn("donation deposit priced to zero stars, skipping credit", zap.Int64("deposit_id", d.ID), zap.Int64("usd_micros", usdMicros))
-			continue
-		}
-		credited, ok, err := s.store.CreditDonationDeposit(ctx, d.ID, usdMicros, stars, int(time.Now().Unix()))
-		if err != nil {
-			return err
-		}
-		if ok {
-			log.Info("donation deposit credited", zap.Int64("user_id", d.UserID), zap.Int64("deposit_id", d.ID),
-				zap.Int64("stars", credited.StarsCredited), zap.Int64("usd_micros", credited.USDValueMicros))
-			if s.notifier != nil {
-				assetSymbol := chain.NativeSymbol
-				if d.TokenSymbol != "" {
-					assetSymbol = d.TokenSymbol
+			// Confirmation-depth failures (including an operator raising the
+			// required depth, a lagging RPC returning a lower head, or a shallow
+			// reorg moving the tx to a newer block) must defer, never orphan.
+			if d.BlockNumber < 0 || chain.ConfirmationsRequired <= 0 ||
+				uint64(d.BlockNumber) > latest ||
+				latest-uint64(d.BlockNumber)+1 < uint64(chain.ConfirmationsRequired) {
+				continue
+			}
+			amount, ok := new(big.Int).SetString(d.AmountRaw, 10)
+			if !ok {
+				log.Error("donation deposit has unparseable amount, skipping credit", zap.Int64("deposit_id", d.ID), zap.String("amount_raw", d.AmountRaw))
+				continue
+			}
+			// Stablecoins are pegged 1:1 to USD; native currency uses the
+			// chain's manual admin-set rate until a Chainlink feed is wired in
+			// (see domain.DonationChain.PriceFeedAddress).
+			rateMicros := int64(microsPerWhole)
+			if d.TokenSymbol == "" {
+				rateMicros = chain.ManualUSDRateMicros
+			}
+			usdMicros := usdMicrosForAmount(amount, decimals, rateMicros)
+			stars := starsForUSDMicros(usdMicros)
+			if stars <= 0 {
+				log.Warn("donation deposit priced to zero stars, skipping credit", zap.Int64("deposit_id", d.ID), zap.Int64("usd_micros", usdMicros))
+				continue
+			}
+			credited, ok, err := s.store.CreditDonationDeposit(ctx, d.ID, usdMicros, stars, int(time.Now().Unix()))
+			if err != nil {
+				return err
+			}
+			if ok {
+				log.Info("donation deposit credited", zap.Int64("user_id", d.UserID), zap.Int64("deposit_id", d.ID),
+					zap.Int64("stars", credited.StarsCredited), zap.Int64("usd_micros", credited.USDValueMicros))
+				if s.notifier != nil {
+					assetSymbol := chain.NativeSymbol
+					if d.TokenSymbol != "" {
+						assetSymbol = d.TokenSymbol
+					}
+					notifyDeposit := d
+					notifyDeposit.Status = domain.DonationDepositCredited
+					notifyDeposit.StarsCredited = credited.StarsCredited
+					notifyDeposit.USDValueMicros = credited.USDValueMicros
+					s.notifier.NotifyDonationCredited(ctx, domain.DonationCreditNotice{
+						UserID: d.UserID, ChainName: chain.Name, AssetSymbol: assetSymbol,
+						AssetDecimals: decimals, Deposit: notifyDeposit,
+					})
 				}
-				notifyDeposit := d
-				notifyDeposit.Status = domain.DonationDepositCredited
-				notifyDeposit.StarsCredited = credited.StarsCredited
-				notifyDeposit.USDValueMicros = credited.USDValueMicros
-				s.notifier.NotifyDonationCredited(ctx, domain.DonationCreditNotice{
-					UserID: d.UserID, ChainName: chain.Name, AssetSymbol: assetSymbol,
-					AssetDecimals: decimals, Deposit: notifyDeposit,
-				})
 			}
 		}
+		if len(confirmed) < 100 {
+			return nil
+		}
+		nextAfter := confirmed[len(confirmed)-1].ID
+		if nextAfter <= afterID {
+			return nil
+		}
+		afterID = nextAfter
 	}
-	return nil
 }

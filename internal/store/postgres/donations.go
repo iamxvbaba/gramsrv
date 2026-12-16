@@ -346,11 +346,18 @@ FROM donation_deposits WHERE chain_key = $1 AND status = 'pending' ORDER BY id`,
 }
 
 func (s *DonationStore) ConfirmedUncreditedDeposits(ctx context.Context, chainKey string, limit int) ([]domain.DonationDeposit, error) {
+	return s.ConfirmedUncreditedDepositsAfter(ctx, chainKey, 0, limit)
+}
+
+// ConfirmedUncreditedDepositsAfter pages confirmed/uncredited deposits by id so
+// deferred rows that cannot be credited yet cannot permanently starve newer
+// confirmed deposits out of a fixed LIMIT window.
+func (s *DonationStore) ConfirmedUncreditedDepositsAfter(ctx context.Context, chainKey string, afterID int64, limit int) ([]domain.DonationDeposit, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	rows, err := s.db.Query(ctx, `SELECT `+donationDepositColumns+`
-FROM donation_deposits WHERE chain_key = $1 AND status = 'confirmed' ORDER BY id LIMIT $2`, chainKey, limit)
+FROM donation_deposits WHERE chain_key = $1 AND status = 'confirmed' AND id > $2 ORDER BY id LIMIT $3`, chainKey, afterID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list confirmed donation deposits: %w", err)
 	}
@@ -387,9 +394,16 @@ func (s *DonationStore) CreditDonationDeposit(ctx context.Context, depositID int
 		var userID int64
 		var chainKey, tokenSymbol string
 		err := tx.QueryRow(ctx, `
-UPDATE donation_deposits SET status = 'credited', usd_value_micros = $2, stars_credited = $3, credited_at = now()
-WHERE id = $1 AND status = 'confirmed'
-RETURNING user_id, chain_key, token_symbol`, depositID, usdValueMicros, stars).Scan(&userID, &chainKey, &tokenSymbol)
+UPDATE donation_deposits d SET status = 'credited', usd_value_micros = $2, stars_credited = $3, credited_at = now()
+WHERE d.id = $1 AND d.status = 'confirmed'
+  AND NOT EXISTS (
+    SELECT 1 FROM donation_deposits other
+    WHERE other.id <> d.id AND other.status = 'credited'
+      AND other.chain_key = d.chain_key AND other.tx_hash = d.tx_hash
+      AND other.token_symbol = d.token_symbol AND other.user_id = d.user_id
+      AND other.amount_raw = d.amount_raw
+  )
+RETURNING d.user_id, d.chain_key, d.token_symbol`, depositID, usdValueMicros, stars).Scan(&userID, &chainKey, &tokenSymbol)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil // not confirmed (already credited, or never got there) -- not an error, just nothing to do.
 		}

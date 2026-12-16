@@ -49,26 +49,21 @@ func (s *ChannelStore) loadPGMutedMembersByDay(
 		membershipByUser[event.UserID] = append(membershipByUser[event.UserID], event)
 	}
 
-	// Baseline active state at period.MinDate-1 for tracked notify users. The
-	// join reads the ledger directly so no active-user parameter array is sent.
+	// Baseline active state at period.MinDate-1 for the tracked notify users.
+	// Restrict the membership query to those owners instead of rescanning the
+	// global notification history for every channel/day calculation.
+	ownerIDs := make([]int64, 0, len(byUser))
+	for userID := range byUser {
+		ownerIDs = append(ownerIDs, userID)
+	}
 	active := make(map[int64]bool)
 	rows, err := s.db.Query(ctx, `
 SELECT DISTINCT ON (e.user_id) e.user_id, e.event_type
 FROM channel_member_events e
-JOIN (
-  SELECT DISTINCT n.owner_user_id
-  FROM notify_setting_events n
-  WHERE n.event_date < $2
-    AND n.event_type IN ('update', 'reset')
-    AND (
-      n.event_type = 'reset'
-      OR (n.scope_kind = 'peer' AND n.peer_type = 'channel' AND n.peer_id = $1 AND n.topic_id = 0)
-      OR (n.scope_kind = $3 AND n.peer_type = '' AND n.peer_id = 0 AND n.topic_id = 0)
-    )
-) tracked ON tracked.owner_user_id = e.user_id
-WHERE e.channel_id = $1 AND e.event_date < $4
+WHERE e.channel_id = $1 AND e.event_date < $2
+  AND e.user_id = ANY($3::bigint[])
 ORDER BY e.user_id, e.event_date DESC, e.id DESC`,
-		channelID, req.Period.MaxDate, string(category), req.Period.MinDate)
+		channelID, req.Period.MinDate, ownerIDs)
 	if err != nil {
 		return nil, fmt.Errorf("query channel stats notify membership baseline: %w", err)
 	}

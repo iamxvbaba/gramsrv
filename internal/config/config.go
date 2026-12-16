@@ -2317,6 +2317,19 @@ func validateServerlessConfig(cfg Config) error {
 		strings.ContainsAny(basePath, " \t") || strings.Contains(basePath, "//") {
 		return fmt.Errorf("TELESRV_SERVERLESS_BASE_PATH must be an absolute path without a trailing slash, e.g. /serverless")
 	}
+	siteBasePath := strings.TrimSpace(cfg.ServerlessSiteBasePath)
+	if siteBasePath == "" {
+		siteBasePath = "/app"
+	}
+	if !strings.HasPrefix(siteBasePath, "/") || strings.HasSuffix(siteBasePath, "/") ||
+		strings.ContainsAny(siteBasePath, " \t") || strings.Contains(siteBasePath, "//") {
+		return fmt.Errorf("TELESRV_SERVERLESS_SITE_BASE_PATH must be an absolute path without a trailing slash, e.g. /app")
+	}
+	if siteBasePath == basePath ||
+		strings.HasPrefix(siteBasePath, basePath+"/") ||
+		strings.HasPrefix(basePath, siteBasePath+"/") {
+		return fmt.Errorf("TELESRV_SERVERLESS_SITE_BASE_PATH must not overlap TELESRV_SERVERLESS_BASE_PATH")
+	}
 	if publicBase := strings.TrimSpace(cfg.ServerlessPublicBaseURL); publicBase != "" {
 		u, err := url.Parse(publicBase)
 		if err != nil || u.User != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" ||

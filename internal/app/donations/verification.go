@@ -119,8 +119,25 @@ func verifyDepositCanonicalStatus(ctx context.Context, client depositChainReader
 		return depositVerificationConfigDrift, -1, nil
 	}
 	configuredContract := common.HexToAddress(token.ContractAddress)
+	// New deposits store the transaction-local ordinal of the token Transfer
+	// log, which survives a reorg that re-includes the same transaction in a
+	// block with different preceding logs. Legacy rows stored the block-wide log
+	// index, so accept either that index or the stable ordinal; if neither
+	// matches, a single content-matching transfer is the legacy fallback.
+	ordinals := make(map[*types.Log]int)
+	ordinal := 0
 	for _, lg := range receipt.Logs {
-		if lg == nil || lg.Removed || int(lg.Index) != d.LogIndex || len(lg.Topics) != 3 || lg.Topics[0] != erc20TransferSig || len(lg.Data) != 32 {
+		if lg == nil || lg.Removed || len(lg.Topics) == 0 || lg.Topics[0] != erc20TransferSig {
+			continue
+		}
+		if lg.Address == configuredContract {
+			ordinals[lg] = ordinal
+			ordinal++
+		}
+	}
+	var candidates []*types.Log
+	for _, lg := range receipt.Logs {
+		if lg == nil || lg.Removed || len(lg.Topics) != 3 || lg.Topics[0] != erc20TransferSig || len(lg.Data) != 32 {
 			continue
 		}
 		if lg.Topics[2] != common.BytesToHash(to.Bytes()) {
@@ -129,10 +146,23 @@ func verifyDepositCanonicalStatus(ctx context.Context, client depositChainReader
 		if new(big.Int).SetBytes(lg.Data).Cmp(amount) != 0 {
 			return depositVerificationInvalid, -1, nil
 		}
-		if lg.Address != configuredContract {
-			// The exact transfer is present but under a different token contract:
-			// the operator changed the token contract address (or the configured
-			// address is stale), so defer instead of orphaning a valid deposit.
+		matchIndex := int(lg.Index) == d.LogIndex
+		if ord, ok := ordinals[lg]; ok && ord == d.LogIndex {
+			matchIndex = true
+		}
+		if matchIndex {
+			if lg.Address != configuredContract {
+				// The exact transfer is present but under a different token contract:
+				// the operator changed the token contract address (or the configured
+				// address is stale), so defer instead of orphaning a valid deposit.
+				return depositVerificationConfigDrift, -1, nil
+			}
+			return depositVerificationValid, canonicalBlock, nil
+		}
+		candidates = append(candidates, lg)
+	}
+	if len(candidates) == 1 {
+		if candidates[0].Address != configuredContract {
 			return depositVerificationConfigDrift, -1, nil
 		}
 		return depositVerificationValid, canonicalBlock, nil

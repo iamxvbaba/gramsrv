@@ -108,4 +108,46 @@ WHERE owner_user_id = $1 AND event_date = 200`, owner.ID).Scan(&remaining); err 
 	if memberIndex != 1 || notifyRetentionIndex != 1 {
 		t.Fatalf("indexes member=%d notify=%d, want both present", memberIndex, notifyRetentionIndex)
 	}
+
+	// Soft-deleted channels must not retain their stats event ledger forever:
+	// compaction removes even recent rows for deleted channels.
+	deletedCreated, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner.ID, Title: "DeletedLedger " + suffix, Broadcast: true, Date: 10,
+	})
+	if err != nil {
+		t.Fatalf("create deleted channel: %v", err)
+	}
+	deletedID := deletedCreated.Channel.ID
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM notify_setting_events WHERE owner_user_id = $1`, owner.ID)
+		_, _ = pool.Exec(ctx, `DELETE FROM channels WHERE id = $1`, deletedID)
+	})
+	if _, err := pool.Exec(ctx, `
+INSERT INTO channel_member_events (channel_id, user_id, event_type, event_date, source_kind)
+VALUES ($1, $2, 'join', 600, 'unknown')`, deletedID, member.ID); err != nil {
+		t.Fatalf("seed deleted channel member event: %v", err)
+	}
+	deletedScope := domain.NotifyScope{Kind: domain.NotifyScopePeer, Peer: domain.Peer{Type: domain.PeerTypeChannel, ID: deletedID}}
+	if err := passwordStore.SaveNotifySettingsAt(ctx, owner.ID, deletedScope, domain.PeerNotifySettings{MuteUntil: &one}, 600); err != nil {
+		t.Fatalf("seed deleted channel notify event: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE channels SET deleted = true WHERE id = $1`, deletedID); err != nil {
+		t.Fatalf("soft delete channel: %v", err)
+	}
+	if _, err := channels.CompactExpiredChannelMemberEvents(ctx, 500, 100); err != nil {
+		t.Fatalf("compact deleted channel member events: %v", err)
+	}
+	if _, err := passwordStore.CompactExpiredNotifySettingEvents(ctx, 500, 100); err != nil {
+		t.Fatalf("compact deleted channel notify events: %v", err)
+	}
+	var deletedMemberRows, deletedNotifyRows int
+	if err := pool.QueryRow(ctx, `SELECT count(*)::int FROM channel_member_events WHERE channel_id = $1`, deletedID).Scan(&deletedMemberRows); err != nil {
+		t.Fatalf("count deleted channel member events: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*)::int FROM notify_setting_events WHERE owner_user_id = $1 AND peer_id = $2`, owner.ID, deletedID).Scan(&deletedNotifyRows); err != nil {
+		t.Fatalf("count deleted channel notify events: %v", err)
+	}
+	if deletedMemberRows != 0 || deletedNotifyRows != 0 {
+		t.Fatalf("deleted channel events member/notify = %d/%d, want 0/0", deletedMemberRows, deletedNotifyRows)
+	}
 }

@@ -12,8 +12,9 @@ import (
 
 // currentAuthorizationSettings returns the persisted settings of the current
 // connection's device authorization when available. A missing auth service or
-// authorization leaves both flags false (allow), preserving lightweight test
-// fixtures and pre-login behavior.
+// pre-login context leaves both flags false (allow), preserving lightweight
+// test fixtures. Once an auth service is present, lookup errors or a missing
+// row fail closed so a transient store error cannot bypass privacy gates.
 func (r *Router) currentAuthorizationSettings(ctx context.Context) (encryptedRequestsDisabled, callRequestsDisabled bool) {
 	authKeyID, ok := AuthKeyIDFrom(ctx)
 	if !ok || authKeyID == ([8]byte{}) || r.deps.Auth == nil {
@@ -21,7 +22,7 @@ func (r *Router) currentAuthorizationSettings(ctx context.Context) (encryptedReq
 	}
 	a, found, err := r.deps.Auth.Authorization(ctx, authKeyID)
 	if err != nil || !found {
-		return false, false
+		return true, true
 	}
 	return a.EncryptedRequestsDisabled, a.CallRequestsDisabled
 }
@@ -46,7 +47,9 @@ func (r *Router) pushUserMessageForAuthorizations(
 	}
 	items, err := r.deps.Auth.ListAuthorizations(ctx, userID)
 	if err != nil || len(items) == 0 {
-		return r.pushUserMessage(ctx, userID, logMessage, msg)
+		// A lookup failure or an account with no live authorizations must not
+		// widen a filtered notification to every online session.
+		return 0
 	}
 	allowed := make([]domain.Authorization, 0, len(items))
 	for _, a := range items {

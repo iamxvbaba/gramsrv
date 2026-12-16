@@ -1403,7 +1403,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		5*time.Minute,
 		14,
 		100,
-		300,
+		900,
 	).WithStatsRollupMetrics(metricRegistry).Run(ctx)
 	go filesapp.NewUploadPartGCWorker(filesService, logger.Named("files").Named("upload_gc"),
 		cfg.UploadPartTTL,
@@ -2277,7 +2277,11 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 				chainHistory ton.HistoryChain
 			)
 			if cfg.TONOffline {
-				chain = offline.New(cfg.TON.Network)
+				offlineChain := offline.New(cfg.TON.Network)
+				if configurer, ok := interface{}(offlineChain).(interface{ SetGiftMarketABI(ton.ABIVersion) }); ok {
+					configurer.SetGiftMarketABI(cfg.TON.GiftMarketABI)
+				}
+				chain = offlineChain
 				chainHistory = chain.(ton.HistoryChain)
 				logger.Info("ton network offline", zap.String("network", string(cfg.TON.Network)))
 			} else {

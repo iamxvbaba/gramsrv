@@ -95,9 +95,10 @@ per-user language, source, or mute list is exposed.
   stats-only `channel_member_events` and `notify_setting_events` ledgers by
   retaining the newest pre-cutoff event per channel/user and per owner/scope
   respectively (so membership and mute baselines remain exact within the
-  supported horizon). Rollup workers refresh the lease timestamp per channel
-  day and release a lease when a refresh fails after acquiring it. Product
-  source tables remain under their owning feature retention rules.
+  supported horizon). Rollup workers use a lease TTL longer than their refresh
+  interval, renew an acquired lease between day writes during a multi-day
+  backfill, and release a lease when a refresh fails after acquiring it.
+  Product source tables remain under their owning feature retention rules.
 - Prometheus metrics cover `stats.*` RPC outcomes/durations/database work via
   the generic method labels, plus `telesrv_stats_graph_cache_lookups_total` /
   `_stores_total` and `telesrv_stats_rollup_refresh_total` /

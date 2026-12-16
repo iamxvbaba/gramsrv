@@ -33,6 +33,25 @@ func testAPNsKeyPEM(t *testing.T) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
 }
 
+func TestAPNsPayloadStaysWithinProviderLimitForLongMessage(t *testing.T) {
+	secret := make([]byte, 256)
+	for i := range secret {
+		secret[i] = byte(i)
+	}
+	long := strings.Repeat("x", 12000)
+	n := Notification{
+		LocKey: "MESSAGE_TEXT", LocArgs: []string{"Alice", long}, Title: long, Description: long,
+		Custom: map[string]any{"msg_id": 1, "from_id": 2}, UserID: 7,
+	}
+	payload, err := APNsPayload(secret, n)
+	if err != nil {
+		t.Fatalf("APNsPayload: %v", err)
+	}
+	if len(payload) > maxAPNsPayloadBytes {
+		t.Fatalf("payload len = %d, want <= %d", len(payload), maxAPNsPayloadBytes)
+	}
+}
+
 func TestAPNsSenderRequestShapeAndTokenAuth(t *testing.T) {
 	var gotPath, gotAuth, gotTopic, gotPushType, gotPriority string
 	var gotBody map[string]any

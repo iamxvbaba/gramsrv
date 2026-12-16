@@ -57,6 +57,9 @@ WHERE lease_key = $1 AND owner = $2`, key, req.Owner)
 	}()
 	// Keep the lease until its TTL expires on success instead of deleting it:
 	// otherwise every worker tick would recompute the same day across instances.
+	// Multi-day backfills also renew the lease between day writes using elapsed
+	// time relative to the request clock, so a slow backfill never overlaps.
+	started := time.Now()
 	written := 0
 	for dayStart := req.Period.MinDate; dayStart < req.Period.MaxDate; dayStart += 86400 {
 		dayPeriod := domain.StatsPeriod{MinDate: dayStart, MaxDate: dayStart + 86400}
@@ -92,6 +95,17 @@ ON CONFLICT (channel_id, day)
 DO UPDATE SET rollup = EXCLUDED.rollup, updated_at = now()`,
 			req.ChannelID, rollup.Day.Date, string(raw)); err != nil {
 			return domain.ChannelStatsRollupRefreshResult{}, fmt.Errorf("upsert channel stats rollup: %w", err)
+		}
+		leaseNow := int64(req.Now) + int64(time.Since(started).Seconds())
+		tag, err := s.db.Exec(ctx, `
+UPDATE channel_stats_rollup_leases
+SET expires_at = GREATEST(expires_at, $3)
+WHERE lease_key = $1 AND owner = $2`, key, req.Owner, leaseNow+int64(req.LeaseTTL))
+		if err != nil {
+			return domain.ChannelStatsRollupRefreshResult{}, fmt.Errorf("renew channel stats rollup lease: %w", err)
+		}
+		if tag.RowsAffected() != 1 {
+			return domain.ChannelStatsRollupRefreshResult{}, fmt.Errorf("channel stats rollup lease lost")
 		}
 		written++
 	}

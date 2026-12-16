@@ -476,7 +476,11 @@ func (s *AuthorizationStore) UpdateAuthorizationSettings(_ context.Context, user
 			a.CallRequestsDisabled = *update.CallRequestsDisabled
 		}
 		if update.SessionTTLDays != nil {
-			a.SessionTTLDays = *update.SessionTTLDays
+			ttl := *update.SessionTTLDays
+			if ttl < 0 {
+				ttl = 0
+			}
+			a.SessionTTLDays = ttl
 		}
 		s.m[id] = a
 		return a, true, nil

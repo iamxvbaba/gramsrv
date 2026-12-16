@@ -113,6 +113,7 @@ func (w *StatsRollupWorker) runOnce(ctx context.Context) {
 	}
 	writtenDays := 0
 	writtenChannels := 0
+	writtenChannelIDs := make(map[int64]struct{})
 	for offset := 1; offset <= w.days; offset++ {
 		dayStart := int(currentDay - int64(offset)*86400)
 		period := domain.StatsPeriod{MinDate: dayStart, MaxDate: dayStart + 86400}
@@ -143,8 +144,11 @@ func (w *StatsRollupWorker) runOnce(ctx context.Context) {
 					w.metrics.StatsRollupRefresh("lease_held")
 				}
 			case result.DaysWritten > 0:
-				writtenChannels++
 				writtenDays += result.DaysWritten
+				if _, seen := writtenChannelIDs[channelID]; !seen {
+					writtenChannelIDs[channelID] = struct{}{}
+					writtenChannels++
+				}
 				if w.metrics != nil {
 					w.metrics.StatsRollupRefresh("written")
 				}

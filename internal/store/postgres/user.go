@@ -979,17 +979,24 @@ UPDATE public.users u
  WHERE u.id=$1 AND u.emoji_status_collectible_id=g.id AND g.owner_address<>''
    AND NOT COALESCE(g.owner_address=ANY($2::text[]),false)
 RETURNING u.id`, userID, addresses).Scan(&cleared)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	_, err = NewUpdateEventStore(tx).AppendAllocatedWithDispatch(ctx, cleared, domain.UpdateEvent{
-		Type: domain.UpdateEventUserEmojiStatus,
-		Peer: domain.Peer{Type: domain.PeerTypeUser, ID: cleared},
-		Date: int(time.Now().Unix()),
-	}, [8]byte{}, 0)
+	if err == nil {
+		if _, err := NewUpdateEventStore(tx).AppendAllocatedWithDispatch(ctx, cleared, domain.UpdateEvent{
+			Type: domain.UpdateEventUserEmojiStatus,
+			Peer: domain.Peer{Type: domain.PeerTypeUser, ID: cleared},
+			Date: int(time.Now().Unix()),
+		}, [8]byte{}, 0); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(ctx, `
+UPDATE public.users u
+   SET color_collectible = '{}'::jsonb, updated_at=now()
+  FROM public.unique_star_gifts g
+ WHERE u.id=$1 AND u.color_collectible @> jsonb_build_object('collectible_id', g.id)
+   AND g.owner_address<>'' AND NOT COALESCE(g.owner_address=ANY($2::text[]),false)`, userID, addresses)
 	return err
 }
 

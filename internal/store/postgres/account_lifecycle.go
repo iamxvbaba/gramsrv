@@ -199,6 +199,7 @@ UPDATE users SET
   color_set = false, color = 0, color_background_emoji_id = 0,
   profile_color_set = false, profile_color = 0, profile_color_background_emoji_id = 0,
   birthday_day = 0, birthday_month = 0, birthday_year = 0, personal_channel_id = 0,
+  color_collectible = '{}'::jsonb,
   deleted_at = $2, deletion_source = $3, deletion_reason = $4,
   account_delete_at = NULL, updated_at = $2
 WHERE id = $1 AND deleted_at IS NULL`, userID, now, string(source), reason); err != nil {
@@ -494,6 +495,9 @@ func purgeDeletedBotPrivateState(ctx context.Context, tx pgx.Tx, userID int64, n
 		`DELETE FROM feed_settings WHERE user_id = $1`,
 		`DELETE FROM feed_hidden_channels WHERE user_id = $1`,
 		`DELETE FROM feed_news_channels WHERE user_id = $1`,
+		`DELETE FROM feed_read_state WHERE user_id = $1`,
+		`DELETE FROM feed_post_feedback WHERE user_id = $1`,
+		`DELETE FROM feed_interest_categories WHERE user_id = $1`,
 		`DELETE FROM sim_bind_state WHERE user_id = $1`,
 		`DELETE FROM sim_bind_challenge WHERE user_id = $1`,
 		`DELETE FROM help_support_info WHERE user_id = $1`,
@@ -544,6 +548,17 @@ func purgeDeletedBotPrivateState(ctx context.Context, tx pgx.Tx, userID int64, n
 		`DELETE FROM attach_menu_user_states WHERE user_id = $1`,
 		`DELETE FROM bot_emoji_status_permissions WHERE user_id = $1`,
 		`DELETE FROM bot_user_permissions WHERE user_id = $1`,
+		`DELETE FROM bot_profile_widgets WHERE bot_user_id = $1`,
+		`DELETE FROM bot_profile_widget_chat_data WHERE bot_user_id = $1 OR user_id = $1`,
+		`DELETE FROM bot_api_webhooks WHERE bot_user_id = $1`,
+		`DELETE FROM bot_widgets WHERE bot_user_id = $1`,
+		`DELETE FROM bot_invoice_links WHERE bot_user_id = $1 OR payer_user_id = $1`,
+		`DELETE FROM bot_invoices WHERE bot_user_id = $1 OR payer_user_id = $1`,
+		`DELETE FROM poll_vote_events WHERE user_id = $1`,
+		`DELETE FROM serverless_blobs WHERE app_id IN (SELECT app_id FROM serverless_apps WHERE bot_id = $1)`,
+		`DELETE FROM serverless_bundles WHERE app_id IN (SELECT app_id FROM serverless_apps WHERE bot_id = $1)`,
+		`DELETE FROM serverless_modules WHERE app_id IN (SELECT app_id FROM serverless_apps WHERE bot_id = $1)`,
+		`DELETE FROM serverless_apps WHERE bot_id = $1`,
 		`DELETE FROM login_code_message_deliveries WHERE user_id = $1`,
 		`DELETE FROM webview_custom_method_queries WHERE user_id = $1`,
 		`DELETE FROM webview_requested_buttons WHERE user_id = $1`,
@@ -598,6 +613,11 @@ SET participants_count = GREATEST(0, c.participants_count - counts.participants:
     updated_at = $3
 FROM counts WHERE c.id = counts.channel_id`, userID, int(now.Unix()), now); err != nil {
 		return fmt.Errorf("leave deleted account channels: %w", err)
+	}
+	// The membership update above appends leave events; the deleted bot's
+	// private stats history must not survive the purge.
+	if _, err := tx.Exec(ctx, `DELETE FROM channel_member_events WHERE user_id = $1`, userID); err != nil {
+		return fmt.Errorf("purge deleted account membership events: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
 UPDATE secret_chats SET state = 'discarded', history_deleted = true,

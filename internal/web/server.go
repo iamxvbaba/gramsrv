@@ -364,7 +364,7 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 	}
 	if cfg.ServerlessStatic != nil {
 		siteBase := strings.TrimRight(strings.TrimSpace(cfg.ServerlessSitePath), "/")
-		if siteBase == "" {
+		if siteBase == "" || !strings.HasPrefix(siteBase, "/") {
 			siteBase = "/app"
 		}
 		handler = serverlessPrefixHandler(siteBase, cfg.ServerlessStatic, handler)
@@ -1469,7 +1469,7 @@ func publicSecurityHeaders(next http.Handler) http.Handler {
 		} else if strings.HasPrefix(r.URL.Path, "/custom-fragment") || strings.HasPrefix(r.URL.Path, "/gift-withdrawal/") || strings.HasPrefix(r.URL.Path, "/claim") {
 			w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self' data: https:; style-src 'unsafe-inline'; script-src 'unsafe-inline' https://unpkg.com https://telegram.org; connect-src 'self' https: wss:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		} else {
-			w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		}
 		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
 		w.Header().Set("Referrer-Policy", "no-referrer")

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"go.uber.org/zap"
@@ -35,5 +36,17 @@ func TestEmojiKeywordsRouteServesSeededJSON(t *testing.T) {
 	h.emojiKeywords(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown emoji language status = %d, want 404", rec.Code)
+	}
+}
+
+func TestPaymentCheckoutCSPAllowsSameOriginStatusPolling(t *testing.T) {
+	handler := publicSecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/payments/checkout?token=tok", nil))
+	csp := rr.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "connect-src 'self'") {
+		t.Fatalf("payment checkout CSP = %q, want connect-src 'self' for status polling", csp)
 	}
 }

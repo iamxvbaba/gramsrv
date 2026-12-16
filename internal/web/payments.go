@@ -129,9 +129,13 @@ func (h *handler) paymentWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	ack := "ok"
+	if acker, ok := h.payments.(interface{ WebhookAckBody(string) string }); ok {
+		ack = acker.WebhookAckBody(providerID)
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte("ok"))
+	_, _ = w.Write([]byte(ack))
 }
 
 // qrDataURI renders a payment string as a PNG QR-code data URI for the checkout

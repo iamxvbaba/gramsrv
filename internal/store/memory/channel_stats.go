@@ -14,11 +14,27 @@ func (s *ChannelStore) GetChannelStats(ctx context.Context, req domain.ChannelSt
 }
 
 func (s *ChannelStore) getChannelStats(ctx context.Context, req domain.ChannelStatsRequest, applyRollups bool, fullActorLists bool) (domain.ChannelStats, error) {
-	if req.ViewerUserID == 0 || req.ChannelID == 0 || !req.Period.Valid() {
+	return s.getChannelStatsWithChannel(ctx, req, nil, applyRollups, fullActorLists)
+}
+
+func (s *ChannelStore) getChannelStatsForRollup(ctx context.Context, req domain.ChannelStatsRequest, channel domain.Channel) (domain.ChannelStats, error) {
+	return s.getChannelStatsWithChannel(ctx, req, &channel, false, true)
+}
+
+func (s *ChannelStore) getChannelStatsWithChannel(ctx context.Context, req domain.ChannelStatsRequest, supplied *domain.Channel, applyRollups bool, fullActorLists bool) (domain.ChannelStats, error) {
+	if (req.ViewerUserID == 0 && supplied == nil) || req.ChannelID == 0 || !req.Period.Valid() {
 		return domain.ChannelStats{}, domain.ErrChannelInvalid
 	}
 	s.mu.RLock()
-	channel, _, err := s.statsAdminChannelLocked(req.ViewerUserID, req.ChannelID)
+	var (
+		channel domain.Channel
+		err     error
+	)
+	if supplied != nil {
+		channel = cloneChannel(*supplied)
+	} else {
+		channel, _, err = s.statsAdminChannelLocked(req.ViewerUserID, req.ChannelID)
+	}
 	if err != nil {
 		s.mu.RUnlock()
 		return domain.ChannelStats{}, err

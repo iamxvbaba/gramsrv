@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"telesrv/internal/domain"
 	"telesrv/internal/store/postgres/sqlcgen"
@@ -1205,36 +1206,65 @@ func (s *PasswordStore) SaveWallPaper(ctx context.Context, userID int64, ref dom
 		return err
 	}
 	return withTx(ctx, s.db, "save account wallpaper", func(tx pgx.Tx) error {
-		var exists bool
-		if err := tx.QueryRow(ctx, `
-SELECT EXISTS(
-  SELECT 1 FROM account_saved_wallpapers
-  WHERE user_id = $1 AND ref_kind = $2 AND ref_id = $3 AND ref_slug = $4
-)`, userID, ref.Kind, ref.ID, ref.Slug).Scan(&exists); err != nil {
-			return fmt.Errorf("check account saved wallpaper: %w", err)
-		}
-		if !exists {
-			var count int
-			if err := tx.QueryRow(ctx, `SELECT COUNT(*)::int FROM account_saved_wallpapers WHERE user_id = $1`, userID).Scan(&count); err != nil {
-				return fmt.Errorf("count account saved wallpapers: %w", err)
-			}
-			if count >= domain.MaxSavedWallPapers {
-				return domain.ErrWallPaperInvalid
-			}
-		}
-		var order int
-		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(sort_order), 0) + 1 FROM account_saved_wallpapers WHERE user_id = $1`, userID).Scan(&order); err != nil {
-			return fmt.Errorf("load account wallpaper order: %w", err)
-		}
-		_, err := tx.Exec(ctx, `
-INSERT INTO account_saved_wallpapers (user_id, ref_kind, ref_id, ref_access_hash, ref_slug, settings_json, installed, sort_order)
-VALUES ($1, $2, $3, $4, $5, $6, FALSE, $7)
-ON CONFLICT (user_id, ref_kind, ref_id, ref_slug) DO UPDATE SET
-    ref_access_hash = EXCLUDED.ref_access_hash,
-    settings_json = EXCLUDED.settings_json,
-    sort_order = EXCLUDED.sort_order,
-    updated_at = now()`, userID, ref.Kind, ref.ID, ref.AccessHash, ref.Slug, encoded, order)
+		rows, err := tx.Query(ctx, `
+SELECT ref_kind, ref_id, ref_slug, installed, sort_order
+FROM account_saved_wallpapers
+WHERE user_id = $1
+ORDER BY sort_order DESC, ref_id DESC, ref_slug DESC
+FOR UPDATE`, userID)
 		if err != nil {
+			return fmt.Errorf("lock account wallpapers: %w", err)
+		}
+		var (
+			matches          []domain.AccountWallPaperRef
+			matchedOrder     int
+			matchedInstalled bool
+			total            int
+		)
+		for rows.Next() {
+			var item domain.AccountWallPaperRef
+			var installed bool
+			var order int
+			if err := rows.Scan(&item.Kind, &item.ID, &item.Slug, &installed, &order); err != nil {
+				rows.Close()
+				return fmt.Errorf("scan account wallpaper ref: %w", err)
+			}
+			total++
+			if domain.SameAccountWallPaper(item, ref) {
+				if len(matches) == 0 {
+					matchedOrder = order
+				}
+				if installed {
+					matchedInstalled = true
+				}
+				matches = append(matches, item)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("iterate account wallpaper refs: %w", err)
+		}
+		rows.Close()
+		if len(matches) == 0 && total >= domain.MaxSavedWallPapers {
+			return domain.ErrWallPaperInvalid
+		}
+		order := matchedOrder
+		if len(matches) == 0 {
+			if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(sort_order), 0) + 1 FROM account_saved_wallpapers WHERE user_id = $1`, userID).Scan(&order); err != nil {
+				return fmt.Errorf("load account wallpaper order: %w", err)
+			}
+		}
+		for _, item := range matches {
+			if _, err := tx.Exec(ctx, `
+DELETE FROM account_saved_wallpapers
+WHERE user_id = $1 AND ref_kind = $2 AND ref_id = $3 AND ref_slug = $4`, userID, item.Kind, item.ID, item.Slug); err != nil {
+				return fmt.Errorf("replace saved account wallpaper: %w", err)
+			}
+		}
+		if _, err := tx.Exec(ctx, `
+INSERT INTO account_saved_wallpapers (user_id, ref_kind, ref_id, ref_access_hash, ref_slug, settings_json, installed, sort_order)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			userID, ref.Kind, ref.ID, ref.AccessHash, ref.Slug, encoded, matchedInstalled, order); err != nil {
 			return fmt.Errorf("upsert account wallpaper: %w", err)
 		}
 		return nil
@@ -1290,40 +1320,63 @@ func (s *PasswordStore) InstallWallPaper(ctx context.Context, userID int64, ref 
 		return err
 	}
 	return withTx(ctx, s.db, "install account wallpaper", func(tx pgx.Tx) error {
-		var exists bool
-		if err := tx.QueryRow(ctx, `
-SELECT EXISTS(
-  SELECT 1 FROM account_saved_wallpapers
-  WHERE user_id = $1 AND ref_kind = $2 AND ref_id = $3 AND ref_slug = $4
-)`, userID, ref.Kind, ref.ID, ref.Slug).Scan(&exists); err != nil {
-			return fmt.Errorf("check installed account wallpaper: %w", err)
+		rows, err := tx.Query(ctx, `
+SELECT ref_kind, ref_id, ref_slug, sort_order
+FROM account_saved_wallpapers
+WHERE user_id = $1
+ORDER BY sort_order DESC, ref_id DESC, ref_slug DESC
+FOR UPDATE`, userID)
+		if err != nil {
+			return fmt.Errorf("lock account wallpapers: %w", err)
 		}
-		if !exists {
-			var count int
-			if err := tx.QueryRow(ctx, `SELECT COUNT(*)::int FROM account_saved_wallpapers WHERE user_id = $1`, userID).Scan(&count); err != nil {
-				return fmt.Errorf("count installed account wallpapers: %w", err)
+		var (
+			matches      []domain.AccountWallPaperRef
+			matchedOrder int
+			total        int
+		)
+		for rows.Next() {
+			var item domain.AccountWallPaperRef
+			var order int
+			if err := rows.Scan(&item.Kind, &item.ID, &item.Slug, &order); err != nil {
+				rows.Close()
+				return fmt.Errorf("scan account wallpaper ref: %w", err)
 			}
-			if count >= domain.MaxSavedWallPapers {
-				return domain.ErrWallPaperInvalid
+			total++
+			if domain.SameAccountWallPaper(item, ref) {
+				if len(matches) == 0 {
+					matchedOrder = order
+				}
+				matches = append(matches, item)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return fmt.Errorf("iterate account wallpaper refs: %w", err)
+		}
+		rows.Close()
+		if len(matches) == 0 && total >= domain.MaxSavedWallPapers {
+			return domain.ErrWallPaperInvalid
+		}
+		order := matchedOrder
+		if len(matches) == 0 {
+			if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(sort_order), 0) + 1 FROM account_saved_wallpapers WHERE user_id = $1`, userID).Scan(&order); err != nil {
+				return fmt.Errorf("load installed wallpaper order: %w", err)
+			}
+		}
+		for _, item := range matches {
+			if _, err := tx.Exec(ctx, `
+DELETE FROM account_saved_wallpapers
+WHERE user_id = $1 AND ref_kind = $2 AND ref_id = $3 AND ref_slug = $4`, userID, item.Kind, item.ID, item.Slug); err != nil {
+				return fmt.Errorf("replace installed account wallpaper: %w", err)
 			}
 		}
 		if _, err := tx.Exec(ctx, `UPDATE account_saved_wallpapers SET installed = FALSE, updated_at = now() WHERE user_id = $1 AND installed`, userID); err != nil {
 			return fmt.Errorf("clear installed account wallpaper: %w", err)
 		}
-		var order int
-		if err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(sort_order), 0) + 1 FROM account_saved_wallpapers WHERE user_id = $1`, userID).Scan(&order); err != nil {
-			return fmt.Errorf("load installed wallpaper order: %w", err)
-		}
-		_, err := tx.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 INSERT INTO account_saved_wallpapers (user_id, ref_kind, ref_id, ref_access_hash, ref_slug, settings_json, installed, sort_order)
-VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7)
-ON CONFLICT (user_id, ref_kind, ref_id, ref_slug) DO UPDATE SET
-    ref_access_hash = EXCLUDED.ref_access_hash,
-    settings_json = EXCLUDED.settings_json,
-    installed = TRUE,
-    sort_order = EXCLUDED.sort_order,
-    updated_at = now()`, userID, ref.Kind, ref.ID, ref.AccessHash, ref.Slug, encoded, order)
-		if err != nil {
+VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7)`,
+			userID, ref.Kind, ref.ID, ref.AccessHash, ref.Slug, encoded, order); err != nil {
 			return fmt.Errorf("upsert installed account wallpaper: %w", err)
 		}
 		return nil
@@ -1410,11 +1463,15 @@ INSERT INTO account_custom_wallpapers (
 func (s *PasswordStore) scanCustomWallPaper(row pgx.Row) (domain.CustomWallPaper, bool, error) {
 	var wallpaper domain.CustomWallPaper
 	var encoded string
-	if err := row.Scan(&wallpaper.ID, &wallpaper.AccessHash, &wallpaper.Slug, &wallpaper.CreatorUserID, &wallpaper.DocumentID, &wallpaper.ForChat, &encoded); err != nil {
+	var createdAt pgtype.Timestamptz
+	if err := row.Scan(&wallpaper.ID, &wallpaper.AccessHash, &wallpaper.Slug, &wallpaper.CreatorUserID, &wallpaper.DocumentID, &wallpaper.ForChat, &encoded, &createdAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.CustomWallPaper{}, false, nil
 		}
 		return domain.CustomWallPaper{}, false, fmt.Errorf("get custom wallpaper: %w", err)
+	}
+	if createdAt.Valid {
+		wallpaper.CreatedAt = int(createdAt.Time.Unix())
 	}
 	settings, err := decodeWallPaperSettings(encoded)
 	if err != nil {
@@ -1429,7 +1486,7 @@ func (s *PasswordStore) GetCustomWallPaper(ctx context.Context, id, accessHash i
 		return domain.CustomWallPaper{}, false, nil
 	}
 	return s.scanCustomWallPaper(s.db.QueryRow(ctx, `
-SELECT wallpaper_id, access_hash, slug, creator_user_id, document_id, for_chat, settings_json
+SELECT wallpaper_id, access_hash, slug, creator_user_id, document_id, for_chat, settings_json, created_at
 FROM account_custom_wallpapers
 WHERE wallpaper_id = $1 AND access_hash = $2`, id, accessHash))
 }
@@ -1439,7 +1496,7 @@ func (s *PasswordStore) GetCustomWallPaperBySlug(ctx context.Context, slug strin
 		return domain.CustomWallPaper{}, false, nil
 	}
 	return s.scanCustomWallPaper(s.db.QueryRow(ctx, `
-SELECT wallpaper_id, access_hash, slug, creator_user_id, document_id, for_chat, settings_json
+SELECT wallpaper_id, access_hash, slug, creator_user_id, document_id, for_chat, settings_json, created_at
 FROM account_custom_wallpapers
 WHERE slug = $1`, slug))
 }
@@ -1449,7 +1506,7 @@ func (s *PasswordStore) ListCustomWallPapersByCreator(ctx context.Context, userI
 		return nil, nil
 	}
 	rows, err := s.db.Query(ctx, `
-SELECT wallpaper_id, access_hash, slug, creator_user_id, document_id, for_chat, settings_json
+SELECT wallpaper_id, access_hash, slug, creator_user_id, document_id, for_chat, settings_json, created_at
 FROM account_custom_wallpapers
 WHERE creator_user_id = $1
 ORDER BY created_at DESC, wallpaper_id DESC
