@@ -111,14 +111,20 @@ point-in-time baseline, and the method-gap guard test in
   vote series from `poll_votes.vote_date` with documented overwrite/re-vote
   semantics. Source/mute-history/IV graphs remain explicit
   `GRAPH_NOT_AVAILABLE` and are Stats-B/C.
-- **Stage 2 Stats-B slice**: persisted normalized aggregate language code on
+- **Stage 2 Stats-B slices**: persisted normalized aggregate language code on
   users (migration `20261203040021_user_language_stats`) observed from
   `initConnection`/auth-key metadata with per-user write suppression; empty or
   invalid metadata never clears a previously observed language. Broadcast and
   megagroup `LanguagesGraph` now aggregate active members' languages with an
-  honest `unknown` bucket for never-observed members. Remaining Stats-B/C
-  dimensions (join/view source attribution, mute history, exact membership
-  ledger, story reaction-date separation, rollups/caching) are still open.
+  honest `unknown` bucket for never-observed members. Story view and reaction
+  event dates are separated (`story_views.reaction_date`, migration
+  `20261203040022_story_reaction_dates`): `SetReaction` preserves the original
+  view date and updates only the reaction date, existing reacted rows are
+  backfilled from the shared date as the only available evidence, and
+  story/channel statistics bucket reactions by reaction date while reaction
+  lists expose the reaction date. Remaining Stats-B/C dimensions (join/view
+  source attribution, mute history, exact membership ledger, rollups/caching)
+  are still open.
 - **Still open**: story live/startLive, poll subscribers-only/country vote
   restrictions (product policy), TON proof (already verified in app/wallet;
   OAuth session path uses the session
@@ -649,18 +655,20 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 > `stats.loadAsyncGraph`, event-time reaction/share/view buckets, emotion
 > mapping, broadcast story fields and notifications, megagroup admin-log
 > actions/top admins/inviters/hours/weekdays/stacked message kinds and user
-> hydration, message emotion buckets, story event-time best effort, and poll
+> hydration, message emotion buckets, story event-time buckets, and poll
 > vote-date series. Values noted as "best effort" still use existing rows
-> (`story_views.date` conflates view/reaction dates; `poll_votes` overwrites on
-> re-vote; `EnabledNotifications` is current state without history; memory
-> notification overrides need `AttachNotifySettingsStore` for explicit mute
-> resolution). A first Stats-B slice (2026-12-16) persists normalized aggregate
-> user language (`users.language_code`, migration `20261203040021`) and populates
-> `LanguagesGraph` for broadcast/megagroup from active members (unknown bucket
-> for never-observed languages). Remaining Stage-B/C rows stay open: join/view
-> source attribution, mute history, exact membership/inviter ledger, story
-> reaction-date separation, vote-event history if required, IV telemetry,
-> rollups/retention, and multi-instance token secret/caching.
+> (`poll_votes` overwrites on re-vote; `EnabledNotifications` is current state
+> without history; memory notification overrides need
+> `AttachNotifySettingsStore` for explicit mute resolution). Stats-B slices
+> (2026-12-16) persist normalized aggregate user language (`users.language_code`,
+> migration `20261203040021`) and populate `LanguagesGraph` for
+> broadcast/megagroup from active members (unknown bucket for never-observed
+> languages), and separate story reaction dates from original view dates
+> (`story_views.reaction_date`, migration `20261203040022`; legacy reacted rows
+> backfilled from the shared date). Remaining Stage-B/C rows stay open: join/view
+> source attribution, mute history, exact membership/inviter ledger, vote-event
+> history if required, IV telemetry, rollups/retention, and multi-instance token
+> secret/caching.
 
 #### `stats.broadcastStats`
 
@@ -706,8 +714,8 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 |---|---|---|---|
 | `stats.getMessageStats` `ViewsGraph` | Event-time viewer rows (unique first-time viewers) | Defined view metric with event-time day buckets and per-message semantics | A |
 | `stats.getMessageStats` `ReactionsByEmotionGraph` | Per-emoji series | Emotion-bucketed event-time series | A |
-| `stats.getStoryStats` `ViewsGraph` | Two-point snapshot, views only | Event-time views and shares per day | A/B |
-| `stats.getStoryStats` `ReactionsByEmotionGraph` | Two-point snapshot of current reactions | Event-time reactions grouped by emotion; preserve reaction event date | B |
+| `stats.getStoryStats` `ViewsGraph` | Event-time view days from the preserved `story_views.date` plus story/message shares (two-point fallback only when a lightweight story store has no view rows) | Event-time views and shares per day | A/B (view dates preserved 2026-12-16) |
+| `stats.getStoryStats` `ReactionsByEmotionGraph` | Event-time reactions from separated `story_views.reaction_date`, emotion-bucketed per day (fallback snapshot only without view rows) | Event-time reactions grouped by emotion; preserve reaction event date | B (implemented 2026-12-16) |
 | `stats.getPollStats` `VotesGraph` | Two-point snapshot of current total | Votes over time from `poll_votes.vote_date` (define cumulative vs daily and re-vote semantics) | A |
 | `stats.getMessagePublicForwards` | Implemented with `cmf1` cursor | Keep; verify parity edge cases | done |
 | `stats.getStoryPublicForwards` | Implemented (story/message forwards merged) | Keep; ensure story forward counts/series align | A |

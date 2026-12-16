@@ -97,7 +97,7 @@ func TestChannelStatsPostgresStageAStoryReactionNotify(t *testing.T) {
 	if _, err := storyStore.IncrementViews(ctx, viewer2.ID, channelPeer, []int{story.Story.ID}, period.MinDate+86400+200); err != nil {
 		t.Fatalf("view story: %v", err)
 	}
-	if _, err := storyStore.SetReaction(ctx, viewer.ID, channelPeer, story.Story.ID,
+	if _, err := storyStore.SetReaction(ctx, viewer2.ID, channelPeer, story.Story.ID,
 		&domain.MessageReaction{Type: domain.MessageReactionEmoji, Emoticon: "🔥"}, period.MinDate+2*86400+200); err != nil {
 		t.Fatalf("react story: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestChannelStatsPostgresStageAStoryReactionNotify(t *testing.T) {
 	if stats.EnabledNotifications.Part != 2 || stats.EnabledNotifications.Total != 3 {
 		t.Fatalf("enabled notifications = %+v, want 2/3", stats.EnabledNotifications)
 	}
-	if stats.ViewsPerStory.Current != 2 || stats.SharesPerStory.Current != 2 || stats.ReactionsPerStory.Current != 1 {
+	if stats.ViewsPerStory.Current != 1 || stats.SharesPerStory.Current != 2 || stats.ReactionsPerStory.Current != 1 {
 		t.Fatalf("story metrics = views %+v shares %+v reactions %+v", stats.ViewsPerStory, stats.SharesPerStory, stats.ReactionsPerStory)
 	}
 	dayMap := make(map[int]domain.ChannelStatsDay, len(stats.Days))
@@ -160,12 +160,13 @@ func TestChannelStatsPostgresStageAStoryReactionNotify(t *testing.T) {
 		t.Fatalf("share event day shares = %d, want 1", got)
 	}
 	if dayMap[pgStatsDay(period.MinDate+86400+200)].StoryViews != 1 ||
+		dayMap[pgStatsDay(period.MinDate+2*86400+200)].StoryViews != 0 ||
 		dayMap[pgStatsDay(period.MinDate+2*86400+200)].StoryReactions != 1 ||
 		dayMap[pgStatsDay(period.MinDate+3*86400+200)].StoryShares != 1 ||
 		dayMap[pgStatsDay(period.MinDate+4*86400+200)].StoryShares != 1 {
 		t.Fatalf("story interaction days = %+v", stats.Days)
 	}
-	if len(stats.RecentStories) != 1 || stats.RecentStories[0].Views != 2 ||
+	if len(stats.RecentStories) != 1 || stats.RecentStories[0].Views != 1 ||
 		stats.RecentStories[0].Forwards != 2 || stats.RecentStories[0].Reactions != 1 {
 		t.Fatalf("recent stories = %+v", stats.RecentStories)
 	}
@@ -390,7 +391,7 @@ func TestStoryStatsPostgresEventTimeSharesEmotion(t *testing.T) {
 	if _, err := stories.IncrementViews(ctx, viewer.ID, ownerPeer, []int{created.Story.ID}, period.MinDate+100); err != nil {
 		t.Fatalf("view story: %v", err)
 	}
-	if _, err := stories.SetReaction(ctx, reposter.ID, ownerPeer, created.Story.ID,
+	if _, err := stories.SetReaction(ctx, viewer.ID, ownerPeer, created.Story.ID,
 		&domain.MessageReaction{Type: domain.MessageReactionEmoji, Emoticon: "👎"}, period.MinDate+86400+100); err != nil {
 		t.Fatalf("react story: %v", err)
 	}
@@ -436,8 +437,11 @@ func TestStoryStatsPostgresEventTimeSharesEmotion(t *testing.T) {
 		t.Fatalf("story view day = %+v", dayMap[pgStatsDay(period.MinDate+100)])
 	}
 	reactionDay := dayMap[pgStatsDay(period.MinDate+86400+100)]
-	if reactionDay.Views != 1 || reactionDay.Reactions != 1 || len(reactionDay.ByReaction) != 1 {
-		t.Fatalf("story reaction day = %+v", reactionDay)
+	if reactionDay.Views != 0 || reactionDay.Reactions != 1 || len(reactionDay.ByReaction) != 1 {
+		t.Fatalf("story reaction day = %+v, want reaction only after earlier view", reactionDay)
+	}
+	if got := dayMap[pgStatsDay(period.MinDate+100)].Reactions; got != 0 {
+		t.Fatalf("story view day reactions = %d, want 0", got)
 	}
 	if dayMap[pgStatsDay(period.MinDate+2*86400)].Shares != 1 ||
 		dayMap[pgStatsDay(period.MinDate+3*86400)].Shares != 1 {

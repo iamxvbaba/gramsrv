@@ -181,6 +181,53 @@ func TestChannelStatsMemoryLanguagesAggregateActiveMembers(t *testing.T) {
 	}
 }
 
+func TestChannelStatsMemorySeparatesStoryViewAndReactionDates(t *testing.T) {
+	ctx := context.Background()
+	const owner, member int64 = 40, 41
+	period := domain.StatsPeriod{MinDate: 1_700_006_400, MaxDate: 1_700_006_400 + 7*86400}
+	channels := NewChannelStore()
+	stories := NewStoryStore(channels)
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner, Title: "story reaction dates", Broadcast: true,
+		MemberUserIDs: []int64{member}, Date: period.MinDate - 100,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	peer := domain.Peer{Type: domain.PeerTypeChannel, ID: created.Channel.ID}
+	story, err := stories.CreateStory(ctx, domain.StoryCreateRequest{
+		Owner: peer, RandomID: 1, Date: period.MinDate, Period: 7 * 86400, Public: true,
+		Media: &domain.MessageMedia{Kind: domain.MessageMediaKindPhoto},
+	})
+	if err != nil {
+		t.Fatalf("create story: %v", err)
+	}
+	viewDate := period.MinDate + 100
+	reactionDate := period.MinDate + 86400 + 100
+	if _, err := stories.IncrementViews(ctx, member, peer, []int{story.Story.ID}, viewDate); err != nil {
+		t.Fatalf("view story: %v", err)
+	}
+	if _, err := stories.SetReaction(ctx, member, peer, story.Story.ID,
+		&domain.MessageReaction{Type: domain.MessageReactionEmoji, Emoticon: "dY`?"}, reactionDate); err != nil {
+		t.Fatalf("react story: %v", err)
+	}
+	stats, err := channels.GetChannelStats(ctx, domain.ChannelStatsRequest{
+		ViewerUserID: owner, ChannelID: created.Channel.ID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("get channel stats: %v", err)
+	}
+	days := newMemoryStatsDayLookup(stats.Days)
+	viewDay := days[memoryStatsDay(viewDate)]
+	if viewDay.StoryViews != 1 || viewDay.StoryReactions != 0 {
+		t.Fatalf("story view day = %+v, want one view and no reaction", viewDay)
+	}
+	reactionDay := days[memoryStatsDay(reactionDate)]
+	if reactionDay.StoryViews != 0 || reactionDay.StoryReactions != 1 || len(reactionDay.StoryByReaction) != 1 {
+		t.Fatalf("story reaction day = %+v, want reaction only after earlier view", reactionDay)
+	}
+}
+
 func TestChannelStatsMemoryNotifyStoriesAdminAndHours(t *testing.T) {
 	ctx := context.Background()
 	const owner, member, invitee int64 = 10, 11, 12
@@ -321,7 +368,7 @@ func TestStoryStatsMemoryEventTimeSharesAndEmotion(t *testing.T) {
 	if _, err := stories.IncrementViews(ctx, 21, owner, []int{created.Story.ID}, period.MinDate+100); err != nil {
 		t.Fatalf("view: %v", err)
 	}
-	if _, err := stories.SetReaction(ctx, 22, owner, created.Story.ID,
+	if _, err := stories.SetReaction(ctx, 21, owner, created.Story.ID,
 		&domain.MessageReaction{Type: domain.MessageReactionEmoji, Emoticon: "👎"}, period.MinDate+86400+100); err != nil {
 		t.Fatalf("react: %v", err)
 	}
@@ -343,8 +390,11 @@ func TestStoryStatsMemoryEventTimeSharesAndEmotion(t *testing.T) {
 		t.Fatalf("story view day views = %d, want 1", got)
 	}
 	reactionDay := days[memoryStatsDay(period.MinDate+86400+100)]
-	if reactionDay.Views != 1 || reactionDay.Reactions != 1 {
-		t.Fatalf("story reaction day = %+v, want view+reaction best effort", reactionDay)
+	if reactionDay.Views != 0 || reactionDay.Reactions != 1 {
+		t.Fatalf("story reaction day = %+v, want reaction only after earlier view", reactionDay)
+	}
+	if got := days[memoryStatsDay(period.MinDate+100)].Reactions; got != 0 {
+		t.Fatalf("story view day reactions = %d, want 0", got)
 	}
 	if reactionDay.ByReaction[0].Reaction.Emoticon != "👎" {
 		t.Fatalf("story reaction value = %+v", reactionDay.ByReaction)

@@ -697,6 +697,10 @@ func (s *StoryStore) SetReaction(_ context.Context, viewerUserID int64, peer dom
 	if existingView && !changed {
 		story.SentReaction = cloneReactionPtr(reaction)
 		s.mu.Unlock()
+		resultDate := view.Date
+		if reaction != nil {
+			resultDate = view.ReactionEventDate()
+		}
 		return domain.StoryReactionResult{
 			ViewerID: viewerUserID,
 			Peer:     peer,
@@ -704,14 +708,22 @@ func (s *StoryStore) SetReaction(_ context.Context, viewerUserID int64, peer dom
 			Reaction: cloneReactionPtr(reaction),
 			Story:    cloneStory(story),
 			Changed:  false,
-			Date:     view.Date,
+			Date:     resultDate,
 		}, nil
 	}
 	if changed {
 		story.Views = adjustStoryReactionCounts(story.Views, view.Reaction, reaction)
 	}
 	view.Reaction = cloneReactionPtr(reaction)
-	view.Date = date
+	if changed {
+		// Preserve the original view timestamp; reactions have their own event
+		// timestamp so stats can attribute them to the reaction day.
+		if reaction != nil {
+			view.ReactionDate = date
+		} else {
+			view.ReactionDate = 0
+		}
+	}
 	s.views[key] = view
 	story.SentReaction = cloneReactionPtr(reaction)
 	s.stories[keyForStory(peer, storyID)] = story
@@ -817,6 +829,9 @@ func (s *StoryStore) ListStoryReactions(_ context.Context, req domain.StoryReact
 		if req.Reaction != nil && !sameReaction(view.Reaction, req.Reaction) {
 			continue
 		}
+		// Reaction lists expose the reaction event date as the client-visible
+		// interaction time, while raw storage retains the original view date.
+		view.Date = view.ReactionEventDate()
 		reactions = append(reactions, view)
 	}
 	reactions = append(reactions, reposts...)
@@ -1976,7 +1991,7 @@ func parseStoryInteractionCursor(offset string) storyInteractionCursor {
 
 func formatStoryInteractionCursor(view domain.StoryView, reactionsFirst, forwardsFirst bool) string {
 	group := storyViewSortGroup(view, reactionsFirst, forwardsFirst)
-	out := strconv.Itoa(group) + ":" + strconv.Itoa(view.Date) + ":" + strconv.FormatInt(storyViewCursorKey(view), 10)
+	out := strconv.Itoa(group) + ":" + strconv.Itoa(view.InteractionDate(reactionsFirst)) + ":" + strconv.FormatInt(storyViewCursorKey(view), 10)
 	if id := storyViewCursorMessageID(view); id > 0 {
 		out += ":" + strconv.Itoa(id)
 	}
@@ -2027,8 +2042,8 @@ func sortStoryViewsForList(views []domain.StoryView, reactionsFirst, forwardsFir
 		if gi != gj {
 			return gi < gj
 		}
-		if views[i].Date != views[j].Date {
-			return views[i].Date > views[j].Date
+		if views[i].InteractionDate(reactionsFirst) != views[j].InteractionDate(reactionsFirst) {
+			return views[i].InteractionDate(reactionsFirst) > views[j].InteractionDate(reactionsFirst)
 		}
 		if storyViewCursorKey(views[i]) != storyViewCursorKey(views[j]) {
 			return storyViewCursorKey(views[i]) > storyViewCursorKey(views[j])
@@ -2062,8 +2077,8 @@ func storyViewAfterCursor(view domain.StoryView, cursor storyInteractionCursor, 
 	if group != cursor.group {
 		return group > cursor.group
 	}
-	if view.Date != cursor.date {
-		return view.Date < cursor.date
+	if date := view.InteractionDate(reactionsFirst); date != cursor.date {
+		return date < cursor.date
 	}
 	key := storyViewCursorKey(view)
 	if key != cursor.viewerID {

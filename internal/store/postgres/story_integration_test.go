@@ -791,6 +791,9 @@ func TestStoryStoreViewsAndReactionPostgres(t *testing.T) {
 	if views.Count != 1 || views.ViewsCount != 1 || views.ReactionsCount != 1 || len(views.Views) != 1 || views.Views[0].ViewerID != viewer.ID {
 		t.Fatalf("views list = %+v, want one viewer with reaction", views)
 	}
+	if views.Views[0].Date != 1700000301 || views.Views[0].ReactionDate != 1700000304 {
+		t.Fatalf("story view dates = %+v, want original view date 1700000301 and reaction date 1700000304", views.Views[0])
+	}
 	reactions, err := store.ListStoryReactions(ctx, domain.StoryReactionListRequest{
 		ViewerUserID: owner.ID,
 		Owner:        ownerPeer,

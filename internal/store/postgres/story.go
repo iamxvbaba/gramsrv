@@ -1149,14 +1149,14 @@ func (s *StoryStore) SetReaction(ctx context.Context, viewerUserID int64, peer d
 		return domain.StoryReactionResult{}, domain.ErrStoryNotFound
 	}
 	var priorRaw string
-	var priorDate int
+	var priorDate, priorReactionDate int
 	priorErr := s.db.QueryRow(ctx, `
-SELECT COALESCE(reaction::text, '{}')::text, date
+SELECT COALESCE(reaction::text, '{}')::text, date, reaction_date
 FROM story_views
 WHERE owner_peer_type = $1
   AND owner_peer_id = $2
   AND story_id = $3
-  AND viewer_user_id = $4`, string(peer.Type), peer.ID, int32(storyID), viewerUserID).Scan(&priorRaw, &priorDate)
+  AND viewer_user_id = $4`, string(peer.Type), peer.ID, int32(storyID), viewerUserID).Scan(&priorRaw, &priorDate, &priorReactionDate)
 	if priorErr != nil && !errors.Is(priorErr, pgx.ErrNoRows) {
 		return domain.StoryReactionResult{}, fmt.Errorf("load prior story reaction: %w", priorErr)
 	}
@@ -1169,14 +1169,23 @@ WHERE owner_peer_type = $1
 	resultDate := date
 	if priorExists && !changed {
 		resultDate = priorDate
-	} else if _, err := s.db.Exec(ctx, `
-INSERT INTO story_views (owner_peer_type, owner_peer_id, story_id, viewer_user_id, date, reaction)
-VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+		if reaction != nil && priorReactionDate > 0 {
+			resultDate = priorReactionDate
+		}
+	} else {
+		reactionDate := 0
+		if reaction != nil {
+			reactionDate = date
+		}
+		if _, err := s.db.Exec(ctx, `
+INSERT INTO story_views (owner_peer_type, owner_peer_id, story_id, viewer_user_id, date, reaction, reaction_date)
+VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
 ON CONFLICT (owner_peer_type, owner_peer_id, story_id, viewer_user_id) DO UPDATE SET
-  date = EXCLUDED.date,
   reaction = EXCLUDED.reaction,
-  updated_at = now()`, string(peer.Type), peer.ID, int32(storyID), viewerUserID, int32(date), encodedReaction); err != nil {
-		return domain.StoryReactionResult{}, fmt.Errorf("set story reaction: %w", err)
+  reaction_date = EXCLUDED.reaction_date,
+  updated_at = now()`, string(peer.Type), peer.ID, int32(storyID), viewerUserID, int32(date), encodedReaction, int32(reactionDate)); err != nil {
+			return domain.StoryReactionResult{}, fmt.Errorf("set story reaction: %w", err)
+		}
 	}
 	stories := []domain.Story{story}
 	if err := s.populateStoryViewState(ctx, viewerUserID, stories); err != nil {
@@ -1246,6 +1255,7 @@ WHERE sv.owner_peer_type = $1
 SELECT
   sv.viewer_user_id,
   sv.date,
+  sv.reaction_date,
   COALESCE(sv.reaction::text, '{}')::text,
   false,
   (
@@ -1279,12 +1289,18 @@ WHERE sv.owner_peer_type = $1
     OR (CASE WHEN $8::boolean AND sv.reaction <> '{}'::jsonb AND sv.reaction <> 'null'::jsonb THEN 0 WHEN $8::boolean THEN 1 ELSE 0 END) > $10
     OR (
       (CASE WHEN $8::boolean AND sv.reaction <> '{}'::jsonb AND sv.reaction <> 'null'::jsonb THEN 0 WHEN $8::boolean THEN 1 ELSE 0 END) = $10
-      AND (sv.date < $11 OR (sv.date = $11 AND sv.viewer_user_id < $12))
+      AND (
+        (CASE WHEN $8::boolean AND sv.reaction <> '{}'::jsonb AND sv.reaction <> 'null'::jsonb AND sv.reaction_date > 0 THEN sv.reaction_date ELSE sv.date END) < $11
+        OR (
+          (CASE WHEN $8::boolean AND sv.reaction <> '{}'::jsonb AND sv.reaction <> 'null'::jsonb AND sv.reaction_date > 0 THEN sv.reaction_date ELSE sv.date END) = $11
+          AND sv.viewer_user_id < $12
+        )
+      )
     )
   )
 ORDER BY
   (CASE WHEN $8::boolean AND sv.reaction <> '{}'::jsonb AND sv.reaction <> 'null'::jsonb THEN 0 WHEN $8::boolean THEN 1 ELSE 0 END) ASC,
-  sv.date DESC,
+  (CASE WHEN $8::boolean AND sv.reaction <> '{}'::jsonb AND sv.reaction <> 'null'::jsonb AND sv.reaction_date > 0 THEN sv.reaction_date ELSE sv.date END) DESC,
   sv.viewer_user_id DESC
 LIMIT $13`, string(req.Owner.Type), req.Owner.ID, int32(req.StoryID), req.ViewerUserID, req.JustContacts, querySet, queryLike, interactionsFirst, cursor.set, int32(cursor.group), int32(cursor.date), cursor.viewerID, int32(limit+1))
 	if err != nil {
@@ -1371,14 +1387,14 @@ WHERE owner_peer_type = $1
     OR (
       $7::int = $8::int
       AND (
-        date < $9::int
-        OR (date = $9::int AND viewer_user_id < $10::bigint)
+        (CASE WHEN reaction_date > 0 THEN reaction_date ELSE date END) < $9::int
+        OR ((CASE WHEN reaction_date > 0 THEN reaction_date ELSE date END) = $9::int AND viewer_user_id < $10::bigint)
       )
     )
   )`
 	}
 	rows, err := s.db.Query(ctx, `
-SELECT viewer_user_id, date, COALESCE(reaction::text, '{}')::text, false, false
+SELECT viewer_user_id, date, reaction_date, COALESCE(reaction::text, '{}')::text, false, false
 FROM story_views
 WHERE owner_peer_type = $1
   AND owner_peer_id = $2
@@ -1387,7 +1403,7 @@ WHERE owner_peer_type = $1
   AND reaction <> 'null'::jsonb
   AND (NOT $4::boolean OR reaction = $5::jsonb)
 `+cursorClause+`
-ORDER BY date DESC, viewer_user_id DESC
+ORDER BY (CASE WHEN reaction_date > 0 THEN reaction_date ELSE date END) DESC, viewer_user_id DESC
 LIMIT $6`, args...)
 	if err != nil {
 		return domain.StoryReactionList{}, fmt.Errorf("list story reactions: %w", err)
@@ -1395,6 +1411,11 @@ LIMIT $6`, args...)
 	reactions, err := scanPGStoryViews(rows, req.Owner, req.StoryID)
 	if err != nil {
 		return domain.StoryReactionList{}, err
+	}
+	for i := range reactions {
+		if reactions[i].Reaction != nil {
+			reactions[i].Date = reactions[i].ReactionEventDate()
+		}
 	}
 	if !filterSet {
 		reposts, err := s.listStoryRepostViews(ctx, domain.StoryViewListRequest{
@@ -2774,6 +2795,7 @@ func scanPGStoryViews(rows pgx.Rows, owner domain.Peer, storyID int) ([]domain.S
 		if err := rows.Scan(
 			&view.ViewerID,
 			&view.Date,
+			&view.ReactionDate,
 			&reactionRaw,
 			&view.Blocked,
 			&view.BlockedMyStoriesFrom,
@@ -3046,7 +3068,7 @@ func parsePGStoryInteractionCursor(offset string) storyInteractionCursor {
 
 func formatPGStoryInteractionCursor(view domain.StoryView, reactionsFirst, forwardsFirst bool) string {
 	group := pgStoryViewSortGroup(view, reactionsFirst, forwardsFirst)
-	out := strconv.Itoa(group) + ":" + strconv.Itoa(view.Date) + ":" + strconv.FormatInt(pgStoryViewCursorKey(view), 10)
+	out := strconv.Itoa(group) + ":" + strconv.Itoa(view.InteractionDate(reactionsFirst)) + ":" + strconv.FormatInt(pgStoryViewCursorKey(view), 10)
 	if id := pgStoryViewCursorMessageID(view); id > 0 {
 		out += ":" + strconv.Itoa(id)
 	}
@@ -3097,8 +3119,8 @@ func sortPGStoryViewsForList(views []domain.StoryView, reactionsFirst, forwardsF
 		if gi != gj {
 			return gi < gj
 		}
-		if views[i].Date != views[j].Date {
-			return views[i].Date > views[j].Date
+		if views[i].InteractionDate(reactionsFirst) != views[j].InteractionDate(reactionsFirst) {
+			return views[i].InteractionDate(reactionsFirst) > views[j].InteractionDate(reactionsFirst)
 		}
 		if pgStoryViewCursorKey(views[i]) != pgStoryViewCursorKey(views[j]) {
 			return pgStoryViewCursorKey(views[i]) > pgStoryViewCursorKey(views[j])

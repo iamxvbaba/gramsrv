@@ -128,7 +128,7 @@ GROUP BY day`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
 	viewRows.Close()
 
 	reactionRows, err := s.db.Query(ctx, `
-SELECT (v.date / 86400) * 86400 AS day, COALESCE(v.reaction::text, '{}')::text, count(*)::int
+SELECT (v.reaction_date / 86400) * 86400 AS day, COALESCE(v.reaction::text, '{}')::text, count(*)::int
 FROM story_views v
 JOIN stories s
   ON s.owner_peer_type = v.owner_peer_type
@@ -136,7 +136,7 @@ JOIN stories s
  AND s.story_id = v.story_id
  AND NOT s.deleted
 WHERE v.owner_peer_type = 'channel' AND v.owner_peer_id = $1
-  AND v.date >= $2 AND v.date < $3
+  AND v.reaction_date >= $2 AND v.reaction_date < $3
   AND v.reaction <> '{}'::jsonb AND v.reaction <> 'null'::jsonb
 GROUP BY day, v.reaction::text`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
 	if err != nil {

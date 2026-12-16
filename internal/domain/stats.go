@@ -358,8 +358,8 @@ type ChannelMessageStatsRequest struct {
 }
 
 // StoryStats contains event-time view/share/reaction buckets for one existing
-// story. Story reactions use the existing story_views row date as the best
-// available event date until Stats-B separates view and reaction dates.
+// story. Views use the preserved story view date while reactions use their
+// separately persisted reaction date.
 type StoryStats struct {
 	Owner   Peer
 	StoryID int

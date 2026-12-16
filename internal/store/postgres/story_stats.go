@@ -10,9 +10,8 @@ import (
 )
 
 // GetStoryStats builds event-time story view/share/reaction buckets from the
-// existing stories and story_views rows. The current schema stores one date per
-// story_views row, so a reaction uses that row date as its best available
-// event date until Stats-B separates view and reaction timestamps.
+// existing stories and story_views rows, using the preserved view date for
+// views and the separately persisted reaction_date for reactions.
 func (s *StoryStore) GetStoryStats(ctx context.Context, req domain.StoryStatsRequest) (domain.StoryStats, error) {
 	if err := validatePGStoryPeer(req.Owner); err != nil {
 		return domain.StoryStats{}, err
@@ -56,10 +55,10 @@ ORDER BY day`, ownerType, req.Owner.ID, int32(req.StoryID), req.Period.MinDate, 
 	viewRows.Close()
 
 	reactionRows, err := s.db.Query(ctx, `
-SELECT (date / 86400) * 86400 AS day, COALESCE(reaction::text, '{}')::text, count(*)::int
+SELECT (reaction_date / 86400) * 86400 AS day, COALESCE(reaction::text, '{}')::text, count(*)::int
 FROM story_views
 WHERE owner_peer_type = $1 AND owner_peer_id = $2 AND story_id = $3
-  AND date >= $4 AND date < $5
+  AND reaction_date >= $4 AND reaction_date < $5
   AND reaction <> '{}'::jsonb AND reaction <> 'null'::jsonb
 GROUP BY day, reaction::text
 ORDER BY day, reaction::text`, ownerType, req.Owner.ID, int32(req.StoryID), req.Period.MinDate, req.Period.MaxDate)

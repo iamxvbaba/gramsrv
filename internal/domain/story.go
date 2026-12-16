@@ -228,14 +228,40 @@ type StoryView struct {
 	Owner    Peer
 	StoryID  int
 	ViewerID int64
-	Date     int
-	Reaction *MessageReaction
+	// Date is the original view event time. SetReaction never overwrites it.
+	Date int
+	// ReactionDate is the event time of the current reaction; 0 when the row
+	// has no reaction. Legacy rows with a reaction were backfilled from Date.
+	ReactionDate int
+	Reaction     *MessageReaction
 	// Repost is set for public repost interactions. It is protocol-neutral and
 	// converted by rpc to storyViewPublicRepost.
 	Repost               *Story
 	PublicForward        *StoryPublicForward
 	Blocked              bool
 	BlockedMyStoriesFrom bool
+}
+
+// ReactionEventDate returns the reaction event timestamp, falling back to the
+// legacy shared row date when a reaction exists without a separated date.
+func (v StoryView) ReactionEventDate() int {
+	if v.ReactionDate > 0 {
+		return v.ReactionDate
+	}
+	if v.Reaction != nil {
+		return v.Date
+	}
+	return 0
+}
+
+// InteractionDate returns the date used to order and paginate this row in a
+// views/reactions list. Reactions-first and reaction lists use the reaction
+// event date; ordinary view rows use the original view date.
+func (v StoryView) InteractionDate(reactionsFirst bool) int {
+	if reactionsFirst && v.Reaction != nil {
+		return v.ReactionEventDate()
+	}
+	return v.Date
 }
 
 // StoryPublicForward is a public channel/supergroup message that shared a story

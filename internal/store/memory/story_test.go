@@ -1288,6 +1288,18 @@ func TestStoryStoreViewsIdempotentAndReactionReplace(t *testing.T) {
 	if res.Changed || res.Date != 203 || res.Story.Views.ReactionsCount != 1 || len(res.Story.Views.Reactions) != 1 || res.Story.Views.Reactions[0].Reaction.Emoticon != "🔥" {
 		t.Fatalf("retry same reaction result = %+v, want unchanged fire reaction at original date", res)
 	}
+	storyViews, err := store.ListStoryViews(ctx, domain.StoryViewListRequest{
+		ViewerUserID: owner.ID,
+		Owner:        owner,
+		StoryID:      1,
+		Limit:        10,
+	})
+	if err != nil {
+		t.Fatalf("list story views with separated reaction date: %v", err)
+	}
+	if len(storyViews.Views) != 1 || storyViews.Views[0].Date != 200 || storyViews.Views[0].ReactionDate != 203 {
+		t.Fatalf("story view dates = %+v, want original view date 200 and reaction date 203", storyViews.Views)
+	}
 	reactions, err := store.ListStoryReactions(ctx, domain.StoryReactionListRequest{
 		ViewerUserID: owner.ID,
 		Owner:        owner,

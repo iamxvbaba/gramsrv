@@ -8,9 +8,8 @@ import (
 )
 
 // GetStoryStats builds event-time story view/share/reaction buckets from the
-// existing stories and story_views rows. A row's single date is used for both
-// its view and its reaction (the current schema conflates them; Stats-B will
-// separate them).
+// existing stories and story_views rows, using the preserved view date for
+// views and the separately persisted reaction date for reactions.
 func (s *StoryStore) GetStoryStats(_ context.Context, req domain.StoryStatsRequest) (domain.StoryStats, error) {
 	if req.Owner.Type != domain.PeerTypeUser && req.Owner.Type != domain.PeerTypeChannel {
 		return domain.StoryStats{}, domain.ErrStoryPeerInvalid
@@ -32,17 +31,19 @@ func (s *StoryStore) GetStoryStats(_ context.Context, req domain.StoryStatsReque
 			continue
 		}
 		hasViewRows = true
-		if view.Date < req.Period.MinDate || view.Date >= req.Period.MaxDate {
-			continue
+		if view.Date >= req.Period.MinDate && view.Date < req.Period.MaxDate {
+			if i, ok := dayIndex[memoryStatsDay(view.Date)]; ok {
+				days[i].Views++
+			}
 		}
-		i, ok := dayIndex[memoryStatsDay(view.Date)]
-		if !ok {
-			continue
-		}
-		days[i].Views++
 		if view.Reaction != nil {
-			days[i].Reactions++
-			addMemoryStatsReaction(&days[i], *view.Reaction)
+			reactionDate := view.ReactionEventDate()
+			if reactionDate >= req.Period.MinDate && reactionDate < req.Period.MaxDate {
+				if i, ok := dayIndex[memoryStatsDay(reactionDate)]; ok {
+					days[i].Reactions++
+					addMemoryStatsReaction(&days[i], *view.Reaction)
+				}
+			}
 		}
 	}
 	if !hasViewRows && storySnapshot.Views.ViewsCount > 0 &&
