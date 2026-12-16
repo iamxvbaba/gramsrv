@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/observability/dbtrace"
 )
 
 func TestChannelStatsPostgresStageAStoryReactionNotify(t *testing.T) {
@@ -298,6 +299,68 @@ func TestChannelStatsPostgresStageAMegagroupActionsKindsHours(t *testing.T) {
 	}
 	if weekdayTotal != 3 {
 		t.Fatalf("weekday total = %d, want 3 (%v)", weekdayTotal, stats.Weekdays)
+	}
+}
+
+func TestChannelStatsPostgresQueryBudgetIndependentOfMessageCount(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	suffix := randomSuffix(t)
+	users := NewUserStore(pool)
+	owner, err := users.Create(ctx, domain.User{AccessHash: 99451, Phone: "+1888" + suffix + "45", FirstName: "BudgetOwner"})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	channels := NewChannelStore(pool)
+	channelIDs := make([]int64, 0, 1)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM channels WHERE id = ANY($1::bigint[])`, channelIDs)
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, owner.ID)
+	})
+	period := domain.StatsPeriod{MinDate: 1_700_006_400, MaxDate: 1_700_006_400 + 7*86400}
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner.ID, Title: "PG stats budget " + suffix, Broadcast: true, Date: period.MinDate - 100,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channelID := created.Channel.ID
+	channelIDs = append(channelIDs, channelID)
+	if _, err := channels.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+		UserID: owner.ID, ChannelID: channelID, RandomID: 1, Message: "seed", Date: period.MinDate + 100,
+	}); err != nil {
+		t.Fatalf("send seed message: %v", err)
+	}
+	measureQueries := func() int64 {
+		t.Helper()
+		traceCtx, trace := dbtrace.WithStats(ctx)
+		stats, err := channels.GetChannelStats(traceCtx, domain.ChannelStatsRequest{
+			ViewerUserID: owner.ID, ChannelID: channelID, Period: period,
+		})
+		if err != nil {
+			t.Fatalf("get stats: %v", err)
+		}
+		if stats.Messages.Current < 1 {
+			t.Fatalf("stats messages = %+v", stats.Messages)
+		}
+		return trace.Snapshot().Queries
+	}
+	baseQueries := measureQueries()
+	if baseQueries <= 0 || baseQueries > 50 {
+		t.Fatalf("base stats query count = %d, want bounded 1..50", baseQueries)
+	}
+	for i := 0; i < 40; i++ {
+		if _, err := channels.SendChannelMessage(ctx, domain.SendChannelMessageRequest{
+			UserID: owner.ID, ChannelID: channelID, RandomID: int64(100 + i),
+			Message: "bulk", Date: period.MinDate + 1000 + i,
+		}); err != nil {
+			t.Fatalf("send bulk message %d: %v", i, err)
+		}
+	}
+	budgetQueries := measureQueries()
+	if budgetQueries != baseQueries {
+		t.Fatalf("stats query count grew with message volume: base=%d bulk=%d, want constant bounded query count",
+			baseQueries, budgetQueries)
 	}
 }
 

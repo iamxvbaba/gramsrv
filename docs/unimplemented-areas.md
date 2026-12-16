@@ -214,7 +214,9 @@ point-in-time baseline, and the method-gap guard test in
   creators, and join-request creators) in both stores rather than only
   admin-log invite rows. Migration `20261203040031_channel_stats_event_indexes`
   adds event-date indexes for channel reaction scans, story/view/reaction scans,
-  and `poll_vote_events` retention cleanup.
+  and `poll_vote_events` retention cleanup. A PostgreSQL query-budget regression
+  test verifies direct channel stats query count stays constant as message
+  volume grows (no per-message N+1 scans).
 - **Still open**: story live/startLive, poll subscribers-only/country vote
   restrictions (product policy), TON proof (already verified in app/wallet;
   OAuth session path uses the session
