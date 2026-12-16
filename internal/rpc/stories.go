@@ -3552,8 +3552,9 @@ func storyInteractionLess(a, b domain.StoryView, reactionsFirst, forwardsFirst b
 	if ga != gb {
 		return ga < gb
 	}
-	if a.Date != b.Date {
-		return a.Date > b.Date
+	ad, bd := a.InteractionDate(reactionsFirst), b.InteractionDate(reactionsFirst)
+	if ad != bd {
+		return ad > bd
 	}
 	ak, aid := storyInteractionCursorKey(a)
 	bk, bid := storyInteractionCursorKey(b)
@@ -3592,7 +3593,7 @@ func storyInteractionCursorKey(view domain.StoryView) (int64, int) {
 func formatStoryInteractionOffset(view domain.StoryView, reactionsFirst, forwardsFirst bool) string {
 	group := storyInteractionGroup(view, reactionsFirst, forwardsFirst)
 	key, messageID := storyInteractionCursorKey(view)
-	out := strconv.Itoa(group) + ":" + strconv.Itoa(view.Date) + ":" + strconv.FormatInt(key, 10)
+	out := strconv.Itoa(group) + ":" + strconv.Itoa(view.InteractionDate(reactionsFirst)) + ":" + strconv.FormatInt(key, 10)
 	if messageID > 0 {
 		out += ":" + strconv.Itoa(messageID)
 	}

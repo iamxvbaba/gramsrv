@@ -453,7 +453,7 @@ func (r *Router) onMessagesGetMessages(ctx context.Context, ids []tg.InputMessag
 // requester's own message box and project; channel-side rich text is left to
 // Phase 2.
 func (r *Router) onMessagesGetRichMessage(ctx context.Context, req *tg.MessagesGetRichMessageRequest) (tg.MessagesMessagesClass, error) {
-	if r.deps.Messages == nil || req.ID <= 0 || req.ID > domain.MaxMessageBoxID {
+	if req.ID <= 0 || req.ID > domain.MaxMessageBoxID {
 		return &tg.MessagesMessages{}, nil
 	}
 	userID, _, err := r.currentUserID(ctx)
@@ -466,6 +466,9 @@ func (r *Router) onMessagesGetRichMessage(ctx context.Context, req *tg.MessagesG
 	peer, err := r.checkedDomainPeerFromInputPeer(ctx, userID, req.Peer)
 	if err != nil {
 		return nil, err
+	}
+	if peer.Type != domain.PeerTypeChannel && r.deps.Messages == nil {
+		return &tg.MessagesMessages{}, nil
 	}
 	if peer.Type == domain.PeerTypeChannel {
 		if r.deps.Channels == nil {

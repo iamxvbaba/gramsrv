@@ -388,9 +388,11 @@ func TestRetentionWorkerReclaimsExpiredStatsHistoryAndLeases(t *testing.T) {
 	}
 	earliest := int(before.Add(-retention).Unix()) - 1
 	latest := int(after.Add(-retention).Unix()) + 1
-	if rollups.rollupBefore < earliest || rollups.rollupBefore > latest ||
-		polls.before < earliest || polls.before > latest {
-		t.Fatalf("stats cutoffs rollup=%d poll=%d, want around %d", rollups.rollupBefore, polls.before, int(after.Add(-retention).Unix()))
+	if rollups.rollupBefore%86400 != 0 || rollups.rollupBefore < earliest-86400 || rollups.rollupBefore > latest {
+		t.Fatalf("rollup cutoff = %d, want UTC-day-aligned around %d", rollups.rollupBefore, int(after.Add(-retention).Unix()))
+	}
+	if polls.before < earliest || polls.before > latest {
+		t.Fatalf("poll cutoff = %d, want around %d", polls.before, int(after.Add(-retention).Unix()))
 	}
 	if rollups.leaseNow < int(before.Unix())-1 || rollups.leaseNow > int(after.Unix())+1 {
 		t.Fatalf("lease cleanup now = %d, want within [%d,%d]", rollups.leaseNow, int(before.Unix()), int(after.Unix()))

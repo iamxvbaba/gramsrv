@@ -53,7 +53,7 @@ JOIN stories src
   ON src.owner_peer_type = 'channel'
  AND src.owner_peer_id = $1
  AND NOT src.deleted
- AND src.story_id = (r.fwd_from->>'StoryID')::int
+ AND src.story_id = CASE WHEN COALESCE(r.fwd_from->>'StoryID', '') ~ '^[0-9]+$' THEN (r.fwd_from->>'StoryID')::int ELSE 0 END
 WHERE NOT r.deleted
   AND r.public
   AND COALESCE(r.fwd_from->>'StoryID', '') ~ '^[0-9]+$'
@@ -130,7 +130,7 @@ GROUP BY day`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
 		viewRows.Close()
 
 		reactionRows, err := s.db.Query(ctx, `
-SELECT (v.reaction_date / 86400) * 86400 AS day, COALESCE(v.reaction::text, '{}')::text, count(*)::int
+SELECT ((CASE WHEN v.reaction_date > 0 THEN v.reaction_date ELSE v.date END) / 86400) * 86400 AS day, COALESCE(v.reaction::text, '{}')::text, count(*)::int
 FROM story_views v
 JOIN stories s
   ON s.owner_peer_type = v.owner_peer_type
@@ -138,7 +138,8 @@ JOIN stories s
  AND s.story_id = v.story_id
  AND NOT s.deleted
 WHERE v.owner_peer_type = 'channel' AND v.owner_peer_id = $1
-  AND v.reaction_date >= $2 AND v.reaction_date < $3
+  AND (CASE WHEN v.reaction_date > 0 THEN v.reaction_date ELSE v.date END) >= $2
+  AND (CASE WHEN v.reaction_date > 0 THEN v.reaction_date ELSE v.date END) < $3
   AND v.reaction <> '{}'::jsonb AND v.reaction <> 'null'::jsonb
 GROUP BY day, v.reaction::text`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
 		if err != nil {
@@ -177,7 +178,7 @@ JOIN stories src
   ON src.owner_peer_type = 'channel'
  AND src.owner_peer_id = $1
  AND NOT src.deleted
- AND src.story_id = (r.fwd_from->>'StoryID')::int
+ AND src.story_id = CASE WHEN COALESCE(r.fwd_from->>'StoryID', '') ~ '^[0-9]+$' THEN (r.fwd_from->>'StoryID')::int ELSE 0 END
 WHERE NOT r.deleted
   AND r.public
   AND COALESCE(r.fwd_from->>'StoryID', '') ~ '^[0-9]+$'
@@ -253,7 +254,7 @@ SELECT s.story_id, s.date,
        (SELECT count(*)::int FROM stories r
          WHERE NOT r.deleted AND r.public
            AND COALESCE(r.fwd_from->>'StoryID', '') ~ '^[0-9]+$'
-           AND (r.fwd_from->>'StoryID')::int = s.story_id
+           AND CASE WHEN COALESCE(r.fwd_from->>'StoryID', '') ~ '^[0-9]+$' THEN (r.fwd_from->>'StoryID')::int ELSE 0 END = s.story_id
            AND `+storyForwardSourceTypeSQL("r")+` = 'channel'
            AND `+storyForwardSourceIDSQL("r")+` = s.owner_peer_id)
        + (SELECT count(*)::int FROM channel_messages m

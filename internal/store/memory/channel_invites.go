@@ -600,8 +600,8 @@ func (s *ChannelStore) ListInviteImporters(_ context.Context, req domain.Channel
 	if req.OffsetDate > 0 || req.OffsetUserID != 0 {
 		start = len(all)
 		for i, importer := range all {
-			if importer.Date == req.OffsetDate && importer.UserID == req.OffsetUserID {
-				start = i + 1
+			if importer.Date < req.OffsetDate || (importer.Date == req.OffsetDate && importer.UserID < req.OffsetUserID) {
+				start = i
 				break
 			}
 		}

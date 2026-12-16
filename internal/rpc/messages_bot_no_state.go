@@ -123,6 +123,9 @@ func (r *Router) editPrivateInlineBotMessage(ctx context.Context, botID int64, t
 // already been resolved by the caller (Bot API gateway uploads and inline
 // live-location updates do not go through InputMedia TL resolution).
 func (r *Router) editPrivateInlineBotMessageResolved(ctx context.Context, botID int64, target domain.Message, req *tg.MessagesEditInlineBotMessageRequest, newMedia *domain.MessageMedia) (bool, error) {
+	if r.deps.Messages == nil {
+		return false, messageIDInvalidErr()
+	}
 	var err error
 	message := target.Body
 	entities := append([]domain.MessageEntity(nil), target.Entities...)

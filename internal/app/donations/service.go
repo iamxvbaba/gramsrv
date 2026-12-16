@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"telesrv/internal/domain"
 	"telesrv/internal/store"
@@ -30,6 +31,9 @@ type Service struct {
 	key      EncryptionKey
 	wallet   *Wallet
 	notifier CreditNotifier
+
+	depositMissMu sync.Mutex
+	depositMisses map[int64]int
 }
 
 // SetNotifier wires the chat notification sent after each deposit is

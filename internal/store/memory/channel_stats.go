@@ -68,7 +68,9 @@ func (s *ChannelStore) getChannelStats(ctx context.Context, req domain.ChannelSt
 		case msg.Date >= req.Period.MinDate && msg.Date < req.Period.MaxDate:
 			currentMessages++
 			currentViews += msg.ViewsCount
-			currentPosters[msg.SenderUserID] = struct{}{}
+			if msg.SenderUserID != 0 {
+				currentPosters[msg.SenderUserID] = struct{}{}
+			}
 			currentMessageIDs[msg.ID] = struct{}{}
 			if i, ok := dayIndex[memoryStatsDay(msg.Date)]; ok {
 				days[i].Messages++
@@ -83,7 +85,9 @@ func (s *ChannelStore) getChannelStats(ctx context.Context, req domain.ChannelSt
 		case msg.Date >= prevMin && msg.Date < req.Period.MinDate:
 			previousMessages++
 			previousViews += msg.ViewsCount
-			previousPosters[msg.SenderUserID] = struct{}{}
+			if msg.SenderUserID != 0 {
+				previousPosters[msg.SenderUserID] = struct{}{}
+			}
 			previousMessageIDs[msg.ID] = struct{}{}
 		}
 	}
@@ -186,7 +190,7 @@ func (s *ChannelStore) getChannelStats(ctx context.Context, req domain.ChannelSt
 		posters := make(map[int64]struct{})
 		start, end := days[i].Date, days[i].Date+86400
 		for _, msg := range s.messages[req.ChannelID] {
-			if !msg.Deleted && msg.Action == nil && msg.Date >= start && msg.Date < end {
+			if !msg.Deleted && msg.Action == nil && msg.Date >= start && msg.Date < end && msg.SenderUserID != 0 {
 				posters[msg.SenderUserID] = struct{}{}
 			}
 		}

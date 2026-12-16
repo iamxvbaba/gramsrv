@@ -123,6 +123,20 @@ func (d PollDefinition) ClosedAt(now int) bool {
 	return d.Closed || (d.CloseDate > 0 && now >= d.CloseDate)
 }
 
+// PollOptionsEqual reports whether two normalized poll option lists select the
+// same options in the same order.
+func PollOptionsEqual(a, b [][]byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !bytes.Equal(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 // HasOption reports whether option is in the valid option set.
 func (d PollDefinition) HasOption(option []byte) bool {
 	for _, candidate := range d.Options {

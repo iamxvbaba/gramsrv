@@ -770,15 +770,25 @@ UPDATE group_calls SET join_muted = $2 WHERE call_id = $1 RETURNING `+groupCallC
 
 func (s *GroupCallStore) SetGroupCallRecording(ctx context.Context, callID int64, recordStartDate int, videoActive bool) (domain.GroupCall, bool, error) {
 	call, err := scanGroupCall(s.db.QueryRow(ctx, `
-UPDATE group_calls SET record_start_date = $2, record_video_active = $3 WHERE call_id = $1 RETURNING `+groupCallColumns,
+UPDATE group_calls SET record_start_date = $2, record_video_active = $3
+WHERE call_id = $1 AND (record_start_date IS DISTINCT FROM $2 OR record_video_active IS DISTINCT FROM $3)
+RETURNING `+groupCallColumns,
 		callID, recordStartDate, videoActive))
+	if err == nil {
+		return call, true, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return domain.GroupCall{}, false, fmt.Errorf("set group call recording: %w", err)
+	}
+	call, err = scanGroupCall(s.db.QueryRow(ctx, `
+SELECT `+groupCallColumns+` FROM group_calls WHERE call_id = $1`, callID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.GroupCall{}, false, domain.ErrGroupCallInvalid
 	}
 	if err != nil {
-		return domain.GroupCall{}, false, fmt.Errorf("set group call recording: %w", err)
+		return domain.GroupCall{}, false, fmt.Errorf("get group call recording state: %w", err)
 	}
-	return call, true, nil
+	return call, false, nil
 }
 
 func (s *GroupCallStore) SetStartedMessageID(ctx context.Context, callID int64, msgID int) error {

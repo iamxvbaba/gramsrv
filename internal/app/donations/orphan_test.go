@@ -94,8 +94,13 @@ func TestRefreshConfirmationsOrphansReorgedDeposits(t *testing.T) {
 	}
 	svc := &Service{store: store}
 	chain := domain.DonationChain{Key: "test", NativeDecimals: 18, ConfirmationsRequired: 3}
-	if err := svc.refreshConfirmationsAndCredit(context.Background(), reorgedChain, chain, 12, zaptest.NewLogger(t)); err != nil {
-		t.Fatalf("reorg pass: %v", err)
+	for pass := 1; pass <= depositMissingOrphanThreshold; pass++ {
+		if err := svc.refreshConfirmationsAndCredit(context.Background(), reorgedChain, chain, 12, zaptest.NewLogger(t)); err != nil {
+			t.Fatalf("reorg pass %d: %v", pass, err)
+		}
+		if pass < depositMissingOrphanThreshold && len(store.orphaned) != 0 {
+			t.Fatalf("pass %d orphaned=%v, want transient NotFound deferred", pass, store.orphaned)
+		}
 	}
 	if len(store.orphaned) != 3 || len(store.credits) != 0 {
 		t.Fatalf("reorg pass orphaned=%v credits=%v, want all three deposits orphaned and nothing credited", store.orphaned, store.credits)
@@ -117,5 +122,33 @@ func TestRefreshConfirmationsOrphansReorgedDeposits(t *testing.T) {
 	}
 	if len(store.orphaned) != 0 || store.updated[tx.Hash().Hex()] != 3 {
 		t.Fatalf("canonical pass orphaned=%v updated=%v, want no orphan and 3 confirmations", store.orphaned, store.updated)
+	}
+}
+
+func TestRefreshConfirmationsDefersDepthPendingConfirmedDeposit(t *testing.T) {
+	address := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	tx := types.NewTx(&types.LegacyTx{To: &address, Value: big.NewInt(100)})
+	header := &types.Header{Number: big.NewInt(10)}
+	canonicalChain := verificationChain{
+		tx:     tx,
+		header: header,
+		receipt: &types.Receipt{
+			Status: types.ReceiptStatusSuccessful, TxHash: tx.Hash(), BlockNumber: big.NewInt(10), BlockHash: header.Hash(),
+		},
+	}
+	store := &orphanTestStore{
+		address: domain.DonationAddress{UserID: 7, Address: address.Hex()},
+		confirmed: []domain.DonationDeposit{
+			{ID: 3, UserID: 7, ChainKey: "test", TxHash: tx.Hash().Hex(), LogIndex: -1, BlockNumber: 10, AmountRaw: "100", Status: domain.DonationDepositConfirmed},
+		},
+	}
+	svc := &Service{store: store}
+	chain := domain.DonationChain{Key: "test", NativeDecimals: 18, ConfirmationsRequired: 3}
+	// latest=10 gives only 1 confirmation, below the required depth 3.
+	if err := svc.refreshConfirmationsAndCredit(context.Background(), canonicalChain, chain, 10, zaptest.NewLogger(t)); err != nil {
+		t.Fatalf("depth-pending pass: %v", err)
+	}
+	if len(store.orphaned) != 0 || len(store.credits) != 0 {
+		t.Fatalf("depth-pending pass orphaned=%v credits=%v, want defer without orphan/credit", store.orphaned, store.credits)
 	}
 }

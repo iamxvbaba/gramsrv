@@ -117,6 +117,48 @@ func TestAPNsSenderRequestShapeAndTokenAuth(t *testing.T) {
 	}
 }
 
+func TestAPNsSenderMutedUsesBackgroundHeaders(t *testing.T) {
+	var gotPushType, gotPriority string
+	var gotBody map[string]any
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPushType = r.Header.Get("apns-push-type")
+		gotPriority = r.Header.Get("apns-priority")
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.WriteHeader(http.StatusOK)
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	sender, err := NewAPNsSender(testAPNsKeyPEM(t), "KEYID123", "TEAM456", "net.telesrv.app", srv.URL, time.Second)
+	if err != nil {
+		t.Fatalf("NewAPNsSender: %v", err)
+	}
+	sender.client = srv.Client()
+	secret := make([]byte, 256)
+	for i := range secret {
+		secret[i] = byte(i)
+	}
+	payload, err := APNsPayload(secret, Notification{LocKey: "MESSAGE_TEXT", LocArgs: []string{"Alice", "secret"}, Muted: true})
+	if err != nil {
+		t.Fatalf("APNsPayload: %v", err)
+	}
+	token := domain.PushToken{UserID: 7, TokenType: domain.PushTokenTypeAPNs, Token: "device-token-muted", Secret: secret}
+	if err := sender.Send(context.Background(), token, payload); err != nil {
+		t.Fatalf("APNs send: %v", err)
+	}
+	if gotPushType != "background" || gotPriority != "5" {
+		t.Fatalf("headers pushType=%q priority=%q, want background/5", gotPushType, gotPriority)
+	}
+	aps, _ := gotBody["aps"].(map[string]any)
+	if aps["content-available"] != float64(1) {
+		t.Fatalf("aps = %#v, want content-available", aps)
+	}
+	if _, ok := aps["alert"]; ok {
+		t.Fatalf("muted aps contained alert: %#v", aps)
+	}
+}
+
 func TestAPNsSenderTokenInvalidation(t *testing.T) {
 	cases := []struct {
 		status int
@@ -183,6 +225,20 @@ func TestServiceSendAPNSUsesEncryptedPayload(t *testing.T) {
 	var payload map[string]any
 	if err := json.Unmarshal(client.payload, &payload); err != nil {
 		t.Fatalf("decode payload: %v", err)
+	}
+	aps, _ := payload["aps"].(map[string]any)
+	alert, _ := aps["alert"].(map[string]any)
+	if _, ok := alert["loc-key"]; !ok {
+		t.Fatalf("alert missing loc-key: %#v", alert)
+	}
+	if _, ok := alert["loc-args"]; ok {
+		t.Fatalf("alert leaked loc-args: %#v", alert)
+	}
+	if _, ok := alert["title"]; ok {
+		t.Fatalf("alert leaked title: %#v", alert)
+	}
+	if _, ok := alert["body"]; ok {
+		t.Fatalf("alert leaked body: %#v", alert)
 	}
 	sealed, _ := payload["p"].(string)
 	if sealed == "" {

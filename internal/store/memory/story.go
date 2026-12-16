@@ -1110,7 +1110,7 @@ func (s *StoryStore) ListStoryAlbums(_ context.Context, owner domain.Peer) ([]do
 	return out, nil
 }
 
-func (s *StoryStore) GetStoryAlbumStories(_ context.Context, viewerUserID int64, owner domain.Peer, albumID, offset, limit, _ int) (domain.StoryList, error) {
+func (s *StoryStore) GetStoryAlbumStories(_ context.Context, viewerUserID int64, owner domain.Peer, albumID, offset, limit, now int) (domain.StoryList, error) {
 	if err := validateStoryIdentity(owner, albumID); err != nil {
 		return domain.StoryList{}, err
 	}
@@ -1129,7 +1129,7 @@ func (s *StoryStore) GetStoryAlbumStories(_ context.Context, viewerUserID int64,
 	all := make([]domain.Story, 0, len(album.StoryIDs))
 	for _, storyID := range album.StoryIDs {
 		story, found := s.stories[keyForStory(owner, storyID)]
-		if !found || story.Deleted || !s.storyVisibleLocked(story, viewerUserID) {
+		if !found || !story.Active(now) || !s.storyVisibleLocked(story, viewerUserID) {
 			continue
 		}
 		item := cloneStory(story)
@@ -1220,6 +1220,7 @@ func (s *StoryStore) UpdateStoryAlbum(_ context.Context, req domain.StoryAlbumUp
 	if req.UpdateTitle {
 		updated.Title = req.Title
 	}
+	removed := make([]int, 0, len(req.DeleteStories))
 	if len(req.DeleteStories) > 0 {
 		remove := make(map[int]struct{}, len(req.DeleteStories))
 		for _, storyID := range req.DeleteStories {
@@ -1228,13 +1229,14 @@ func (s *StoryStore) UpdateStoryAlbum(_ context.Context, req domain.StoryAlbumUp
 		kept := updated.StoryIDs[:0]
 		for _, storyID := range updated.StoryIDs {
 			if _, drop := remove[storyID]; drop {
-				s.removeAlbumIDFromStoryLocked(req.Owner, storyID, req.ID)
+				removed = append(removed, storyID)
 				continue
 			}
 			kept = append(kept, storyID)
 		}
 		updated.StoryIDs = kept
 	}
+	added := make([]int, 0, len(req.AddStories))
 	for _, storyID := range req.AddStories {
 		story, found := s.stories[keyForStory(req.Owner, storyID)]
 		if !found || story.Deleted {
@@ -1245,8 +1247,8 @@ func (s *StoryStore) UpdateStoryAlbum(_ context.Context, req domain.StoryAlbumUp
 				return domain.StoryAlbum{}, domain.ErrStoryIDInvalid
 			}
 			updated.StoryIDs = append(updated.StoryIDs, storyID)
+			added = append(added, storyID)
 		}
-		s.addAlbumIDToStoryLocked(req.Owner, storyID, req.ID)
 	}
 	if req.UpdateOrder {
 		if len(req.Order) != len(updated.StoryIDs) {
@@ -1256,12 +1258,25 @@ func (s *StoryStore) UpdateStoryAlbum(_ context.Context, req domain.StoryAlbumUp
 		for _, storyID := range updated.StoryIDs {
 			present[storyID] = struct{}{}
 		}
+		seenOrder := make(map[int]struct{}, len(req.Order))
 		for _, storyID := range req.Order {
 			if _, found := present[storyID]; !found {
 				return domain.StoryAlbum{}, domain.ErrStoryIDInvalid
 			}
+			if _, duplicate := seenOrder[storyID]; duplicate {
+				return domain.StoryAlbum{}, domain.ErrStoryIDInvalid
+			}
+			seenOrder[storyID] = struct{}{}
 		}
 		updated.StoryIDs = append([]int(nil), req.Order...)
+	}
+	// Apply story projections only after every request field has validated so
+	// an error cannot leave the in-memory store partially mutated.
+	for _, storyID := range removed {
+		s.removeAlbumIDFromStoryLocked(req.Owner, storyID, req.ID)
+	}
+	for _, storyID := range added {
+		s.addAlbumIDToStoryLocked(req.Owner, storyID, req.ID)
 	}
 	s.albums[key] = updated
 	out := cloneStoryAlbum(updated)

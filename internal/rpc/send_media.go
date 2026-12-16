@@ -1179,7 +1179,10 @@ func domainDocumentAttributes(attrs []tg.DocumentAttributeClass) []domain.Docume
 			}
 			if coords, has := v.GetMaskCoords(); has {
 				value := domainStickerMaskCoords(coords)
-				attr.MaskCoords = &value
+				if value.Valid() {
+					attr.MaskCoords = &value
+					attr.Mask = true
+				}
 			}
 			out = append(out, attr)
 		case *tg.DocumentAttributeVideo:

@@ -182,7 +182,12 @@ func (s *StoryStore) GetChannelStoryStats(_ context.Context, req domain.ChannelS
 		if view.Date >= req.Period.MinDate && view.Date < req.Period.MaxDate {
 			if i, ok := dayIndex[memoryStatsDay(view.Date)]; ok {
 				days[i].StoryViews++
-				if view.Reaction != nil {
+			}
+		}
+		if view.Reaction != nil {
+			reactionDate := view.ReactionEventDate()
+			if reactionDate >= req.Period.MinDate && reactionDate < req.Period.MaxDate {
+				if i, ok := dayIndex[memoryStatsDay(reactionDate)]; ok {
 					days[i].StoryReactions++
 					addMemoryStatsReactionList(&days[i].StoryByReaction, *view.Reaction)
 				}

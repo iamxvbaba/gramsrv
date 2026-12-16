@@ -139,6 +139,9 @@ func (s *PollStore) Vote(pollID, userID int64, options [][]byte, date int) error
 		s.votes[pollID] = make(map[int64]domain.PollVote)
 	}
 	s.votes[pollID][userID] = clonePollVote(domain.PollVote{PollID: pollID, UserID: userID, Options: options, Date: date})
+	if domain.PollOptionsEqual(existing, options) {
+		return nil
+	}
 	s.voteEvents[pollID] = append(s.voteEvents[pollID], domain.PollVoteEvent{
 		PollID: pollID, UserID: userID, Type: domain.PollVoteEventVote, Date: date,
 	})
@@ -178,7 +181,7 @@ func (s *PollStore) AddPollOption(_ context.Context, pollID int64, option []byte
 	if !def.OpenAnswers {
 		return domain.PollDefinition{}, domain.ErrPollInvalid
 	}
-	if def.Closed {
+	if def.ClosedAt(int(time.Now().Unix())) {
 		return domain.PollDefinition{}, domain.ErrPollClosed
 	}
 	if def.HasOption(option) {
@@ -206,7 +209,7 @@ func (s *PollStore) RemovePollOption(_ context.Context, pollID int64, option []b
 	if !def.OpenAnswers {
 		return domain.PollDefinition{}, domain.ErrPollInvalid
 	}
-	if def.Closed {
+	if def.ClosedAt(int(time.Now().Unix())) {
 		return domain.PollDefinition{}, domain.ErrPollClosed
 	}
 	found := false

@@ -55,10 +55,11 @@ ORDER BY day`, ownerType, req.Owner.ID, int32(req.StoryID), req.Period.MinDate, 
 	viewRows.Close()
 
 	reactionRows, err := s.db.Query(ctx, `
-SELECT (reaction_date / 86400) * 86400 AS day, COALESCE(reaction::text, '{}')::text, count(*)::int
+SELECT ((CASE WHEN reaction_date > 0 THEN reaction_date ELSE date END) / 86400) * 86400 AS day, COALESCE(reaction::text, '{}')::text, count(*)::int
 FROM story_views
 WHERE owner_peer_type = $1 AND owner_peer_id = $2 AND story_id = $3
-  AND reaction_date >= $4 AND reaction_date < $5
+  AND (CASE WHEN reaction_date > 0 THEN reaction_date ELSE date END) >= $4
+  AND (CASE WHEN reaction_date > 0 THEN reaction_date ELSE date END) < $5
   AND reaction <> '{}'::jsonb AND reaction <> 'null'::jsonb
 GROUP BY day, reaction::text
 ORDER BY day, reaction::text`, ownerType, req.Owner.ID, int32(req.StoryID), req.Period.MinDate, req.Period.MaxDate)
@@ -97,7 +98,7 @@ FROM stories r
 JOIN stories src
   ON src.owner_peer_type = $1
  AND src.owner_peer_id = $2
- AND src.story_id = (r.fwd_from->>'StoryID')::int
+ AND src.story_id = CASE WHEN COALESCE(r.fwd_from->>'StoryID', '') ~ '^[0-9]+$' THEN (r.fwd_from->>'StoryID')::int ELSE 0 END
  AND NOT src.deleted
 WHERE NOT r.deleted
   AND r.public

@@ -89,7 +89,15 @@ func (r *Router) onAccountToggleNoPaidMessagesException(ctx context.Context, req
 	if r.deps.Privacy == nil {
 		return false, internalErr()
 	}
-	saved, changed, err := r.deps.Privacy.AddAllowUser(ctx, userID, domain.PrivacyKeyNoPaidMessages, target.ID)
+	var saved domain.PrivacyRules
+	var changed bool
+	if toggle, ok := r.deps.Privacy.(interface {
+		ToggleAllowUser(context.Context, int64, domain.PrivacyKey, int64) (domain.PrivacyRules, bool, error)
+	}); ok {
+		saved, changed, err = toggle.ToggleAllowUser(ctx, userID, domain.PrivacyKeyNoPaidMessages, target.ID)
+	} else {
+		saved, changed, err = r.deps.Privacy.AddAllowUser(ctx, userID, domain.PrivacyKeyNoPaidMessages, target.ID)
+	}
 	if err != nil {
 		return false, noPaidMessagesErr(err)
 	}

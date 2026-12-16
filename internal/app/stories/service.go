@@ -61,13 +61,6 @@ func (s *Service) CreateStory(ctx context.Context, userID int64, req domain.Stor
 	if err != nil {
 		return domain.StoryCreateResult{}, err
 	}
-	if len(req.Albums) > 0 {
-		story, err := s.stories.AttachStoryToAlbums(ctx, req.Owner, res.Story.ID, req.Albums)
-		if err != nil {
-			return domain.StoryCreateResult{}, err
-		}
-		res.Story = story
-	}
 	return res, nil
 }
 

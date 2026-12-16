@@ -153,8 +153,13 @@ func (s *APNsSender) Send(ctx context.Context, token domain.PushToken, payload [
 	}
 	req.Header.Set("authorization", "bearer "+providerToken)
 	req.Header.Set("apns-topic", s.topic)
-	req.Header.Set("apns-push-type", "alert")
-	req.Header.Set("apns-priority", "10")
+	if apnsPayloadIsBackground(payload) {
+		req.Header.Set("apns-push-type", "background")
+		req.Header.Set("apns-priority", "5")
+	} else {
+		req.Header.Set("apns-push-type", "alert")
+		req.Header.Set("apns-priority", "10")
+	}
 	req.Header.Set("content-type", "application/json")
 	resp, err := s.client.Do(req)
 	if err != nil {
@@ -182,6 +187,17 @@ func (s *APNsSender) Send(ctx context.Context, token domain.PushToken, payload [
 	return fmt.Errorf("apns send: status %d: %s", resp.StatusCode, reason)
 }
 
+func apnsPayloadIsBackground(payload []byte) bool {
+	var envelope struct {
+		APS map[string]json.RawMessage `json:"aps"`
+	}
+	if err := json.Unmarshal(payload, &envelope); err != nil {
+		return false
+	}
+	_, hasAlert := envelope.APS["alert"]
+	return !hasAlert
+}
+
 func isUnregisteredAPNsReason(reason string) bool {
 	switch strings.TrimSpace(reason) {
 	case "BadDeviceToken", "Unregistered", "DeviceTokenNotForTopic":
@@ -192,8 +208,10 @@ func isUnregisteredAPNsReason(reason string) bool {
 }
 
 // APNsPayload builds the mutable-content APNs payload for one notification:
-// the aps dictionary carries the alert fallback and the root `p` field is the
-// same sealed MTProto-v2 blob FCM sends.
+// the root `p` field is the same sealed MTProto-v2 blob FCM sends, and the
+// unencrypted aps alert carries only the localization key (never message text,
+// chat names, or loc-args) so a notification service extension can decrypt the
+// sealed payload before display.
 func APNsPayload(secret []byte, n Notification) ([]byte, error) {
 	if len(secret) < 128 {
 		return nil, errSecretTooShort
@@ -210,21 +228,11 @@ func APNsPayload(secret []byte, n Notification) ([]byte, error) {
 	if n.Muted {
 		aps["content-available"] = 1
 	} else {
-		alert := map[string]any{}
-		if n.Title != "" || n.Description != "" {
-			if n.Title != "" {
-				alert["title"] = n.Title
-			}
-			if n.Description != "" {
-				alert["body"] = n.Description
-			}
-		} else {
-			alert["loc-key"] = n.LocKey
-			if len(n.LocArgs) > 0 {
-				alert["loc-args"] = n.LocArgs
-			}
+		locKey := strings.TrimSpace(n.LocKey)
+		if locKey == "" {
+			locKey = "MESSAGE_TEXT"
 		}
-		aps["alert"] = alert
+		aps["alert"] = map[string]any{"loc-key": locKey}
 		if n.Sound != "" {
 			aps["sound"] = n.Sound
 		} else {

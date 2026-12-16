@@ -1225,7 +1225,6 @@ func (s *StoryStore) ListStoryViews(ctx context.Context, req domain.StoryViewLis
 	}
 	limit := clampPGStoryInteractionLimit(req.Limit)
 	cursor := parsePGStoryInteractionCursor(req.Offset)
-	interactionsFirst := req.ReactionsFirst || req.ForwardsFirst
 	query := strings.ToLower(strings.TrimSpace(req.Query))
 	querySet := query != ""
 	queryLike := "%" + escapeLike(query) + "%"
@@ -1285,24 +1284,24 @@ WHERE sv.owner_peer_type = $1
     OR lower(c.contact_phone) LIKE $7 ESCAPE '\'
   )
   AND (
-    NOT $9::boolean
-    OR (CASE WHEN $8::boolean AND sv.reaction <> '{}'::jsonb AND sv.reaction <> 'null'::jsonb THEN 0 WHEN $8::boolean THEN 1 ELSE 0 END) > $10
+    NOT $10::boolean
+    OR (CASE WHEN $9::boolean THEN 1 WHEN $8::boolean AND sv.reaction <> '{}'::jsonb AND sv.reaction <> 'null'::jsonb THEN 0 WHEN $8::boolean THEN 1 ELSE 0 END) > $11
     OR (
-      (CASE WHEN $8::boolean AND sv.reaction <> '{}'::jsonb AND sv.reaction <> 'null'::jsonb THEN 0 WHEN $8::boolean THEN 1 ELSE 0 END) = $10
+      (CASE WHEN $9::boolean THEN 1 WHEN $8::boolean AND sv.reaction <> '{}'::jsonb AND sv.reaction <> 'null'::jsonb THEN 0 WHEN $8::boolean THEN 1 ELSE 0 END) = $11
       AND (
-        (CASE WHEN $8::boolean AND sv.reaction <> '{}'::jsonb AND sv.reaction <> 'null'::jsonb AND sv.reaction_date > 0 THEN sv.reaction_date ELSE sv.date END) < $11
+        (CASE WHEN $8::boolean AND sv.reaction <> '{}'::jsonb AND sv.reaction <> 'null'::jsonb AND sv.reaction_date > 0 THEN sv.reaction_date ELSE sv.date END) < $12
         OR (
-          (CASE WHEN $8::boolean AND sv.reaction <> '{}'::jsonb AND sv.reaction <> 'null'::jsonb AND sv.reaction_date > 0 THEN sv.reaction_date ELSE sv.date END) = $11
-          AND sv.viewer_user_id < $12
+          (CASE WHEN $8::boolean AND sv.reaction <> '{}'::jsonb AND sv.reaction <> 'null'::jsonb AND sv.reaction_date > 0 THEN sv.reaction_date ELSE sv.date END) = $12
+          AND sv.viewer_user_id < $13
         )
       )
     )
   )
 ORDER BY
-  (CASE WHEN $8::boolean AND sv.reaction <> '{}'::jsonb AND sv.reaction <> 'null'::jsonb THEN 0 WHEN $8::boolean THEN 1 ELSE 0 END) ASC,
+  (CASE WHEN $9::boolean THEN 1 WHEN $8::boolean AND sv.reaction <> '{}'::jsonb AND sv.reaction <> 'null'::jsonb THEN 0 WHEN $8::boolean THEN 1 ELSE 0 END) ASC,
   (CASE WHEN $8::boolean AND sv.reaction <> '{}'::jsonb AND sv.reaction <> 'null'::jsonb AND sv.reaction_date > 0 THEN sv.reaction_date ELSE sv.date END) DESC,
   sv.viewer_user_id DESC
-LIMIT $13`, string(req.Owner.Type), req.Owner.ID, int32(req.StoryID), req.ViewerUserID, req.JustContacts, querySet, queryLike, interactionsFirst, cursor.set, int32(cursor.group), int32(cursor.date), cursor.viewerID, int32(limit+1))
+LIMIT $14`, string(req.Owner.Type), req.Owner.ID, int32(req.StoryID), req.ViewerUserID, req.JustContacts, querySet, queryLike, req.ReactionsFirst, req.ForwardsFirst, cursor.set, int32(cursor.group), int32(cursor.date), cursor.viewerID, int32(limit+1))
 	if err != nil {
 		return domain.StoryViewList{}, fmt.Errorf("list story views: %w", err)
 	}
@@ -1941,8 +1940,9 @@ JOIN unnest($3::int[]) WITH ORDINALITY AS a(story_id, ord) ON a.story_id = s.sto
 WHERE s.owner_peer_type = $1
   AND s.owner_peer_id = $2
   AND s.deleted = false
+  AND s.expire_date > $5
   AND `+storyVisiblePredicate("$4")+`
-ORDER BY a.ord ASC`, string(owner.Type), owner.ID, int32s(album.StoryIDs), viewerUserID)
+ORDER BY a.ord ASC`, string(owner.Type), owner.ID, int32s(album.StoryIDs), viewerUserID, int32(now))
 	if err != nil {
 		return domain.StoryList{}, fmt.Errorf("get story album stories: %w", err)
 	}
@@ -2669,7 +2669,7 @@ LEFT JOIN stories r
  AND r.public = true
  AND `+storyForwardSourceTypeSQL("r")+` = input.peer_type
  AND `+storyForwardSourceIDSQL("r")+` = input.peer_id
- AND (r.fwd_from->>'StoryID')::int = input.story_id
+ AND CASE WHEN COALESCE(r.fwd_from->>'StoryID', '') ~ '^[0-9]+$' THEN (r.fwd_from->>'StoryID')::int ELSE 0 END = input.story_id
  AND `+storyPublicRepostVisiblePredicateFor("r", "$4")+`
 GROUP BY input.ord
 ORDER BY input.ord ASC`, peerTypes, peerIDs, storyIDs, viewerUserID)
@@ -2718,7 +2718,7 @@ WHERE r.deleted = false
   AND r.public = true
   AND `+storyForwardSourceTypeSQL("r")+` = $1
   AND `+storyForwardSourceIDSQL("r")+` = $2
-  AND (r.fwd_from->>'StoryID')::int = $3
+  AND CASE WHEN COALESCE(r.fwd_from->>'StoryID', '') ~ '^[0-9]+$' THEN (r.fwd_from->>'StoryID')::int ELSE 0 END = $3
   AND `+storyPublicRepostVisiblePredicateFor("r", "$4"),
 		string(peer.Type), peer.ID, int32(storyID), viewerUserID).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count story forwards: %w", err)
@@ -2761,7 +2761,7 @@ WHERE s.deleted = false
   AND s.public = true
   AND `+storyForwardSourceTypeSQL("s")+` = $1
   AND `+storyForwardSourceIDSQL("s")+` = $2
-  AND (s.fwd_from->>'StoryID')::int = $3
+  AND CASE WHEN COALESCE(s.fwd_from->>'StoryID', '') ~ '^[0-9]+$' THEN (s.fwd_from->>'StoryID')::int ELSE 0 END = $3
   AND `+storyPublicRepostVisiblePredicateFor("s", "$4")+cursorClause+`
 ORDER BY s.date DESC, (CASE WHEN s.owner_peer_type = 'channel' THEN -s.owner_peer_id ELSE s.owner_peer_id END) DESC
 LIMIT $5`, args...)

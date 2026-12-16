@@ -303,7 +303,12 @@ func (r *Router) onStatsLoadAsyncGraph(ctx context.Context, req *tg.StatsLoadAsy
 		}
 		graph = r.storyGraph(claim, stats)
 	case statsTokenKindPoll:
-		if r.deps.Polls == nil || claim.PollID == 0 {
+		if r.deps.Polls == nil || claim.PollID == 0 || claim.PeerID == 0 || claim.PeerType == "" || claim.MessageID <= 0 {
+			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+		}
+		peer := domain.Peer{Type: domain.PeerType(claim.PeerType), ID: claim.PeerID}
+		authorizedPollID, allowed, err := r.authorizePollStats(ctx, userID, peer, claim.MessageID)
+		if err != nil || !allowed || authorizedPollID != claim.PollID {
 			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
 		}
 		service, ok := r.deps.Polls.(pollStatsService)
@@ -466,6 +471,65 @@ func (r *Router) onStatsGetStoryPublicForwards(ctx context.Context, req *tg.Stat
 	}), nil
 }
 
+// authorizePollStats resolves a poll message and enforces poll-stats access:
+// channel polls require the channel creator/admin role, while private polls
+// require the poll creator or the message sender. The returned poll ID is used
+// both for the stats query and for async token ownership revalidation.
+func (r *Router) authorizePollStats(ctx context.Context, userID int64, peer domain.Peer, msgID int) (int64, bool, error) {
+	if msgID <= 0 || msgID > domain.MaxMessageBoxID {
+		return 0, false, nil
+	}
+	switch peer.Type {
+	case domain.PeerTypeChannel:
+		if r.deps.Channels == nil {
+			return 0, false, nil
+		}
+		view, err := r.deps.Channels.GetChannel(ctx, userID, peer.ID)
+		if err != nil {
+			return 0, false, channelInvalidErr(err)
+		}
+		if view.Self.Role != domain.ChannelRoleCreator && view.Self.Role != domain.ChannelRoleAdmin {
+			return 0, false, tgerr400("CHAT_ADMIN_REQUIRED")
+		}
+		history, err := r.deps.Channels.GetMessages(ctx, userID, peer.ID, []int{msgID})
+		if err != nil {
+			return 0, false, channelInvalidErr(err)
+		}
+		for _, message := range history.Messages {
+			if message.ID == msgID && message.Media != nil && message.Media.Poll != nil {
+				return message.Media.Poll.ID, true, nil
+			}
+		}
+		return 0, false, nil
+	case domain.PeerTypeUser:
+		if r.deps.Messages == nil {
+			return 0, false, nil
+		}
+		list, err := r.deps.Messages.GetMessages(ctx, userID, []int{msgID})
+		if err != nil {
+			return 0, false, internalErr()
+		}
+		for _, message := range list.Messages {
+			if message.ID != msgID || message.Peer != peer || message.Media == nil || message.Media.Poll == nil {
+				continue
+			}
+			pollID := message.Media.Poll.ID
+			if message.From.Type == domain.PeerTypeUser && message.From.ID == userID {
+				return pollID, true, nil
+			}
+			if r.deps.Polls != nil {
+				if def, found, err := r.deps.Polls.GetPollDefinition(ctx, pollID); err == nil && found && def.CreatorUserID == userID {
+					return pollID, true, nil
+				}
+			}
+			return 0, false, nil
+		}
+		return 0, false, nil
+	default:
+		return 0, false, nil
+	}
+}
+
 func (r *Router) onStatsGetPollStats(ctx context.Context, req *tg.StatsGetPollStatsRequest) (*tg.StatsPollStats, error) {
 	if req.MsgID <= 0 || req.MsgID > domain.MaxMessageBoxID {
 		return nil, messageIDInvalidErr()
@@ -478,44 +542,39 @@ func (r *Router) onStatsGetPollStats(ctx context.Context, req *tg.StatsGetPollSt
 	if err != nil {
 		return nil, err
 	}
-	date, votes, pollID := int(r.clock.Now().Unix())-1, 0, int64(0)
-	if peer.Type == domain.PeerTypeChannel && r.deps.Channels != nil {
-		history, loadErr := r.deps.Channels.GetMessages(ctx, userID, peer.ID, []int{req.MsgID})
-		if loadErr != nil {
-			return nil, channelInvalidErr(loadErr)
+	pollID, allowed, err := r.authorizePollStats(ctx, userID, peer, req.MsgID)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed || pollID == 0 {
+		if peer.Type == domain.PeerTypeChannel {
+			return nil, tgerr400("CHAT_ADMIN_REQUIRED")
 		}
-		for _, message := range history.Messages {
-			if message.ID == req.MsgID && message.Media != nil && message.Media.Poll != nil {
-				date = message.Date
-				pollID = message.Media.Poll.ID
-				if message.Media.Poll.Results != nil {
-					votes = message.Media.Poll.Results.TotalVoters
+		return nil, messageIDInvalidErr()
+	}
+	date, votes := int(r.clock.Now().Unix())-1, 0
+	// The initial response keeps the lightweight message-results fallback only
+	// when the durable poll event ledger is unavailable.
+	if r.deps.Messages != nil && peer.Type == domain.PeerTypeUser {
+		if list, loadErr := r.deps.Messages.GetMessages(ctx, userID, []int{req.MsgID}); loadErr == nil {
+			for _, message := range list.Messages {
+				if message.ID == req.MsgID && message.Peer == peer && message.Media != nil && message.Media.Poll != nil {
+					date = message.Date
+					if message.Media.Poll.Results != nil {
+						votes = message.Media.Poll.Results.TotalVoters
+					}
+					break
 				}
-				break
-			}
-		}
-	} else if peer.Type == domain.PeerTypeUser && r.deps.Messages != nil {
-		messages, loadErr := r.deps.Messages.GetMessages(ctx, userID, []int{req.MsgID})
-		if loadErr != nil {
-			return nil, internalErr()
-		}
-		for _, message := range messages.Messages {
-			if message.ID == req.MsgID && message.Peer == peer && message.Media != nil && message.Media.Poll != nil {
-				date = message.Date
-				pollID = message.Media.Poll.ID
-				if message.Media.Poll.Results != nil {
-					votes = message.Media.Poll.Results.TotalVoters
-				}
-				break
 			}
 		}
 	}
 	period := r.statsPeriod()
 	claim := statsGraphTokenClaim{
-		Kind: statsTokenKindPoll, ViewerUserID: userID, PollID: pollID,
+		Kind: statsTokenKindPoll, ViewerUserID: userID,
+		PeerType: string(peer.Type), PeerID: peer.ID, MessageID: req.MsgID, PollID: pollID,
 		Dark: req.Dark, MinDate: period.MinDate, MaxDate: period.MaxDate,
 	}
-	if pollID != 0 && r.deps.Polls != nil {
+	if r.deps.Polls != nil {
 		if service, ok := r.deps.Polls.(pollStatsService); ok {
 			stats, loadErr := service.GetStats(ctx, domain.PollStatsRequest{PollID: pollID, Period: period})
 			if loadErr != nil {
@@ -668,7 +727,14 @@ func statsHoursX(period domain.StatsPeriod) []any {
 }
 
 func statsWeekdaysX(period domain.StatsPeriod) []any {
-	base := int64(statsDayStart(period.MinDate)) * 1000
+	start := statsDayStart(period.MinDate)
+	// Weekday buckets are indexed Sunday=0..Saturday=6; anchor x timestamps to
+	// the Sunday of the week containing the period start so labels align.
+	weekday := (start/86400 + 4) % 7
+	if weekday < 0 {
+		weekday += 7
+	}
+	base := int64(start-weekday*86400) * 1000
 	x := make([]any, 1, 8)
 	x[0] = "x"
 	for day := 0; day < 7; day++ {
@@ -1447,13 +1513,15 @@ func initStatsTokenSigningKey() []byte {
 	}
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
-		sum := sha256.Sum256([]byte("telesrv-stats-token-fallback"))
-		return sum[:]
+		return nil
 	}
 	return key
 }
 
 func signStatsGraphToken(claim statsGraphTokenClaim, expires int) string {
+	if len(statsTokenSigningKey) == 0 {
+		return ""
+	}
 	payload, err := json.Marshal(statsGraphTokenEnvelope{Version: statsGraphTokenVersion, Claim: claim, Expires: int64(expires)})
 	if err != nil {
 		return ""
@@ -1465,7 +1533,7 @@ func signStatsGraphToken(claim statsGraphTokenClaim, expires int) string {
 }
 
 func parseStatsGraphToken(token string, now int) (statsGraphTokenClaim, bool) {
-	if len(token) == 0 || len(token) > maxStatsGraphTokenLength {
+	if len(statsTokenSigningKey) == 0 || len(token) == 0 || len(token) > maxStatsGraphTokenLength {
 		return statsGraphTokenClaim{}, false
 	}
 	parts := strings.Split(token, ".")

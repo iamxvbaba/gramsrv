@@ -167,7 +167,7 @@ func (s *PollStore) updateOpenAnswerOptions(ctx context.Context, pollID int64, o
 		if !def.OpenAnswers {
 			return domain.ErrPollInvalid
 		}
-		if def.Closed {
+		if def.ClosedAt(int(time.Now().Unix())) {
 			return domain.ErrPollClosed
 		}
 		if add {
@@ -199,7 +199,26 @@ func (s *PollStore) updateOpenAnswerOptions(ctx context.Context, pollID int64, o
 		}
 		if !add {
 			encodedOption := base64.StdEncoding.EncodeToString(option)
-			if _, err := tx.Exec(ctx, `DELETE FROM poll_votes WHERE poll_id = $1 AND options ? $2`, pollID, encodedOption); err != nil {
+			if _, err := tx.Exec(ctx, `
+WITH affected AS (
+  SELECT poll_id, user_id, (
+    SELECT jsonb_agg(value)
+    FROM jsonb_array_elements_text(options) AS value
+    WHERE value <> $2
+  ) AS next_options
+  FROM poll_votes
+  WHERE poll_id = $1 AND options ? $2
+), updated AS (
+  UPDATE poll_votes p
+  SET options = COALESCE(a.next_options, '[]'::jsonb)
+  FROM affected a
+  WHERE p.poll_id = a.poll_id AND p.user_id = a.user_id
+  RETURNING p.poll_id, p.user_id, p.options
+)
+DELETE FROM poll_votes p
+USING updated u
+WHERE p.poll_id = u.poll_id AND p.user_id = u.user_id
+  AND jsonb_array_length(u.options) = 0`, pollID, encodedOption); err != nil {
 				return fmt.Errorf("delete poll votes for removed option: %w", err)
 			}
 		}
@@ -308,6 +327,9 @@ VALUES ($1, $2, $3, $4)
 ON CONFLICT (poll_id, user_id)
 DO UPDATE SET options = EXCLUDED.options, vote_date = EXCLUDED.vote_date`, def.ID, userID, encoded, int32(date)); err != nil {
 		return fmt.Errorf("upsert poll vote: %w", err)
+	}
+	if domain.PollOptionsEqual(existing, options) {
+		return nil
 	}
 	if _, err := db.Exec(ctx, `
 INSERT INTO poll_vote_events (poll_id, user_id, event_type, event_date)

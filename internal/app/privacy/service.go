@@ -3,6 +3,7 @@ package privacy
 import (
 	"context"
 	"slices"
+	"sync"
 	"time"
 
 	"telesrv/internal/domain"
@@ -24,6 +25,7 @@ type Service struct {
 	viewerFacts     *readmodelcache.Cache[int64, viewerFacts]
 	membershipFacts *readmodelcache.Cache[membershipKey, bool]
 	now             func() time.Time
+	toggleMu        sync.Mutex
 }
 
 func NewService(rules store.PrivacyStore, contacts store.ContactStore) *Service {
@@ -118,6 +120,41 @@ func (s *Service) AddAllowUser(ctx context.Context, ownerUserID int64, key domai
 	rules.Rules = append([]domain.PrivacyRule{{Kind: domain.PrivacyRuleAllowUsers, UserIDs: []int64{targetUserID}}}, rules.Rules...)
 	next, err := s.SetRules(ctx, ownerUserID, key, rules.Rules)
 	return next, true, err
+}
+
+// ToggleAllowUser adds targetUserID to the allow-list when absent and removes
+// it when already present. The lock serializes concurrent toggles through this
+// service instance so the read-modify-write cycle cannot lose another toggle.
+func (s *Service) ToggleAllowUser(ctx context.Context, ownerUserID int64, key domain.PrivacyKey, targetUserID int64) (domain.PrivacyRules, bool, error) {
+	if targetUserID == 0 {
+		return domain.PrivacyRules{}, false, domain.ErrPrivacyRuleInvalid
+	}
+	if s != nil {
+		s.toggleMu.Lock()
+		defer s.toggleMu.Unlock()
+	}
+	rules, err := s.GetRules(ctx, ownerUserID, key)
+	if err != nil {
+		return domain.PrivacyRules{}, false, err
+	}
+	for i := range rules.Rules {
+		if rules.Rules[i].Kind != domain.PrivacyRuleAllowUsers {
+			continue
+		}
+		for j, userID := range rules.Rules[i].UserIDs {
+			if userID != targetUserID {
+				continue
+			}
+			rules.Rules[i].UserIDs = append(rules.Rules[i].UserIDs[:j], rules.Rules[i].UserIDs[j+1:]...)
+			if len(rules.Rules[i].UserIDs) == 0 {
+				rules.Rules = append(rules.Rules[:i], rules.Rules[i+1:]...)
+			}
+			next, err := s.SetRules(ctx, ownerUserID, key, rules.Rules)
+			return next, true, err
+		}
+	}
+	next, changed, err := s.AddAllowUser(ctx, ownerUserID, key, targetUserID)
+	return next, changed, err
 }
 
 func (s *Service) CanSee(ctx context.Context, ownerUserID, viewerUserID int64, key domain.PrivacyKey) (bool, error) {

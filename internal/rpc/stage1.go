@@ -2,11 +2,8 @@ package rpc
 
 import (
 	"context"
-	"encoding/base64"
-	"fmt"
 	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -143,16 +140,13 @@ func (r *Router) onHelpGetUserInfo(ctx context.Context, input tg.InputUserClass)
 	if err != nil {
 		return nil, internalErr()
 	}
-	if !found {
+	if !found || !target.Support {
 		return &tg.HelpUserInfoEmpty{}, nil
 	}
 	if cached, ok := r.supportInfo.Load(int64(target.ID)); ok {
 		if info, ok := cached.(domain.HelpSupportInfo); ok {
 			return tgHelpUserInfo(info), nil
 		}
-	}
-	if !target.Support {
-		return &tg.HelpUserInfoEmpty{}, nil
 	}
 	return tgHelpUserInfo(domain.HelpSupportInfo{
 		Message: "Support", Author: branding.ProductName(), Date: int(r.clock.Now().Unix()),
@@ -163,18 +157,28 @@ func (r *Router) onHelpEditUserInfo(ctx context.Context, req *tg.HelpEditUserInf
 	if req == nil {
 		return nil, inputRequestInvalidErr()
 	}
-	userID, _, err := r.currentUserID(ctx)
+	userID, authorized, err := r.currentUserID(ctx)
+	if err != nil || !authorized || userID == 0 {
+		return nil, internalErr()
+	}
+	// help.editUserInfo is internal-use support tooling: only authenticated
+	// support accounts may edit support user info, never ordinary accounts
+	// (including against the official system user).
+	if r.deps.Users == nil {
+		return nil, userIDInvalidErr()
+	}
+	actor, actorFound, err := r.deps.Users.ByID(ctx, userID, userID)
 	if err != nil {
 		return nil, internalErr()
+	}
+	if !actorFound || !actor.Support {
+		return nil, userIDInvalidErr()
 	}
 	target, found, err := r.userFromInput(ctx, userID, req.UserID)
 	if err != nil {
 		return nil, internalErr()
 	}
-	if !found || target.ID == 0 {
-		return nil, userIDInvalidErr()
-	}
-	if target.ID != userID && !target.Support {
+	if !found || target.ID == 0 || !target.Support {
 		return nil, userIDInvalidErr()
 	}
 	message := strings.TrimSpace(req.Message)
@@ -296,9 +300,12 @@ func (r *Router) onContactsExportContactToken(ctx context.Context) (*tg.Exported
 	if userID == 0 {
 		return nil, authKeyUnregisteredErr()
 	}
-	expires := int(r.clock.Now().Unix()) + 3600
-	token := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("contact:%d:%d", userID, expires)))
-	return &tg.ExportedContactToken{URL: r.publicLink("contact/" + token), Expires: expires}, nil
+	expires := int64(r.clock.Now().Unix()) + contactTokenLifetimeSeconds
+	token, err := signContactToken(userID, expires)
+	if err != nil {
+		return nil, internalErr()
+	}
+	return &tg.ExportedContactToken{URL: r.publicLink("contact/" + token), Expires: int(expires)}, nil
 }
 
 func (r *Router) onContactsImportContactToken(ctx context.Context, token string) (tg.UserClass, error) {
@@ -306,17 +313,8 @@ func (r *Router) onContactsImportContactToken(ctx context.Context, token string)
 	if err != nil {
 		return nil, internalErr()
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(token)
+	targetID, err := verifyContactToken(token, int64(r.clock.Now().Unix()))
 	if err != nil {
-		return nil, tgerr400("USER_TOKEN_INVALID")
-	}
-	parts := strings.Split(string(raw), ":")
-	if len(parts) != 3 || parts[0] != "contact" {
-		return nil, tgerr400("USER_TOKEN_INVALID")
-	}
-	targetID, err1 := strconv.ParseInt(parts[1], 10, 64)
-	expires, err2 := strconv.ParseInt(parts[2], 10, 64)
-	if err1 != nil || err2 != nil || targetID <= 0 || int64(r.clock.Now().Unix()) > expires {
 		return nil, tgerr400("USER_TOKEN_INVALID")
 	}
 	if r.deps.Users == nil {

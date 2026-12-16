@@ -427,8 +427,9 @@ func (w *RetentionWorker) runRetentionOnce(ctx context.Context) {
 	if w.statsRollups != nil || w.pollVoteEvents != nil {
 		now := time.Now()
 		cutoff := int(now.Add(-w.statsRetention).Unix())
+		rollupCutoff := cutoff - cutoff%86400
 		if w.statsRollups != nil {
-			deleted, err := w.statsRollups.DeleteExpiredChannelStatsRollups(ctx, cutoff, w.batch)
+			deleted, err := w.statsRollups.DeleteExpiredChannelStatsRollups(ctx, rollupCutoff, w.batch)
 			if err != nil {
 				w.logger.Warn("failed to reclaim expired channel stats rollups", zap.Error(err))
 			} else if deleted > 0 {
