@@ -6,9 +6,9 @@ import (
 	"telesrv/internal/domain"
 )
 
-// GetPollStats aggregates current poll_votes rows by their vote_date. Memory
-// Vote writes one row per (poll,user) and overwrites it on a re-vote, so the
-// daily series attributes each user's latest vote date and omits retractions.
+// GetPollStats aggregates durable vote events by UTC event day. Every
+// accepted non-empty vote submission (including re-votes) counts on its own
+// day; retractions are recorded but not counted as votes.
 func (s *PollStore) GetPollStats(_ context.Context, req domain.PollStatsRequest) (domain.PollStats, error) {
 	if req.PollID == 0 || !req.Period.Valid() {
 		return domain.PollStats{}, domain.ErrPollInvalid
@@ -19,11 +19,14 @@ func (s *PollStore) GetPollStats(_ context.Context, req domain.PollStatsRequest)
 		return domain.PollStats{}, domain.ErrPollNotFound
 	}
 	days, dayIndex := newMemoryStatsDays(req.Period)
-	for _, vote := range s.votes[req.PollID] {
-		if vote.Date < req.Period.MinDate || vote.Date >= req.Period.MaxDate {
+	for _, event := range s.voteEvents[req.PollID] {
+		if event.Type != domain.PollVoteEventVote {
 			continue
 		}
-		if i, ok := dayIndex[memoryStatsDay(vote.Date)]; ok {
+		if event.Date < req.Period.MinDate || event.Date >= req.Period.MaxDate {
+			continue
+		}
+		if i, ok := dayIndex[memoryStatsDay(event.Date)]; ok {
 			days[i].Votes++
 		}
 	}

@@ -581,7 +581,7 @@ func TestChannelStatsMemoryNotifyStoriesAdminAndHours(t *testing.T) {
 	}
 }
 
-func TestPollStatsMemoryVoteDateAndReVoteOverwrite(t *testing.T) {
+func TestPollStatsMemoryVoteEventHistory(t *testing.T) {
 	ctx := context.Background()
 	store := NewPollStore()
 	const pollID int64 = 9
@@ -608,14 +608,22 @@ func TestPollStatsMemoryVoteDateAndReVoteOverwrite(t *testing.T) {
 		t.Fatalf("get poll stats: %v", err)
 	}
 	days := newMemoryStatsDayLookup(stats.Days)
-	if got := days[memoryStatsDay(period.MinDate+100)].Votes; got != 0 {
-		t.Fatalf("original vote day votes = %d, want 0 after re-vote", got)
+	if got := days[memoryStatsDay(period.MinDate+100)].Votes; got != 1 {
+		t.Fatalf("original vote day votes = %d, want 1 from durable event history", got)
 	}
-	if got := days[memoryStatsDay(period.MinDate+86400+100)].Votes; got != 0 {
-		t.Fatalf("retracted vote day votes = %d, want 0", got)
+	if got := days[memoryStatsDay(period.MinDate+86400+100)].Votes; got != 1 {
+		t.Fatalf("vote day votes = %d, want 1", got)
 	}
 	if got := days[memoryStatsDay(period.MinDate+2*86400+100)].Votes; got != 1 {
-		t.Fatalf("latest vote day votes = %d, want 1", got)
+		t.Fatalf("re-vote day votes = %d, want 1", got)
+	}
+	if got := days[memoryStatsDay(period.MinDate+3*86400+100)].Votes; got != 0 {
+		t.Fatalf("retraction day votes = %d, want 0", got)
+	}
+	events := store.voteEvents[pollID]
+	if len(events) != 4 || events[0].Type != domain.PollVoteEventVote ||
+		events[2].Type != domain.PollVoteEventVote || events[3].Type != domain.PollVoteEventRetract {
+		t.Fatalf("vote events = %+v, want vote/vote/vote/retract", events)
 	}
 }
 

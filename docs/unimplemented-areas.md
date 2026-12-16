@@ -123,8 +123,9 @@ point-in-time baseline, and the method-gap guard test in
   `20261203040019`), `TopHoursGraph`/`WeekdaysGraph`, all referenced users
   hydrated; message emotion buckets; story stats event-time best effort; poll
   vote series from `poll_votes.vote_date` with documented overwrite/re-vote
-  semantics. Source/mute-history/IV graphs remain explicit
-  `GRAPH_NOT_AVAILABLE` and are Stats-B/C.
+  semantics (superseded by the durable `poll_vote_events` ledger below).
+  Source/mute-history/IV graphs remain explicit `GRAPH_NOT_AVAILABLE` and are
+  Stats-B/C.
 - **Stage 2 Stats-B slices**: persisted normalized aggregate language code on
   users (migration `20261203040021_user_language_stats`) observed from
   `initConnection`/auth-key metadata with per-user write suppression; empty or
@@ -168,8 +169,14 @@ point-in-time baseline, and the method-gap guard test in
   `unknown`, and the MTProto `messages.getMessagesViews` path currently records
   the honest `unknown` bucket because the protocol request carries no
   navigation source). Broadcast `ViewsBySourceGraph` now renders an event-time
-  stacked bar of recorded views by source. Remaining Stats-B/C dimensions
-  (rollups/caching and retention) are still open.
+  stacked bar of recorded views by source. Poll vote history is recorded in
+  `poll_vote_events` (migration `20261203040028_poll_vote_events`) on every
+  accepted vote submission (including re-votes) and retraction; existing
+  `poll_votes` rows backfill one vote event at their stored `vote_date`, while
+  earlier overwritten re-votes and retractions cannot be reconstructed.
+  `stats.getPollStats` now counts `vote` events per UTC day (retractions are
+  recorded honestly but are not counted as votes). Remaining Stats-B/C
+  dimensions (rollups/caching and retention) are still open.
 - **Still open**: story live/startLive, poll subscribers-only/country vote
   restrictions (product policy), TON proof (already verified in app/wallet;
   OAuth session path uses the session
@@ -726,9 +733,11 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 > View rows now record `source_kind` (migration `20261203040027`; legacy rows and
 > protocol requests without a derivable source stay in the honest `unknown`
 > bucket), and broadcast `ViewsBySourceGraph` renders event-time stacked bars
-> from those rows. Remaining Stage-B/C rows stay open: vote-event history if
-> required, IV telemetry, rollups/retention, and multi-instance token
-> secret/caching.
+> from those rows. Poll vote actions are recorded in `poll_vote_events`
+> (migration `20261203040028`; existing rows backfill the latest stored
+> `vote_date`), so `stats.getPollStats` shows event-day vote activity instead
+> of only the current vote snapshot. Remaining Stage-B/C rows stay open: IV
+> telemetry, rollups/retention, and multi-instance token secret/caching.
 
 #### `stats.broadcastStats`
 
@@ -776,7 +785,7 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 | `stats.getMessageStats` `ReactionsByEmotionGraph` | Per-emoji series | Emotion-bucketed event-time series | A |
 | `stats.getStoryStats` `ViewsGraph` | Event-time view days from the preserved `story_views.date` plus story/message shares (two-point fallback only when a lightweight story store has no view rows) | Event-time views and shares per day | A/B (view dates preserved 2026-12-16) |
 | `stats.getStoryStats` `ReactionsByEmotionGraph` | Event-time reactions from separated `story_views.reaction_date`, emotion-bucketed per day (fallback snapshot only without view rows) | Event-time reactions grouped by emotion; preserve reaction event date | B (implemented 2026-12-16) |
-| `stats.getPollStats` `VotesGraph` | Two-point snapshot of current total | Votes over time from `poll_votes.vote_date` (define cumulative vs daily and re-vote semantics) | A |
+| `stats.getPollStats` `VotesGraph` | Event-time daily series from durable `poll_vote_events`; every accepted vote submission (including re-votes) counts on its UTC event day, retractions are recorded but not counted; legacy rows backfilled from latest stored `vote_date` | Votes over time from durable vote-event history | B (implemented 2026-12-16) |
 | `stats.getMessagePublicForwards` | Implemented with `cmf1` cursor | Keep; verify parity edge cases | done |
 | `stats.getStoryPublicForwards` | Implemented (story/message forwards merged) | Keep; ensure story forward counts/series align | A |
 

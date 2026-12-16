@@ -650,8 +650,8 @@ func TestStatsMessageEmotionBucketsAndPollSeries(t *testing.T) {
 	for i, x := range voteX {
 		switch statsDayStart(int(x)) {
 		case statsDayStart(t0):
-			if votes[i] != 0 {
-				t.Fatalf("original vote day = %d, want 0 after re-vote overwrite", votes[i])
+			if votes[i] != 1 {
+				t.Fatalf("original vote day = %d, want 1 from event history", votes[i])
 			}
 		case statsDayStart(t1):
 			if votes[i] != 1 {
@@ -659,7 +659,7 @@ func TestStatsMessageEmotionBucketsAndPollSeries(t *testing.T) {
 			}
 		case statsDayStart(t2):
 			if votes[i] != 1 {
-				t.Fatalf("voterA latest vote day = %d, want 1", votes[i])
+				t.Fatalf("voterA re-vote day = %d, want 1", votes[i])
 			}
 		}
 	}

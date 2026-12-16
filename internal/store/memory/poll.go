@@ -14,10 +14,11 @@ import (
 // to the polls / poll_votes tables on the postgres side). Validation and gating reuse
 // domain.ValidatePollVote / ResolvePollResults to stay consistent with postgres behavior.
 type PollStore struct {
-	mu        sync.RWMutex
-	polls     map[int64]domain.PollDefinition
-	votes     map[int64]map[int64]domain.PollVote
-	readDates map[pollVoteReadKey]int
+	mu         sync.RWMutex
+	polls      map[int64]domain.PollDefinition
+	votes      map[int64]map[int64]domain.PollVote
+	voteEvents map[int64][]domain.PollVoteEvent
+	readDates  map[pollVoteReadKey]int
 }
 
 type pollVoteReadKey struct {
@@ -30,9 +31,10 @@ type pollVoteReadKey struct {
 // NewPollStore creates the in-memory poll authority store.
 func NewPollStore() *PollStore {
 	return &PollStore{
-		polls:     make(map[int64]domain.PollDefinition),
-		votes:     make(map[int64]map[int64]domain.PollVote),
-		readDates: make(map[pollVoteReadKey]int),
+		polls:      make(map[int64]domain.PollDefinition),
+		votes:      make(map[int64]map[int64]domain.PollVote),
+		voteEvents: make(map[int64][]domain.PollVoteEvent),
+		readDates:  make(map[pollVoteReadKey]int),
 	}
 }
 
@@ -126,12 +128,20 @@ func (s *PollStore) Vote(pollID, userID int64, options [][]byte, date int) error
 	}
 	if len(options) == 0 {
 		delete(s.votes[pollID], userID)
+		if len(existing) > 0 {
+			s.voteEvents[pollID] = append(s.voteEvents[pollID], domain.PollVoteEvent{
+				PollID: pollID, UserID: userID, Type: domain.PollVoteEventRetract, Date: date,
+			})
+		}
 		return nil
 	}
 	if s.votes[pollID] == nil {
 		s.votes[pollID] = make(map[int64]domain.PollVote)
 	}
 	s.votes[pollID][userID] = clonePollVote(domain.PollVote{PollID: pollID, UserID: userID, Options: options, Date: date})
+	s.voteEvents[pollID] = append(s.voteEvents[pollID], domain.PollVoteEvent{
+		PollID: pollID, UserID: userID, Type: domain.PollVoteEventVote, Date: date,
+	})
 	return nil
 }
 

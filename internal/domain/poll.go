@@ -141,6 +141,24 @@ type PollVote struct {
 	Date    int
 }
 
+// PollVoteEventType classifies one durable poll vote mutation.
+type PollVoteEventType string
+
+const (
+	PollVoteEventVote    PollVoteEventType = "vote"
+	PollVoteEventRetract PollVoteEventType = "retract"
+)
+
+// PollVoteEvent is one recorded vote mutation. Poll stats count "vote" events
+// per UTC day (including option changes on re-vote); retractions are recorded
+// honestly but are not counted as votes.
+type PollVoteEvent struct {
+	PollID int64
+	UserID int64
+	Type   PollVoteEventType
+	Date   int
+}
+
 // PollAggregates is the raw aggregate produced by the store layer, handed to ResolvePollResults for viewer gating.
 // The Counts key is string(option).
 type PollAggregates struct {

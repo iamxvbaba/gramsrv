@@ -379,10 +379,11 @@ type StoryStatsRequest struct {
 	Period       StatsPeriod
 }
 
-// PollStats contains event-time vote buckets for one poll. poll_votes stores
-// one row per (poll,user): re-votes overwrite the row and its vote_date, and a
-// retracted vote removes the row. The series therefore reflects the latest
-// vote date of each currently stored vote.
+// PollStats contains event-time vote buckets for one poll. Votes come from
+// durable poll_vote_events rows: every accepted non-empty vote submission
+// (including re-votes that change options) counts on its UTC event day, while
+// retractions are recorded separately and do not count as votes. Rows written
+// before the event ledger existed are backfilled from their stored vote_date.
 type PollStats struct {
 	PollID int64
 	Period StatsPeriod

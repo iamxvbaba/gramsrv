@@ -693,7 +693,7 @@ func TestChannelStatsPostgresViewSourceAttribution(t *testing.T) {
 	}
 }
 
-func TestPollStatsPostgresVoteDateAndReVoteOverwrite(t *testing.T) {
+func TestPollStatsPostgresVoteEventHistory(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 	suffix := randomSuffix(t)
@@ -739,10 +739,22 @@ func TestPollStatsPostgresVoteDateAndReVoteOverwrite(t *testing.T) {
 	for _, day := range stats.Days {
 		dayMap[day.Date] = day
 	}
-	if dayMap[pgStatsDay(period.MinDate+100)].Votes != 0 ||
-		dayMap[pgStatsDay(period.MinDate+86400+100)].Votes != 0 ||
-		dayMap[pgStatsDay(period.MinDate+2*86400+100)].Votes != 1 {
+	if dayMap[pgStatsDay(period.MinDate+100)].Votes != 1 ||
+		dayMap[pgStatsDay(period.MinDate+86400+100)].Votes != 1 ||
+		dayMap[pgStatsDay(period.MinDate+2*86400+100)].Votes != 1 ||
+		dayMap[pgStatsDay(period.MinDate+3*86400+100)].Votes != 0 {
 		t.Fatalf("poll stats days = %+v", stats.Days)
+	}
+	var voteEvents, retractEvents int
+	if err := pool.QueryRow(ctx, `
+SELECT
+  count(*) FILTER (WHERE event_type = 'vote')::int,
+  count(*) FILTER (WHERE event_type = 'retract')::int
+FROM poll_vote_events WHERE poll_id = $1`, pollID).Scan(&voteEvents, &retractEvents); err != nil {
+		t.Fatalf("count vote events: %v", err)
+	}
+	if voteEvents != 3 || retractEvents != 1 {
+		t.Fatalf("vote events = %d vote/%d retract, want 3/1", voteEvents, retractEvents)
 	}
 }
 

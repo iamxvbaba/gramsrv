@@ -108,7 +108,7 @@ func (s *Service) PollVoteCountAfter(ctx context.Context, pollIDs []int64, after
 	return storeSvc.PollVoteCountAfter(ctx, pollIDs, after)
 }
 
-// GetStats returns event-time vote buckets for one poll from poll_votes.vote_date.
+// GetStats returns event-time vote buckets for one poll from durable vote events.
 func (s *Service) GetStats(ctx context.Context, req domain.PollStatsRequest) (domain.PollStats, error) {
 	if s == nil || s.polls == nil {
 		return domain.PollStats{}, domain.ErrPollNotFound

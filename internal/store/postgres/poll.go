@@ -289,6 +289,13 @@ SELECT options::text FROM poll_votes WHERE poll_id = $1 AND user_id = $2 FOR UPD
 		if _, err := db.Exec(ctx, `DELETE FROM poll_votes WHERE poll_id = $1 AND user_id = $2`, def.ID, userID); err != nil {
 			return fmt.Errorf("delete poll vote: %w", err)
 		}
+		if len(existing) > 0 {
+			if _, err := db.Exec(ctx, `
+INSERT INTO poll_vote_events (poll_id, user_id, event_type, event_date)
+VALUES ($1, $2, $3, $4)`, def.ID, userID, string(domain.PollVoteEventRetract), int32(date)); err != nil {
+				return fmt.Errorf("insert poll vote retract event: %w", err)
+			}
+		}
 		return nil
 	}
 	encoded, err := json.Marshal(options)
@@ -301,6 +308,11 @@ VALUES ($1, $2, $3, $4)
 ON CONFLICT (poll_id, user_id)
 DO UPDATE SET options = EXCLUDED.options, vote_date = EXCLUDED.vote_date`, def.ID, userID, encoded, int32(date)); err != nil {
 		return fmt.Errorf("upsert poll vote: %w", err)
+	}
+	if _, err := db.Exec(ctx, `
+INSERT INTO poll_vote_events (poll_id, user_id, event_type, event_date)
+VALUES ($1, $2, $3, $4)`, def.ID, userID, string(domain.PollVoteEventVote), int32(date)); err != nil {
+		return fmt.Errorf("insert poll vote event: %w", err)
 	}
 	return nil
 }

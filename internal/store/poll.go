@@ -33,8 +33,9 @@ type PollUnreadVoteStore interface {
 }
 
 // PollStatsStore is the optional poll statistics capability. It aggregates
-// poll_votes.vote_date into UTC-day buckets; re-votes move the user's stored
-// vote_date to the latest vote and retractions remove the row.
+// durable vote events into UTC-day buckets: each accepted non-empty vote
+// submission (including re-votes) counts on its event day, and retraction
+// events are not counted as votes.
 type PollStatsStore interface {
 	GetPollStats(ctx context.Context, req domain.PollStatsRequest) (domain.PollStats, error)
 }
