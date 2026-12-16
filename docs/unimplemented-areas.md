@@ -49,7 +49,9 @@ point-in-time baseline, and the method-gap guard test in
   deletion/revocation of stored call history; `phone.saveDefaultSendAs`
   persistence through the channel default send-as store;
   `phone.getGroupCallStars` truthful empty donor response (no group-call Stars
-  donation ledger exists).
+  donation ledger exists); advisory `invokeWithMessagesRange` wrapper support
+  on generated admission and legacy dispatch (decodes/validates the
+  `messageRange`, then executes the inner query normally).
 - **Stage 2 slices**: story albums CRUD/ordering/membership, inline story music,
   and persistent `toggleAllStoriesHidden`; markup-only `messages.editMessage`;
   email/phone automatic entity detection; global `messages.searchGlobal`
@@ -314,14 +316,17 @@ These methods exist in the canonical profile but are absent from
 
 `users.setSecureValueErrors`, `users.suggestBirthday`
 
-#### Unsupported TL wrapper methods (6)
+#### Unsupported TL wrapper methods (5)
 
 Rejected by `validateLayerRPCWrappers` in
-`internal/rpc/layer_dispatch.go:505`:
+`internal/rpc/layer_dispatch.go`:
 
 `invokeWithApnsSecret`, `invokeWithBusinessConnection`,
-`invokeWithGooglePlayIntegrity`, `invokeWithMessagesRange`,
-`invokeWithReCaptcha`, `invokeWithTakeout`
+`invokeWithGooglePlayIntegrity`, `invokeWithReCaptcha`, `invokeWithTakeout`
+
+`invokeWithMessagesRange` is accepted as advisory message-batch metadata on
+both generated layer admission and legacy dispatch; its `messageRange` is
+decoded and validated, then the inner query executes normally.
 
 ---
 

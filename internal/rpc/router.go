@@ -802,6 +802,18 @@ func (r *Router) dispatch(ctx context.Context, b *bin.Buffer, depth int, meta *r
 		}
 		return r.dispatch(withInvokeWithoutUpdates(ctx), b, depth+1, meta)
 
+	case tg.InvokeWithMessagesRangeRequestTypeID:
+		if err := b.ConsumeID(id); err != nil {
+			return nil, err
+		}
+		var messageRange tg.MessageRange
+		if err := messageRange.Decode(b); err != nil {
+			return nil, fmt.Errorf("decode invokeWithMessagesRange range: %w", err)
+		}
+		// The range is advisory batching metadata for clients; the inner
+		// query still executes against the authoritative message store.
+		return r.dispatch(ctx, b, depth+1, meta)
+
 	case tg.InvokeAfterMsgRequestTypeID:
 		if err := b.ConsumeID(id); err != nil {
 			return nil, err

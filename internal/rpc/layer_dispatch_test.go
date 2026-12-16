@@ -698,6 +698,43 @@ func TestLayerDispatchRejectsUnsupportedWrapperBeforeHandler(t *testing.T) {
 	}
 }
 
+func TestLayerDispatchAcceptsMessagesRangeWrapper(t *testing.T) {
+	r := New(Config{DC: 2, IP: "127.0.0.1", Port: 2398}, Deps{}, zaptest.NewLogger(t), clock.System)
+	request := &tg.InvokeWithLayerRequest{
+		Layer: int(tlprofile.Profile227),
+		Query: &tg.InvokeWithMessagesRangeRequest{
+			Range: tg.MessageRange{MinID: 10, MaxID: 20},
+			Query: &tg.HelpGetConfigRequest{},
+		},
+	}
+	var body bin.Buffer
+	if err := request.Encode(&body); err != nil {
+		t.Fatal(err)
+	}
+	admitted, err := r.AdmitUnprofiled(&body, tlprofile.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, method, err := r.DispatchAdmitted(context.Background(), [8]byte{1}, 10, 0, 0, admitted)
+	if method != "help.getConfig" || err != nil {
+		t.Fatalf("dispatch = method:%q err:%v", method, err)
+	}
+	if _, ok := dispatchCanonicalValue(result).(*tg.Config); !ok {
+		t.Fatalf("result = %T, want *tg.Config", dispatchCanonicalValue(result))
+	}
+}
+
+func TestLayerDispatchRejectsInvalidMessagesRangeWrapper(t *testing.T) {
+	r := New(Config{DC: 2, IP: "127.0.0.1", Port: 2398}, Deps{}, zaptest.NewLogger(t), clock.System)
+	var body bin.Buffer
+	body.PutID(tg.InvokeWithMessagesRangeRequestTypeID)
+	body.PutID(tg.MessageRangeTypeID)
+	body.PutInt(10)
+	if _, err := r.AdmitUnprofiled(&body, tlprofile.Limits{}); err == nil {
+		t.Fatalf("truncated invokeWithMessagesRange was admitted")
+	}
+}
+
 func TestPrepareAdmittedReplayRestoresReadinessOnlyAfterDelivery(t *testing.T) {
 	const (
 		userID    = int64(1000000901)
