@@ -561,8 +561,13 @@ func (s *ChannelStore) ListInviteImporters(_ context.Context, req domain.Channel
 		}
 		inviteID = invite.InviteID
 	}
-	if req.Query != "" {
-		return domain.ChannelInviteImporterList{}, nil
+	query := strings.ToLower(req.Query)
+	if query != "" {
+		if s.userStore == nil {
+			return domain.ChannelInviteImporterList{}, nil
+		}
+		s.userStore.mu.RLock()
+		defer s.userStore.mu.RUnlock()
 	}
 	all := make([]domain.ChannelInviteImporter, 0)
 	for _, importer := range s.importers[req.ChannelID] {
@@ -571,6 +576,16 @@ func (s *ChannelStore) ListInviteImporters(_ context.Context, req domain.Channel
 		}
 		if inviteID != 0 && importer.InviteID != inviteID {
 			continue
+		}
+		if query != "" {
+			user, ok := s.userStore.byID[importer.UserID]
+			if !ok {
+				continue
+			}
+			haystack := strings.ToLower(strings.TrimSpace(user.Username + " " + user.FirstName + " " + user.LastName))
+			if !strings.Contains(haystack, query) {
+				continue
+			}
 		}
 		all = append(all, importer)
 	}

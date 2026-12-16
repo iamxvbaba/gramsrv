@@ -78,7 +78,10 @@ point-in-time baseline, and the method-gap guard test in
   (author-filtered sent media across private chats and joined
   channels/supergroups with shared-media filters, no pagination, max 100);
   `messages.getPersonalChannelHistory` (bounded history of a user's visible
-  profile personal channel); `stickers.changeSticker` (emoji, keywords, mask
+  profile personal channel); `messages.getChatInviteImporters` now supports
+  combined invite-link and query filtering across memory and PostgreSQL instead
+  of rejecting `link`+`q` with `SEARCH_WITH_LINK_NOT_SUPPORTED`;
+  `stickers.changeSticker` (emoji, keywords, mask
   coordinates), `stickers.replaceSticker` (in-place document replacement
   preserving position with document-state persistence), and
   `stickers.setStickerSetThumb` (normal document thumbnails and custom-emoji

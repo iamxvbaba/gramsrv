@@ -503,6 +503,7 @@ func TestChannelAdminPinInviteRPC(t *testing.T) {
 	joiner, _ := userStore.Create(ctx, domain.User{AccessHash: 53, Phone: "15550002203", FirstName: "Joiner"})
 	invited, _ := userStore.Create(ctx, domain.User{AccessHash: 54, Phone: "15550002204", FirstName: "Invited"})
 	channelStore := memory.NewChannelStore()
+	channelStore.AttachUserStore(userStore)
 	r := New(Config{}, Deps{
 		Users:    appusers.NewService(userStore),
 		Channels: appchannels.NewService(channelStore),
@@ -782,9 +783,21 @@ func TestChannelAdminPinInviteRPC(t *testing.T) {
 		Limit: 10,
 	}
 	importersSearchReq.SetLink(exported.Link)
-	importersSearchReq.SetQ("bob")
-	if _, err := r.onMessagesGetChatInviteImporters(WithUserID(ctx, friend.ID), importersSearchReq); err == nil || !strings.Contains(err.Error(), "SEARCH_WITH_LINK_NOT_SUPPORTED") {
-		t.Fatalf("get invite importers q+link err = %v, want SEARCH_WITH_LINK_NOT_SUPPORTED", err)
+	importersSearchReq.SetQ("join")
+	searchedImporters, err := r.onMessagesGetChatInviteImporters(WithUserID(ctx, friend.ID), importersSearchReq)
+	if err != nil {
+		t.Fatalf("get invite importers q+link: %v", err)
+	}
+	if searchedImporters.Count != 1 || len(searchedImporters.Importers) != 1 || searchedImporters.Importers[0].UserID != joiner.ID {
+		t.Fatalf("searched invite importers = %+v, want joiner", searchedImporters)
+	}
+	importersSearchReq.SetQ("missing-name")
+	noMatchImporters, err := r.onMessagesGetChatInviteImporters(WithUserID(ctx, friend.ID), importersSearchReq)
+	if err != nil {
+		t.Fatalf("get invite importers no-match q+link: %v", err)
+	}
+	if noMatchImporters.Count != 0 || len(noMatchImporters.Importers) != 0 {
+		t.Fatalf("no-match invite importers = %+v, want empty", noMatchImporters)
 	}
 	if _, err := r.onMessagesHideChatJoinRequest(WithUserID(ctx, friend.ID), &tg.MessagesHideChatJoinRequestRequest{
 		Approved: true,
