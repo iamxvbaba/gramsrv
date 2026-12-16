@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"telesrv/internal/domain"
@@ -178,6 +179,76 @@ func TestChannelStatsMemoryLanguagesAggregateActiveMembers(t *testing.T) {
 	}
 	if len(stats.Languages) != 1 || stats.Languages[0].Language != domain.UnknownStatsLanguage || stats.Languages[0].Count != 2 {
 		t.Fatalf("unwired languages = %+v, want 2 unknown", stats.Languages)
+	}
+}
+
+func TestChannelStatsMemoryJoinSources(t *testing.T) {
+	ctx := context.Background()
+	const owner int64 = 50
+	period := domain.StatsPeriod{MinDate: 1_700_006_400, MaxDate: 1_700_006_400 + 7*86400}
+	channels := NewChannelStore()
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner, Title: "join sources", Megagroup: true, Date: period.MinDate - 100,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channelID := created.Channel.ID
+	if _, err := channels.UpdateUsername(ctx, domain.UpdateChannelUsernameRequest{
+		UserID: owner, ChannelID: channelID, Username: "memory_join_sources",
+	}); err != nil {
+		t.Fatalf("make channel public: %v", err)
+	}
+	adminDay := period.MinDate + 100
+	if _, err := channels.InviteToChannel(ctx, channelID, owner, []int64{51}, adminDay); err != nil {
+		t.Fatalf("admin add: %v", err)
+	}
+	searchDay := period.MinDate + 86400 + 100
+	if _, err := channels.JoinChannel(ctx, channelID, 52, searchDay); err != nil {
+		t.Fatalf("public search join: %v", err)
+	}
+	invite, err := channels.ExportInvite(ctx, domain.ExportChannelInviteRequest{
+		UserID: owner, ChannelID: channelID, Date: period.MinDate + 2*86400 + 50,
+	})
+	if err != nil {
+		t.Fatalf("export invite: %v", err)
+	}
+	inviteDay := period.MinDate + 2*86400 + 100
+	if _, err := channels.ImportInvite(ctx, domain.ImportChannelInviteRequest{
+		UserID: 53, Hash: invite.Invite.Hash, Date: inviteDay,
+	}); err != nil {
+		t.Fatalf("invite link join: %v", err)
+	}
+	if _, err := channels.SetJoinRequest(ctx, owner, channelID, true); err != nil {
+		t.Fatalf("enable join request: %v", err)
+	}
+	if _, err := channels.JoinChannel(ctx, channelID, 54, period.MinDate+3*86400+50); !errors.Is(err, domain.ErrInviteRequestSent) {
+		t.Fatalf("join request err = %v, want ErrInviteRequestSent", err)
+	}
+	requestDay := period.MinDate + 3*86400 + 100
+	if _, err := channels.HideChatJoinRequest(ctx, domain.HideChannelJoinRequestRequest{
+		UserID: owner, ChannelID: channelID, TargetUserID: 54, Approved: true, Date: requestDay,
+	}); err != nil {
+		t.Fatalf("approve join request: %v", err)
+	}
+	stats, err := channels.GetChannelStats(ctx, domain.ChannelStatsRequest{
+		ViewerUserID: owner, ChannelID: channelID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("get stats: %v", err)
+	}
+	days := newMemoryStatsDayLookup(stats.Days)
+	want := map[int]domain.ChannelStatsSourceCount{
+		memoryStatsDay(adminDay):   {Source: domain.ChannelMemberSourceAdminAdd, Count: 1},
+		memoryStatsDay(searchDay):  {Source: domain.ChannelMemberSourceSearch, Count: 1},
+		memoryStatsDay(inviteDay):  {Source: domain.ChannelMemberSourceInviteLink, Count: 1},
+		memoryStatsDay(requestDay): {Source: domain.ChannelMemberSourceJoinRequest, Count: 1},
+	}
+	for day, expected := range want {
+		got := days[day].NewSources
+		if len(got) != 1 || got[0] != expected {
+			t.Fatalf("day %d new sources = %+v, want [%+v]", day, got, expected)
+		}
 	}
 }
 

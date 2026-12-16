@@ -236,6 +236,7 @@ type ChannelStatsDay struct {
 	Reactions       int
 	ByReaction      []StatsReactionCount
 	MessageKinds    []StatsMessageKindCount
+	NewSources      []ChannelStatsSourceCount
 	ActionsDeleted  int
 	ActionsEdited   int
 	ActionsBlocked  int

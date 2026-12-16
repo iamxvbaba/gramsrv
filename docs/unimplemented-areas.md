@@ -122,9 +122,15 @@ point-in-time baseline, and the method-gap guard test in
   view date and updates only the reaction date, existing reacted rows are
   backfilled from the shared date as the only available evidence, and
   story/channel statistics bucket reactions by reaction date while reaction
-  lists expose the reaction date. Remaining Stats-B/C dimensions (join/view
-  source attribution, mute history, exact membership ledger, rollups/caching)
-  are still open.
+  lists expose the reaction date. Join-source attribution is recorded in the
+  durable `channel_member_events` join ledger (migration
+  `20261203040023_channel_member_join_sources`) across channel creation,
+  admin add, public/search join, invite-link import and join-request approval;
+  legacy member rows are backfilled into the honest `unknown` bucket.
+  Broadcast `NewFollowersBySourceGraph` and megagroup
+  `NewMembersBySourceGraph` now render event-time stacked bar graphs from that
+  ledger. Remaining Stats-B/C dimensions (view source attribution, mute
+  history, full leave/kick ledger, rollups/caching) are still open.
 - **Still open**: story live/startLive, poll subscribers-only/country vote
   restrictions (product policy), TON proof (already verified in app/wallet;
   OAuth session path uses the session
@@ -665,10 +671,13 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 > broadcast/megagroup from active members (unknown bucket for never-observed
 > languages), and separate story reaction dates from original view dates
 > (`story_views.reaction_date`, migration `20261203040022`; legacy reacted rows
-> backfilled from the shared date). Remaining Stage-B/C rows stay open: join/view
-> source attribution, mute history, exact membership/inviter ledger, vote-event
-> history if required, IV telemetry, rollups/retention, and multi-instance token
-> secret/caching.
+> backfilled from the shared date), and record join sources in
+> `channel_member_events` (migration `20261203040023`) so broadcast
+> `NewFollowersBySourceGraph` and megagroup `NewMembersBySourceGraph` render
+> event-time stacked bars (legacy rows stay in the honest `unknown` bucket).
+> Remaining Stage-B/C rows stay open: view source attribution, mute history,
+> full leave/kick membership ledger, vote-event history if required, IV
+> telemetry, rollups/retention, and multi-instance token secret/caching.
 
 #### `stats.broadcastStats`
 
@@ -685,7 +694,7 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 | `InteractionsGraph` | Views + shares lines | Full interactions series (views, shares, reactions; client graph shape) | A |
 | `IvInteractionsGraph` | `GRAPH_NOT_AVAILABLE` | Requires Instant View telemetry; instrument if IV product exists, otherwise keep explicit unavailable (do not fabricate) | C / product decision |
 | `ViewsBySourceGraph` | `GRAPH_NOT_AVAILABLE` | View source attribution plus per-day/source counts | B |
-| `NewFollowersBySourceGraph` | `GRAPH_NOT_AVAILABLE` | Join source attribution (search, invite link, join request, admin add/import, other/unknown) | B |
+| `NewFollowersBySourceGraph` | Event-time stacked bar from `channel_member_events` join sources (search, invite link, join request, admin add, other/unknown; legacy rows backfilled as unknown) | Join source attribution (search, invite link, join request, admin add/import, other/unknown) | B (implemented 2026-12-16) |
 | `LanguagesGraph` | Active-member language pie from persisted normalized `users.language_code`, with `unknown` for never-observed/invalid languages | Persisted normalized user language, aggregated over active members | B (implemented 2026-12-16) |
 | `ReactionsByEmotionGraph` | Per-emoji series | Official emotion buckets (positive/negative/other mapping) over event dates | A |
 | `StoryInteractionsGraph` | `GRAPH_NOT_AVAILABLE` | Story views + shares per day | A/B |
@@ -698,7 +707,7 @@ and graph infrastructure), **B** = Stats-B (attribution, schema, rollups),
 |---|---|---|---|
 | `Members` / `Messages` / `Viewers` / `Posters` | Present from current rows; membership history limited | Exact current/previous-period snapshots, event-time counts | A/B |
 | `GrowthGraph` / `MembersGraph` | Line graphs | Joins/leaves per day with correct relative/absolute values | A/B |
-| `NewMembersBySourceGraph` | `GRAPH_NOT_AVAILABLE` | Join source attribution/event ledger | B |
+| `NewMembersBySourceGraph` | Event-time stacked bar from `channel_member_events` join sources (legacy rows in unknown) | Join source attribution/event ledger | B (implemented 2026-12-16) |
 | `LanguagesGraph` | Active-member language pie from persisted normalized `users.language_code`, with `unknown` for never-observed/invalid languages | Persisted language aggregation | B (implemented 2026-12-16) |
 | `MessagesGraph` | Single line | Stacked bar by message type (text, media category, service/action; existing `channel_message_media`/media JSON) | A |
 | `ActionsGraph` | `GRAPH_NOT_AVAILABLE` | Deleted/edited messages and blocked/kicked users per day from admin log or stats events | A/B |

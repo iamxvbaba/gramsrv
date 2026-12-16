@@ -86,6 +86,10 @@ func (s *ChannelStore) CreateChannel(_ context.Context, req domain.CreateChannel
 		members = append(members, member)
 		channel.ParticipantsCount++
 	}
+	s.appendChannelMemberJoinLocked(channelID, creator.UserID, creator.JoinedAt, domain.ChannelMemberSourceOther, 0, "")
+	for _, member := range members[1:] {
+		s.appendChannelMemberJoinLocked(channelID, member.UserID, member.JoinedAt, domain.ChannelMemberSourceAdminAdd, req.CreatorUserID, "")
+	}
 	msg, event := s.appendChannelServiceMessageLocked(channelID, req.CreatorUserID, req.Date, domain.ChannelMessageAction{
 		Type:  domain.ChannelActionCreate,
 		Title: channel.Title,

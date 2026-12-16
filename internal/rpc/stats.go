@@ -788,6 +788,65 @@ func (r *Router) statsTopHoursGraph(claim statsGraphTokenClaim, period domain.St
 	})
 }
 
+func (r *Router) statsNewMembersBySourceGraph(claim statsGraphTokenClaim, stats domain.ChannelStats) tg.StatsGraphClass {
+	present := make(map[domain.ChannelMemberSource]struct{})
+	for _, day := range stats.Days {
+		for _, item := range day.NewSources {
+			if item.Count > 0 {
+				present[domain.NormalizeChannelMemberSource(item.Source)] = struct{}{}
+			}
+		}
+	}
+	order := make([]domain.ChannelMemberSource, 0, len(present))
+	for _, source := range domain.ChannelMemberSourceOrder {
+		if _, ok := present[source]; ok {
+			order = append(order, source)
+		}
+	}
+	if len(order) == 0 {
+		values := make([]int, len(stats.Days))
+		return r.statsGraphClass(claim, statsGraphShapeStackedBar, statsDaysX(stats.Days), []statsGraphValueSeries{{
+			Key: string(domain.ChannelMemberSourceOther), Label: "Other", Values: values,
+		}})
+	}
+	series := make([]statsGraphValueSeries, 0, len(order))
+	for _, source := range order {
+		values := make([]int, 0, len(stats.Days))
+		for _, day := range stats.Days {
+			count := 0
+			for _, item := range day.NewSources {
+				if domain.NormalizeChannelMemberSource(item.Source) == source {
+					count += item.Count
+				}
+			}
+			values = append(values, count)
+		}
+		series = append(series, statsGraphValueSeries{
+			Key: string(source), Label: statsMemberSourceLabel(source), Values: values,
+		})
+	}
+	return r.statsGraphClass(claim, statsGraphShapeStackedBar, statsDaysX(stats.Days), series)
+}
+
+func statsMemberSourceLabel(source domain.ChannelMemberSource) string {
+	switch source {
+	case domain.ChannelMemberSourceSearch:
+		return "Search"
+	case domain.ChannelMemberSourceInviteLink:
+		return "Invite link"
+	case domain.ChannelMemberSourceJoinRequest:
+		return "Join request"
+	case domain.ChannelMemberSourceAdminAdd:
+		return "Admin add"
+	case domain.ChannelMemberSourceImport:
+		return "Import"
+	case domain.ChannelMemberSourceOther:
+		return "Other"
+	default:
+		return "Unknown"
+	}
+}
+
 func (r *Router) statsLanguagesGraph(claim statsGraphTokenClaim, stats domain.ChannelStats) tg.StatsGraphClass {
 	labels := make([]string, 0, len(stats.Languages))
 	values := make([]int, 0, len(stats.Languages))
@@ -948,6 +1007,8 @@ func (r *Router) broadcastGraph(claim statsGraphTokenClaim, stats domain.Channel
 		return r.statsStoryInteractionsGraph(claim, stats)
 	case "story_reactions_by_emotion":
 		return r.statsStoryReactionEmotionGraph(claim, stats.Days)
+	case "followers_by_source":
+		return r.statsNewMembersBySourceGraph(claim, stats)
 	case "languages":
 		return r.statsLanguagesGraph(claim, stats)
 	default:
@@ -1007,7 +1068,7 @@ func (r *Router) tgBroadcastStats(viewerUserID int64, dark bool, stats domain.Ch
 		InteractionsGraph:            r.broadcastGraph(claim.withGraph("interactions"), stats),
 		IvInteractionsGraph:          statsGraphUnavailable(),
 		ViewsBySourceGraph:           statsGraphUnavailable(),
-		NewFollowersBySourceGraph:    statsGraphUnavailable(),
+		NewFollowersBySourceGraph:    r.broadcastGraph(claim.withGraph("followers_by_source"), stats),
 		LanguagesGraph:               r.broadcastGraph(claim.withGraph("languages"), stats),
 		ReactionsByEmotionGraph:      r.broadcastGraph(claim.withGraph("reactions_by_emotion"), stats),
 		StoryInteractionsGraph:       r.broadcastGraph(claim.withGraph("story_interactions"), stats),
@@ -1034,6 +1095,8 @@ func (r *Router) megagroupGraph(claim statsGraphTokenClaim, stats domain.Channel
 		return r.statsTopHoursGraph(claim, stats.Period, "Messages", stats.TopHours)
 	case "weekdays":
 		return r.statsWeekdaysGraph(claim, stats.Period, stats.Weekdays)
+	case "members_by_source":
+		return r.statsNewMembersBySourceGraph(claim, stats)
 	case "languages":
 		return r.statsLanguagesGraph(claim, stats)
 	default:
@@ -1078,7 +1141,7 @@ func (r *Router) tgMegagroupStats(ctx context.Context, viewerUserID int64, dark 
 		Posters:                 tgStatsValue(stats.Posters),
 		GrowthGraph:             r.megagroupGraph(claim.withGraph("growth"), stats),
 		MembersGraph:            r.megagroupGraph(claim.withGraph("members"), stats),
-		NewMembersBySourceGraph: statsGraphUnavailable(),
+		NewMembersBySourceGraph: r.megagroupGraph(claim.withGraph("members_by_source"), stats),
 		LanguagesGraph:          r.megagroupGraph(claim.withGraph("languages"), stats),
 		MessagesGraph:           r.megagroupGraph(claim.withGraph("messages"), stats),
 		ActionsGraph:            r.megagroupGraph(claim.withGraph("actions"), stats),

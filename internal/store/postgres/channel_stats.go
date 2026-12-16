@@ -68,6 +68,41 @@ WHERE channel_id = $1
 	}
 	memberRows.Close()
 
+	sourceCountsByDay := make([]map[domain.ChannelMemberSource]int, len(days))
+	sourceRows, err := s.db.Query(ctx, `
+SELECT (event_date / 86400) * 86400 AS day, source_kind, count(*)::int
+FROM channel_member_events
+WHERE channel_id = $1
+  AND event_type = 'join'
+  AND event_date >= $2
+  AND event_date < $3
+GROUP BY day, source_kind`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
+	if err != nil {
+		return domain.ChannelStats{}, fmt.Errorf("query channel stats join sources: %w", err)
+	}
+	for sourceRows.Next() {
+		var date, count int
+		var source string
+		if err := sourceRows.Scan(&date, &source, &count); err != nil {
+			sourceRows.Close()
+			return domain.ChannelStats{}, err
+		}
+		if i, ok := dayIndex[date]; ok {
+			if sourceCountsByDay[i] == nil {
+				sourceCountsByDay[i] = make(map[domain.ChannelMemberSource]int)
+			}
+			sourceCountsByDay[i][domain.NormalizeChannelMemberSource(domain.ChannelMemberSource(source))] += count
+		}
+	}
+	if err := sourceRows.Err(); err != nil {
+		sourceRows.Close()
+		return domain.ChannelStats{}, err
+	}
+	sourceRows.Close()
+	for i := range days {
+		days[i].NewSources = domain.BuildChannelStatsSources(sourceCountsByDay[i])
+	}
+
 	languageRows, err := s.db.Query(ctx, `
 SELECT COALESCE(u.language_code, ''), count(*)::int
 FROM channel_members m

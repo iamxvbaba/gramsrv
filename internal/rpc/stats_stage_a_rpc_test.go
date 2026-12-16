@@ -313,7 +313,11 @@ func TestStatsBroadcastStageAFieldsStoryNotifyDarkAndZoom(t *testing.T) {
 	requireUnavailableGraph(t, "MuteGraph", broadcast.MuteGraph)
 	requireUnavailableGraph(t, "IvInteractionsGraph", broadcast.IvInteractionsGraph)
 	requireUnavailableGraph(t, "ViewsBySourceGraph", broadcast.ViewsBySourceGraph)
-	requireUnavailableGraph(t, "NewFollowersBySourceGraph", broadcast.NewFollowersBySourceGraph)
+	followersBySource := decodeStatsGraph(t, broadcast.NewFollowersBySourceGraph)
+	if !followersBySource.Stacked || followersBySource.Types["y0"] != "bar" ||
+		sumStatsValues(statsGraphColumnByLabel(t, followersBySource, "Other")) != 0 {
+		t.Fatalf("followers-by-source graph = %+v, want empty stacked bar", followersBySource)
+	}
 
 	// Zoom token round-trip, zoom, tamper, expiry, and ownership denial.
 	graph, ok := broadcast.InteractionsGraph.(*tg.StatsGraph)
@@ -509,7 +513,13 @@ func TestStatsMegagroupStageAMessagesActionsAdminsInvitersHoursUsers(t *testing.
 	if values := statsGraphColumnByLabel(t, languages, "Followers"); len(values) != 1 || values[0] != 2 {
 		t.Fatalf("megagroup language counts = %v, want [2] for active owner+member", values)
 	}
-	requireUnavailableGraph(t, "NewMembersBySourceGraph", stats.NewMembersBySourceGraph)
+	membersBySource := decodeStatsGraph(t, stats.NewMembersBySourceGraph)
+	if !membersBySource.Stacked || membersBySource.Types["y0"] != "bar" {
+		t.Fatalf("megagroup new-members-by-source graph = %+v", membersBySource)
+	}
+	if got := sumStatsValues(statsGraphColumnByLabel(t, membersBySource, "Admin add")); got != 1 {
+		t.Fatalf("megagroup admin-add source count = %d, want 1", got)
+	}
 }
 
 func TestStatsMessageEmotionBucketsAndPollSeries(t *testing.T) {

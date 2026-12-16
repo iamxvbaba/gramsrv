@@ -79,6 +79,9 @@ func (s *ChannelStore) InviteToChannel(_ context.Context, channelID, inviterUser
 			Participant: ptrChannelMember(member),
 		})
 	}
+	for _, member := range members {
+		s.appendChannelMemberJoinLocked(channelID, member.UserID, date, domain.ChannelMemberSourceAdminAdd, inviterUserID, "")
+	}
 	if restoredKicked > 0 {
 		channel.KickedCount = maxInt(channel.KickedCount-restoredKicked, 0)
 	}
@@ -748,6 +751,11 @@ func (s *ChannelStore) approveInviteImporterLocked(channel domain.Channel, invit
 		s.members[channelID] = make(map[int64]domain.ChannelMember)
 	}
 	s.members[channelID][userID] = member
+	source := domain.ChannelMemberSourceInviteLink
+	if invite.InviteID == 0 {
+		source = domain.ChannelMemberSourceJoinRequest
+	}
+	s.appendChannelMemberJoinLocked(channelID, userID, date, source, inviterID, invite.Hash)
 	s.appendChannelAdminLogLocked(domain.ChannelAdminLogEvent{
 		ChannelID: channelID,
 		UserID:    userID,

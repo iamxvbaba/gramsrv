@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -296,6 +298,105 @@ func TestChannelStatsPostgresStageAMegagroupActionsKindsHours(t *testing.T) {
 	}
 	if weekdayTotal != 3 {
 		t.Fatalf("weekday total = %d, want 3 (%v)", weekdayTotal, stats.Weekdays)
+	}
+}
+
+func TestChannelStatsPostgresJoinSources(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	suffix := randomSuffix(t)
+	users := NewUserStore(pool)
+	userIDs := make([]int64, 0, 5)
+	createUser := func(label string, accessHash int64, offset int) domain.User {
+		t.Helper()
+		user, err := users.Create(ctx, domain.User{
+			AccessHash: accessHash,
+			Phone:      fmt.Sprintf("+1899%s%02d", suffix, offset),
+			FirstName:  label,
+		})
+		if err != nil {
+			t.Fatalf("create %s: %v", label, err)
+		}
+		userIDs = append(userIDs, user.ID)
+		return user
+	}
+	owner := createUser("SourceOwner", 99501, 1)
+	added := createUser("SourceAdminAdd", 99502, 2)
+	searcher := createUser("SourceSearch", 99503, 3)
+	invited := createUser("SourceInvite", 99504, 4)
+	requester := createUser("SourceRequest", 99505, 5)
+	channels := NewChannelStore(pool)
+	channelIDs := make([]int64, 0, 1)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM channels WHERE id = ANY($1::bigint[])`, channelIDs)
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = ANY($1::bigint[])`, userIDs)
+	})
+	period := domain.StatsPeriod{MinDate: 1_700_006_400, MaxDate: 1_700_006_400 + 7*86400}
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner.ID, Title: "PG join sources " + suffix, Megagroup: true, Date: period.MinDate - 100,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channelIDs = append(channelIDs, created.Channel.ID)
+	if _, err := channels.UpdateUsername(ctx, domain.UpdateChannelUsernameRequest{
+		UserID: owner.ID, ChannelID: created.Channel.ID, Username: "pgjs" + suffix,
+	}); err != nil {
+		t.Fatalf("make channel public: %v", err)
+	}
+	adminDay := period.MinDate + 100
+	if _, err := channels.InviteToChannel(ctx, created.Channel.ID, owner.ID, []int64{added.ID}, adminDay); err != nil {
+		t.Fatalf("admin add: %v", err)
+	}
+	searchDay := period.MinDate + 86400 + 100
+	if _, err := channels.JoinChannel(ctx, created.Channel.ID, searcher.ID, searchDay); err != nil {
+		t.Fatalf("public search join: %v", err)
+	}
+	invite, err := channels.ExportInvite(ctx, domain.ExportChannelInviteRequest{
+		UserID: owner.ID, ChannelID: created.Channel.ID, Date: period.MinDate + 2*86400 + 50,
+	})
+	if err != nil {
+		t.Fatalf("export invite: %v", err)
+	}
+	inviteDay := period.MinDate + 2*86400 + 100
+	if _, err := channels.ImportInvite(ctx, domain.ImportChannelInviteRequest{
+		UserID: invited.ID, Hash: invite.Invite.Hash, Date: inviteDay,
+	}); err != nil {
+		t.Fatalf("invite link join: %v", err)
+	}
+	if _, err := channels.SetJoinRequest(ctx, owner.ID, created.Channel.ID, true); err != nil {
+		t.Fatalf("enable join request: %v", err)
+	}
+	if _, err := channels.JoinChannel(ctx, created.Channel.ID, requester.ID, period.MinDate+3*86400+50); !errors.Is(err, domain.ErrInviteRequestSent) {
+		t.Fatalf("join request err = %v, want ErrInviteRequestSent", err)
+	}
+	requestDay := period.MinDate + 3*86400 + 100
+	if _, err := channels.HideChatJoinRequest(ctx, domain.HideChannelJoinRequestRequest{
+		UserID: owner.ID, ChannelID: created.Channel.ID, TargetUserID: requester.ID, Approved: true, Date: requestDay,
+	}); err != nil {
+		t.Fatalf("approve join request: %v", err)
+	}
+	stats, err := channels.GetChannelStats(ctx, domain.ChannelStatsRequest{
+		ViewerUserID: owner.ID, ChannelID: created.Channel.ID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("get stats: %v", err)
+	}
+	dayMap := make(map[int]domain.ChannelStatsDay, len(stats.Days))
+	for _, day := range stats.Days {
+		dayMap[day.Date] = day
+	}
+	want := map[int]domain.ChannelStatsSourceCount{
+		pgStatsDay(adminDay):   {Source: domain.ChannelMemberSourceAdminAdd, Count: 1},
+		pgStatsDay(searchDay):  {Source: domain.ChannelMemberSourceSearch, Count: 1},
+		pgStatsDay(inviteDay):  {Source: domain.ChannelMemberSourceInviteLink, Count: 1},
+		pgStatsDay(requestDay): {Source: domain.ChannelMemberSourceJoinRequest, Count: 1},
+	}
+	for day, expected := range want {
+		got := dayMap[day].NewSources
+		if len(got) != 1 || got[0] != expected {
+			t.Fatalf("day %d new sources = %+v, want [%+v]", day, got, expected)
+		}
 	}
 }
 

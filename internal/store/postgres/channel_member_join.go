@@ -77,6 +77,9 @@ func (s *ChannelStore) JoinChannel(ctx context.Context, channelID, userID int64,
 	if err := upsertChannelMemberTx(ctx, tx, channel, member); err != nil {
 		return domain.CreateChannelResult{}, err
 	}
+	if err := insertChannelMemberJoinEventTx(ctx, tx, channelID, userID, date, domain.ChannelMemberSourceSearch, 0, ""); err != nil {
+		return domain.CreateChannelResult{}, err
+	}
 	// On re-join (including the first time), return the purely prehistory-sourced read boundary: the upsert is GREATEST, so without an explicit
 	// lowering, a member who "joined while history was hidden" would never see old messages even after the channel later disables hidden history.
 	if err := resetPrehistoryBoundaryTx(ctx, tx, channel, userID); err != nil {

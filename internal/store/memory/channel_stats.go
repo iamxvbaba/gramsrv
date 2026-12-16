@@ -51,6 +51,21 @@ func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStat
 			days[i].NewMembers++
 		}
 	}
+	sourceCountsByDay := make([]map[domain.ChannelMemberSource]int, len(days))
+	for _, event := range s.memberEvents[req.ChannelID] {
+		if event.Type != domain.ChannelMemberEventJoin || event.Date < req.Period.MinDate || event.Date >= req.Period.MaxDate {
+			continue
+		}
+		if i, ok := dayIndex[memoryStatsDay(event.Date)]; ok {
+			if sourceCountsByDay[i] == nil {
+				sourceCountsByDay[i] = make(map[domain.ChannelMemberSource]int)
+			}
+			sourceCountsByDay[i][domain.NormalizeChannelMemberSource(event.Source)]++
+		}
+	}
+	for i := range days {
+		days[i].NewSources = domain.BuildChannelStatsSources(sourceCountsByDay[i])
+	}
 	for i := range days {
 		at := days[i].Date + 86400 - 1
 		if at >= req.Period.MaxDate {

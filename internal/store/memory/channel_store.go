@@ -103,6 +103,7 @@ type ChannelStore struct {
 	// discovery bounded without scanning messages.
 	historyClearDates      map[int64]map[int64]int
 	adminLogs              map[int64][]domain.ChannelAdminLogEvent
+	memberEvents           map[int64][]domain.ChannelMemberEvent
 	invites                map[string]domain.ChannelInvite
 	importers              map[int64]map[int64]domain.ChannelInviteImporter
 	msgSeq                 map[int64]int
@@ -193,6 +194,7 @@ func NewChannelStore() *ChannelStore {
 		retention:              make(map[int64]domain.ChannelUpdateRetentionCheckpoint),
 		historyClearDates:      make(map[int64]map[int64]int),
 		adminLogs:              make(map[int64][]domain.ChannelAdminLogEvent),
+		memberEvents:           make(map[int64][]domain.ChannelMemberEvent),
 		invites:                make(map[string]domain.ChannelInvite),
 		importers:              make(map[int64]map[int64]domain.ChannelInviteImporter),
 		msgSeq:                 make(map[int64]int),

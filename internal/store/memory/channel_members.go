@@ -185,6 +185,7 @@ func (s *ChannelStore) JoinChannel(_ context.Context, channelID, userID int64, d
 	}
 	s.members[channelID][userID] = member
 	s.channels[channelID] = channel
+	s.appendChannelMemberJoinLocked(channelID, userID, date, domain.ChannelMemberSourceSearch, 0, "")
 	s.appendChannelAdminLogLocked(domain.ChannelAdminLogEvent{
 		ChannelID: channelID,
 		UserID:    userID,

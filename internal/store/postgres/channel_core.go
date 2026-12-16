@@ -163,6 +163,17 @@ func (s *ChannelStore) CreateChannel(ctx context.Context, req domain.CreateChann
 			return domain.CreateChannelResult{}, err
 		}
 	}
+	if err := insertChannelMemberJoinEventTx(ctx, tx, channelID, req.CreatorUserID, date, domain.ChannelMemberSourceOther, 0, ""); err != nil {
+		return domain.CreateChannelResult{}, err
+	}
+	for _, member := range members {
+		if member.UserID == req.CreatorUserID {
+			continue
+		}
+		if err := insertChannelMemberJoinEventTx(ctx, tx, channelID, member.UserID, date, domain.ChannelMemberSourceAdminAdd, req.CreatorUserID, ""); err != nil {
+			return domain.CreateChannelResult{}, err
+		}
+	}
 	if err := insertChannelMessageTx(ctx, tx, msg); err != nil {
 		return domain.CreateChannelResult{}, err
 	}
