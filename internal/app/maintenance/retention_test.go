@@ -331,6 +331,87 @@ func TestRetentionWorkerReclaimsExpiredStatsGraphCache(t *testing.T) {
 	}
 }
 
+type fakeStatsRollupRetention struct {
+	rollupCalls  int
+	rollupBefore int
+	rollupLimit  int
+	leaseCalls   int
+	leaseNow     int
+	leaseLimit   int
+}
+
+func (f *fakeStatsRollupRetention) DeleteExpiredChannelStatsRollups(_ context.Context, beforeDay int, limit int) (int, error) {
+	f.rollupCalls++
+	f.rollupBefore = beforeDay
+	f.rollupLimit = limit
+	return 4, nil
+}
+
+func (f *fakeStatsRollupRetention) DeleteExpiredChannelStatsRollupLeases(_ context.Context, now int, limit int) (int, error) {
+	f.leaseCalls++
+	f.leaseNow = now
+	f.leaseLimit = limit
+	return 2, nil
+}
+
+type fakePollVoteEventRetention struct {
+	calls  int
+	before int
+	limit  int
+}
+
+func (f *fakePollVoteEventRetention) DeleteExpiredPollVoteEvents(_ context.Context, before int, limit int) (int, error) {
+	f.calls++
+	f.before = before
+	f.limit = limit
+	return 8, nil
+}
+
+func TestRetentionWorkerReclaimsExpiredStatsHistoryAndLeases(t *testing.T) {
+	const (
+		retention = 90 * 24 * time.Hour
+		batch     = 73
+	)
+	rollups := &fakeStatsRollupRetention{}
+	polls := &fakePollVoteEventRetention{}
+	w := NewRetentionWorker(&fakeOutboxRetention{}, nil, zap.NewNop(), time.Hour, time.Hour, batch).
+		WithStatsRetention(rollups, polls, retention)
+	before := time.Now()
+	w.runRetentionOnce(context.Background())
+	after := time.Now()
+	if rollups.rollupCalls != 1 || rollups.rollupLimit != batch ||
+		rollups.leaseCalls != 1 || rollups.leaseLimit != batch ||
+		polls.calls != 1 || polls.limit != batch {
+		t.Fatalf("stats retention calls rollup=%d lease=%d poll=%d limits=%d/%d/%d",
+			rollups.rollupCalls, rollups.leaseCalls, polls.calls,
+			rollups.rollupLimit, rollups.leaseLimit, polls.limit)
+	}
+	earliest := int(before.Add(-retention).Unix()) - 1
+	latest := int(after.Add(-retention).Unix()) + 1
+	if rollups.rollupBefore < earliest || rollups.rollupBefore > latest ||
+		polls.before < earliest || polls.before > latest {
+		t.Fatalf("stats cutoffs rollup=%d poll=%d, want around %d", rollups.rollupBefore, polls.before, int(after.Add(-retention).Unix()))
+	}
+	if rollups.leaseNow < int(before.Unix())-1 || rollups.leaseNow > int(after.Unix())+1 {
+		t.Fatalf("lease cleanup now = %d, want within [%d,%d]", rollups.leaseNow, int(before.Unix()), int(after.Unix()))
+	}
+}
+
+func TestRetentionWorkerStatsRetentionDefaultsTo90Days(t *testing.T) {
+	rollups := &fakeStatsRollupRetention{}
+	polls := &fakePollVoteEventRetention{}
+	w := NewRetentionWorker(&fakeOutboxRetention{}, nil, zap.NewNop(), time.Hour, time.Hour, 10).
+		WithStatsRetention(rollups, polls, 0)
+	if w.statsRetention != 90*24*time.Hour {
+		t.Fatalf("default stats retention = %v, want 90d", w.statsRetention)
+	}
+	w.runRetentionOnce(context.Background())
+	if rollups.rollupCalls != 1 || rollups.leaseCalls != 1 || polls.calls != 1 {
+		t.Fatalf("stats retention calls = rollup %d lease %d poll %d, want 1/1/1",
+			rollups.rollupCalls, rollups.leaseCalls, polls.calls)
+	}
+}
+
 type fakeOrphanAuthKeyRetention struct {
 	calls     int
 	olderThan time.Duration

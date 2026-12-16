@@ -9,7 +9,10 @@ import (
 	"telesrv/internal/store"
 )
 
-var _ store.ChannelStatsRollupStore = (*ChannelStore)(nil)
+var (
+	_ store.ChannelStatsRollupStore          = (*ChannelStore)(nil)
+	_ store.ChannelStatsRollupRetentionStore = (*ChannelStore)(nil)
+)
 
 // RefreshChannelStatsRollups materializes complete UTC-day snapshots for one
 // channel under a database lease. It computes each day directly (without
@@ -133,6 +136,48 @@ LIMIT $2`, afterID, limit)
 		return nil, fmt.Errorf("iterate channel stats rollup channels: %w", err)
 	}
 	return out, nil
+}
+
+func (s *ChannelStore) DeleteExpiredChannelStatsRollups(ctx context.Context, beforeDay int, limit int) (int, error) {
+	if s == nil || s.db == nil || limit <= 0 {
+		return 0, nil
+	}
+	tag, err := s.db.Exec(ctx, `
+WITH expired AS (
+    SELECT channel_id, day
+    FROM channel_stats_daily
+    WHERE day < $1
+    ORDER BY day, channel_id
+    LIMIT $2
+)
+DELETE FROM channel_stats_daily r
+USING expired e
+WHERE r.channel_id = e.channel_id AND r.day = e.day`, beforeDay, limit)
+	if err != nil {
+		return 0, fmt.Errorf("delete expired channel stats rollups: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+func (s *ChannelStore) DeleteExpiredChannelStatsRollupLeases(ctx context.Context, now int, limit int) (int, error) {
+	if s == nil || s.db == nil || limit <= 0 {
+		return 0, nil
+	}
+	tag, err := s.db.Exec(ctx, `
+WITH expired AS (
+    SELECT lease_key
+    FROM channel_stats_rollup_leases
+    WHERE expires_at <= $1
+    ORDER BY expires_at, lease_key
+    LIMIT $2
+)
+DELETE FROM channel_stats_rollup_leases l
+USING expired e
+WHERE l.lease_key = e.lease_key`, int64(now), limit)
+	if err != nil {
+		return 0, fmt.Errorf("delete expired channel stats rollup leases: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
 }
 
 func (s *ChannelStore) acquirePGStatsRollupLease(ctx context.Context, key, owner string, now, ttl int) (bool, error) {

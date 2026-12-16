@@ -144,6 +144,111 @@ ON CONFLICT (channel_id, day) DO UPDATE SET rollup = EXCLUDED.rollup`,
 	}
 }
 
+func TestStatsRetentionPostgresRollupsLeasesAndPollEvents(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	suffix := randomSuffix(t)
+	base := 1_600_000_000 - 1_600_000_000%86400
+	oldDay := base
+	recentDay := base + 86400
+	cutoff := oldDay + 1000
+	users := NewUserStore(pool)
+	owner, err := users.Create(ctx, domain.User{AccessHash: 99751, Phone: "+1888" + suffix + "57", FirstName: "StatsRetentionOwner"})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	channels := NewChannelStore(pool)
+	channelIDs := make([]int64, 0, 1)
+	leasePrefix := "stats_retention_test_" + suffix
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM channel_stats_rollup_leases WHERE lease_key LIKE $1`, leasePrefix+"%")
+		_, _ = pool.Exec(ctx, `DELETE FROM channels WHERE id = ANY($1::bigint[])`, channelIDs)
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = $1`, owner.ID)
+	})
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner.ID, Title: "PG stats retention " + suffix, Broadcast: true, Date: base - 100,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channelID := created.Channel.ID
+	channelIDs = append(channelIDs, channelID)
+	if _, err := pool.Exec(ctx, `
+INSERT INTO channel_stats_daily (channel_id, day, rollup, updated_at)
+VALUES ($1, $2, '{}'::jsonb, now()), ($1, $3, '{}'::jsonb, now())`, channelID, oldDay, recentDay); err != nil {
+		t.Fatalf("seed rollups: %v", err)
+	}
+	expiredKey := leasePrefix + ":expired"
+	activeKey := leasePrefix + ":active"
+	if _, err := pool.Exec(ctx, `
+INSERT INTO channel_stats_rollup_leases (lease_key, owner, expires_at)
+VALUES ($1, $3, 100), ($2, $3, 1000)`, expiredKey, activeKey, leasePrefix); err != nil {
+		t.Fatalf("seed leases: %v", err)
+	}
+	if _, err := channels.DeleteExpiredChannelStatsRollups(ctx, cutoff, 100); err != nil {
+		t.Fatalf("delete expired rollups: %v", err)
+	}
+	var oldRows, recentRows int
+	if err := pool.QueryRow(ctx, `
+SELECT count(*) FILTER (WHERE day = $2)::int, count(*) FILTER (WHERE day = $3)::int
+FROM channel_stats_daily WHERE channel_id = $1`, channelID, oldDay, recentDay).Scan(&oldRows, &recentRows); err != nil {
+		t.Fatalf("count retained rollups: %v", err)
+	}
+	if oldRows != 0 || recentRows != 1 {
+		t.Fatalf("retained rollups old/recent = %d/%d, want 0/1", oldRows, recentRows)
+	}
+	leases, err := channels.DeleteExpiredChannelStatsRollupLeases(ctx, 500, 100)
+	if err != nil || leases < 1 {
+		t.Fatalf("delete expired leases = %d/%v, want at least 1", leases, err)
+	}
+	if err := pool.QueryRow(ctx, `
+SELECT count(*) FILTER (WHERE lease_key = $1)::int, count(*) FILTER (WHERE lease_key = $2)::int
+FROM channel_stats_rollup_leases`, expiredKey, activeKey).Scan(&oldRows, &recentRows); err != nil {
+		t.Fatalf("count retained leases: %v", err)
+	}
+	if oldRows != 0 || recentRows != 1 {
+		t.Fatalf("retained leases expired/active = %d/%d, want 0/1", oldRows, recentRows)
+	}
+
+	pollID := int64(base + 777)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM polls WHERE poll_id = $1`, pollID)
+	})
+	polls := NewPollStore(pool)
+	def := domain.PollDefinition{
+		ID: pollID, CreatorUserID: owner.ID,
+		Options: [][]byte{[]byte("a"), []byte("b")},
+	}
+	if err := polls.CreatePoll(ctx, def); err != nil {
+		t.Fatalf("create poll: %v", err)
+	}
+	if err := applyPollVote(ctx, pool, def, 990001, [][]byte{[]byte("a")}, cutoff-100); err != nil {
+		t.Fatalf("old poll vote: %v", err)
+	}
+	if err := applyPollVote(ctx, pool, def, 990002, [][]byte{[]byte("b")}, cutoff+100); err != nil {
+		t.Fatalf("recent poll vote: %v", err)
+	}
+	if deleted, err := polls.DeleteExpiredPollVoteEvents(ctx, cutoff, 100); err != nil || deleted < 1 {
+		t.Fatalf("delete expired poll vote events = %d/%v, want at least 1", deleted, err)
+	}
+	var voteEvents, oldVoteEvents int
+	if err := pool.QueryRow(ctx, `
+SELECT count(*)::int, count(*) FILTER (WHERE event_date < $2)::int
+FROM poll_vote_events WHERE poll_id = $1`, pollID, cutoff).Scan(&voteEvents, &oldVoteEvents); err != nil {
+		t.Fatalf("count retained poll events: %v", err)
+	}
+	if voteEvents != 1 || oldVoteEvents != 0 {
+		t.Fatalf("retained poll events total/old = %d/%d, want 1/0", voteEvents, oldVoteEvents)
+	}
+	var snapshotVotes int
+	if err := pool.QueryRow(ctx, `SELECT count(*)::int FROM poll_votes WHERE poll_id = $1`, pollID).Scan(&snapshotVotes); err != nil {
+		t.Fatalf("count poll vote snapshots: %v", err)
+	}
+	if snapshotVotes != 2 {
+		t.Fatalf("poll_votes snapshots = %d, want 2 (retention must not delete current poll state)", snapshotVotes)
+	}
+}
+
 func TestChannelStatsRollupsPostgresPeriodAggregatesFastPath(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()

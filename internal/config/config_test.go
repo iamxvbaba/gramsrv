@@ -2080,6 +2080,26 @@ func TestLoadRejectsInvalidAdminRBACConfig(t *testing.T) {
 	}
 }
 
+func TestLoadStatsRetentionBounds(t *testing.T) {
+	disableDefaultConfigFile(t)
+	for _, raw := range []string{"1487h", "8761h"} {
+		t.Run(raw, func(t *testing.T) {
+			t.Setenv("TELESRV_STATS_RETENTION", raw)
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), "TELESRV_STATS_RETENTION") {
+				t.Fatalf("Load(%s) err = %v, want TELESRV_STATS_RETENTION rejection", raw, err)
+			}
+		})
+	}
+	t.Setenv("TELESRV_STATS_RETENTION", "2160h")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load(90d): %v", err)
+	}
+	if cfg.StatsRetention != 90*24*time.Hour {
+		t.Fatalf("StatsRetention = %v, want 90d", cfg.StatsRetention)
+	}
+}
+
 func writeConfigFile(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {

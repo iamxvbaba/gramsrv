@@ -15,3 +15,13 @@ type ChannelStatsRollupStore interface {
 	GetChannelStatsRollups(ctx context.Context, channelID int64, period domain.StatsPeriod) ([]domain.ChannelStatsRollupDay, error)
 	ListChannelStatsRollupChannelIDs(ctx context.Context, afterID int64, limit int) ([]int64, error)
 }
+
+// ChannelStatsRollupRetentionStore reclaims stats-only rollup snapshots older
+// than the configured stats horizon and expired distributed lease rows. Source
+// product tables (membership events, notification history, views, reactions,
+// admin log, stories, and polls themselves) are not pruned here because they
+// also serve live protocol features and baseline snapshots.
+type ChannelStatsRollupRetentionStore interface {
+	DeleteExpiredChannelStatsRollups(ctx context.Context, beforeDay int, limit int) (int, error)
+	DeleteExpiredChannelStatsRollupLeases(ctx context.Context, now int, limit int) (int, error)
+}

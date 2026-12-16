@@ -252,6 +252,7 @@ var parityAccessors = map[string]func(Config) any{
 	"TELESRV_STAR_GIFT_CLAIM_TEST_BOT_TOKEN":             func(c Config) any { return c.StarGiftClaimTestBotToken },
 	"TELESRV_STAR_GIFT_CLAIM_TEST_ENABLE":                func(c Config) any { return c.StarGiftClaimTestEnabled },
 	"TELESRV_STAR_GIFT_CLAIM_TEST_PUBLIC_BASE_URL":       func(c Config) any { return c.StarGiftClaimTestPublicBaseURL },
+	"TELESRV_STATS_RETENTION":                            func(c Config) any { return c.StatsRetention },
 	"TELESRV_STICKER_SEED_MAX_SETS":                      func(c Config) any { return c.StickerSeedMaxSets },
 	"TELESRV_STORAGE_LOW_SPACE_GUARD_ENABLE":             func(c Config) any { return c.StorageLowSpaceGuardEnable },
 	"TELESRV_STORAGE_MAX_TOTAL_BYTES":                    func(c Config) any { return c.StorageMaxTotalBytes },

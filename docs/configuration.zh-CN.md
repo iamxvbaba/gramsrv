@@ -615,6 +615,7 @@ active key。不要手工编辑 manifest 或 PEM，不要在各实例上分别�
 | `TELESRV_ORPHAN_AUTH_KEY_RETENTION` | duration / `24h` | 没有 authorization/temp binding/活跃连接的握手 auth key 最短保留期。 |
 | `TELESRV_RETENTION_INTERVAL` | duration / `1h` | 通用 retention worker 周期。 |
 | `TELESRV_RETENTION_BATCH` | int / `10000` | 单次通用 retention 最大删除行数。 |
+| `TELESRV_STATS_RETENTION` | duration / `2160h` (90d) | 仅统计历史保留期（`62d..365d`）：清理超期的每日频道统计 rollup、过期 rollup 租约和投票事件；产品源表不在此处清理。 |
 
 ## 10. Premium 与 Stars 开发赠送
 

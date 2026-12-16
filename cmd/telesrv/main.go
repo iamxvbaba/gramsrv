@@ -1388,6 +1388,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		WithAuthDeliveryReportRetention(authDeliveryReportStore, 30*24*time.Hour).
 		WithModerationRetention(moderationReportStore).
 		WithStatsGraphCacheRetention(statsGraphCacheStore).
+		WithStatsRetention(channelStore, pollStore, cfg.StatsRetention).
 		WithUserUpdateRetention(updateEventStore).
 		WithChannelUpdateRetention(channelStore).
 		WithOrphanAuthKeyRetention(authKeyStore, activeSessions, cfg.OrphanAuthKeyRetention).

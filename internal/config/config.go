@@ -831,6 +831,10 @@ type Config struct {
 	RetentionInterval time.Duration
 	// RetentionBatch is the maximum number of rows deleted in one retention pass.
 	RetentionBatch int
+	// StatsRetention bounds stats-only history (daily channel rollups, expired
+	// rollup leases, and poll vote events). It must exceed the maximum
+	// current+previous channel stats query window.
+	StatsRetention time.Duration
 	// UploadPartTTL is the retention period for unassembled upload parts.
 	UploadPartTTL time.Duration
 	// UploadPartGCInterval is the run interval of the upload_parts GC worker.
@@ -1640,6 +1644,7 @@ func Load() (Config, error) {
 		OrphanAuthKeyRetention: envDurationOr("TELESRV_ORPHAN_AUTH_KEY_RETENTION", 24*time.Hour),
 		RetentionInterval:      envDurationOr("TELESRV_RETENTION_INTERVAL", time.Hour),
 		RetentionBatch:         envIntOr("TELESRV_RETENTION_BATCH", 10000),
+		StatsRetention:         envDurationOr("TELESRV_STATS_RETENTION", 90*24*time.Hour),
 		UploadPartTTL:          envDurationOr("TELESRV_UPLOAD_PART_TTL", 24*time.Hour),
 		UploadPartGCInterval:   envDurationOr("TELESRV_UPLOAD_PART_GC_INTERVAL", 30*time.Minute),
 		UploadPartGCBatch:      envIntOr("TELESRV_UPLOAD_PART_GC_BATCH", 10000),
@@ -1814,6 +1819,9 @@ func Load() (Config, error) {
 	}
 	if err := validateBlobStorageConfig(cfg); err != nil {
 		return Config{}, err
+	}
+	if cfg.StatsRetention < 62*24*time.Hour || cfg.StatsRetention > 365*24*time.Hour {
+		return Config{}, fmt.Errorf("TELESRV_STATS_RETENTION must be 62d..365d")
 	}
 	switch cfg.FrozenAccountPolicy {
 	case "ban", "readonly":

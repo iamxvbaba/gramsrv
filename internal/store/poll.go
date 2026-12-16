@@ -39,3 +39,10 @@ type PollUnreadVoteStore interface {
 type PollStatsStore interface {
 	GetPollStats(ctx context.Context, req domain.PollStatsRequest) (domain.PollStats, error)
 }
+
+// PollVoteEventRetentionStore reclaims durable poll vote-history rows older
+// than the configured stats horizon. Current poll_votes snapshots and poll
+// definitions are authoritative product state and are never removed here.
+type PollVoteEventRetentionStore interface {
+	DeleteExpiredPollVoteEvents(ctx context.Context, before int, limit int) (int, error)
+}

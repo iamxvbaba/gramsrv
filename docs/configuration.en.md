@@ -668,6 +668,7 @@ The following fallback keys are accepted from the **process environment only**. 
 | `TELESRV_ORPHAN_AUTH_KEY_RETENTION` | duration / `24h` | Minimum retention for handshake-created keys with no authorization/temp binding/active connection. |
 | `TELESRV_RETENTION_INTERVAL` | duration / `1h` | General retention worker interval. |
 | `TELESRV_RETENTION_BATCH` | int / `10000` | Maximum rows deleted by one general retention batch. |
+| `TELESRV_STATS_RETENTION` | duration / `2160h` (90d) | Stats-only history horizon (`62d..365d`): prunes old daily channel stats rollups, expired rollup leases, and poll vote events beyond this age. Product source tables are not pruned here. |
 
 Moderation report/evidence/case/decision/action/appeal rows are durable audit facts and are not removed by the
 general retention worker. The same worker deletes expired sponsored impressions and appeal links in bounded seek

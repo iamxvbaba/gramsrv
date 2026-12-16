@@ -91,6 +91,19 @@ type StatsGraphCacheRetentionStore interface {
 	DeleteExpiredStatsGraphCache(ctx context.Context, now int, limit int) (int, error)
 }
 
+// StatsRollupRetentionStore reclaims stats-only rollup snapshots older than
+// the stats horizon and expired distributed rollup leases.
+type StatsRollupRetentionStore interface {
+	DeleteExpiredChannelStatsRollups(ctx context.Context, beforeDay int, limit int) (int, error)
+	DeleteExpiredChannelStatsRollupLeases(ctx context.Context, now int, limit int) (int, error)
+}
+
+// PollVoteEventRetentionStore reclaims durable poll vote-history rows older
+// than the stats horizon; current poll_votes snapshots are left untouched.
+type PollVoteEventRetentionStore interface {
+	DeleteExpiredPollVoteEvents(ctx context.Context, before int, limit int) (int, error)
+}
+
 // botAPIConfirmedGrace is the deletion grace for confirmed Bot API update rows: rows below
 // the confirmation watermark are no longer read by getUpdates (fromID is always > confirmed);
 // the grace only defends against offset rollback debugging, and the reclamation goal is to
@@ -110,6 +123,9 @@ const (
 	// pushes are compensated by the normal difference path.
 	defaultOutboxPoisonRetention = time.Minute
 	defaultOutboxPoisonInterval  = 15 * time.Second
+	// defaultStatsRetention matches the configuration default and is well past
+	// the maximum current+previous channel stats query window (2*31 days).
+	defaultStatsRetention = 90 * 24 * time.Hour
 )
 
 // RetentionWorker periodically reclaims dead data from storage.
@@ -134,6 +150,9 @@ type RetentionWorker struct {
 	authDeliveryReports         AuthDeliveryReportRetentionStore
 	moderation                  ModerationRetentionStore
 	statsGraphCache             StatsGraphCacheRetentionStore
+	statsRollups                StatsRollupRetentionStore
+	pollVoteEvents              PollVoteEventRetentionStore
+	statsRetention              time.Duration
 	orphanAuthKeys              OrphanAuthKeyRetentionStore
 	activeAuthKeys              ActiveRawAuthKeyProvider
 	activeAuthKeyHeartbeat      ActiveAuthKeyHeartbeatStore
@@ -257,6 +276,19 @@ func (w *RetentionWorker) WithModerationRetention(store ModerationRetentionStore
 // WithStatsGraphCacheRetention reclaims expired async stats graph cache entries.
 func (w *RetentionWorker) WithStatsGraphCacheRetention(store StatsGraphCacheRetentionStore) *RetentionWorker {
 	w.statsGraphCache = store
+	return w
+}
+
+// WithStatsRetention reclaims stats-only history beyond retention: old daily
+// rollups, expired rollup leases (always using now), and poll vote events.
+// Product source tables remain under their owning feature retention rules.
+func (w *RetentionWorker) WithStatsRetention(rollups StatsRollupRetentionStore, polls PollVoteEventRetentionStore, retention time.Duration) *RetentionWorker {
+	if retention <= 0 {
+		retention = defaultStatsRetention
+	}
+	w.statsRollups = rollups
+	w.pollVoteEvents = polls
+	w.statsRetention = retention
 	return w
 }
 
@@ -390,6 +422,32 @@ func (w *RetentionWorker) runRetentionOnce(ctx context.Context) {
 			w.logger.Warn("failed to reclaim expired stats graph cache", zap.Error(err))
 		} else if deleted > 0 {
 			w.logger.Info("reclaimed expired stats graph cache", zap.Int("deleted", deleted))
+		}
+	}
+	if w.statsRollups != nil || w.pollVoteEvents != nil {
+		now := time.Now()
+		cutoff := int(now.Add(-w.statsRetention).Unix())
+		if w.statsRollups != nil {
+			deleted, err := w.statsRollups.DeleteExpiredChannelStatsRollups(ctx, cutoff, w.batch)
+			if err != nil {
+				w.logger.Warn("failed to reclaim expired channel stats rollups", zap.Error(err))
+			} else if deleted > 0 {
+				w.logger.Info("reclaimed expired channel stats rollups", zap.Int("deleted", deleted))
+			}
+			leases, err := w.statsRollups.DeleteExpiredChannelStatsRollupLeases(ctx, int(now.Unix()), w.batch)
+			if err != nil {
+				w.logger.Warn("failed to reclaim expired channel stats rollup leases", zap.Error(err))
+			} else if leases > 0 {
+				w.logger.Info("reclaimed expired channel stats rollup leases", zap.Int("deleted", leases))
+			}
+		}
+		if w.pollVoteEvents != nil {
+			deleted, err := w.pollVoteEvents.DeleteExpiredPollVoteEvents(ctx, cutoff, w.batch)
+			if err != nil {
+				w.logger.Warn("failed to reclaim expired poll vote events", zap.Error(err))
+			} else if deleted > 0 {
+				w.logger.Info("reclaimed expired poll vote events", zap.Int("deleted", deleted))
+			}
 		}
 	}
 	if w.tempKeys != nil {

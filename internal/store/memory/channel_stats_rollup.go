@@ -10,7 +10,10 @@ import (
 	"telesrv/internal/store"
 )
 
-var _ store.ChannelStatsRollupStore = (*ChannelStore)(nil)
+var (
+	_ store.ChannelStatsRollupStore          = (*ChannelStore)(nil)
+	_ store.ChannelStatsRollupRetentionStore = (*ChannelStore)(nil)
+)
 
 // RefreshChannelStatsRollups materializes complete UTC-day snapshots for one
 // channel under an in-memory lease mirroring the PostgreSQL implementation.
@@ -115,6 +118,68 @@ func (s *ChannelStore) GetChannelStatsRollups(_ context.Context, channelID int64
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Day.Date < out[j].Day.Date })
 	return out, nil
+}
+
+func (s *ChannelStore) DeleteExpiredChannelStatsRollups(_ context.Context, beforeDay int, limit int) (int, error) {
+	if s == nil || limit <= 0 {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	channelIDs := make([]int64, 0, len(s.statsRollups))
+	for channelID := range s.statsRollups {
+		channelIDs = append(channelIDs, channelID)
+	}
+	sort.Slice(channelIDs, func(i, j int) bool { return channelIDs[i] < channelIDs[j] })
+	deleted := 0
+	for _, channelID := range channelIDs {
+		byDay := s.statsRollups[channelID]
+		days := make([]int, 0, len(byDay))
+		for day := range byDay {
+			if day < beforeDay {
+				days = append(days, day)
+			}
+		}
+		sort.Ints(days)
+		for _, day := range days {
+			delete(byDay, day)
+			deleted++
+			if deleted >= limit {
+				break
+			}
+		}
+		if len(byDay) == 0 {
+			delete(s.statsRollups, channelID)
+		}
+		if deleted >= limit {
+			break
+		}
+	}
+	return deleted, nil
+}
+
+func (s *ChannelStore) DeleteExpiredChannelStatsRollupLeases(_ context.Context, now int, limit int) (int, error) {
+	if s == nil || limit <= 0 {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	keys := make([]string, 0, len(s.statsRollupLeases))
+	for key, lease := range s.statsRollupLeases {
+		if lease.expires <= now {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	deleted := 0
+	for _, key := range keys {
+		delete(s.statsRollupLeases, key)
+		deleted++
+		if deleted >= limit {
+			break
+		}
+	}
+	return deleted, nil
 }
 
 func (s *ChannelStore) ListChannelStatsRollupChannelIDs(_ context.Context, afterID int64, limit int) ([]int64, error) {

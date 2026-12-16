@@ -5,7 +5,10 @@ import (
 	"fmt"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/store"
 )
+
+var _ store.PollVoteEventRetentionStore = (*PollStore)(nil)
 
 // GetPollStats aggregates durable poll_vote_events by UTC event day. Every
 // accepted non-empty vote submission (including re-votes) counts on its own
@@ -45,4 +48,25 @@ ORDER BY day`, req.PollID, string(domain.PollVoteEventVote), req.Period.MinDate,
 		return domain.PollStats{}, fmt.Errorf("iterate poll stats votes: %w", err)
 	}
 	return domain.PollStats{PollID: req.PollID, Period: req.Period, Days: days}, nil
+}
+
+func (s *PollStore) DeleteExpiredPollVoteEvents(ctx context.Context, before int, limit int) (int, error) {
+	if s == nil || s.db == nil || limit <= 0 {
+		return 0, nil
+	}
+	tag, err := s.db.Exec(ctx, `
+WITH expired AS (
+    SELECT id
+    FROM poll_vote_events
+    WHERE event_date < $1
+    ORDER BY event_date, id
+    LIMIT $2
+)
+DELETE FROM poll_vote_events e
+USING expired x
+WHERE e.id = x.id`, before, limit)
+	if err != nil {
+		return 0, fmt.Errorf("delete expired poll vote events: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
 }

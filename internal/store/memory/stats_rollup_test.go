@@ -95,6 +95,87 @@ func TestChannelStatsRollupsMemoryRefreshLeaseAndOverlay(t *testing.T) {
 	}
 }
 
+func TestChannelStatsRollupRetentionMemory(t *testing.T) {
+	ctx := context.Background()
+	channels := NewChannelStore()
+	channels.statsRollups[1] = map[int]domain.ChannelStatsRollupDay{
+		100: {}, 200: {}, 300: {},
+	}
+	channels.statsRollups[2] = map[int]domain.ChannelStatsRollupDay{
+		100: {}, 250: {},
+	}
+	channels.statsRollupLeases["expired-a"] = memoryStatsRollupLease{owner: "a", expires: 50}
+	channels.statsRollupLeases["expired-b"] = memoryStatsRollupLease{owner: "b", expires: 100}
+	channels.statsRollupLeases["active"] = memoryStatsRollupLease{owner: "c", expires: 101}
+	deleted, err := channels.DeleteExpiredChannelStatsRollups(ctx, 210, 2)
+	if err != nil || deleted != 2 {
+		t.Fatalf("delete expired rollups = %d/%v, want 2", deleted, err)
+	}
+	if _, ok := channels.statsRollups[1][100]; ok {
+		t.Fatal("old rollup day 100 was not deleted")
+	}
+	if _, ok := channels.statsRollups[1][200]; ok {
+		t.Fatal("rollup day 200 below cutoff was not deleted")
+	}
+	if _, ok := channels.statsRollups[1][300]; !ok {
+		t.Fatal("new rollup day 300 was deleted")
+	}
+	deleted, err = channels.DeleteExpiredChannelStatsRollups(ctx, 310, 10)
+	if err != nil || deleted != 3 {
+		t.Fatalf("delete remaining rollups = %d/%v, want 3", deleted, err)
+	}
+	if len(channels.statsRollups) != 0 {
+		t.Fatalf("remaining rollups = %+v, want all expired maps removed", channels.statsRollups)
+	}
+	leases, err := channels.DeleteExpiredChannelStatsRollupLeases(ctx, 100, 1)
+	if err != nil || leases != 1 {
+		t.Fatalf("delete expired leases limit 1 = %d/%v, want 1", leases, err)
+	}
+	if _, ok := channels.statsRollupLeases["expired-a"]; ok {
+		t.Fatal("expired lease-a was not deleted")
+	}
+	if _, ok := channels.statsRollupLeases["expired-b"]; !ok {
+		t.Fatal("second expired lease was deleted despite limit 1")
+	}
+	leases, err = channels.DeleteExpiredChannelStatsRollupLeases(ctx, 100, 10)
+	if err != nil || leases != 1 {
+		t.Fatalf("delete remaining leases = %d/%v, want 1", leases, err)
+	}
+	if _, ok := channels.statsRollupLeases["active"]; !ok {
+		t.Fatal("active lease was deleted")
+	}
+}
+
+func TestPollVoteEventRetentionMemory(t *testing.T) {
+	ctx := context.Background()
+	store := NewPollStore()
+	store.voteEvents[1] = []domain.PollVoteEvent{
+		{UserID: 1, Type: domain.PollVoteEventVote, Date: 100},
+		{UserID: 2, Type: domain.PollVoteEventVote, Date: 150},
+		{UserID: 3, Type: domain.PollVoteEventVote, Date: 250},
+	}
+	store.voteEvents[2] = []domain.PollVoteEvent{
+		{UserID: 4, Type: domain.PollVoteEventVote, Date: 120},
+	}
+	deleted, err := store.DeleteExpiredPollVoteEvents(ctx, 200, 2)
+	if err != nil || deleted != 2 {
+		t.Fatalf("delete expired poll events = %d/%v, want 2", deleted, err)
+	}
+	if len(store.voteEvents[1]) != 1 || store.voteEvents[1][0].Date != 250 {
+		t.Fatalf("poll 1 remaining events = %+v, want only date 250", store.voteEvents[1])
+	}
+	if len(store.voteEvents[2]) != 1 {
+		t.Fatalf("poll 2 events = %+v, want unprocessed event retained after limit", store.voteEvents[2])
+	}
+	deleted, err = store.DeleteExpiredPollVoteEvents(ctx, 200, 10)
+	if err != nil || deleted != 1 {
+		t.Fatalf("delete remaining poll events = %d/%v, want 1", deleted, err)
+	}
+	if len(store.voteEvents[1]) != 1 || store.voteEvents[1][0].Date != 250 || len(store.voteEvents[2]) != 0 {
+		t.Fatalf("remaining poll events = %+v, want only date 250", store.voteEvents)
+	}
+}
+
 func TestChannelStatsRollupPeriodAggregateMemory(t *testing.T) {
 	ctx := context.Background()
 	base := 1_700_006_400
