@@ -603,6 +603,59 @@ func TestServiceRefreshesBaseCacheAfterColorUpdate(t *testing.T) {
 	}
 }
 
+func TestServiceNeverCachesCollectiblePeerColor(t *testing.T) {
+	ctx := context.Background()
+	base := memory.NewUserStore()
+	owner, err := base.Create(ctx, domain.User{AccessHash: 1, Phone: "15550000031", FirstName: "Owner"})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	store := &countingUserStore{UserStore: base}
+	cache := newMemoryBaseUserCache()
+	svc := NewService(store, WithBaseUserCache(cache))
+	collectible := domain.PeerColor{Collectible: domain.CollectiblePeerColor{
+		ID: 77, GiftEmojiID: 1, BackgroundEmojiID: 2, AccentColor: 3, StripeColors: [3]int{4, 5, 6},
+	}}
+	updated, err := svc.UpdateColor(ctx, owner.ID, false, collectible)
+	if err != nil {
+		t.Fatalf("UpdateColor collectible: %v", err)
+	}
+	if updated.Color.Collectible != collectible.Collectible {
+		t.Fatalf("updated color palette = %+v, want %+v", updated.Color.Collectible, collectible.Collectible)
+	}
+	if _, cached := cache.users[owner.ID]; cached {
+		t.Fatal("collectible peer color user was cached")
+	}
+	baseline := store.byIDsCalls
+	if _, found, err := svc.ByID(ctx, owner.ID, owner.ID); err != nil || !found {
+		t.Fatalf("ByID after collectible update found=%v err=%v", found, err)
+	}
+	if store.byIDsCalls != baseline+1 {
+		t.Fatalf("store ByIDs calls = %d, want %d", store.byIDsCalls, baseline+1)
+	}
+
+	// A stale cache entry written by an older build (or another process) must
+	// not mask a lifecycle trigger that cleared the collectible in the store.
+	if _, err := base.UpdateColor(ctx, owner.ID, false, domain.PeerColor{}); err != nil {
+		t.Fatalf("clear base color: %v", err)
+	}
+	stale := updated
+	stale.Color = collectible
+	if err := cache.PutMany(ctx, []domain.User{stale}); err != nil {
+		t.Fatalf("prime stale cache: %v", err)
+	}
+	got, found, err := svc.ByID(ctx, owner.ID, owner.ID)
+	if err != nil || !found {
+		t.Fatalf("ByID with stale cache found=%v err=%v", found, err)
+	}
+	if got.Color.Collectible.ID != 0 {
+		t.Fatalf("stale cached collectible color = %+v, want cleared", got.Color.Collectible)
+	}
+	if store.byIDsCalls != baseline+2 {
+		t.Fatalf("store ByIDs calls after stale cache = %d, want %d", store.byIDsCalls, baseline+2)
+	}
+}
+
 func TestServiceProjectsUsersForViewerContacts(t *testing.T) {
 	ctx := context.Background()
 	userStore := memory.NewUserStore()

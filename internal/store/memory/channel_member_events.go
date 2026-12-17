@@ -52,6 +52,19 @@ func (s *ChannelStore) CompactExpiredChannelMemberEvents(_ context.Context, befo
 		if deleted >= limit {
 			break
 		}
+		if channel, ok := s.channels[channelID]; ok && channel.Deleted {
+			drop := len(events)
+			if remaining := limit - deleted; drop > remaining {
+				drop = remaining
+			}
+			if drop >= len(events) {
+				delete(s.memberEvents, channelID)
+			} else {
+				s.memberEvents[channelID] = events[drop:]
+			}
+			deleted += drop
+			continue
+		}
 		latest := make(map[int64]int)
 		for i, event := range events {
 			if event.Date >= before {

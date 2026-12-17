@@ -19,6 +19,7 @@ type PasswordStore struct {
 	accountSettings                map[int64]domain.AccountSettings
 	notifySettings                 map[notifySettingsKey]domain.PeerNotifySettings
 	notifyEvents                   map[int64][]domain.NotifySettingEvent
+	channelDeleted                 func(int64) bool
 	stickerCollections             map[stickerCollectionKey][]domain.StickerCollectionItem
 	userStickerSets                map[int64]map[int64]domain.UserStickerSet
 	savedMusic                     map[int64][]domain.Document

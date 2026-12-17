@@ -256,7 +256,7 @@ func (s *Service) DiscardUploadedDocument(ctx context.Context, file domain.Uploa
 		if statErr != nil {
 			continue
 		}
-		if !modTime.IsZero() && time.Since(modTime) < orphanPurgeMinAge {
+		if blobObjectFresh(s.blobs, blob.ObjectKey, modTime) {
 			continue
 		}
 		if err := maintenance.DeleteObject(ctx, blob.ObjectKey); err != nil && s.log != nil {

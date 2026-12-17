@@ -86,6 +86,18 @@ func (s *ChannelStore) RefreshChannelStatsRollups(ctx context.Context, req domai
 			InviterActors:        append([]domain.ChannelStatsTopInviter(nil), stats.TopInviters...),
 		}
 		s.mu.Lock()
+		// Revalidate and extend the lease before mutating the rollup so a worker
+		// whose lease was stolen cannot overwrite a newer rollup with stale data.
+		lease, ok := s.statsRollupLeases[key]
+		if !ok || lease.owner != req.Owner {
+			s.mu.Unlock()
+			return domain.ChannelStatsRollupRefreshResult{}, fmt.Errorf("channel stats rollup lease lost")
+		}
+		leaseNow := now + int(time.Since(started).Seconds())
+		if expires := leaseNow + req.LeaseTTL; expires > lease.expires {
+			lease.expires = expires
+			s.statsRollupLeases[key] = lease
+		}
 		if s.statsRollups == nil {
 			s.statsRollups = make(map[int64]map[int]domain.ChannelStatsRollupDay)
 		}
@@ -93,16 +105,6 @@ func (s *ChannelStore) RefreshChannelStatsRollups(ctx context.Context, req domai
 			s.statsRollups[req.ChannelID] = make(map[int]domain.ChannelStatsRollupDay)
 		}
 		s.statsRollups[req.ChannelID][rollup.Day.Date] = domain.CloneChannelStatsRollupDay(rollup)
-		leaseNow := now + int(time.Since(started).Seconds())
-		lease, ok := s.statsRollupLeases[key]
-		if !ok || lease.owner != req.Owner {
-			s.mu.Unlock()
-			return domain.ChannelStatsRollupRefreshResult{}, fmt.Errorf("channel stats rollup lease lost")
-		}
-		if expires := leaseNow + req.LeaseTTL; expires > lease.expires {
-			lease.expires = expires
-			s.statsRollupLeases[key] = lease
-		}
 		s.mu.Unlock()
 		written++
 	}

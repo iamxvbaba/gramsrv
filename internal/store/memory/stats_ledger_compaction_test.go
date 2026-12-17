@@ -49,6 +49,38 @@ func TestChannelMemberEventCompactionPreservesLatestBaseline(t *testing.T) {
 	}
 }
 
+func TestDeletedChannelEventsCompactionMemory(t *testing.T) {
+	ctx := context.Background()
+	channels := NewChannelStore()
+	channels.channels[7] = domain.Channel{ID: 7, Deleted: true}
+	channels.memberEvents[7] = []domain.ChannelMemberEvent{
+		{ChannelID: 7, UserID: 10, Date: 600, Type: domain.ChannelMemberEventJoin},
+	}
+	notify := NewPasswordStore()
+	channels.AttachNotifySettingsStore(notify)
+	notify.notifyEvents[10] = []domain.NotifySettingEvent{
+		{OwnerUserID: 10, Type: domain.NotifySettingEventUpdate, Date: 600,
+			Scope: domain.NotifyScope{Kind: domain.NotifyScopePeer, Peer: domain.Peer{Type: domain.PeerTypeChannel, ID: 7}}},
+		{OwnerUserID: 10, Type: domain.NotifySettingEventUpdate, Date: 600,
+			Scope: domain.NotifyScope{Kind: domain.NotifyScopeBroadcasts}},
+	}
+	deleted, err := channels.CompactExpiredChannelMemberEvents(ctx, 500, 100)
+	if err != nil || deleted != 1 {
+		t.Fatalf("compact deleted channel member events = %d/%v, want 1", deleted, err)
+	}
+	if len(channels.memberEvents[7]) != 0 {
+		t.Fatalf("deleted channel member events = %+v, want none", channels.memberEvents[7])
+	}
+	deleted, err = notify.CompactExpiredNotifySettingEvents(ctx, 500, 100)
+	if err != nil || deleted != 1 {
+		t.Fatalf("compact deleted channel notify events = %d/%v, want 1", deleted, err)
+	}
+	events := notify.notifyEvents[10]
+	if len(events) != 1 || events[0].Scope.Kind != domain.NotifyScopeBroadcasts {
+		t.Fatalf("remaining notify events = %+v, want only broadcast", events)
+	}
+}
+
 func TestNotifySettingEventCompactionPreservesLatestScopeState(t *testing.T) {
 	ctx := context.Background()
 	store := NewPasswordStore()

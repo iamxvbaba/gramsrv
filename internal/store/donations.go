@@ -65,16 +65,16 @@ type DonationStore interface {
 	SetDonationChainCursor(ctx context.Context, chainKey string, block int64) error
 
 	// RecordDonationDeposit inserts a newly observed deposit
-	// (chain_key, tx_hash, log_index) uniquely identifies it, so a watcher
-	// that re-scans a block range it already covered is a no-op: created
-	// is false and the existing row is returned unchanged.
+	// (chain_key, tx_hash, token_symbol, log_index) uniquely identifies it, so
+	// a watcher that re-scans a block range it already covered is a no-op:
+	// created is false and the existing row is returned unchanged.
 	RecordDonationDeposit(ctx context.Context, deposit domain.DonationDeposit) (result domain.DonationDeposit, created bool, err error)
 	// UpdateDonationDepositConfirmations refreshes a pending deposit's
 	// confirmation count as later blocks arrive, advancing it to
 	// DonationDepositConfirmed once it reaches the chain's required depth.
 	// It is a no-op once the deposit has left the pending state (confirmed,
 	// credited or orphaned), so a stale watcher pass can never regress it.
-	UpdateDonationDepositConfirmations(ctx context.Context, chainKey, txHash string, logIndex int, confirmations int) (domain.DonationDeposit, error)
+	UpdateDonationDepositConfirmations(ctx context.Context, chainKey, txHash, tokenSymbol string, logIndex int, confirmations int) (domain.DonationDeposit, error)
 	// PendingDonationDeposits lists deposits still short of the chain's
 	// required confirmation depth, for the watcher to refresh each pass.
 	PendingDonationDeposits(ctx context.Context, chainKey string) ([]domain.DonationDeposit, error)

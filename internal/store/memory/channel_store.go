@@ -185,6 +185,14 @@ func (s *ChannelStore) AttachNotifySettingsStore(notify *PasswordStore) {
 	s.mu.Lock()
 	s.notifyStore = notify
 	s.mu.Unlock()
+	if notify != nil {
+		notify.setDeletedChannelChecker(func(channelID int64) bool {
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			channel, ok := s.channels[channelID]
+			return ok && channel.Deleted
+		})
+	}
 }
 
 // AttachUserStore enables LanguagesGraph aggregation from persisted memory

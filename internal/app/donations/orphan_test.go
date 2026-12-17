@@ -72,7 +72,7 @@ func (s *orphanTestStore) DonationAddressForUser(context.Context, int64) (domain
 	return s.address, true, nil
 }
 
-func (s *orphanTestStore) UpdateDonationDepositConfirmations(_ context.Context, _, txHash string, _ int, confirmations int) (domain.DonationDeposit, error) {
+func (s *orphanTestStore) UpdateDonationDepositConfirmations(_ context.Context, _, txHash, _ string, _ int, confirmations int) (domain.DonationDeposit, error) {
 	if s.updated == nil {
 		s.updated = make(map[string]int)
 	}

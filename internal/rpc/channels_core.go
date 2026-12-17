@@ -188,6 +188,7 @@ func (r *Router) onChannelsGetFullChannel(ctx context.Context, input tg.InputCha
 			return nil, channelInvalidErr(domain.ErrChannelPrivate)
 		}
 		full := cached.full
+		r.applyChannelFullBotCommands(ctx, userID, ref.ID, cached.viewerActive, cached.viewerIsAdmin, &full)
 		if err := r.applyWelcomeMessagesToFullChat(ctx, ref.ID, &full); err != nil {
 			return nil, err
 		}
@@ -251,14 +252,19 @@ func (r *Router) onChannelsGetFullChannel(ctx context.Context, input tg.InputCha
 		defaultSendAsChannelID = def.ID
 	}
 	canChangeInfo := channelMemberCanChangeInfo(view.Self)
+	viewerIsAdmin := channelMemberIsAdmin(view.Self)
+	viewerActive := view.Self.Status == domain.ChannelMemberActive
 	r.channelFullProjectionCache.StoreIfEpoch(userID, view.Channel.ID, channelFullProjection{
 		accessHash:             view.Channel.AccessHash,
 		defaultSendAsChannelID: defaultSendAsChannelID,
 		canChangeInfo:          canChangeInfo,
+		viewerIsAdmin:          viewerIsAdmin,
+		viewerActive:           viewerActive,
 		full:                   *full,
 		chats:                  append([]tg.ChatClass(nil), chats...),
 		userIDs:                userIDs,
 	}, loadEpoch)
+	r.applyChannelFullBotCommands(ctx, userID, view.Channel.ID, viewerActive, viewerIsAdmin, full)
 	r.applyForeignDefaultSendAsToFull(ctx, userID, view, full, &chats)
 	if err := r.applyWelcomeMessagesToFullChat(ctx, view.Channel.ID, full); err != nil {
 		return nil, err

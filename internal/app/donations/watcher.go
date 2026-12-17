@@ -333,7 +333,7 @@ func (s *Service) refreshConfirmationsAndCredit(ctx context.Context, client depo
 			continue
 		}
 		confirmations := int(int64(latest) - d.BlockNumber + 1)
-		if _, err := s.store.UpdateDonationDepositConfirmations(ctx, chain.Key, d.TxHash, d.LogIndex, confirmations); err != nil {
+		if _, err := s.store.UpdateDonationDepositConfirmations(ctx, chain.Key, d.TxHash, d.TokenSymbol, d.LogIndex, confirmations); err != nil {
 			return err
 		}
 	}

@@ -905,7 +905,7 @@ func (s *Service) loadBaseUsersByIDs(ctx context.Context, userIDs []int64) ([]do
 	if s.cache != nil {
 		if cached, err := s.cache.GetByIDs(ctx, ids); err == nil && len(cached) > 0 {
 			for id, u := range cached {
-				if u.ID != 0 && u.EmojiStatusCollectible.Empty() {
+				if u.ID != 0 && userCacheable(u) {
 					loaded[id] = u
 				}
 			}
@@ -949,16 +949,26 @@ func (s *Service) refreshCachedUsers(ctx context.Context, users ...domain.User) 
 	s.putCachedUsers(ctx, users...)
 }
 
+// userCacheable reports whether a base user snapshot can safely be cached.
+// Collectible emoji statuses and collectible peer colors are snapshots of an
+// owned unique gift; the star-gift lifecycle trigger clears them in Postgres
+// without going through this service, so caching them would serve stale
+// decorations until expiry.
+func userCacheable(user domain.User) bool {
+	return user.EmojiStatusCollectible.Empty() && user.Color.Collectible.ID == 0
+}
+
 func (s *Service) putCachedUsers(ctx context.Context, users ...domain.User) {
 	if s.cache == nil || len(users) == 0 {
 		return
 	}
 	cacheable := make([]domain.User, 0, len(users))
 	for _, user := range users {
-		// Collectible ownership may change inside the star-gift aggregate. Keep
-		// these uncommon users on the authoritative store path so the database
-		// lifecycle trigger can never be masked by a stale base-user cache entry.
-		if user.ID != 0 && user.EmojiStatusCollectible.Empty() {
+		// Collectible ownership may change inside the star-gift aggregate and
+		// clear either decoration via a database lifecycle trigger. Keep these
+		// uncommon users on the authoritative store path so a trigger update can
+		// never be masked by a stale base-user cache entry.
+		if user.ID != 0 && userCacheable(user) {
 			cacheable = append(cacheable, user)
 		}
 	}

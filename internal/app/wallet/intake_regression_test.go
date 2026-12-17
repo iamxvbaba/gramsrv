@@ -39,6 +39,37 @@ func TestWalletCreationReplayDoesNotAcceptImportChallenge(t *testing.T) {
 		t.Fatalf("import challenge replay as create = %v", err)
 	}
 }
+func TestWalletConsumedRetryRerunsPrepare(t *testing.T) {
+	testenv.RequiresPOSIX(t)
+	dir := t.TempDir()
+	store, err := NewFileStore(filepath.Join(dir, "wallet"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	service := NewService(store, nil, "wallet.test")
+	ctx := context.Background()
+	challenge, err := service.GetProofChallenge(ctx, 42, [8]byte{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	imported := domain.WalletLink{UserID: 42, Address: "imported", PublicKey: bytes.Repeat([]byte{9}, 32)}
+	prepares := 0
+	prepare := func(domain.WalletLink) error {
+		prepares++
+		return nil
+	}
+	if err := store.CommitWalletLink(ctx, challenge, imported, [32]byte{1}, true, time.Now(), prepare); err != nil {
+		t.Fatalf("first commit: %v", err)
+	}
+	if err := store.CommitWalletLink(ctx, challenge, imported, [32]byte{1}, true, time.Now(), prepare); err != nil {
+		t.Fatalf("retry commit: %v", err)
+	}
+	if prepares != 2 {
+		t.Fatalf("prepare calls = %d, want 2 (consumed retry must reconcile)", prepares)
+	}
+}
+
 func TestWalletCustodyKeyRestartAndImportReplacement(t *testing.T) {
 	testenv.RequiresPOSIX(t)
 	dir := t.TempDir()

@@ -193,18 +193,28 @@ func (c *Chain) SendExternal(_ context.Context, msg *tlb.ExternalMessage) error 
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	sender := c.accounts[senderKey]
+	sender, existed := c.accounts[senderKey]
 	if sender == nil {
 		sender = &account{}
 		c.accounts[senderKey] = sender
 	}
+	priorSender := *sender
+	rollbackSender := func() {
+		if !existed {
+			delete(c.accounts, senderKey)
+			return
+		}
+		*sender = priorSender
+	}
 	if msg.StateInit != nil && !sender.active {
 		if err := verifyDeploy(msg.StateInit, senderKey); err != nil {
+			rollbackSender()
 			return err
 		}
 		sender.active = true
 	}
 	if sender.active && transfer.Seqno != sender.seqno {
+		rollbackSender()
 		return fmt.Errorf("%w: got %d want %d", ErrSeqnoMismatch, transfer.Seqno, sender.seqno)
 	}
 
@@ -216,13 +226,13 @@ func (c *Chain) SendExternal(_ context.Context, msg *tlb.ExternalMessage) error 
 	if c.staking != nil && c.staking.address != "" && destKey == c.staking.address && transfer.Body != nil {
 		if stakingMsg, ok, err := ton.ParseStakingBody(transfer.Body); err == nil && ok {
 			if sender.balance < c.fee {
+				rollbackSender()
 				return ErrInsufficientBalance
 			}
-			priorBalance, priorSeqno := sender.balance, sender.seqno
 			sender.balance -= c.fee
 			sender.seqno = transfer.Seqno + 1
 			if _, err := c.applyStakingLocked(senderKey, stakingMsg); err != nil {
-				sender.balance, sender.seqno = priorBalance, priorSeqno
+				rollbackSender()
 				return err
 			}
 			hash := ""
@@ -244,6 +254,7 @@ func (c *Chain) SendExternal(_ context.Context, msg *tlb.ExternalMessage) error 
 
 	total := transfer.AmountNanoton + c.fee
 	if sender.balance < total {
+		rollbackSender()
 		return ErrInsufficientBalance
 	}
 	sender.balance -= total

@@ -189,13 +189,16 @@ func (s *FileStore) writePrepared(userID int64, record walletRecord, prepare fun
 	if prepare != nil {
 		if err := prepare(*record.Link); err != nil {
 			// The database side effect failed after the wallet file swap; restore
-			// the previous record so the link and cleared status never diverge.
+			// the previous record atomically so the link and cleared status never
+			// diverge.
+			var restoreErr error
 			if oldErr == nil {
-				if restoreErr := os.WriteFile(dest, oldData, 0600); restoreErr != nil {
-					return errors.Join(err, restoreErr)
-				}
-			} else {
-				_ = os.Remove(dest)
+				restoreErr = writeFileAtomic(s.dir, dest, oldData)
+			} else if removeErr := os.Remove(dest); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+				restoreErr = removeErr
+			}
+			if restoreErr != nil {
+				return errors.Join(err, restoreErr)
 			}
 			return err
 		}
@@ -206,6 +209,35 @@ func (s *FileStore) writePrepared(userID int64, record walletRecord, prepare fun
 	}
 	defer dir.Close()
 	return dir.Sync()
+}
+
+func writeFileAtomic(dir, dest string, data []byte) error {
+	f, err := os.CreateTemp(dir, ".wallet-restore-")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(name, dest); err != nil {
+		return err
+	}
+	dirHandle, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer dirHandle.Close()
+	return dirHandle.Sync()
 }
 
 func (s *FileStore) PutWalletChallenge(ctx context.Context, c domain.WalletChallenge) error {
@@ -267,6 +299,11 @@ func (s *FileStore) CommitWalletLink(ctx context.Context, c domain.WalletChallen
 		if stored.Operation != "import" || !bytes.Equal(stored.RequestHash, hash[:]) || record.Link == nil || !bytes.Equal(record.Link.PublicKey, link.PublicKey) {
 			return domain.ErrWalletProofInvalid
 		}
+		// A retry after a crash between the file swap and its database side
+		// effect must re-run the idempotent prepare hook to reconcile state.
+		if prepare != nil {
+			return prepare(*record.Link)
+		}
 		return nil
 	}
 	if record.Link != nil && !allowReplacement && !bytes.Equal(record.Link.PublicKey, link.PublicKey) {
@@ -319,9 +356,15 @@ func (s *FileStore) CommitWalletCreated(
 	}
 	if stored.Consumed {
 		// Retry of a committed creation: answer with the wallet that won, and
-		// never with the discarded candidate.
+		// never with the discarded candidate. Re-run the idempotent prepare hook
+		// to reconcile a crash between the file swap and the database side effect.
 		if stored.Operation != "create" || record.Link == nil || record.Key == nil || !bytes.Equal(stored.RequestHash, record.Link.PublicKey) {
 			return domain.WalletLink{}, false, domain.ErrWalletProofInvalid
+		}
+		if prepare != nil {
+			if err := prepare(*record.Link); err != nil {
+				return domain.WalletLink{}, false, err
+			}
 		}
 		return *record.Link, true, nil
 	}

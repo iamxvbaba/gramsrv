@@ -89,6 +89,44 @@ func TestOfflineChainRejectsReplayAndInsufficient(t *testing.T) {
 	}
 }
 
+func TestOfflineChainRollsBackDeployOnFailedStakingMessage(t *testing.T) {
+	c := New(ton.NetworkMainnet)
+	_, priv, stateInit, sender, _ := senderAndDest(t)
+	poolHash := make([]byte, 32)
+	for i := range poolHash {
+		poolHash[i] = byte(0x30 + i)
+	}
+	pool := address.NewAddress(0, 0, poolHash)
+	c.SetStakingPoolAddress(pool.String())
+	if err := c.Credit(sender, 1); err != nil {
+		t.Fatalf("credit: %v", err)
+	}
+	senderAddr, _ := ton.ParseAddress(sender)
+	ownerAddr, _ := ton.ParseAddress(sender)
+	stakingBody, err := ton.BuildStakingDepositBody(1, ownerAddr, 100)
+	if err != nil {
+		t.Fatalf("build staking body: %v", err)
+	}
+	transferBody, err := ton.BuildWalletEngineTransferBodyWithBody(pool, 0, stakingBody, 0, 1_900_000_000, 3, false, false)
+	if err != nil {
+		t.Fatalf("build transfer: %v", err)
+	}
+	sig := ed25519.Sign(priv, transferBody.Hash())
+	signed := cell.BeginCell().MustStoreSlice(sig, 512).MustStoreRef(transferBody).EndCell()
+	if err := c.SendExternal(context.Background(), &tlb.ExternalMessage{
+		DstAddr: senderAddr, StateInit: stateInit, Body: signed,
+	}); !errors.Is(err, ton.ErrStakingInsufficient) {
+		t.Fatalf("failed staking send err = %v, want ErrStakingInsufficient", err)
+	}
+	account, err := c.Account(context.Background(), sender)
+	if err != nil || account.Active || account.BalanceNanoton != 1 {
+		t.Fatalf("account after failed deploy = %+v/%v, want inactive balance 1", account, err)
+	}
+	if seqno, _ := c.Seqno(context.Background(), sender); seqno != 0 {
+		t.Fatalf("seqno after failed deploy = %d, want 0", seqno)
+	}
+}
+
 func TestOfflineChainRejectsWrongDeploy(t *testing.T) {
 	c := New(ton.NetworkMainnet)
 	_, priv, _, sender, dest := senderAndDest(t)

@@ -88,15 +88,9 @@ WHERE lease_key = $1 AND owner = $2`, key, req.Owner)
 		if err != nil {
 			return domain.ChannelStatsRollupRefreshResult{}, fmt.Errorf("marshal channel stats rollup: %w", err)
 		}
-		if _, err := s.db.Exec(ctx, `
-INSERT INTO channel_stats_daily (channel_id, day, rollup, updated_at)
-VALUES ($1, $2, $3::jsonb, now())
-ON CONFLICT (channel_id, day)
-DO UPDATE SET rollup = EXCLUDED.rollup, updated_at = now()`,
-			req.ChannelID, rollup.Day.Date, string(raw)); err != nil {
-			return domain.ChannelStatsRollupRefreshResult{}, fmt.Errorf("upsert channel stats rollup: %w", err)
-		}
-		leaseNow := int64(req.Now) + int64(time.Since(started).Seconds())
+		// Revalidate and extend the lease before writing so a worker whose lease
+		// was stolen cannot overwrite a newer rollup with stale data.
+		leaseNow := int64(now) + int64(time.Since(started).Seconds())
 		tag, err := s.db.Exec(ctx, `
 UPDATE channel_stats_rollup_leases
 SET expires_at = GREATEST(expires_at, $3)
@@ -106,6 +100,14 @@ WHERE lease_key = $1 AND owner = $2`, key, req.Owner, leaseNow+int64(req.LeaseTT
 		}
 		if tag.RowsAffected() != 1 {
 			return domain.ChannelStatsRollupRefreshResult{}, fmt.Errorf("channel stats rollup lease lost")
+		}
+		if _, err := s.db.Exec(ctx, `
+INSERT INTO channel_stats_daily (channel_id, day, rollup, updated_at)
+VALUES ($1, $2, $3::jsonb, now())
+ON CONFLICT (channel_id, day)
+DO UPDATE SET rollup = EXCLUDED.rollup, updated_at = now()`,
+			req.ChannelID, rollup.Day.Date, string(raw)); err != nil {
+			return domain.ChannelStatsRollupRefreshResult{}, fmt.Errorf("upsert channel stats rollup: %w", err)
 		}
 		written++
 	}

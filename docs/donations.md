@@ -114,8 +114,14 @@ wired up):
    Sepolia and everything else) it flips to `confirmed`.
 4. Confirmed deposits are priced and credited to Stars in the same pass.
 
-A deposit is uniquely identified by `(chain_key, tx_hash, log_index)`
-(`log_index = -1` for a native transfer, which has no log). Re-scanning a
+A deposit is uniquely identified by
+`(chain_key, tx_hash, token_symbol, log_index)`. For ERC-20 transfers
+`log_index` is the transaction-local ordinal among that token contract's
+`Transfer` logs (stable across a shallow reorg when preceding logs change);
+the same ordinal can occur for two different tokens in one transaction, so
+`token_symbol` is part of the key. Native transfers have `log_index = -1`
+and an empty `token_symbol`. Legacy rows that stored a block-wide log index
+are still recognized by verification as a fallback. Re-scanning a
 block range that was already covered is a safe no-op: `RecordDonationDeposit`
 is `ON CONFLICT DO NOTHING`, and `CreditDonationDeposit` only fires from a
 `WHERE status = 'confirmed'` guard, so nothing can ever be credited twice --

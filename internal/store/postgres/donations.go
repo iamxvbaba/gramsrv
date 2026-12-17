@@ -249,18 +249,17 @@ WITH inserted AS (
     INSERT INTO donation_deposits
         (user_id, chain_key, token_symbol, tx_hash, log_index, block_number, amount_raw, status, confirmations, detected_at)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
-    ON CONFLICT (chain_key, tx_hash, log_index) DO NOTHING
+    ON CONFLICT (chain_key, tx_hash, token_symbol, log_index) DO NOTHING
     RETURNING *, true AS created
 ),
 revived AS (
     UPDATE donation_deposits
     SET status = 'pending',
         confirmations = 0,
-        token_symbol = $3,
         block_number = $6,
         amount_raw = $7,
         detected_at = now()
-    WHERE chain_key = $2 AND tx_hash = $4 AND log_index = $5
+    WHERE chain_key = $2 AND tx_hash = $4 AND token_symbol = $3 AND log_index = $5
       AND status = 'orphaned'
       AND NOT EXISTS (SELECT 1 FROM inserted)
     RETURNING *, false AS created
@@ -273,7 +272,7 @@ FROM revived
 UNION ALL
 SELECT `+donationDepositColumns+`, false AS created
 FROM donation_deposits
-WHERE chain_key = $2 AND tx_hash = $4 AND log_index = $5
+WHERE chain_key = $2 AND tx_hash = $4 AND token_symbol = $3 AND log_index = $5
   AND status <> 'orphaned'
   AND NOT EXISTS (SELECT 1 FROM inserted)
   AND NOT EXISTS (SELECT 1 FROM revived)
@@ -316,15 +315,15 @@ RETURNING `+donationDepositColumns, depositID, blockNumber)
 	return out, nil
 }
 
-func (s *DonationStore) UpdateDonationDepositConfirmations(ctx context.Context, chainKey, txHash string, logIndex int, confirmations int) (domain.DonationDeposit, error) {
+func (s *DonationStore) UpdateDonationDepositConfirmations(ctx context.Context, chainKey, txHash, tokenSymbol string, logIndex int, confirmations int) (domain.DonationDeposit, error) {
 	row := s.db.QueryRow(ctx, `
 UPDATE donation_deposits SET
-    confirmations = $4,
-    status = CASE WHEN status = 'pending' AND $4 >= (
+    confirmations = $5,
+    status = CASE WHEN status = 'pending' AND $5 >= (
         SELECT confirmations_required FROM donation_chains WHERE chain_key = donation_deposits.chain_key
     ) THEN 'confirmed' ELSE status END
-WHERE chain_key = $1 AND tx_hash = $2 AND log_index = $3 AND status = 'pending'
-RETURNING `+donationDepositColumns, chainKey, txHash, logIndex, confirmations)
+WHERE chain_key = $1 AND tx_hash = $2 AND token_symbol = $3 AND log_index = $4 AND status = 'pending'
+RETURNING `+donationDepositColumns, chainKey, txHash, tokenSymbol, logIndex, confirmations)
 	out, err := scanDonationDeposit(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.DonationDeposit{}, nil // already past pending, or never existed; not an error
@@ -400,8 +399,8 @@ WHERE d.id = $1 AND d.status = 'confirmed'
     SELECT 1 FROM donation_deposits other
     WHERE other.id <> d.id AND other.status = 'credited'
       AND other.chain_key = d.chain_key AND other.tx_hash = d.tx_hash
-      AND other.token_symbol = d.token_symbol AND other.user_id = d.user_id
-      AND other.amount_raw = d.amount_raw
+      AND other.token_symbol = d.token_symbol AND other.log_index = d.log_index
+      AND other.user_id = d.user_id AND other.amount_raw = d.amount_raw
   )
 RETURNING d.user_id, d.chain_key, d.token_symbol`, depositID, usdValueMicros, stars).Scan(&userID, &chainKey, &tokenSymbol)
 		if errors.Is(err, pgx.ErrNoRows) {

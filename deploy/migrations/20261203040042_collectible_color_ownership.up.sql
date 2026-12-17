@@ -1,7 +1,30 @@
 -- A collectible peer color is an immutable snapshot tied to a currently owned
 -- local collectible gift. Clear it when that gift is transferred, sold, burned,
 -- or exported/bound to a different local wallet, mirroring the existing
--- collectible emoji-status trigger.
+-- collectible emoji-status trigger. Start by clearing snapshots that became
+-- stale before this trigger existed.
+UPDATE public.users u
+   SET color_collectible = '{}'::jsonb,
+       updated_at = now()
+ WHERE u.color_collectible <> '{}'::jsonb
+   AND NOT EXISTS (
+     SELECT 1
+     FROM public.unique_star_gifts g
+     WHERE u.color_collectible @> jsonb_build_object('collectible_id', g.id)
+       AND NOT g.burned
+       AND (
+         (g.owner_address = '' AND g.owner_peer_type IS NOT DISTINCT FROM 'user' AND g.owner_peer_id IS NOT DISTINCT FROM u.id)
+         OR (
+           g.owner_address <> '' AND g.gift_address = ''
+           AND g.owner_peer_type IS NULL AND g.owner_peer_id IS NULL
+           AND EXISTS (
+             SELECT 1 FROM public.peer_star_gifts sg
+             WHERE sg.id = g.source_saved_gift_id AND sg.owner_peer_type = 'user'
+               AND sg.owner_peer_id = u.id AND sg.lifecycle_status = 'exported'
+           )
+         )
+       )
+   );
 CREATE OR REPLACE FUNCTION public.telesrv_clear_invalid_collectible_color()
 RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

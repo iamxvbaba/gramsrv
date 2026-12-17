@@ -37,6 +37,7 @@ type S3FS struct {
 	client     *minio.Client
 	bucket     string
 	stagingDir string
+	recentPuts recentBlobPuts
 }
 
 // NewS3FS creates the S3 backend and verifies bucket reachability. A missing
@@ -130,6 +131,7 @@ func (s *S3FS) PutReader(ctx context.Context, r io.Reader) (string, int64, []byt
 		if info.Size != size {
 			return "", 0, nil, fmt.Errorf("existing s3 blob %q size %d does not match content size %d", key, info.Size, size)
 		}
+		s.recentPuts.mark(key)
 		return key, size, append([]byte(nil), sum...), nil
 	} else if !isS3NotFound(err) {
 		return "", 0, nil, fmt.Errorf("stat s3 blob %q: %w", key, err)
@@ -147,6 +149,7 @@ func (s *S3FS) PutReader(ctx context.Context, r io.Reader) (string, int64, []byt
 	if uploaded.Size != size {
 		return "", 0, nil, fmt.Errorf("put s3 blob %q reported size %d, want %d", key, uploaded.Size, size)
 	}
+	s.recentPuts.mark(key)
 	return key, size, append([]byte(nil), sum...), nil
 }
 

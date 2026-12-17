@@ -34,6 +34,12 @@ func (s *S3FS) StatObject(ctx context.Context, objectKey string) (int64, time.Ti
 	return info.Size, info.LastModified, nil
 }
 
+// ObjectPutWithin reports whether this process recently completed a PutReader
+// for the key, even if the content-addressed bytes were already present.
+func (s *S3FS) ObjectPutWithin(objectKey string, maxAge time.Duration) bool {
+	return s.recentPuts.within(objectKey, maxAge)
+}
+
 // DeleteObject removes one object. Callers must first prove no live file_blobs
 // row references the key.
 func (s *S3FS) DeleteObject(ctx context.Context, objectKey string) error {

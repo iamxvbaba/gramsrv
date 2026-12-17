@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"telesrv/internal/domain"
@@ -34,6 +35,61 @@ type BlobMaintenanceBackend interface {
 	// DeleteObject removes one object's bytes. Callers must first prove no
 	// file_blobs row references the key.
 	DeleteObject(ctx context.Context, objectKey string) error
+}
+
+// recentBlobPuts records successful PutReader calls in this process so a
+// content-addressed object reused by an in-flight upload is treated as fresh
+// even when its stored bytes predate the upload (and thus its mtime does not
+// change on dedup).
+type recentBlobPuts struct {
+	mu sync.Mutex
+	at map[string]time.Time
+}
+
+func (r *recentBlobPuts) mark(objectKey string) {
+	if objectKey == "" {
+		return
+	}
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.at == nil {
+		r.at = make(map[string]time.Time)
+	}
+	if len(r.at) > 4096 {
+		for key, at := range r.at {
+			if now.Sub(at) >= orphanPurgeMinAge {
+				delete(r.at, key)
+			}
+		}
+	}
+	r.at[objectKey] = now
+}
+
+func (r *recentBlobPuts) within(objectKey string, maxAge time.Duration) bool {
+	if objectKey == "" || maxAge <= 0 {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	at, ok := r.at[objectKey]
+	return ok && time.Since(at) < maxAge
+}
+
+// blobRecentPutChecker lets the service treat a just-completed content-
+// addressed PutReader as fresh even if the object itself is old.
+type blobRecentPutChecker interface {
+	ObjectPutWithin(objectKey string, maxAge time.Duration) bool
+}
+
+func blobObjectFresh(blobs any, objectKey string, modTime time.Time) bool {
+	if !modTime.IsZero() && time.Since(modTime) < orphanPurgeMinAge {
+		return true
+	}
+	if checker, ok := blobs.(blobRecentPutChecker); ok && checker.ObjectPutWithin(objectKey, orphanPurgeMinAge) {
+		return true
+	}
+	return false
 }
 
 // blobReferenceLister / blobReferenceChecker are implemented by the PostgreSQL
@@ -101,7 +157,7 @@ func (s *Service) StorageOrphanReport(ctx context.Context, maxObjects int) (doma
 		// An object younger than the purge floor may still be mid-upload (the
 		// bytes are written before the file_blobs row), so it is not reclaimable
 		// yet and must not be advertised as an orphan the operator can delete.
-		if !modTime.IsZero() && time.Since(modTime) < orphanPurgeMinAge {
+		if blobObjectFresh(s.blobs, key, modTime) {
 			continue
 		}
 		report.OrphanCount++
@@ -174,9 +230,9 @@ func (s *Service) PurgeStorageOrphans(ctx context.Context, objectKeys []string, 
 			result.Failed++
 			continue
 		}
-		// Skip objects young enough that an in-flight upload may not have
-		// written its file_blobs row yet.
-		if !modTime.IsZero() && time.Since(modTime) < orphanPurgeMinAge {
+		// Skip objects young enough (or just reused by a deduplicating PutReader)
+		// that an in-flight upload may not have written its file_blobs row yet.
+		if blobObjectFresh(s.blobs, key, modTime) {
 			result.Skipped++
 			continue
 		}

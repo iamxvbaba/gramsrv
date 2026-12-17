@@ -115,6 +115,63 @@ func TestBotsScopedCommandsAndMenuButtonRPC(t *testing.T) {
 	}
 }
 
+func TestUserFullBotCommandsResolveLanguageAndScopePerResponse(t *testing.T) {
+	ctx := context.Background()
+	r, svc, users, owner, bot := newBotRPCTestRouter(t)
+	other, err := users.Create(ctx, domain.User{AccessHash: 5299, Phone: "15550005299", FirstName: "Other"})
+	if err != nil {
+		t.Fatalf("create other: %v", err)
+	}
+	if _, err := svc.SetBotCommands(ctx, bot.ID, []domain.BotCommand{{Command: "start", Description: "default"}}); err != nil {
+		t.Fatalf("set default: %v", err)
+	}
+	ownerPeer := domain.Peer{Type: domain.PeerTypeUser, ID: owner.ID}
+	if _, err := svc.SetBotCommandsForScope(ctx, bot.ID, domain.BotCommandScope{
+		Kind: domain.BotCommandScopeKindPeerUser, Peer: ownerPeer, UserID: owner.ID, LangCode: "en",
+	}, []domain.BotCommand{{Command: "member_en", Description: "member en"}}); err != nil {
+		t.Fatalf("set owner en commands: %v", err)
+	}
+	if _, err := svc.SetBotCommandsForScope(ctx, bot.ID, domain.BotCommandScope{
+		Kind: domain.BotCommandScopeKindPeerUser, Peer: ownerPeer, UserID: owner.ID, LangCode: "ru",
+	}, []domain.BotCommand{{Command: "member_ru", Description: "member ru"}}); err != nil {
+		t.Fatalf("set owner ru commands: %v", err)
+	}
+	if _, err := svc.SetBotCommandsForScope(ctx, bot.ID, domain.BotCommandScope{
+		Kind: domain.BotCommandScopeKindUsers, LangCode: "en",
+	}, []domain.BotCommand{{Command: "private_en", Description: "private en"}}); err != nil {
+		t.Fatalf("set private en commands: %v", err)
+	}
+	input := &tg.InputUser{UserID: bot.ID, AccessHash: bot.AccessHash}
+	ownerEn := WithClientInfo(WithUserID(ctx, owner.ID), ClientInfo{LangCode: "en", SystemLangCode: "en"})
+	ownerRu := WithClientInfo(WithUserID(ctx, owner.ID), ClientInfo{LangCode: "ru", SystemLangCode: "ru"})
+	otherEn := WithClientInfo(WithUserID(ctx, other.ID), ClientInfo{LangCode: "en", SystemLangCode: "en"})
+
+	commandFrom := func(commandCtx context.Context) string {
+		full, err := r.onUsersGetFullUser(commandCtx, input)
+		if err != nil {
+			t.Fatalf("getFullUser: %v", err)
+		}
+		info, ok := full.FullUser.GetBotInfo()
+		if !ok || len(info.Commands) != 1 {
+			t.Fatalf("bot info commands = %+v, want one command", info.Commands)
+		}
+		return info.Commands[0].Command
+	}
+	if got := commandFrom(ownerEn); got != "member_en" {
+		t.Fatalf("owner en command = %q, want member_en", got)
+	}
+	if got := commandFrom(ownerRu); got != "member_ru" {
+		t.Fatalf("cached owner ru command = %q, want member_ru", got)
+	}
+	if got := commandFrom(otherEn); got != "private_en" {
+		t.Fatalf("other private en command = %q, want private_en", got)
+	}
+	otherRu := WithClientInfo(WithUserID(ctx, other.ID), ClientInfo{LangCode: "fr", SystemLangCode: "fr"})
+	if got := commandFrom(otherRu); got != "start" {
+		t.Fatalf("other default fallback command = %q, want start", got)
+	}
+}
+
 func tgButtonClass(t *testing.T, r *Router, botCtx context.Context, target tg.InputUserClass) tg.BotMenuButtonClass {
 	t.Helper()
 	got, err := r.onBotsGetBotMenuButton(botCtx, target)

@@ -1206,6 +1206,10 @@ func (s *PasswordStore) SaveWallPaper(ctx context.Context, userID int64, ref dom
 		return err
 	}
 	return withTx(ctx, s.db, "save account wallpaper", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+			"account-wallpapers:"+strconv.FormatInt(userID, 10)); err != nil {
+			return fmt.Errorf("lock account wallpapers: %w", err)
+		}
 		rows, err := tx.Query(ctx, `
 SELECT ref_kind, ref_id, ref_slug, installed, sort_order
 FROM account_saved_wallpapers
@@ -1276,6 +1280,10 @@ func (s *PasswordStore) RemoveSavedWallPaper(ctx context.Context, userID int64, 
 		return nil
 	}
 	return withTx(ctx, s.db, "remove account wallpaper", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+			"account-wallpapers:"+strconv.FormatInt(userID, 10)); err != nil {
+			return fmt.Errorf("lock account wallpapers: %w", err)
+		}
 		rows, err := tx.Query(ctx, `
 SELECT ref_kind, ref_id, ref_access_hash, ref_slug
 FROM account_saved_wallpapers
@@ -1320,6 +1328,10 @@ func (s *PasswordStore) InstallWallPaper(ctx context.Context, userID int64, ref 
 		return err
 	}
 	return withTx(ctx, s.db, "install account wallpaper", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+			"account-wallpapers:"+strconv.FormatInt(userID, 10)); err != nil {
+			return fmt.Errorf("lock account wallpapers: %w", err)
+		}
 		rows, err := tx.Query(ctx, `
 SELECT ref_kind, ref_id, ref_slug, sort_order
 FROM account_saved_wallpapers

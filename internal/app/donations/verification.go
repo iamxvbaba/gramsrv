@@ -119,15 +119,20 @@ func verifyDepositCanonicalStatus(ctx context.Context, client depositChainReader
 		return depositVerificationConfigDrift, -1, nil
 	}
 	configuredContract := common.HexToAddress(token.ContractAddress)
+	toTopic := common.BytesToHash(to.Bytes())
+	transferMatches := func(lg *types.Log) bool {
+		return lg != nil && !lg.Removed && len(lg.Topics) == 3 && lg.Topics[0] == erc20TransferSig &&
+			len(lg.Data) == 32 && lg.Topics[2] == toTopic && new(big.Int).SetBytes(lg.Data).Cmp(amount) == 0
+	}
 	// New deposits store the transaction-local ordinal of the token Transfer
 	// log, which survives a reorg that re-includes the same transaction in a
-	// block with different preceding logs. Legacy rows stored the block-wide log
-	// index, so accept either that index or the stable ordinal; if neither
-	// matches, a single content-matching transfer is the legacy fallback.
+	// block with different preceding logs. Assign ordinals exactly as
+	// scanTokenTransfers does: over complete Transfer logs for this token
+	// contract, in block log order.
 	ordinals := make(map[*types.Log]int)
 	ordinal := 0
 	for _, lg := range receipt.Logs {
-		if lg == nil || lg.Removed || len(lg.Topics) == 0 || lg.Topics[0] != erc20TransferSig {
+		if lg == nil || lg.Removed || len(lg.Topics) < 3 || len(lg.Data) == 0 || lg.Topics[0] != erc20TransferSig {
 			continue
 		}
 		if lg.Address == configuredContract {
@@ -135,37 +140,61 @@ func verifyDepositCanonicalStatus(ctx context.Context, client depositChainReader
 			ordinal++
 		}
 	}
-	var candidates []*types.Log
+	// Prefer the stable token-local ordinal. Only fall back to legacy block-wide
+	// log indexes or content matching when no row was recorded with that ordinal.
+	var ordinalMatch, blockIndexMatch *types.Log
 	for _, lg := range receipt.Logs {
-		if lg == nil || lg.Removed || len(lg.Topics) != 3 || lg.Topics[0] != erc20TransferSig || len(lg.Data) != 32 {
-			continue
-		}
-		if lg.Topics[2] != common.BytesToHash(to.Bytes()) {
-			continue
-		}
-		if new(big.Int).SetBytes(lg.Data).Cmp(amount) != 0 {
-			return depositVerificationInvalid, -1, nil
-		}
-		matchIndex := int(lg.Index) == d.LogIndex
 		if ord, ok := ordinals[lg]; ok && ord == d.LogIndex {
-			matchIndex = true
+			ordinalMatch = lg
+			break
 		}
-		if matchIndex {
-			if lg.Address != configuredContract {
-				// The exact transfer is present but under a different token contract:
-				// the operator changed the token contract address (or the configured
-				// address is stale), so defer instead of orphaning a valid deposit.
-				return depositVerificationConfigDrift, -1, nil
-			}
+	}
+	if ordinalMatch != nil {
+		if transferMatches(ordinalMatch) {
 			return depositVerificationValid, canonicalBlock, nil
 		}
-		candidates = append(candidates, lg)
+		return depositVerificationInvalid, -1, nil
 	}
-	if len(candidates) == 1 {
-		if candidates[0].Address != configuredContract {
-			return depositVerificationConfigDrift, -1, nil
+	for _, lg := range receipt.Logs {
+		if lg == nil || lg.Removed || int(lg.Index) != d.LogIndex {
+			continue
 		}
+		blockIndexMatch = lg
+		break
+	}
+	if blockIndexMatch != nil {
+		if blockIndexMatch.Address != configuredContract {
+			if transferMatches(blockIndexMatch) {
+				// The exact transfer moved under a different token contract:
+				// the operator likely changed the contract address, so defer
+				// instead of orphaning a valid deposit.
+				return depositVerificationConfigDrift, -1, nil
+			}
+			return depositVerificationInvalid, -1, nil
+		}
+		if transferMatches(blockIndexMatch) {
+			return depositVerificationValid, canonicalBlock, nil
+		}
+		return depositVerificationInvalid, -1, nil
+	}
+	// Legacy rows whose stored block index changed after a reorg fall back to a
+	// unique content-matching transfer of this configured token.
+	var configuredMatches, otherMatches []*types.Log
+	for _, lg := range receipt.Logs {
+		if !transferMatches(lg) {
+			continue
+		}
+		if lg.Address == configuredContract {
+			configuredMatches = append(configuredMatches, lg)
+		} else {
+			otherMatches = append(otherMatches, lg)
+		}
+	}
+	if len(configuredMatches) == 1 {
 		return depositVerificationValid, canonicalBlock, nil
+	}
+	if len(configuredMatches) == 0 && len(otherMatches) == 1 {
+		return depositVerificationConfigDrift, -1, nil
 	}
 	return depositVerificationInvalid, -1, nil
 }
