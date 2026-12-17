@@ -21,6 +21,9 @@ const (
 	MaxChannelStatsTopAdmins = 10
 	// MaxChannelStatsTopInviters bounds invite actor aggregation.
 	MaxChannelStatsTopInviters = 10
+	// MaxChannelStatsRollupActors bounds the per-day actor payload stored in a
+	// rollup so a single day cannot materialize an unbounded actor table.
+	MaxChannelStatsRollupActors = 100
 	// MaxChannelMessagePublicForwards is Telegram's public-forwards page cap.
 	MaxChannelMessagePublicForwards = 100
 	// UnknownStatsLanguage is the honest aggregate bucket for members whose

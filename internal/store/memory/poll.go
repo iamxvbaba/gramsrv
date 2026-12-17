@@ -170,7 +170,7 @@ func (s *PollStore) Close(pollID, byUserID int64) error {
 
 // AddPollOption appends an answer (option key + display metadata/author) to an open-answers poll definition.
 func (s *PollStore) AddPollOption(_ context.Context, pollID int64, answer domain.MessagePollAnswer, date int) (domain.PollDefinition, error) {
-	if pollID == 0 || len(answer.Option) == 0 {
+	if pollID == 0 {
 		return domain.PollDefinition{}, domain.ErrPollInvalid
 	}
 	if date <= 0 {
@@ -188,11 +188,17 @@ func (s *PollStore) AddPollOption(_ context.Context, pollID int64, answer domain
 	if def.ClosedAt(date) {
 		return domain.PollDefinition{}, domain.ErrPollClosed
 	}
-	if def.HasOption(answer.Option) {
+	if len(answer.Option) == 0 {
+		answer.Option = domain.NextOpenPollOption(def.Options)
+	}
+	if len(answer.Option) == 0 || len(answer.Option) > 255 || def.HasOption(answer.Option) {
 		return domain.PollDefinition{}, domain.ErrPollOptionInvalid
 	}
 	if len(def.Options) >= domain.MaxPollAnswers {
 		return domain.PollDefinition{}, domain.ErrPollOptionInvalid
+	}
+	if answer.Date == 0 {
+		answer.Date = date
 	}
 	def.Options = append(append([][]byte(nil), def.Options...), append([]byte(nil), answer.Option...))
 	def.Answers = domain.NormalizePollAnswers(def.Options, def.Answers)
@@ -258,6 +264,7 @@ func (s *PollStore) RemovePollOption(_ context.Context, pollID int64, option []b
 				})
 			} else {
 				vote.Options = kept
+				vote.Date = date
 				votes[userID] = vote
 				s.voteEvents[pollID] = append(s.voteEvents[pollID], domain.PollVoteEvent{
 					PollID: pollID, UserID: userID, Type: domain.PollVoteEventVote, Date: date,
@@ -432,6 +439,29 @@ func (s *PollStore) SetPollVotesReadDate(_ context.Context, userID int64, peer d
 	key := pollVoteReadKey{userID: userID, peerType: peer.Type, peerID: peer.ID, topMsgID: topMsgID}
 	if existing, ok := s.readDates[key]; !ok || date > existing {
 		s.readDates[key] = date
+	}
+	keys := make([]pollVoteReadKey, 0)
+	for existing := range s.readDates {
+		if existing.userID == userID {
+			keys = append(keys, existing)
+		}
+	}
+	if len(keys) > domain.MaxPollVoteReadStatesPerUser {
+		sort.Slice(keys, func(i, j int) bool {
+			if s.readDates[keys[i]] != s.readDates[keys[j]] {
+				return s.readDates[keys[i]] > s.readDates[keys[j]]
+			}
+			if keys[i].peerType != keys[j].peerType {
+				return keys[i].peerType > keys[j].peerType
+			}
+			if keys[i].peerID != keys[j].peerID {
+				return keys[i].peerID > keys[j].peerID
+			}
+			return keys[i].topMsgID > keys[j].topMsgID
+		})
+		for _, oldKey := range keys[domain.MaxPollVoteReadStatesPerUser:] {
+			delete(s.readDates, oldKey)
+		}
 	}
 	return nil
 }

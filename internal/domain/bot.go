@@ -142,6 +142,12 @@ type BotCommandScope struct {
 	LangCode string
 }
 
+// BotScopedCommand pairs one persisted non-default command scope with its list.
+type BotScopedCommand struct {
+	Scope    BotCommandScope
+	Commands []BotCommand
+}
+
 // IsDefault reports whether the scope addresses the legacy default+empty-language bucket.
 func (s BotCommandScope) IsDefault() bool {
 	kind := s.Kind

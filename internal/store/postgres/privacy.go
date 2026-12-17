@@ -193,6 +193,17 @@ ON CONFLICT (owner_user_id, token_hash) DO UPDATE SET
 			token.OwnerUserID, token.TokenHash[:], token.Expires, token.Temporary, token.Revoked, token.CreatedAt); err != nil {
 			return fmt.Errorf("save no paid messages token: %w", err)
 		}
+		if _, err := tx.Exec(ctx, `
+DELETE FROM no_paid_messages_tokens
+WHERE owner_user_id = $1
+  AND token_hash IN (
+    SELECT token_hash FROM no_paid_messages_tokens
+    WHERE owner_user_id = $1
+    ORDER BY created_at DESC, token_hash DESC
+    OFFSET $2
+  )`, token.OwnerUserID, domain.MaxNoPaidMessagesTokensPerOwner); err != nil {
+			return fmt.Errorf("prune no paid messages tokens: %w", err)
+		}
 		return nil
 	})
 }

@@ -110,7 +110,13 @@ func (r *Router) registerStage1Handlers(d *tlprofile.Dispatcher) {
 
 func (r *Router) supportUser(ctx context.Context) domain.User {
 	if r.deps.Users != nil {
-		if u, found, err := r.deps.Users.ByID(ctx, 0, domain.OfficialSystemUserID); err == nil && found {
+		if lookup, ok := r.deps.Users.(interface {
+			AdminUser(ctx context.Context, userID int64) (domain.User, bool, error)
+		}); ok {
+			if u, found, err := lookup.AdminUser(ctx, domain.OfficialSystemUserID); err == nil && found {
+				return u
+			}
+		} else if u, err := r.deps.Users.Self(ctx, domain.OfficialSystemUserID); err == nil && u.ID != 0 {
 			return u
 		}
 	}

@@ -462,6 +462,21 @@ func (s *Service) ListStoryAlbums(ctx context.Context, viewerUserID int64, owner
 	return s.stories.ListStoryAlbums(ctx, viewerUserID, owner)
 }
 
+func (s *Service) ListStoryAlbumsAt(ctx context.Context, viewerUserID int64, owner domain.Peer, now int) ([]domain.StoryAlbum, error) {
+	if err := validateStoryOwnerPeer(owner); err != nil {
+		return nil, err
+	}
+	if s == nil || s.stories == nil {
+		return []domain.StoryAlbum{}, nil
+	}
+	if timed, ok := s.stories.(interface {
+		ListStoryAlbumsAt(context.Context, int64, domain.Peer, int) ([]domain.StoryAlbum, error)
+	}); ok {
+		return timed.ListStoryAlbumsAt(ctx, viewerUserID, owner, now)
+	}
+	return s.stories.ListStoryAlbums(ctx, viewerUserID, owner)
+}
+
 func (s *Service) GetAlbumStories(ctx context.Context, viewerUserID int64, owner domain.Peer, albumID, offset, limit, now int) (domain.StoryList, error) {
 	if err := validateStoryOwnerPeer(owner); err != nil {
 		return domain.StoryList{}, err

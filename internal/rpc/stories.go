@@ -797,7 +797,14 @@ func (r *Router) onStoriesGetAlbums(ctx context.Context, req *tg.StoriesGetAlbum
 	if r.deps.Stories == nil || userID == 0 {
 		return tdesktop.StoryAlbums(), nil
 	}
-	albums, err := r.deps.Stories.ListStoryAlbums(ctx, userID, peer)
+	var albums []domain.StoryAlbum
+	if timed, ok := r.deps.Stories.(interface {
+		ListStoryAlbumsAt(context.Context, int64, domain.Peer, int) ([]domain.StoryAlbum, error)
+	}); ok {
+		albums, err = timed.ListStoryAlbumsAt(ctx, userID, peer, int(r.clock.Now().Unix()))
+	} else {
+		albums, err = r.deps.Stories.ListStoryAlbums(ctx, userID, peer)
+	}
 	if err != nil {
 		return nil, storyErr(err)
 	}

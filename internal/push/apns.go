@@ -161,6 +161,9 @@ func (s *APNsSender) providerToken() (string, error) {
 
 // Send posts one notification payload to Apple's device endpoint.
 func (s *APNsSender) Send(ctx context.Context, token domain.PushToken, payload []byte) error {
+	if s == nil {
+		return errors.New("apns: sender not configured")
+	}
 	deviceToken := strings.TrimSpace(token.Token)
 	if deviceToken == "" {
 		return errors.New("apns: empty device token")

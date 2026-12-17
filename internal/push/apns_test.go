@@ -33,6 +33,14 @@ func testAPNsKeyPEM(t *testing.T) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
 }
 
+func TestAPNsSenderNilReceiverFailsClosed(t *testing.T) {
+	var sender *APNsSender
+	err := sender.Send(context.Background(), domain.PushToken{TokenType: domain.PushTokenTypeAPNs, Token: "abcdef0123456789"}, []byte(`{}`))
+	if err == nil || !strings.Contains(err.Error(), "not configured") {
+		t.Fatalf("nil APNs sender err = %v, want not configured", err)
+	}
+}
+
 func TestAPNsPayloadStaysWithinProviderLimitForLongMessage(t *testing.T) {
 	secret := make([]byte, 256)
 	for i := range secret {

@@ -259,31 +259,23 @@ func (r *Router) onMessagesAddPollAnswer(ctx context.Context, req *tg.MessagesAd
 	if !ok || r.deps.Polls == nil {
 		return nil, tgerr400("POLL_OPEN_ANSWERS_NOT_ALLOWED")
 	}
-	def, found, err := r.deps.Polls.GetPollDefinition(ctx, poll.ID)
-	if err != nil {
-		return nil, pollMutationErr(err)
-	}
-	if !found {
-		return nil, messageIDInvalidErr()
-	}
 	text := req.Answer.GetText()
 	var option []byte
 	switch answer := req.Answer.(type) {
 	case *tg.PollAnswer:
 		option = append([]byte(nil), answer.Option...)
 	case *tg.InputPollAnswer:
-		option = nextOpenPollOption(def.Options, text.Text)
+		// Option allocation happens inside the poll store transaction so two
+		// concurrent additions cannot claim the same key.
 	}
-	if len(option) == 0 {
-		return nil, pollOptionInvalidErr()
-	}
+	now := int(r.clock.Now().Unix())
 	answer := domain.MessagePollAnswer{
 		Text:          text.Text,
 		Entities:      domainMessageEntities(text.Entities),
 		Option:        option,
 		AddedByUserID: userID,
+		Date:          now,
 	}
-	now := int(r.clock.Now().Unix())
 	if _, err := service.AddPollOption(ctx, poll.ID, answer, now); err != nil {
 		return nil, pollMutationErr(err)
 	}
@@ -360,28 +352,6 @@ type channelUnreadPollVotesService interface {
 
 type messageUnreadPollVotesService interface {
 	ListUnreadPollVotes(ctx context.Context, userID int64, filter domain.UnreadPollVotesFilter) (domain.MessageList, bool, error)
-}
-
-func nextOpenPollOption(existing [][]byte, text string) []byte {
-	used := make(map[byte]struct{}, len(existing))
-	for _, option := range existing {
-		if len(option) == 1 {
-			used[option[0]] = struct{}{}
-		}
-	}
-	for i := 0; i <= 0xFF; i++ {
-		if _, taken := used[byte(i)]; !taken {
-			return []byte{byte(i)}
-		}
-	}
-	// Fall back to a deterministic hash byte when every single-byte option is used.
-	for i := 0; i <= 0xFF; i++ {
-		candidate := byte(len(existing) + i)
-		if _, taken := used[candidate]; !taken {
-			return []byte{candidate}
-		}
-	}
-	return nil
 }
 
 func (r *Router) onMessagesDeletePollAnswer(ctx context.Context, req *tg.MessagesDeletePollAnswerRequest) (tg.UpdatesClass, error) {

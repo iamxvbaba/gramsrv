@@ -1345,13 +1345,16 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 			apnsSender = sender
 		}
 		if fcmSender != nil || apnsSender != nil || webPushSender != nil || barkSender != nil || ntfySender != nil {
+			pushService := push.NewService(fcmSender, webPushSender, logger.Named("push")).
+				WithBark(barkSender).
+				WithNtfy(ntfySender).
+				WithHideText(cfg.PushHideText)
+			if apnsSender != nil {
+				pushService.WithAPNs(apnsSender)
+			}
 			offlinePushBridge = rpc.NewOfflinePushBridge(
 				pushTokenStore,
-				push.NewService(fcmSender, webPushSender, logger.Named("push")).
-					WithAPNs(apnsSender).
-					WithBark(barkSender).
-					WithNtfy(ntfySender).
-					WithHideText(cfg.PushHideText),
+				pushService,
 				cfg.PushDebounce,
 				clock.System,
 				logger.Named("push").Named("offline"),

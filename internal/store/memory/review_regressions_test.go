@@ -324,11 +324,11 @@ func TestListStoryAlbumsFiltersPrivateStoriesAndIcons(t *testing.T) {
 	publicPhoto := &domain.Photo{ID: 66, AccessHash: 6, Sizes: []domain.PhotoSize{{Kind: domain.PhotoSizeKindDefault, Type: "m", W: 100, H: 100, Size: 10}}}
 	for _, story := range []domain.Story{
 		{
-			Owner: owner, ID: 1, Date: 100, ExpireDate: 1000, CloseFriends: true,
+			Owner: owner, ID: 1, Date: 100, ExpireDate: 2_000_000_000, CloseFriends: true,
 			Media: &domain.MessageMedia{Kind: domain.MessageMediaKindPhoto, Photo: privatePhoto},
 		},
 		{
-			Owner: owner, ID: 2, Date: 101, ExpireDate: 1000, Public: true,
+			Owner: owner, ID: 2, Date: 101, ExpireDate: 2_000_000_000, Public: true,
 			Media: &domain.MessageMedia{Kind: domain.MessageMediaKindPhoto, Photo: publicPhoto},
 		},
 	} {

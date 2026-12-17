@@ -987,7 +987,8 @@ func TestRequestBoundBindHasNoStoreCacheOrSessionSideEffects(t *testing.T) {
 	rawUser := r.authUsers[rawAuthKeyID]
 	permUser := r.authUsers[permAuthKeyID]
 	r.authUserMu.RUnlock()
-	if rawUser != (authUserCacheEntry{userID: 101, found: true}) || permUser != (authUserCacheEntry{userID: 202, found: true}) {
+	if rawUser.userID != 101 || !rawUser.found || permUser.userID != 202 || !permUser.found ||
+		rawUser.expiresAt.IsZero() || permUser.expiresAt.IsZero() {
 		t.Fatalf("stale bind changed auth-user cache: raw=%+v perm=%+v", rawUser, permUser)
 	}
 	r.clientInfoMu.RLock()

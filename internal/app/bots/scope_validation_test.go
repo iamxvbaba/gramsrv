@@ -20,8 +20,14 @@ func TestSetBotCommandsForScopeValidatesPeerExistence(t *testing.T) {
 		t.Fatalf("unknown peer scope err = %v, want ErrBotCommandInvalid", err)
 	}
 	valid := domain.BotCommandScope{Kind: domain.BotCommandScopeKindPeer, Peer: domain.Peer{Type: domain.PeerTypeUser, ID: target.ID}}
+	if _, err := svc.SetBotCommandsForScope(ctx, bot.ID, valid, commands); err != domain.ErrBotCommandInvalid {
+		t.Fatalf("unrelated peer scope err = %v, want ErrBotCommandInvalid", err)
+	}
+	if _, err := svc.AllowSendMessage(ctx, target.ID, bot.ID, true); err != nil {
+		t.Fatalf("allow bot send message: %v", err)
+	}
 	if _, err := svc.SetBotCommandsForScope(ctx, bot.ID, valid, commands); err != nil {
-		t.Fatalf("existing peer scope err = %v", err)
+		t.Fatalf("related peer scope err = %v", err)
 	}
 	invalidLang := domain.BotCommandScope{Kind: domain.BotCommandScopeKindDefault, LangCode: "en/us"}
 	if _, err := svc.SetBotCommandsForScope(ctx, bot.ID, invalidLang, commands); err != domain.ErrBotCommandInvalid {

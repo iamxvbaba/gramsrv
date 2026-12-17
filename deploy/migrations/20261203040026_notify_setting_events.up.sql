@@ -40,5 +40,6 @@ SELECT n.owner_user_id, 'update', m.history_start, n.scope_kind,
        n.peer_type, n.peer_id, n.topic_id, n.mute_until
 FROM public.notify_settings n
 JOIN public.notify_setting_history_meta m ON m.id = 1
+JOIN public.users u ON u.id = n.owner_user_id
 WHERE m.legacy_settings_present
   AND m.history_start > 0;

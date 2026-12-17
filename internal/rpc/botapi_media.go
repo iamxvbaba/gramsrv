@@ -272,7 +272,8 @@ func (r *Router) BotAPISendPoll(ctx context.Context, botID, chatID int64, input 
 		option := []byte(strconv.Itoa(i + 1))
 		options = append(options, option)
 		answers = append(answers, domain.MessagePollAnswer{
-			Text: answer.Text, Entities: append([]domain.MessageEntity(nil), answer.Entities...), Option: option, AddedByUserID: botID,
+			Text: answer.Text, Entities: append([]domain.MessageEntity(nil), answer.Entities...), Option: option,
+			AddedByUserID: botID, Date: now,
 		})
 	}
 	def := domain.PollDefinition{

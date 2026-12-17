@@ -53,6 +53,30 @@ type MessagePollAnswer struct {
 	Option        []byte          `json:"option"`
 	Media         *MessageMedia   `json:"media,omitempty"`
 	AddedByUserID int64           `json:"added_by_user_id,omitempty"`
+	Date          int             `json:"date,omitempty"`
+}
+
+// NextOpenPollOption returns the smallest unused single-byte option key (or a
+// deterministic fallback when every byte is occupied).
+func NextOpenPollOption(existing [][]byte) []byte {
+	used := make(map[byte]struct{}, len(existing))
+	for _, option := range existing {
+		if len(option) == 1 {
+			used[option[0]] = struct{}{}
+		}
+	}
+	for i := 0; i <= 0xFF; i++ {
+		if _, taken := used[byte(i)]; !taken {
+			return []byte{byte(i)}
+		}
+	}
+	for i := 0; i <= 0xFF; i++ {
+		candidate := byte(len(existing) + i)
+		if _, taken := used[candidate]; !taken {
+			return []byte{candidate}
+		}
+	}
+	return nil
 }
 
 // MessagePoll is the poll definition snapshot on a message's media (render-safe, no secrets).
@@ -347,6 +371,9 @@ func ApplyPollState(poll *MessagePoll, def PollDefinition, results MessagePollRe
 			}
 			if answer.AddedByUserID == 0 {
 				answer.AddedByUserID = old.AddedByUserID
+			}
+			if answer.Date == 0 {
+				answer.Date = old.Date
 			}
 		}
 	}

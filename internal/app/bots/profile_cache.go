@@ -128,3 +128,64 @@ func cloneBotProfile(profile domain.BotProfile) domain.BotProfile {
 	}
 	return profile
 }
+
+// botScopedCommandsCache caches one bot's full scoped-command snapshot so
+// per-response language/scope resolution runs in memory instead of one query
+// per candidate bucket.
+type botScopedCommandsCache struct {
+	cache *readmodelcache.Cache[int64, []domain.BotScopedCommand]
+}
+
+func newBotScopedCommandsCache(max int, ttl time.Duration) *botScopedCommandsCache {
+	cache := readmodelcache.New[int64, []domain.BotScopedCommand](readmodelcache.Config[int64, []domain.BotScopedCommand]{
+		MaxEntries: max,
+		TTL:        ttl,
+		Clone:      cloneBotScopedCommands,
+	})
+	if cache == nil {
+		return nil
+	}
+	return &botScopedCommandsCache{cache: cache}
+}
+
+func cloneBotScopedCommands(in []domain.BotScopedCommand) []domain.BotScopedCommand {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]domain.BotScopedCommand, len(in))
+	for i, entry := range in {
+		commands := cloneBotCommandList(entry.Commands)
+		out[i] = domain.BotScopedCommand{Scope: entry.Scope, Commands: commands}
+	}
+	return out
+}
+
+func cloneBotCommandList(in []domain.BotCommand) []domain.BotCommand {
+	if len(in) == 0 {
+		return nil
+	}
+	return append([]domain.BotCommand(nil), in...)
+}
+
+func (c *botScopedCommandsCache) getOrLoad(ctx context.Context, botUserID int64, load func() ([]domain.BotScopedCommand, error)) ([]domain.BotScopedCommand, error) {
+	if c == nil || botUserID == 0 {
+		return load()
+	}
+	return c.cache.GetOrLoad(ctx, botUserID, func() ([]domain.BotScopedCommand, error) {
+		return load()
+	})
+}
+
+func (c *botScopedCommandsCache) delete(botUserID int64) {
+	if c == nil || botUserID == 0 {
+		return
+	}
+	c.cache.Invalidate(botUserID)
+}
+
+func (c *botScopedCommandsCache) flush() {
+	if c == nil {
+		return
+	}
+	c.cache.Flush()
+}

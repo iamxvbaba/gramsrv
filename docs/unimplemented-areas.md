@@ -398,6 +398,9 @@ fabricated success.
 - `bots.getBotRecommendations` and `bots.getPopularAppBots` return empty user
   catalogs.
 - Scoped/localized bot commands and per-user menu buttons are implemented;
+  user-targeted command scopes and menu-button overrides require an established
+  bot/user relationship (owner, explicit allow-send grant, dialog state, or
+  message history), peer scopes require the bot to be an active channel member,
   menu-button overrides validate an existing non-deleted target user, are
   bounded per bot (`MaxBotMenuButtonOverridesPerBot`), and have a users FK with
   cascading cleanup (migration `20261203040036_bot_menu_button_overrides_user_fk`);

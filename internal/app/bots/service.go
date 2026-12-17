@@ -157,6 +157,7 @@ type Service struct {
 	textDrafts            TextDraftPusher
 	userCache             store.UserCache
 	cache                 *botProfileCache
+	scopedCommands        *botScopedCommandsCache
 	log                   *zap.Logger
 	now                   func() time.Time
 	chatBotStreamThrottle time.Duration
@@ -396,6 +397,9 @@ func (s *Service) invalidateBotProfileCache(botUserID int64) {
 	if s.cache != nil {
 		s.cache.delete(botUserID)
 	}
+	if s.scopedCommands != nil {
+		s.scopedCommands.delete(botUserID)
+	}
 }
 
 type botProjectionInvalidator interface {
@@ -424,10 +428,15 @@ func (s *Service) InvalidateBotProfileReadModel(userID int64) {
 
 // FlushBotProfileReadModel lets the listener flush the entire table on reconnect, covering user_base notifications lost during a disconnect window.
 func (s *Service) FlushBotProfileReadModel() {
-	if s == nil || s.cache == nil {
+	if s == nil {
 		return
 	}
-	s.cache.flush()
+	if s.cache != nil {
+		s.cache.flush()
+	}
+	if s.scopedCommands != nil {
+		s.scopedCommands.flush()
+	}
 }
 
 // SetRouterHooks injects rpc-layer callbacks (wired after the router is created, the same lazy injection
@@ -493,6 +502,7 @@ func NewService(users store.UserStore, bots store.BotStore, messages store.Messa
 		bots:                  bots,
 		messages:              messages,
 		cache:                 newBotProfileCache(botProfileCacheMaxEntries, botProfileCacheTTL),
+		scopedCommands:        newBotScopedCommandsCache(botProfileCacheMaxEntries, botProfileCacheTTL),
 		log:                   zap.NewNop(),
 		now:                   time.Now,
 		chatBotStreamThrottle: defaultChatBotStreamThrottle,
@@ -846,6 +856,53 @@ type botCommandScopeChannelResolver interface {
 	ResolveChannel(ctx context.Context, userID, channelID int64) (domain.ChannelView, error)
 }
 
+// hasBotUserRelationship reports whether userID has an established relationship
+// with botUserID: bot ownership, an explicit allow-send grant, a service-bot
+// dialog state, or an existing private message history.
+func (s *Service) hasBotUserRelationship(ctx context.Context, botUserID, userID int64) (bool, error) {
+	if botUserID <= 0 || userID <= 0 || botUserID == userID {
+		return false, nil
+	}
+	profile, found, err := s.botProfile(ctx, botUserID)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return false, nil
+	}
+	if profile.OwnerUserID == userID {
+		return true, nil
+	}
+	if s.bots != nil {
+		allowed, err := s.bots.CanBotSendMessage(ctx, botUserID, userID)
+		if err != nil {
+			return false, err
+		}
+		if allowed {
+			return true, nil
+		}
+		if state, found, err := s.bots.GetBotChatState(ctx, botUserID, userID); err != nil {
+			return false, err
+		} else if found && state.BotUserID == botUserID && state.UserID == userID {
+			return true, nil
+		}
+	}
+	if s.messages != nil {
+		history, err := s.messages.ListByUser(ctx, userID, domain.MessageFilter{
+			HasPeer: true,
+			Peer:    domain.Peer{Type: domain.PeerTypeUser, ID: botUserID},
+			Limit:   1,
+		})
+		if err != nil {
+			return false, err
+		}
+		if len(history.Messages) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (s *Service) validateBotCommandScopePeer(ctx context.Context, botUserID int64, scope domain.BotCommandScope) error {
 	switch scope.Kind {
 	case domain.BotCommandScopeKindPeer, domain.BotCommandScopeKindPeerAdmins, domain.BotCommandScopeKindPeerUser:
@@ -866,9 +923,15 @@ func (s *Service) validateBotCommandScopePeer(ctx context.Context, botUserID int
 				return domain.ErrBotCommandInvalid
 			}
 		}
+		if related, err := s.hasBotUserRelationship(ctx, botUserID, scope.Peer.ID); err != nil {
+			return err
+		} else if !related {
+			return domain.ErrBotCommandInvalid
+		}
 	case domain.PeerTypeChannel:
 		if resolver, ok := s.channels.(botCommandScopeChannelResolver); ok && resolver != nil {
-			if _, err := resolver.ResolveChannel(ctx, botUserID, scope.Peer.ID); err != nil {
+			view, err := resolver.ResolveChannel(ctx, botUserID, scope.Peer.ID)
+			if err != nil || view.Self.Status != domain.ChannelMemberActive {
 				return domain.ErrBotCommandInvalid
 			}
 		}
@@ -887,6 +950,11 @@ func (s *Service) validateBotCommandScopePeer(ctx context.Context, botUserID int
 			if !found || u.ID == 0 || u.Deleted {
 				return domain.ErrBotCommandInvalid
 			}
+		}
+		if related, err := s.hasBotUserRelationship(ctx, botUserID, scope.UserID); err != nil {
+			return err
+		} else if !related {
+			return domain.ErrBotCommandInvalid
 		}
 	}
 	return nil
@@ -923,6 +991,32 @@ func botCommandsEqual(a, b []domain.BotCommand) bool {
 // GetBotCommands returns the bot's default scope commands.
 func (s *Service) GetBotCommands(ctx context.Context, botUserID int64) ([]domain.BotCommand, error) {
 	return s.GetBotCommandsForScope(ctx, botUserID, domain.BotCommandScope{})
+}
+
+var errBotScopedCommandSnapshotUnavailable = fmt.Errorf("bot scoped command snapshot unavailable")
+
+type botScopedCommandsLister interface {
+	ListBotScopedCommands(ctx context.Context, botUserID int64) ([]domain.BotScopedCommand, error)
+}
+
+// BotCommandScopes returns the cached full scoped-command snapshot for one bot
+// (one backend query on a cold cache, none while cached).
+func (s *Service) BotCommandScopes(ctx context.Context, botUserID int64) ([]domain.BotScopedCommand, error) {
+	if s == nil || s.bots == nil || botUserID == 0 {
+		return nil, domain.ErrBotNotFound
+	}
+	if _, found, err := s.botProfile(ctx, botUserID); err != nil {
+		return nil, err
+	} else if !found {
+		return nil, domain.ErrBotNotFound
+	}
+	lister, ok := s.bots.(botScopedCommandsLister)
+	if !ok {
+		return nil, errBotScopedCommandSnapshotUnavailable
+	}
+	return s.scopedCommands.getOrLoad(ctx, botUserID, func() ([]domain.BotScopedCommand, error) {
+		return lister.ListBotScopedCommands(ctx, botUserID)
+	})
 }
 
 // GetBotCommandsForScope returns the command list stored for one scope/language bucket.
@@ -1015,7 +1109,7 @@ func (s *Service) SetBotMenuButtonForUser(ctx context.Context, botUserID, userID
 	if userID <= 0 {
 		return 0, domain.ErrBotMenuButtonInvalid
 	}
-	if err := s.validateBotMenuButtonTargetUser(ctx, userID); err != nil {
+	if err := s.validateBotMenuButtonTargetUser(ctx, botUserID, userID); err != nil {
 		return 0, err
 	}
 	button, err := normalizeBotMenuButton(button)
@@ -1063,7 +1157,7 @@ func (s *Service) GetBotMenuButton(ctx context.Context, botUserID int64) (domain
 	return s.GetBotMenuButtonForUser(ctx, botUserID, 0)
 }
 
-func (s *Service) validateBotMenuButtonTargetUser(ctx context.Context, userID int64) error {
+func (s *Service) validateBotMenuButtonTargetUser(ctx context.Context, botUserID, userID int64) error {
 	if s.users == nil {
 		return nil
 	}
@@ -1072,6 +1166,16 @@ func (s *Service) validateBotMenuButtonTargetUser(ctx context.Context, userID in
 		return err
 	}
 	if !found || u.ID <= 0 || u.Deleted {
+		return domain.ErrBotMenuButtonUserInvalid
+	}
+	// The bot addressing itself is a legacy-compatible self target (the client
+	// resolves InputUserSelf to its own user id before calling the service).
+	if userID == botUserID {
+		return nil
+	}
+	if related, err := s.hasBotUserRelationship(ctx, botUserID, userID); err != nil {
+		return err
+	} else if !related {
 		return domain.ErrBotMenuButtonUserInvalid
 	}
 	return nil
@@ -1089,7 +1193,7 @@ func (s *Service) GetBotMenuButtonForUser(ctx context.Context, botUserID, userID
 		return domain.BotMenuButton{}, domain.ErrBotNotFound
 	}
 	if userID > 0 {
-		if err := s.validateBotMenuButtonTargetUser(ctx, userID); err != nil {
+		if err := s.validateBotMenuButtonTargetUser(ctx, botUserID, userID); err != nil {
 			return domain.BotMenuButton{}, err
 		}
 		if button, ok, err := s.bots.GetBotMenuButtonForUser(ctx, botUserID, userID); err != nil {

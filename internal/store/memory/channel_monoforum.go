@@ -89,14 +89,7 @@ func (s *ChannelStore) SendMonoforumMessage(ctx context.Context, req domain.Send
 			return domain.SendChannelMessageResult{}, &domain.StarsPaymentRequiredError{Stars: channel.SendPaidMessagesStars}
 		}
 		paidMessageStars = channel.SendPaidMessagesStars
-		if ledger != nil {
-			balance, err := ledger.ChargeChannelPaidMessage(ctx, req.SenderUserID, parent.ID, paidMessageStars, req.Date)
-			if err != nil {
-				return domain.SendChannelMessageResult{}, err
-			}
-			balanceAfter = balance.Balance
-			senderBalance = &balance
-		} else {
+		if ledger == nil {
 			current, ok := s.starsBalances[req.SenderUserID]
 			if !ok {
 				current = domain.DefaultStarsStartingGrant
@@ -143,6 +136,14 @@ func (s *ChannelStore) SendMonoforumMessage(ctx context.Context, req domain.Send
 		if snapshotErr != nil {
 			return domain.SendChannelMessageResult{}, snapshotErr
 		}
+	}
+	if paidMessageStars > 0 && ledger != nil {
+		balance, err := ledger.ChargeChannelPaidMessage(ctx, req.SenderUserID, parent.ID, paidMessageStars, req.Date)
+		if err != nil {
+			return domain.SendChannelMessageResult{}, err
+		}
+		balanceAfter = balance.Balance
+		senderBalance = &balance
 	}
 	event := domain.ChannelUpdateEvent{
 		ChannelID:    req.MonoforumID,

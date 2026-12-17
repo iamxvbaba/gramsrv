@@ -775,7 +775,6 @@ func (r *Router) lookupAuthUser(ctx context.Context, authKeyID [8]byte) (int64, 
 		}
 		if !found {
 			userID = 0
-			expiredUserID = 0
 		}
 		r.setAuthUserCacheWithExpiry(authKeyID, userID, found, cacheExpires)
 		return authUserCacheEntry{userID: userID, found: found, expiresAt: cacheExpires}, nil
@@ -826,7 +825,7 @@ func (r *Router) positiveCachedAuthUser(authKeyID [8]byte) (int64, bool) {
 }
 
 func (r *Router) setAuthUserCache(authKeyID [8]byte, userID int64, found bool) {
-	r.setAuthUserCacheWithExpiry(authKeyID, userID, found, time.Time{})
+	r.setAuthUserCacheWithExpiry(authKeyID, userID, found, r.clock.Now().Add(maxAuthUserCacheTTL))
 }
 
 func (r *Router) setAuthUserCacheWithExpiry(authKeyID [8]byte, userID int64, found bool, expiresAt time.Time) {

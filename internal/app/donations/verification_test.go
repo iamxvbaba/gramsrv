@@ -61,7 +61,9 @@ func TestVerifyTokenDepositUsesOrdinalAmongSameTokenLogs(t *testing.T) {
 	}{
 		{"second token transfer ordinal 1", 1, "100", true},
 		{"first token transfer ordinal 0", 0, "50", true},
-		{"ordinal 1 with first transfer amount", 1, "50", false},
+		{"legacy block index 2", 2, "100", true},
+		{"legacy block index equal to another ordinal", 1, "50", true},
+		{"mismatched amount", 1, "999", false},
 		{"ordinal 0 with second transfer amount", 0, "100", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

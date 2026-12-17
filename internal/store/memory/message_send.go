@@ -83,14 +83,6 @@ func (s *MessageStore) sendPrivateTextLocked(ctx context.Context, req domain.Sen
 	if req.Date == 0 {
 		req.Date = int(time.Now().Unix())
 	}
-	var paidCharge *domain.PaidStarsCharge
-	if req.PaidStars > 0 && req.SenderUserID != req.RecipientUserID && s.starsLedger != nil {
-		charge, chargeErr := s.starsLedger.ChargePrivatePaidMessage(ctx, req.SenderUserID, req.RecipientUserID, req.PaidStars, req.Date)
-		if chargeErr != nil {
-			return domain.SendPrivateTextResult{}, chargeErr
-		}
-		paidCharge = charge
-	}
 	senderReply, recipientReply, err := s.resolveMemoryReplyLocked(req)
 	if err != nil {
 		return domain.SendPrivateTextResult{}, err
@@ -178,6 +170,14 @@ func (s *MessageStore) sendPrivateTextLocked(ctx context.Context, req domain.Sen
 		if err != nil {
 			return domain.SendPrivateTextResult{}, err
 		}
+	}
+	var paidCharge *domain.PaidStarsCharge
+	if req.PaidStars > 0 && req.SenderUserID != req.RecipientUserID && s.starsLedger != nil {
+		charge, chargeErr := s.starsLedger.ChargePrivatePaidMessage(ctx, req.SenderUserID, req.RecipientUserID, req.PaidStars, req.Date)
+		if chargeErr != nil {
+			return domain.SendPrivateTextResult{}, chargeErr
+		}
+		paidCharge = charge
 	}
 	// No fallible work follows: publish the prefix and message under all locks.
 	if prefix != nil {

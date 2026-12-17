@@ -453,6 +453,55 @@ func (s *BotStore) GetBotScopedCommands(ctx context.Context, botUserID int64, sc
 	return commands, nil
 }
 
+// ListBotScopedCommands returns every persisted non-default/scoped command row
+// for one bot in one query so callers can resolve scopes in memory.
+func (s *BotStore) ListBotScopedCommands(ctx context.Context, botUserID int64) ([]domain.BotScopedCommand, error) {
+	if botUserID <= 0 {
+		return nil, domain.ErrBotNotFound
+	}
+	rows, err := s.db.Query(ctx, `
+SELECT scope_type, peer_type, peer_id, viewer_user_id, lang_code, commands
+FROM bot_command_scopes
+WHERE bot_user_id = $1
+ORDER BY scope_type, peer_type, peer_id, viewer_user_id, lang_code`, botUserID)
+	if err != nil {
+		return nil, fmt.Errorf("list bot scoped commands: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.BotScopedCommand, 0)
+	for rows.Next() {
+		var scope domain.BotCommandScope
+		var scopeType, peerType, langCode string
+		var peerID, viewerUserID int64
+		var raw []byte
+		if err := rows.Scan(&scopeType, &peerType, &peerID, &viewerUserID, &langCode, &raw); err != nil {
+			return nil, fmt.Errorf("scan bot scoped command: %w", err)
+		}
+		scope.Kind = domain.BotCommandScopeKind(scopeType)
+		scope.Peer = domain.Peer{Type: domain.PeerType(peerType), ID: peerID}
+		scope.UserID = viewerUserID
+		scope.LangCode = langCode
+		normalized, ok := domain.NormalizeBotCommandScope(scope)
+		if !ok {
+			continue
+		}
+		var commands []domain.BotCommand
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &commands); err != nil {
+				commands = nil
+			}
+		}
+		if len(commands) == 0 {
+			continue
+		}
+		out = append(out, domain.BotScopedCommand{Scope: normalized, Commands: commands})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate bot scoped commands: %w", err)
+	}
+	return out, nil
+}
+
 func (s *BotStore) UpdateBotMenuButtonForUser(ctx context.Context, botUserID, userID int64, button domain.BotMenuButton) (int, error) {
 	if userID <= 0 {
 		return 0, domain.ErrBotMenuButtonInvalid

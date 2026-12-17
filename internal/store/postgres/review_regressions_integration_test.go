@@ -377,11 +377,11 @@ func TestStoryStoreListAlbumsFiltersPrivateStoriesPostgres(t *testing.T) {
 	publicPhoto := &domain.Photo{ID: 9712, AccessHash: 112, DCID: 2, Sizes: []domain.PhotoSize{{Kind: domain.PhotoSizeKindDefault, Type: "m", W: 100, H: 100, Size: 10}}}
 	for _, story := range []domain.Story{
 		{
-			Owner: ownerPeer, ID: 1, Date: 1700002000, ExpireDate: 1700087400, CloseFriends: true,
+			Owner: ownerPeer, ID: 1, Date: 1700002000, ExpireDate: 2_000_000_000, CloseFriends: true,
 			Media: &domain.MessageMedia{Kind: domain.MessageMediaKindPhoto, Photo: privatePhoto},
 		},
 		{
-			Owner: ownerPeer, ID: 2, Date: 1700002001, ExpireDate: 1700087400, Public: true,
+			Owner: ownerPeer, ID: 2, Date: 1700002001, ExpireDate: 2_000_000_000, Public: true,
 			Media: &domain.MessageMedia{Kind: domain.MessageMediaKindPhoto, Photo: publicPhoto},
 		},
 	} {

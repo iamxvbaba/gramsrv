@@ -58,9 +58,6 @@ func (s *Service) AddPollOption(ctx context.Context, pollID int64, answer domain
 	if !ok {
 		return domain.PollDefinition{}, domain.ErrPollInvalid
 	}
-	if len(answer.Option) == 0 {
-		return domain.PollDefinition{}, domain.ErrPollInvalid
-	}
 	return storeSvc.AddPollOption(ctx, pollID, answer, date)
 }
 

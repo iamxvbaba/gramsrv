@@ -100,6 +100,12 @@ func TestSetBotScopedCommandsAndMenuButtonOverride(t *testing.T) {
 		t.Fatalf("set global menu: %v", err)
 	}
 	override := domain.BotMenuButton{Type: domain.BotMenuButtonCommands}
+	if _, err := svc.SetBotMenuButtonForUser(ctx, bot.ID, target.ID, override); err != domain.ErrBotMenuButtonUserInvalid {
+		t.Fatalf("set unrelated user menu err = %v, want ErrBotMenuButtonUserInvalid", err)
+	}
+	if _, err := svc.AllowSendMessage(ctx, target.ID, bot.ID, true); err != nil {
+		t.Fatalf("allow bot send message: %v", err)
+	}
 	if _, err := svc.SetBotMenuButtonForUser(ctx, bot.ID, target.ID, override); err != nil {
 		t.Fatalf("set user menu: %v", err)
 	}

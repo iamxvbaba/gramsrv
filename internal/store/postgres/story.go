@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -1922,6 +1923,10 @@ ON CONFLICT (viewer_user_id, owner_peer_type, owner_peer_id) DO UPDATE SET updat
 }
 
 func (s *StoryStore) ListStoryAlbums(ctx context.Context, viewerUserID int64, owner domain.Peer) ([]domain.StoryAlbum, error) {
+	return s.ListStoryAlbumsAt(ctx, viewerUserID, owner, int(time.Now().Unix()))
+}
+
+func (s *StoryStore) ListStoryAlbumsAt(ctx context.Context, viewerUserID int64, owner domain.Peer, now int) ([]domain.StoryAlbum, error) {
 	if err := validatePGStoryPeer(owner); err != nil {
 		return nil, err
 	}
@@ -1938,7 +1943,7 @@ ORDER BY sort_order ASC, album_id ASC`, string(owner.Type), owner.ID)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.populatePGStoryAlbumIconsForViewer(ctx, viewerUserID, albums); err != nil {
+	if err := s.populatePGStoryAlbumIconsForViewer(ctx, viewerUserID, albums, now); err != nil {
 		return nil, err
 	}
 	return albums, nil
@@ -2276,13 +2281,6 @@ func (s *StoryStore) AttachStoryToAlbums(ctx context.Context, owner domain.Peer,
 			return domain.Story{}, domain.ErrStoryIDInvalid
 		}
 	}
-	if len(unique) == 0 {
-		story, err := s.getOwnerStory(ctx, owner, storyID)
-		if err != nil {
-			return domain.Story{}, err
-		}
-		return clonePGStory(story), nil
-	}
 	var story domain.Story
 	err := withTx(ctx, s.db, "attach story albums", func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `
@@ -2348,47 +2346,85 @@ WHERE owner_peer_type = $1
 }
 
 func (s *StoryStore) attachPGStoryAlbums(ctx context.Context, owner domain.Peer, storyID int, albumIDs []int) error {
-	if len(albumIDs) == 0 {
-		return nil
-	}
 	return withTx(ctx, s.db, "attach story albums", func(tx pgx.Tx) error {
 		return attachPGStoryAlbumsTx(ctx, tx, owner, storyID, albumIDs)
 	})
 }
 
 func attachPGStoryAlbumsTx(ctx context.Context, tx pgx.Tx, owner domain.Peer, storyID int, albumIDs []int) error {
-	if len(albumIDs) == 0 {
-		return nil
+	wanted := make(map[int]struct{}, len(albumIDs))
+	for _, albumID := range albumIDs {
+		wanted[albumID] = struct{}{}
 	}
-	for _, albumID := range sortedStoryAlbumIDs(albumIDs) {
-		var storyIDs []int32
-		err := tx.QueryRow(ctx, `
-SELECT story_ids
+	rows, err := tx.Query(ctx, `
+SELECT album_id, story_ids
 FROM story_albums
 WHERE owner_peer_type = $1
   AND owner_peer_id = $2
-  AND album_id = $3
-FOR UPDATE`, string(owner.Type), owner.ID, int32(albumID)).Scan(&storyIDs)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return domain.ErrStoryAlbumNotFound
+ORDER BY album_id
+FOR UPDATE`, string(owner.Type), owner.ID)
+	if err != nil {
+		return fmt.Errorf("load story albums for attach: %w", err)
+	}
+	type albumMembership struct {
+		albumID  int
+		storyIDs []int32
+	}
+	albums := make([]albumMembership, 0)
+	foundWanted := make(map[int]struct{}, len(wanted))
+	for rows.Next() {
+		var albumID int32
+		var storyIDs []int32
+		if err := rows.Scan(&albumID, &storyIDs); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan story album for attach: %w", err)
 		}
-		if err != nil {
-			return fmt.Errorf("load story album for attach: %w", err)
-		}
-		if !pgIntSliceContains(int32sToInts(storyIDs), storyID) {
-			if len(storyIDs) >= domain.MaxStoryIDs {
+		albums = append(albums, albumMembership{albumID: int(albumID), storyIDs: storyIDs})
+		if _, ok := wanted[int(albumID)]; ok {
+			foundWanted[int(albumID)] = struct{}{}
+			if !pgIntSliceContains(int32sToInts(storyIDs), storyID) && len(storyIDs) >= domain.MaxStoryIDs {
+				rows.Close()
 				return domain.ErrStoryIDInvalid
 			}
-			storyIDs = append(storyIDs, int32(storyID))
-			if _, err := tx.Exec(ctx, `
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate story albums for attach: %w", err)
+	}
+	rows.Close()
+	if len(foundWanted) != len(wanted) {
+		return domain.ErrStoryAlbumNotFound
+	}
+	for _, album := range albums {
+		ids := int32sToInts(album.storyIDs)
+		contains := pgIntSliceContains(ids, storyID)
+		_, want := wanted[album.albumID]
+		changed := false
+		if want && !contains {
+			ids = append(ids, storyID)
+			changed = true
+		} else if !want && contains {
+			kept := make([]int, 0, len(ids))
+			for _, id := range ids {
+				if id != storyID {
+					kept = append(kept, id)
+				}
+			}
+			ids = kept
+			changed = true
+		}
+		if !changed {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `
 UPDATE story_albums
 SET story_ids = $4::int[],
     updated_at = now()
 WHERE owner_peer_type = $1
   AND owner_peer_id = $2
-  AND album_id = $3`, string(owner.Type), owner.ID, int32(albumID), storyIDs); err != nil {
-				return fmt.Errorf("attach story to album: %w", err)
-			}
+  AND album_id = $3`, string(owner.Type), owner.ID, int32(album.albumID), nonNullInt32s(ids)); err != nil {
+			return fmt.Errorf("update story album membership: %w", err)
 		}
 	}
 	return nil
@@ -2468,7 +2504,7 @@ WHERE s.owner_peer_type = $1
 	return nil
 }
 
-func (s *StoryStore) populatePGStoryAlbumIconsForViewer(ctx context.Context, viewerUserID int64, albums []domain.StoryAlbum) error {
+func (s *StoryStore) populatePGStoryAlbumIconsForViewer(ctx context.Context, viewerUserID int64, albums []domain.StoryAlbum, now int) error {
 	if len(albums) == 0 {
 		return nil
 	}
@@ -2499,7 +2535,8 @@ WHERE s.owner_peer_type = $1
   AND s.owner_peer_id = $2
   AND s.story_id = ANY($3::int[])
   AND s.deleted = false
-  AND `+storyVisiblePredicate("$4"), string(owner.Type), owner.ID, int32s(ids), viewerUserID)
+  AND s.expire_date > $5
+  AND `+storyVisiblePredicate("$4"), string(owner.Type), owner.ID, int32s(ids), viewerUserID, int32(now))
 	if err != nil {
 		return fmt.Errorf("load visible story album icons: %w", err)
 	}

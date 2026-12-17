@@ -348,6 +348,40 @@ func (s *BotStore) GetBotScopedCommands(_ context.Context, botUserID int64, scop
 	return commands, nil
 }
 
+// ListBotScopedCommands returns every persisted non-default/scoped command row
+// for one bot so callers can resolve scopes in memory.
+func (s *BotStore) ListBotScopedCommands(_ context.Context, botUserID int64) ([]domain.BotScopedCommand, error) {
+	if botUserID <= 0 {
+		return nil, domain.ErrBotNotFound
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if _, ok := s.byID[botUserID]; !ok {
+		return nil, domain.ErrBotNotFound
+	}
+	out := make([]domain.BotScopedCommand, 0)
+	for key, commands := range s.commandScopes {
+		if key.botUserID != botUserID || len(commands) == 0 {
+			continue
+		}
+		scope := domain.BotCommandScope{
+			Kind:     domain.BotCommandScopeKind(key.scopeType),
+			Peer:     domain.Peer{Type: domain.PeerType(key.peerType), ID: key.peerID},
+			UserID:   key.viewerID,
+			LangCode: key.langCode,
+		}
+		normalized, ok := domain.NormalizeBotCommandScope(scope)
+		if !ok {
+			continue
+		}
+		out = append(out, domain.BotScopedCommand{
+			Scope:    normalized,
+			Commands: append([]domain.BotCommand(nil), commands...),
+		})
+	}
+	return out, nil
+}
+
 func (s *BotStore) UpdateBotMenuButtonForUser(_ context.Context, botUserID, userID int64, button domain.BotMenuButton) (int, error) {
 	if userID <= 0 {
 		return 0, domain.ErrBotMenuButtonInvalid

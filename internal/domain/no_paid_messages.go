@@ -5,6 +5,10 @@ import "errors"
 const (
 	// MaxNoPaidMessagesTokenLength bounds inbound import token strings.
 	MaxNoPaidMessagesTokenLength = 256
+	// MaxNoPaidMessagesTokensPerOwner bounds retained export rows per account.
+	MaxNoPaidMessagesTokensPerOwner = 64
+	// MaxPollVoteReadStatesPerUser bounds per-account poll-vote read boundaries.
+	MaxPollVoteReadStatesPerUser = 256
 	// NoPaidMessagesTokenTemporaryTTLSeconds is the lifetime of a token exported
 	// with temporary=true. Permanent tokens omit the expires field.
 	NoPaidMessagesTokenTemporaryTTLSeconds = 3600

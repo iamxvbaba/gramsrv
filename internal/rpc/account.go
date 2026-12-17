@@ -639,7 +639,18 @@ func (r *Router) onAccountGetAuthorizations(ctx context.Context) (*tg.AccountAut
 	if err != nil {
 		return nil, internalErr()
 	}
-	out := &tg.AccountAuthorizations{Authorizations: make([]tg.Authorization, 0, len(items))}
+	settings, err := r.cachedAccountSettings(ctx, userID)
+	if err != nil {
+		return nil, internalErr()
+	}
+	authorizationTTLDays := settings.AuthorizationTTLDays
+	if authorizationTTLDays <= 0 {
+		authorizationTTLDays = domain.DefaultAccountSettings().AuthorizationTTLDays
+	}
+	out := &tg.AccountAuthorizations{
+		AuthorizationTTLDays: authorizationTTLDays,
+		Authorizations:       make([]tg.Authorization, 0, len(items)),
+	}
 	locations := r.resolveAuthorizationLocations(ctx, items)
 	now := int(r.clock.Now().Unix())
 	simBindAuthKey := r.simBindPrimaryAuthKey(ctx, userID)

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"telesrv/internal/domain"
 )
@@ -1101,7 +1102,11 @@ func (s *StoryStore) SetAllStoriesHidden(_ context.Context, viewerUserID int64, 
 	return nil
 }
 
-func (s *StoryStore) ListStoryAlbums(_ context.Context, viewerUserID int64, owner domain.Peer) ([]domain.StoryAlbum, error) {
+func (s *StoryStore) ListStoryAlbums(ctx context.Context, viewerUserID int64, owner domain.Peer) ([]domain.StoryAlbum, error) {
+	return s.ListStoryAlbumsAt(ctx, viewerUserID, owner, int(time.Now().Unix()))
+}
+
+func (s *StoryStore) ListStoryAlbumsAt(_ context.Context, viewerUserID int64, owner domain.Peer, now int) ([]domain.StoryAlbum, error) {
 	if err := validateStoryPeer(owner); err != nil {
 		return nil, err
 	}
@@ -1116,7 +1121,7 @@ func (s *StoryStore) ListStoryAlbums(_ context.Context, viewerUserID int64, owne
 		visibleIDs := make([]int, 0, len(cloned.StoryIDs))
 		for _, storyID := range cloned.StoryIDs {
 			story, ok := s.stories[keyForStory(owner, storyID)]
-			if !ok || story.Deleted || !s.storyVisibleLocked(story, viewerUserID) {
+			if !ok || !story.Active(now) || !s.storyVisibleLocked(story, viewerUserID) {
 				continue
 			}
 			visibleIDs = append(visibleIDs, storyID)
@@ -1385,9 +1390,6 @@ func (s *StoryStore) AttachStoryToAlbums(_ context.Context, owner domain.Peer, s
 	if !ok || story.Deleted {
 		return domain.Story{}, domain.ErrStoryNotFound
 	}
-	if len(albumIDs) == 0 {
-		return cloneStory(story), nil
-	}
 	if err := s.attachStoryToAlbumsLocked(owner, storyID, albumIDs); err != nil {
 		return domain.Story{}, err
 	}
@@ -1397,7 +1399,6 @@ func (s *StoryStore) AttachStoryToAlbums(_ context.Context, owner domain.Peer, s
 }
 
 func (s *StoryStore) attachStoryToAlbumsLocked(owner domain.Peer, storyID int, albumIDs []int) error {
-	unique := make([]int, 0, len(albumIDs))
 	seen := make(map[int]struct{}, len(albumIDs))
 	for _, albumID := range albumIDs {
 		if albumID <= 0 || albumID > domain.MaxStoryID {
@@ -1415,13 +1416,24 @@ func (s *StoryStore) attachStoryToAlbumsLocked(owner domain.Peer, storyID int, a
 		if !intSliceContains(album.StoryIDs, storyID) && len(album.StoryIDs) >= domain.MaxStoryIDs {
 			return domain.ErrStoryIDInvalid
 		}
-		unique = append(unique, albumID)
 	}
-	for _, albumID := range unique {
-		key := storyAlbumKey{peerType: owner.Type, peerID: owner.ID, albumID: albumID}
-		album := s.albums[key]
-		if !intSliceContains(album.StoryIDs, storyID) {
+	for key, album := range s.albums {
+		if key.peerType != owner.Type || key.peerID != owner.ID {
+			continue
+		}
+		_, wanted := seen[key.albumID]
+		contains := intSliceContains(album.StoryIDs, storyID)
+		if wanted && !contains {
 			album.StoryIDs = append(album.StoryIDs, storyID)
+			s.albums[key] = album
+		} else if !wanted && contains {
+			kept := make([]int, 0, len(album.StoryIDs))
+			for _, existing := range album.StoryIDs {
+				if existing != storyID {
+					kept = append(kept, existing)
+				}
+			}
+			album.StoryIDs = kept
 			s.albums[key] = album
 		}
 	}

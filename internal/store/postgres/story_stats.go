@@ -105,8 +105,9 @@ WHERE NOT r.deleted
   AND `+storyForwardSourceTypeSQL("r")+` = $1
   AND `+storyForwardSourceIDSQL("r")+` = $2
   AND r.date >= $3 AND r.date < $4
+  AND `+storyPublicRepostVisiblePredicateFor("r", "$5")+`
 GROUP BY day
-ORDER BY day`, ownerType, req.Owner.ID, req.Period.MinDate, req.Period.MaxDate)
+ORDER BY day`, ownerType, req.Owner.ID, req.Period.MinDate, req.Period.MaxDate, req.ViewerUserID)
 	if err != nil {
 		return domain.StoryStats{}, fmt.Errorf("query story stats repost shares: %w", err)
 	}

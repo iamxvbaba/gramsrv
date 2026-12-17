@@ -158,6 +158,7 @@ func (r *Router) domainPollFromInputMedia(ctx context.Context, in *tg.InputMedia
 	}
 	for i, answer := range snapshot.Answers {
 		answer.AddedByUserID = creatorUserID
+		answer.Date = now
 		snapshot.Answers[i] = answer
 		def.Options = append(def.Options, answer.Option)
 		def.Answers = append(def.Answers, domain.CloneMessagePollAnswer(answer))
@@ -257,6 +258,12 @@ func tgPoll(p domain.MessagePoll) tg.Poll {
 		}
 		if answer.Media != nil {
 			item.SetMedia(tgMessageMedia(answer.Media))
+		}
+		if answer.AddedByUserID > 0 {
+			item.SetAddedBy(&tg.PeerUser{UserID: answer.AddedByUserID})
+		}
+		if answer.Date > 0 {
+			item.SetDate(answer.Date)
 		}
 		out.Answers = append(out.Answers, item)
 	}

@@ -1,7 +1,9 @@
 package memory
 
 import (
+	"bytes"
 	"context"
+	"sort"
 	"sync"
 
 	"telesrv/internal/domain"
@@ -117,6 +119,24 @@ func (s *PrivacyStore) SaveNoPaidMessagesToken(_ context.Context, token domain.N
 		}
 	}
 	s.tokens[noPaidMessagesTokenKey{ownerUserID: token.OwnerUserID, tokenHash: token.TokenHash}] = token
+	keys := make([]noPaidMessagesTokenKey, 0)
+	for key := range s.tokens {
+		if key.ownerUserID == token.OwnerUserID {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) > domain.MaxNoPaidMessagesTokensPerOwner {
+		sort.Slice(keys, func(i, j int) bool {
+			left, right := s.tokens[keys[i]], s.tokens[keys[j]]
+			if left.CreatedAt != right.CreatedAt {
+				return left.CreatedAt > right.CreatedAt
+			}
+			return bytes.Compare(keys[i].tokenHash[:], keys[j].tokenHash[:]) > 0
+		})
+		for _, key := range keys[domain.MaxNoPaidMessagesTokensPerOwner:] {
+			delete(s.tokens, key)
+		}
+	}
 	return nil
 }
 

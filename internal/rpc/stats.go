@@ -223,7 +223,7 @@ func (r *Router) onStatsLoadAsyncGraph(ctx context.Context, req *tg.StatsLoadAsy
 		return statsGraphError("GRAPH_INVALID_RELOAD"), nil
 	}
 	if x, hasX := req.GetX(); hasX {
-		zoomed, ok := zoomStatsGraphPeriod(period, x)
+		zoomed, ok := zoomStatsGraphPeriod(period, x, claim.Graph == "weekdays")
 		if !ok {
 			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
 		}
@@ -270,6 +270,10 @@ func (r *Router) onStatsLoadAsyncGraph(ctx context.Context, req *tg.StatsLoadAsy
 		if err != nil || (view.Self.Role != domain.ChannelRoleCreator && view.Self.Role != domain.ChannelRoleAdmin) {
 			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
 		}
+		history, err := r.deps.Channels.GetMessages(ctx, userID, claim.ChannelID, []int{claim.MessageID})
+		if err != nil || !channelHistoryHasMessage(history, claim.MessageID) {
+			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+		}
 		if cached, ok := r.cachedStatsGraph(ctx, claim, now); ok {
 			return cached, nil
 		}
@@ -291,6 +295,10 @@ func (r *Router) onStatsLoadAsyncGraph(ctx context.Context, req *tg.StatsLoadAsy
 		service, ok := r.deps.Stories.(storyStatsService)
 		if !ok {
 			return statsGraphError("GRAPH_NOT_AVAILABLE"), nil
+		}
+		storyList, err := r.deps.Stories.GetStoriesByID(ctx, userID, peer, []int{claim.StoryID}, now)
+		if err != nil || !storyListHasLiveStory(storyList, claim.StoryID) {
+			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
 		}
 		if cached, ok := r.cachedStatsGraph(ctx, claim, now); ok {
 			return cached, nil
@@ -1551,7 +1559,25 @@ func (r *Router) parseStatsGraphToken(token string, now int) (statsGraphTokenCla
 	return envelope.Claim, true
 }
 
-func zoomStatsGraphPeriod(period domain.StatsPeriod, x int64) (domain.StatsPeriod, bool) {
+func channelHistoryHasMessage(history domain.ChannelHistory, messageID int) bool {
+	for _, message := range history.Messages {
+		if message.ID == messageID && !message.Deleted {
+			return true
+		}
+	}
+	return false
+}
+
+func storyListHasLiveStory(list domain.StoryList, storyID int) bool {
+	for _, story := range list.Stories {
+		if story.ID == storyID && !story.Deleted {
+			return true
+		}
+	}
+	return false
+}
+
+func zoomStatsGraphPeriod(period domain.StatsPeriod, x int64, allowWeekdayAnchor ...bool) (domain.StatsPeriod, bool) {
 	if x <= 0 {
 		return domain.StatsPeriod{}, false
 	}
@@ -1559,8 +1585,18 @@ func zoomStatsGraphPeriod(period domain.StatsPeriod, x int64) (domain.StatsPerio
 	if ts >= 1_000_000_000_000 {
 		ts /= 1000
 	}
-	if ts < int64(period.MinDate) || ts >= int64(period.MaxDate) {
+	lower := int64(period.MinDate)
+	// The weekday graph anchors its seven bars at the Sunday of the week
+	// containing period.MinDate, so accept those emitted timestamps and clamp
+	// the zoom window to the actual period start.
+	if len(allowWeekdayAnchor) > 0 && allowWeekdayAnchor[0] {
+		lower -= 6 * 86400
+	}
+	if ts < lower || ts >= int64(period.MaxDate) {
 		return domain.StatsPeriod{}, false
+	}
+	if ts < int64(period.MinDate) {
+		ts = int64(period.MinDate)
 	}
 	dayStart := statsDayStart(int(ts))
 	minDate := period.MinDate

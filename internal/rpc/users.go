@@ -1001,15 +1001,47 @@ func botChannelCommandScopes(viewerUserID, channelID int64, active, admin bool) 
 // (exact language pack, system language, base language, then unlocalized) within
 // that scope. If no scope bucket is non-empty the profile's default commands
 // remain on the bot profile.
+type botScopedCommandSnapshot interface {
+	BotCommandScopes(ctx context.Context, botUserID int64) ([]domain.BotScopedCommand, error)
+}
+
 func (r *Router) botCommandsForViewer(ctx context.Context, botUserID int64, scopes []domain.BotCommandScope) []domain.BotCommand {
 	if botUserID == 0 || r.deps.Bots == nil || len(scopes) == 0 {
 		return nil
+	}
+	langs := botClientLanguageCandidates(ctx)
+	if snapshot, ok := r.deps.Bots.(botScopedCommandSnapshot); ok {
+		entries, err := snapshot.BotCommandScopes(ctx, botUserID)
+		if err == nil {
+			byScope := make(map[domain.BotCommandScope][]domain.BotCommand, len(entries))
+			for _, entry := range entries {
+				if len(entry.Commands) == 0 {
+					continue
+				}
+				if normalized, ok := domain.NormalizeBotCommandScope(entry.Scope); ok {
+					byScope[normalized] = entry.Commands
+				}
+			}
+			for _, candidateScope := range scopes {
+				for _, lang := range langs {
+					scope := candidateScope
+					scope.LangCode = lang
+					normalized, ok := domain.NormalizeBotCommandScope(scope)
+					if !ok {
+						continue
+					}
+					if commands := byScope[normalized]; len(commands) > 0 {
+						return commands
+					}
+				}
+			}
+			return nil
+		}
 	}
 	resolver, ok := r.deps.Bots.(botScopedCommandsForViewer)
 	if !ok {
 		return nil
 	}
-	langs := botClientLanguageCandidates(ctx)
 	for _, candidateScope := range scopes {
 		for _, lang := range langs {
 			scope := candidateScope

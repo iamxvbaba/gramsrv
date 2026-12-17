@@ -12,7 +12,7 @@ import (
 
 func TestBotsScopedCommandsAndMenuButtonRPC(t *testing.T) {
 	ctx := context.Background()
-	r, _, users, owner, manager := newBotRPCTestRouter(t)
+	r, svc, users, owner, manager := newBotRPCTestRouter(t)
 	other, err := users.Create(ctx, domain.User{AccessHash: 5199, Phone: "15550005199", FirstName: "Other"})
 	if err != nil {
 		t.Fatalf("create other: %v", err)
@@ -31,6 +31,9 @@ func TestBotsScopedCommandsAndMenuButtonRPC(t *testing.T) {
 		Commands: []tg.BotCommand{{Command: "group", Description: "group only"}},
 	}); err != nil || !ok {
 		t.Fatalf("set chats commands = %v,%v", ok, err)
+	}
+	if _, err := svc.AllowSendMessage(ctx, other.ID, manager.ID, true); err != nil {
+		t.Fatalf("allow other -> bot relationship: %v", err)
 	}
 	if ok, err := r.onBotsSetBotCommands(botCtx, &tg.BotsSetBotCommandsRequest{
 		Scope: &tg.BotCommandScopePeerUser{

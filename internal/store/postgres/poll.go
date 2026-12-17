@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -147,7 +148,7 @@ LIMIT $%d`, optionFilter, offsetFilter, len(args)), args...)
 
 // AddPollOption appends an answer (option key + display metadata/author) to an open-answers poll definition.
 func (s *PollStore) AddPollOption(ctx context.Context, pollID int64, answer domain.MessagePollAnswer, date int) (domain.PollDefinition, error) {
-	return s.updateOpenAnswerOptions(ctx, pollID, answer.Option, answer, date, true)
+	return s.updateOpenAnswerOptions(ctx, pollID, nil, answer, date, true)
 }
 
 // RemovePollOption removes an option from an open-answers poll definition and
@@ -157,7 +158,7 @@ func (s *PollStore) RemovePollOption(ctx context.Context, pollID int64, option [
 }
 
 func (s *PollStore) updateOpenAnswerOptions(ctx context.Context, pollID int64, option []byte, answer domain.MessagePollAnswer, date int, add bool) (domain.PollDefinition, error) {
-	if pollID == 0 || len(option) == 0 {
+	if pollID == 0 || (!add && len(option) == 0) || (add && option == nil && answer.Option == nil) {
 		return domain.PollDefinition{}, domain.ErrPollInvalid
 	}
 	now := date
@@ -181,8 +182,15 @@ func (s *PollStore) updateOpenAnswerOptions(ctx context.Context, pollID int64, o
 			return domain.ErrPollClosed
 		}
 		if add {
-			if def.HasOption(option) || len(def.Options) >= domain.MaxPollAnswers {
+			if len(answer.Option) == 0 {
+				answer.Option = domain.NextOpenPollOption(def.Options)
+			}
+			option = answer.Option
+			if len(option) == 0 || len(option) > 255 || def.HasOption(option) || len(def.Options) >= domain.MaxPollAnswers {
 				return domain.ErrPollOptionInvalid
+			}
+			if answer.Date == 0 {
+				answer.Date = now
 			}
 			def.Options = append(append([][]byte(nil), def.Options...), append([]byte(nil), option...))
 			def.Answers = domain.NormalizePollAnswers(def.Options, def.Answers)
@@ -272,9 +280,9 @@ FOR UPDATE`, pollID, encodedOption)
 			if len(keptUsers) > 0 {
 				if _, err := tx.Exec(ctx, `
 UPDATE poll_votes p
-SET options = v.options::jsonb
+SET options = v.options::jsonb, vote_date = $4
 FROM unnest($2::bigint[], $3::text[]) AS v(user_id, options)
-WHERE p.poll_id = $1 AND p.user_id = v.user_id`, pollID, keptUsers, keptOptions); err != nil {
+WHERE p.poll_id = $1 AND p.user_id = v.user_id`, pollID, keptUsers, keptOptions, int32(now)); err != nil {
 					return fmt.Errorf("update poll votes for removed option: %w", err)
 				}
 				if _, err := tx.Exec(ctx, `
@@ -657,16 +665,33 @@ func (s *PollStore) SetPollVotesReadDate(ctx context.Context, userID int64, peer
 	if date < 0 {
 		date = 0
 	}
-	if _, err := s.db.Exec(ctx, `
+	return withTx(ctx, s.db, "set poll votes read date", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+			"poll-vote-reads:"+strconv.FormatInt(userID, 10)); err != nil {
+			return fmt.Errorf("lock poll votes read dates: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
 INSERT INTO poll_vote_reads (user_id, peer_type, peer_id, top_msg_id, read_until)
 VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (user_id, peer_type, peer_id, top_msg_id) DO UPDATE SET
     read_until = GREATEST(poll_vote_reads.read_until, EXCLUDED.read_until),
     updated_at = now()`,
-		userID, string(peer.Type), peer.ID, int32(topMsgID), int32(date)); err != nil {
-		return fmt.Errorf("set poll votes read date: %w", err)
-	}
-	return nil
+			userID, string(peer.Type), peer.ID, int32(topMsgID), int32(date)); err != nil {
+			return fmt.Errorf("set poll votes read date: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+DELETE FROM poll_vote_reads
+WHERE user_id = $1
+  AND (peer_type, peer_id, top_msg_id) IN (
+    SELECT peer_type, peer_id, top_msg_id FROM poll_vote_reads
+    WHERE user_id = $1
+    ORDER BY updated_at DESC, read_until DESC, peer_type DESC, peer_id DESC, top_msg_id DESC
+    OFFSET $2
+  )`, userID, domain.MaxPollVoteReadStatesPerUser); err != nil {
+			return fmt.Errorf("prune poll votes read dates: %w", err)
+		}
+		return nil
+	})
 }
 
 func (s *PollStore) PollVoteCountAfter(ctx context.Context, pollIDs []int64, after int) (map[int64]int, error) {

@@ -149,12 +149,11 @@ func verifyDepositCanonicalStatus(ctx context.Context, client depositChainReader
 			break
 		}
 	}
-	if ordinalMatch != nil {
-		if transferMatches(ordinalMatch) {
-			return depositVerificationValid, canonicalBlock, nil
-		}
-		return depositVerificationInvalid, -1, nil
+	if ordinalMatch != nil && transferMatches(ordinalMatch) {
+		return depositVerificationValid, canonicalBlock, nil
 	}
+	// An ordinal collision can still belong to a legacy row recorded with its
+	// block-wide log index; try the legacy identity before declaring invalid.
 	for _, lg := range receipt.Logs {
 		if lg == nil || lg.Removed || int(lg.Index) != d.LogIndex {
 			continue

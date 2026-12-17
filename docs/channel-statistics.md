@@ -77,8 +77,8 @@ per-user language, source, or mute list is exposed.
   serve day series, `TopHours`, and `Weekdays` from rollups. When current and
   previous aligned periods are fully covered, additive period aggregates
   (`Members`, `Messages`, `ReactionsPerPost`) and the notification snapshot are
-  served from rollups, together with complete per-day `TopAdmins`/`TopInviters`
-  actor counters; reaction-total, notification-history metadata,
+  served from rollups, together with bounded per-day `TopAdmins`/`TopInviters`
+  actor counters (SQL `LIMIT`, capped at 100 actors per rollup day); reaction-total, notification-history metadata,
   notification-state, actor-list, and (when complete) membership-replay queries
   are skipped. Languages are then aggregated directly from the active
   membership ledger in SQL.
