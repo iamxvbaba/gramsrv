@@ -47,6 +47,13 @@ type StoryStore interface {
 	AttachStoryToAlbums(ctx context.Context, owner domain.Peer, storyID int, albumIDs []int) (domain.Story, error)
 }
 
+// StoryLookupStore is the optional read-only story visibility capability used
+// by callers (such as statistics validation) that must check existence without
+// recording viewer exposures.
+type StoryLookupStore interface {
+	StoryExists(ctx context.Context, viewerUserID int64, peer domain.Peer, storyID int) (bool, error)
+}
+
 // StoryStatsStore is the optional statistics capability implemented by both
 // production StoryStore backends.
 type StoryStatsStore interface {

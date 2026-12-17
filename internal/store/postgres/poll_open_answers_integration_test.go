@@ -84,6 +84,49 @@ FROM poll_vote_events WHERE poll_id = $1`, pollID).Scan(&voteEvents, &retractEve
 	}
 }
 
+func TestPollOpenAnswerAdditionAllocatesOptionKeyPostgres(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	users := NewUserStore(pool)
+	owner, err := users.Create(ctx, domain.User{AccessHash: 99703, Phone: "+1897" + randomSuffix(t) + "63", FirstName: "OpenPollAllocOwner"})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	pollID := time.Now().UnixNano()
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, "DELETE FROM polls WHERE poll_id = $1", pollID)
+		_, _ = pool.Exec(ctx, "DELETE FROM users WHERE id = $1", owner.ID)
+	})
+	polls := NewPollStore(pool)
+	if err := polls.CreatePoll(ctx, domain.PollDefinition{
+		ID:             pollID,
+		CreatorUserID:  owner.ID,
+		Options:        [][]byte{[]byte("a"), []byte("b")},
+		Answers:        []domain.MessagePollAnswer{{Text: "A", Option: []byte("a")}, {Text: "B", Option: []byte("b")}},
+		OpenAnswers:    true,
+		MultipleChoice: true,
+	}); err != nil {
+		t.Fatalf("create poll: %v", err)
+	}
+	added, err := polls.AddPollOption(ctx, pollID, domain.MessagePollAnswer{
+		Text: "Auto", AddedByUserID: owner.ID, Date: 200,
+	}, 200)
+	if err != nil {
+		t.Fatalf("add open answer with nil option: %v", err)
+	}
+	if len(added.Options) != 3 || string(added.Options[2]) != string([]byte{0}) {
+		t.Fatalf("allocated options = %v, want a,b,0x00", added.Options)
+	}
+	if len(added.Answers) != 3 || added.Answers[2].Text != "Auto" || added.Answers[2].Date != 200 ||
+		string(added.Answers[2].Option) != string(added.Options[2]) {
+		t.Fatalf("allocated answers = %+v", added.Answers)
+	}
+	reloaded, ok, err := polls.GetPollDefinition(ctx, pollID)
+	if err != nil || !ok || len(reloaded.Options) != 3 || !reloaded.HasOption([]byte{0}) {
+		t.Fatalf("reloaded poll = %+v ok=%v err=%v", reloaded, ok, err)
+	}
+}
+
 func TestPollOpenAnswerMutationsRespectCloseDatePostgres(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()

@@ -63,7 +63,11 @@ WHERE lease_key = $1 AND owner = $2`, key, req.Owner)
 	written := 0
 	for dayStart := req.Period.MinDate; dayStart < req.Period.MaxDate; dayStart += 86400 {
 		dayPeriod := domain.StatsPeriod{MinDate: dayStart, MaxDate: dayStart + 86400}
-		stats, err := s.buildChannelStats(ctx, channel, dayPeriod, channelStatsBuildOptions{FullActorLists: true})
+		actorListsTruncated := false
+		stats, err := s.buildChannelStats(ctx, channel, dayPeriod, channelStatsBuildOptions{
+			FullActorLists:      true,
+			ActorListsTruncated: &actorListsTruncated,
+		})
 		if err != nil {
 			return domain.ChannelStatsRollupRefreshResult{}, err
 		}
@@ -80,7 +84,7 @@ WHERE lease_key = $1 AND owner = $2`, key, req.Owner)
 			Hours:                append([]int(nil), stats.TopHours...),
 			MuteHistoryComplete:  stats.MuteHistoryComplete,
 			EnabledNotifications: enabled,
-			ActorListsComplete:   true,
+			ActorListsComplete:   !actorListsTruncated,
 			AdminActors:          append([]domain.ChannelStatsTopAdmin(nil), stats.TopAdmins...),
 			InviterActors:        append([]domain.ChannelStatsTopInviter(nil), stats.TopInviters...),
 		}

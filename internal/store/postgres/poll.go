@@ -158,7 +158,7 @@ func (s *PollStore) RemovePollOption(ctx context.Context, pollID int64, option [
 }
 
 func (s *PollStore) updateOpenAnswerOptions(ctx context.Context, pollID int64, option []byte, answer domain.MessagePollAnswer, date int, add bool) (domain.PollDefinition, error) {
-	if pollID == 0 || (!add && len(option) == 0) || (add && option == nil && answer.Option == nil) {
+	if pollID == 0 || (!add && len(option) == 0) {
 		return domain.PollDefinition{}, domain.ErrPollInvalid
 	}
 	now := date

@@ -214,8 +214,10 @@ point-in-time baseline, and the method-gap guard test in
   ID arrays), groups message kinds from JSONB in SQL, and memory computes daily
   poster sets in its single message pass. Rollup
   days also snapshot complete per-day `TopAdmins`/`TopInviters` actor counters
-  (bounded by channel admin/inviter sets), so aligned periods aggregate those
-  top lists from rollups and skip the direct actor queries too. Distinct/cohort
+  (bounded by channel admin/inviter sets; days whose PostgreSQL actor query
+  truncates at `MaxChannelStatsRollupActors` are marked incomplete and keep the
+  exact period actor query), so aligned periods aggregate those top lists from
+  rollups and skip the direct actor queries too. Distinct/cohort
   period metrics, top-poster/recent lists, partial boundary days, and
   unavailable rollup days still use bounded direct queries.
   Stats-only history retention is bounded by `TELESRV_STATS_RETENTION`
@@ -400,7 +402,9 @@ fabricated success.
 - Scoped/localized bot commands and per-user menu buttons are implemented;
   user-targeted command scopes and menu-button overrides require an established
   bot/user relationship (owner, explicit allow-send grant, dialog state, or
-  message history), peer scopes require the bot to be an active channel member,
+  message history), channel peer scopes require the bot to be an active channel
+  member and channel `PeerUser` scopes require the target user to be an active
+  member of that channel,
   menu-button overrides validate an existing non-deleted target user, are
   bounded per bot (`MaxBotMenuButtonOverridesPerBot`), and have a users FK with
   cascading cleanup (migration `20261203040036_bot_menu_button_overrides_user_fk`);

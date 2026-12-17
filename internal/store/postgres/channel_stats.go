@@ -93,6 +93,7 @@ type channelStatsBuildOptions struct {
 	SkipMembershipReplay bool
 	SkipActorLists       bool
 	FullActorLists       bool
+	ActorListsTruncated  *bool
 	MuteHistoryComplete  bool
 	EnabledNotifications *domain.StatsPercentValue
 }
@@ -725,6 +726,14 @@ GROUP BY day`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate)
 			actorLimit = domain.MaxChannelStatsRollupActors
 			inviterLimit = domain.MaxChannelStatsRollupActors
 		}
+		actorQueryLimit := actorLimit
+		inviterQueryLimit := inviterLimit
+		if options.FullActorLists {
+			// Fetch one extra row so rollups can distinguish an exact cap from
+			// a truncated actor list and avoid claiming completeness falsely.
+			actorQueryLimit++
+			inviterQueryLimit++
+		}
 		adminRows, err := s.db.Query(ctx, `
 SELECT actor_user_id,
        count(*) FILTER (WHERE event_type = 'delete_message')::int,
@@ -736,7 +745,7 @@ WHERE channel_id = $1 AND event_date >= $2 AND event_date < $3 AND actor_user_id
 GROUP BY actor_user_id
 ORDER BY (count(*) FILTER (WHERE event_type = 'delete_message') + count(*) FILTER (WHERE event_type = 'participant_kick') + count(*) FILTER (WHERE event_type = 'participant_ban')) DESC,
          actor_user_id ASC
-LIMIT $4`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate, actorLimit)
+LIMIT $4`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate, actorQueryLimit)
 		if err != nil {
 			return fmt.Errorf("query channel stats top admins: %w", err)
 		}
@@ -753,6 +762,12 @@ LIMIT $4`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate, actorLimit)
 			return err
 		}
 		adminRows.Close()
+		if len(stats.TopAdmins) > actorLimit {
+			stats.TopAdmins = stats.TopAdmins[:actorLimit]
+			if options.ActorListsTruncated != nil {
+				*options.ActorListsTruncated = true
+			}
+		}
 
 		inviterRows, err := s.db.Query(ctx, `
 SELECT inviter_user_id, count(*)::int
@@ -762,7 +777,7 @@ WHERE channel_id = $1 AND event_type = 'join'
   AND inviter_user_id <> 0 AND inviter_user_id <> user_id
 GROUP BY inviter_user_id
 ORDER BY count(*) DESC, inviter_user_id ASC
-LIMIT $4`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate, inviterLimit)
+LIMIT $4`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate, inviterQueryLimit)
 		if err != nil {
 			return fmt.Errorf("query channel stats top inviters: %w", err)
 		}
@@ -779,6 +794,12 @@ LIMIT $4`, req.ChannelID, req.Period.MinDate, req.Period.MaxDate, inviterLimit)
 			return err
 		}
 		inviterRows.Close()
+		if len(stats.TopInviters) > inviterLimit {
+			stats.TopInviters = stats.TopInviters[:inviterLimit]
+			if options.ActorListsTruncated != nil {
+				*options.ActorListsTruncated = true
+			}
+		}
 	}
 	return nil
 }

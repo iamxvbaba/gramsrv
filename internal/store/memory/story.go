@@ -347,6 +347,24 @@ func (s *StoryStore) GetPeerStories(_ context.Context, viewerUserID int64, peer 
 	return domain.PeerStories{Peer: peer, MaxReadID: read.MaxReadID, Stories: stories}, nil
 }
 
+// StoryExists reports whether storyID exists, is not deleted, and is visible
+// to viewerUserID without recording an exposure.
+func (s *StoryStore) StoryExists(_ context.Context, viewerUserID int64, peer domain.Peer, storyID int) (bool, error) {
+	if err := validateStoryPeer(peer); err != nil {
+		return false, err
+	}
+	if storyID <= 0 || storyID > domain.MaxStoryID {
+		return false, domain.ErrStoryIDInvalid
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	story, ok := s.stories[keyForStory(peer, storyID)]
+	if !ok || story.Deleted || !s.storyVisibleLocked(story, viewerUserID) {
+		return false, nil
+	}
+	return true, nil
+}
+
 func (s *StoryStore) GetStoriesByID(_ context.Context, viewerUserID int64, peer domain.Peer, ids []int, now int) (domain.StoryList, error) {
 	if err := validateStoryPeer(peer); err != nil {
 		return domain.StoryList{}, err

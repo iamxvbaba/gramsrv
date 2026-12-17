@@ -769,6 +769,69 @@ func TestStatsStoryEventTimeSeriesAndShares(t *testing.T) {
 	}
 }
 
+func TestStatsStoryGraphLoadDoesNotRecordViewerExposure(t *testing.T) {
+	ctx := context.Background()
+	const now = 1_700_611_200
+	periodMin := now - 7*86400
+	users := memory.NewUserStore()
+	owner, _ := users.Create(ctx, domain.User{AccessHash: 9451, Phone: "15550009451", FirstName: "StoryStatsOwner"})
+	viewer, _ := users.Create(ctx, domain.User{AccessHash: 9452, Phone: "15550009452", FirstName: "StoryStatsViewer"})
+	channels := memory.NewChannelStore()
+	storyStore := memory.NewStoryStore(channels)
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner.ID, Title: "story stats exposure", Broadcast: true,
+		MemberUserIDs: []int64{viewer.ID}, Date: periodMin - 100,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channelPeer := domain.Peer{Type: domain.PeerTypeChannel, ID: created.Channel.ID}
+	createdStory, err := storyStore.CreateStory(ctx, domain.StoryCreateRequest{
+		Owner: channelPeer, RandomID: 21, Date: periodMin + 100, Period: 7 * 86400, Public: true,
+		Media: &domain.MessageMedia{Kind: domain.MessageMediaKindPhoto},
+	})
+	if err != nil {
+		t.Fatalf("create channel story: %v", err)
+	}
+	if _, err := storyStore.IncrementViews(ctx, viewer.ID, channelPeer, []int{createdStory.Story.ID}, periodMin+200); err != nil {
+		t.Fatalf("view channel story: %v", err)
+	}
+	channelService := appchannels.NewService(channels)
+	router := New(Config{}, Deps{
+		Users:    appusers.NewService(users),
+		Channels: channelService,
+		Stories:  appstories.NewService(storyStore, appstories.WithChannelStoryAccess(channelService)),
+	}, zaptest.NewLogger(t), fixedClock{now: time.Unix(now, 0)})
+	ctxOwner := WithUserID(ctx, owner.ID)
+	stats, err := router.onStatsGetStoryStats(ctxOwner, &tg.StatsGetStoryStatsRequest{
+		Peer: &tg.InputPeerChannel{ChannelID: created.Channel.ID, AccessHash: created.Channel.AccessHash},
+		ID:   createdStory.Story.ID,
+	})
+	if err != nil {
+		t.Fatalf("get story stats: %v", err)
+	}
+	viewsGraph, ok := stats.ViewsGraph.(*tg.StatsGraph)
+	if !ok {
+		t.Fatalf("views graph = %T, want *tg.StatsGraph", stats.ViewsGraph)
+	}
+	token, hasToken := viewsGraph.GetZoomToken()
+	if !hasToken || token == "" {
+		t.Fatal("story views graph missing zoom token")
+	}
+	if _, err := router.onStatsLoadAsyncGraph(ctxOwner, &tg.StatsLoadAsyncGraphRequest{Token: token}); err != nil {
+		t.Fatalf("load story views graph: %v", err)
+	}
+	viewerIDs, err := storyStore.ListStoryViewerIDs(ctx, channelPeer, createdStory.Story.ID, 10)
+	if err != nil {
+		t.Fatalf("list story viewers: %v", err)
+	}
+	for _, id := range viewerIDs {
+		if id == owner.ID {
+			t.Fatalf("story stats admin %d recorded as viewer/exposure: %v", owner.ID, viewerIDs)
+		}
+	}
+}
+
 func TestStatsLoadAsyncGraphRejectsMalformedTokens(t *testing.T) {
 	ctx := WithUserID(context.Background(), 1)
 	router := New(Config{}, Deps{}, zaptest.NewLogger(t), fixedClock{now: time.Unix(1_700_611_200, 0)})

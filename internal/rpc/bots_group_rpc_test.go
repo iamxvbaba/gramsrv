@@ -22,8 +22,8 @@ func TestGroupBotRPCShape(t *testing.T) {
 	botStore := memory.NewBotStore(users)
 	dialogs := memory.NewDialogStore()
 	messages := memory.NewMessageStore(dialogs)
-	bots := botsapp.NewService(users, botStore, messages)
 	channelStore := memory.NewChannelStore()
+	bots := botsapp.NewService(users, botStore, messages, botsapp.WithPublicChannelUsernameResolver(channelStore))
 	baseChannels := appchannels.NewService(channelStore, appchannels.WithBotProfileResolver(bots))
 	channels := &countingBotParticipantsChannelsService{Service: baseChannels}
 

@@ -113,6 +113,33 @@ func (s *Service) GetPeerStories(ctx context.Context, viewerUserID int64, peer d
 	return s.stories.GetPeerStories(ctx, viewerUserID, peer, now)
 }
 
+// StoryExists is a read-only existence/visibility check used by statistics
+// validation; unlike GetStoriesByID it never records a viewer exposure.
+func (s *Service) StoryExists(ctx context.Context, viewerUserID int64, peer domain.Peer, storyID int) (bool, error) {
+	if err := validateStoryOwnerPeer(peer); err != nil {
+		return false, err
+	}
+	if storyID <= 0 || storyID > domain.MaxStoryID {
+		return false, domain.ErrStoryIDInvalid
+	}
+	if s == nil || s.stories == nil || viewerUserID == 0 {
+		return false, nil
+	}
+	if lookup, ok := s.stories.(store.StoryLookupStore); ok {
+		return lookup.StoryExists(ctx, viewerUserID, peer, storyID)
+	}
+	list, err := s.stories.GetStoriesByID(ctx, viewerUserID, peer, []int{storyID}, 0)
+	if err != nil {
+		return false, err
+	}
+	for _, story := range list.Stories {
+		if story.ID == storyID && story.Owner == peer && !story.Deleted {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (s *Service) GetStoriesByID(ctx context.Context, viewerUserID int64, peer domain.Peer, ids []int, now int) (domain.StoryList, error) {
 	ids, err := normalizeStoryIDsNonEmpty(ids)
 	if err != nil {

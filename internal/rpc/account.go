@@ -634,7 +634,7 @@ func (r *Router) onAccountGetAuthorizations(ctx context.Context) (*tg.AccountAut
 	if r.deps.Auth == nil {
 		return tdesktop.Authorizations(), nil
 	}
-	authKeyID, _ := AuthKeyIDFrom(ctx)
+	authKeyID, hasAuthKeyID := AuthKeyIDFrom(ctx)
 	items, err := r.deps.Auth.ListAuthorizations(ctx, userID)
 	if err != nil {
 		return nil, internalErr()
@@ -643,9 +643,18 @@ func (r *Router) onAccountGetAuthorizations(ctx context.Context) (*tg.AccountAut
 	if err != nil {
 		return nil, internalErr()
 	}
-	authorizationTTLDays := settings.AuthorizationTTLDays
-	if authorizationTTLDays <= 0 {
-		authorizationTTLDays = domain.DefaultAccountSettings().AuthorizationTTLDays
+	accountDefaultTTLDays := settings.AuthorizationTTLDays
+	if accountDefaultTTLDays <= 0 {
+		accountDefaultTTLDays = domain.DefaultAccountSettings().AuthorizationTTLDays
+	}
+	authorizationTTLDays := accountDefaultTTLDays
+	if hasAuthKeyID {
+		for _, item := range items {
+			if item.AuthKeyID == authKeyID {
+				authorizationTTLDays = item.EffectiveTTLDays(settings.AuthorizationTTLDays)
+				break
+			}
+		}
 	}
 	out := &tg.AccountAuthorizations{
 		AuthorizationTTLDays: authorizationTTLDays,

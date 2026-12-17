@@ -612,6 +612,31 @@ ORDER BY s.story_id ASC`, string(peer.Type), peer.ID, int32(now), viewerUserID)
 	return domain.PeerStories{Peer: peer, MaxReadID: read.MaxReadID, Stories: stories}, nil
 }
 
+// StoryExists reports whether storyID exists, is not deleted, and is visible
+// to viewerUserID without recording an exposure.
+func (s *StoryStore) StoryExists(ctx context.Context, viewerUserID int64, peer domain.Peer, storyID int) (bool, error) {
+	if err := validatePGStoryPeer(peer); err != nil {
+		return false, err
+	}
+	if storyID <= 0 || storyID > domain.MaxStoryID {
+		return false, domain.ErrStoryIDInvalid
+	}
+	var exists bool
+	if err := s.db.QueryRow(ctx, `
+SELECT EXISTS (
+  SELECT 1
+  FROM stories s
+  WHERE s.owner_peer_type = $1
+    AND s.owner_peer_id = $2
+    AND s.story_id = $3
+    AND s.deleted = false
+    AND `+storyVisiblePredicate("$4")+`
+)`, string(peer.Type), peer.ID, int32(storyID), viewerUserID).Scan(&exists); err != nil {
+		return false, fmt.Errorf("check story existence: %w", err)
+	}
+	return exists, nil
+}
+
 func (s *StoryStore) GetStoriesByID(ctx context.Context, viewerUserID int64, peer domain.Peer, ids []int, now int) (domain.StoryList, error) {
 	_ = now
 	if err := validatePGStoryPeer(peer); err != nil {

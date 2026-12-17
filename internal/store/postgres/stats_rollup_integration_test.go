@@ -144,6 +144,70 @@ ON CONFLICT (channel_id, day) DO UPDATE SET rollup = EXCLUDED.rollup`,
 	}
 }
 
+func TestChannelStatsRollupPostgresMarksTruncatedActorListsIncomplete(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	suffix := randomSuffix(t)
+	users := NewUserStore(pool)
+	owner, err := users.Create(ctx, domain.User{AccessHash: 99761, Phone: "+1888" + suffix + "61", FirstName: "RollupTruncOwner"})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	actorIDs := make([]int64, 0, domain.MaxChannelStatsRollupActors+1)
+	for i := 0; i < domain.MaxChannelStatsRollupActors+1; i++ {
+		actor, err := users.Create(ctx, domain.User{
+			AccessHash: int64(997700 + i),
+			Phone:      "+1999" + suffix + strconv.Itoa(100+i),
+			FirstName:  "RollupActor" + strconv.Itoa(i),
+		})
+		if err != nil {
+			t.Fatalf("create actor %d: %v", i, err)
+		}
+		actorIDs = append(actorIDs, actor.ID)
+	}
+	channels := NewChannelStore(pool)
+	day := 1_700_006_400
+	period := domain.StatsPeriod{MinDate: day, MaxDate: day + 86400}
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner.ID, Title: "PG rollup truncation " + suffix, Broadcast: true, Date: day - 100,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channelID := created.Channel.ID
+	userIDs := append([]int64{owner.ID}, actorIDs...)
+	leasePrefix := "stats_rollup_trunc_test_" + suffix
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM channel_stats_rollup_leases WHERE owner LIKE $1`, leasePrefix+"%")
+		_, _ = pool.Exec(ctx, `DELETE FROM channel_stats_daily WHERE channel_id = $1`, channelID)
+		_, _ = pool.Exec(ctx, `DELETE FROM channels WHERE id = $1`, channelID)
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = ANY($1::bigint[])`, userIDs)
+	})
+	for i, actorID := range actorIDs {
+		if _, err := pool.Exec(ctx, `
+INSERT INTO channel_admin_log_events (channel_id, id, actor_user_id, event_date, event_type)
+VALUES ($1, $2, $3, $4, 'delete_message')`, channelID, i+1, actorID, day+100); err != nil {
+			t.Fatalf("seed admin event %d: %v", i, err)
+		}
+	}
+	refresh, err := channels.RefreshChannelStatsRollups(ctx, domain.ChannelStatsRollupRefreshRequest{
+		ChannelID: channelID, Period: period, Owner: leasePrefix + "a", LeaseTTL: 60, Now: day + 1000,
+	})
+	if err != nil || !refresh.Acquired || refresh.DaysWritten != 1 {
+		t.Fatalf("refresh rollup = %+v/%v, want one day", refresh, err)
+	}
+	rollups, err := channels.GetChannelStatsRollups(ctx, channelID, period)
+	if err != nil || len(rollups) != 1 {
+		t.Fatalf("rollups = %+v/%v, want one", rollups, err)
+	}
+	if rollups[0].ActorListsComplete {
+		t.Fatal("truncated actor rollup marked ActorListsComplete")
+	}
+	if len(rollups[0].AdminActors) != domain.MaxChannelStatsRollupActors {
+		t.Fatalf("rollup admin actors = %d, want capped %d", len(rollups[0].AdminActors), domain.MaxChannelStatsRollupActors)
+	}
+}
+
 func TestStatsRetentionPostgresRollupsLeasesAndPollEvents(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()

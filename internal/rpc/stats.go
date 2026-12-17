@@ -57,6 +57,10 @@ type storyStatsService interface {
 	GetStats(ctx context.Context, viewerUserID int64, req domain.StoryStatsRequest) (domain.StoryStats, error)
 }
 
+type storyLookupService interface {
+	StoryExists(ctx context.Context, viewerUserID int64, peer domain.Peer, storyID int) (bool, error)
+}
+
 type pollStatsService interface {
 	GetStats(ctx context.Context, req domain.PollStatsRequest) (domain.PollStats, error)
 }
@@ -296,9 +300,16 @@ func (r *Router) onStatsLoadAsyncGraph(ctx context.Context, req *tg.StatsLoadAsy
 		if !ok {
 			return statsGraphError("GRAPH_NOT_AVAILABLE"), nil
 		}
-		storyList, err := r.deps.Stories.GetStoriesByID(ctx, userID, peer, []int{claim.StoryID}, now)
-		if err != nil || !storyListHasLiveStory(storyList, claim.StoryID) {
-			return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+		if lookup, ok := r.deps.Stories.(storyLookupService); ok {
+			exists, err := lookup.StoryExists(ctx, userID, peer, claim.StoryID)
+			if err != nil || !exists {
+				return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+			}
+		} else {
+			storyList, err := r.deps.Stories.GetStoriesByID(ctx, userID, peer, []int{claim.StoryID}, now)
+			if err != nil || !storyListHasLiveStory(storyList, claim.StoryID) {
+				return statsGraphError("GRAPH_INVALID_RELOAD"), nil
+			}
 		}
 		if cached, ok := r.cachedStatsGraph(ctx, claim, now); ok {
 			return cached, nil

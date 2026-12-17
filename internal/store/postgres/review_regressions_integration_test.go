@@ -367,6 +367,42 @@ WHERE channel_id = $1 AND id = $3`, channelID, topicA.Topic.TopicID, legacyGener
 	}
 }
 
+func TestStoryStoreExistsIsReadOnlyForChannelStoryPostgres(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	owner, viewer := createStoryTestUsers(t, ctx, pool)
+	channels := NewChannelStore(pool)
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner.ID, Title: "Story Exists " + randomSuffix(t), Broadcast: true,
+		MemberUserIDs: []int64{viewer.ID}, Date: 1700003000,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channelPeer := domain.Peer{Type: domain.PeerTypeChannel, ID: created.Channel.ID}
+	t.Cleanup(func() {
+		cleanupChannelStoryTestRows(t, context.Background(), pool, created.Channel.ID, []int64{owner.ID, viewer.ID})
+	})
+	store := NewStoryStore(pool)
+	story, err := store.CreateStory(ctx, domain.StoryCreateRequest{
+		Owner: channelPeer, RandomID: 1700003001, Date: 1700003001, Period: 86400, Public: true,
+	})
+	if err != nil {
+		t.Fatalf("create channel story: %v", err)
+	}
+	exists, err := store.StoryExists(ctx, owner.ID, channelPeer, story.Story.ID)
+	if err != nil || !exists {
+		t.Fatalf("StoryExists owner/channel story = %v/%v, want true", exists, err)
+	}
+	viewerIDs, err := store.ListStoryViewerIDs(ctx, channelPeer, story.Story.ID, 10)
+	if err != nil {
+		t.Fatalf("list story viewer ids: %v", err)
+	}
+	if len(viewerIDs) != 0 {
+		t.Fatalf("story viewer ids after read-only exists = %v, want none", viewerIDs)
+	}
+}
+
 func TestStoryStoreListAlbumsFiltersPrivateStoriesPostgres(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()

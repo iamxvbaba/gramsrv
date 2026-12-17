@@ -854,6 +854,7 @@ func (s *Service) SetBotCommandsForScope(ctx context.Context, botUserID int64, s
 
 type botCommandScopeChannelResolver interface {
 	ResolveChannel(ctx context.Context, userID, channelID int64) (domain.ChannelView, error)
+	GetParticipant(ctx context.Context, userID, channelID, participantUserID int64) (domain.ChannelMember, error)
 }
 
 // hasBotUserRelationship reports whether userID has an established relationship
@@ -912,6 +913,20 @@ func (s *Service) validateBotCommandScopePeer(ctx context.Context, botUserID int
 	if scope.Peer.ID <= 0 {
 		return domain.ErrBotCommandInvalid
 	}
+	if scope.Kind == domain.BotCommandScopeKindPeerUser {
+		if scope.UserID <= 0 {
+			return domain.ErrBotCommandInvalid
+		}
+		if s.users != nil {
+			u, found, err := s.users.ByID(ctx, scope.UserID)
+			if err != nil {
+				return err
+			}
+			if !found || u.ID == 0 || u.Deleted {
+				return domain.ErrBotCommandInvalid
+			}
+		}
+	}
 	switch scope.Peer.Type {
 	case domain.PeerTypeUser:
 		if s.users != nil {
@@ -928,34 +943,30 @@ func (s *Service) validateBotCommandScopePeer(ctx context.Context, botUserID int
 		} else if !related {
 			return domain.ErrBotCommandInvalid
 		}
+		if scope.Kind == domain.BotCommandScopeKindPeerUser {
+			if related, err := s.hasBotUserRelationship(ctx, botUserID, scope.UserID); err != nil {
+				return err
+			} else if !related {
+				return domain.ErrBotCommandInvalid
+			}
+		}
 	case domain.PeerTypeChannel:
-		if resolver, ok := s.channels.(botCommandScopeChannelResolver); ok && resolver != nil {
-			view, err := resolver.ResolveChannel(ctx, botUserID, scope.Peer.ID)
-			if err != nil || view.Self.Status != domain.ChannelMemberActive {
+		resolver, ok := s.channels.(botCommandScopeChannelResolver)
+		if !ok || resolver == nil {
+			return domain.ErrBotCommandInvalid
+		}
+		view, err := resolver.ResolveChannel(ctx, botUserID, scope.Peer.ID)
+		if err != nil || view.Self.Status != domain.ChannelMemberActive {
+			return domain.ErrBotCommandInvalid
+		}
+		if scope.Kind == domain.BotCommandScopeKindPeerUser {
+			member, err := resolver.GetParticipant(ctx, botUserID, scope.Peer.ID, scope.UserID)
+			if err != nil || member.Status != domain.ChannelMemberActive {
 				return domain.ErrBotCommandInvalid
 			}
 		}
 	default:
 		return domain.ErrBotCommandInvalid
-	}
-	if scope.Kind == domain.BotCommandScopeKindPeerUser {
-		if scope.UserID <= 0 {
-			return domain.ErrBotCommandInvalid
-		}
-		if s.users != nil {
-			u, found, err := s.users.ByID(ctx, scope.UserID)
-			if err != nil {
-				return err
-			}
-			if !found || u.ID == 0 || u.Deleted {
-				return domain.ErrBotCommandInvalid
-			}
-		}
-		if related, err := s.hasBotUserRelationship(ctx, botUserID, scope.UserID); err != nil {
-			return err
-		} else if !related {
-			return domain.ErrBotCommandInvalid
-		}
 	}
 	return nil
 }
