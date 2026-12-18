@@ -1305,6 +1305,48 @@ func TestAPIMessageProjectsMediaCaptionAndFileID(t *testing.T) {
 	}
 }
 
+// A bot API update event's media file_id is bound to the bot receiving the
+// update (event.UserID), not to the message author or another bot.
+func TestAPIUpdateBindsMediaFileIDToReceivingBot(t *testing.T) {
+	item, kind, ok := apiUpdate(domain.UpdateEvent{
+		Type:           domain.UpdateEventNewMessage,
+		BotAPIUpdateID: 77,
+		UserID:         1001,
+		Message: domain.Message{
+			ID:          8,
+			OwnerUserID: 2001,
+			Peer:        domain.Peer{Type: domain.PeerTypeUser, ID: 1001},
+			From:        domain.Peer{Type: domain.PeerTypeUser, ID: 2001},
+			Date:        1700000009,
+			Media: &domain.MessageMedia{
+				Kind: domain.MessageMediaKindPhoto,
+				Photo: &domain.Photo{
+					ID: 7002, DCID: 2,
+					Sizes: []domain.PhotoSize{{Kind: domain.PhotoSizeKindDefault, Type: "m", W: 320, H: 240}},
+				},
+			},
+		},
+	})
+	if !ok || kind != "message" {
+		t.Fatalf("apiUpdate ok=%v kind=%q item=%#v", ok, kind, item)
+	}
+	message := item["message"].(map[string]any)
+	sizes, ok := message["photo"].([]map[string]any)
+	if !ok || len(sizes) != 1 {
+		t.Fatalf("photo sizes = %#v", message["photo"])
+	}
+	fileID, _ := sizes[0]["file_id"].(string)
+	if fileID == "" {
+		t.Fatalf("photo update has no file_id: %#v", sizes[0])
+	}
+	if locationKey, ok := decodeBotAPIFileID(fileID, 1001); !ok || locationKey != "photo:7002:m" {
+		t.Fatalf("update file_id %q decodes for bot 1001 to %q ok=%v", fileID, locationKey, ok)
+	}
+	if _, ok := decodeBotAPIFileID(fileID, 2002); ok {
+		t.Fatal("update file_id decoded for a different bot")
+	}
+}
+
 func TestAPIUpdateProjectsCaptionlessMediaMessage(t *testing.T) {
 	item, kind, ok := apiUpdate(domain.UpdateEvent{
 		Type: domain.UpdateEventNewMessage,

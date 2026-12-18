@@ -15,6 +15,7 @@ import (
 	"go.uber.org/zap"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/trustedproxy"
 )
 
 var (
@@ -156,6 +157,10 @@ type Config struct {
 	WithdrawRateLimit int
 	// WithdrawRateWindow is the sliding window for WithdrawRateLimit.
 	WithdrawRateWindow time.Duration
+	// TrustedProxyCIDRs lists extra reverse-proxy CIDRs whose forwarding
+	// headers may supply the client IP for rate limiting (loopback is always
+	// trusted).
+	TrustedProxyCIDRs []string
 }
 
 type Service struct {
@@ -181,6 +186,7 @@ type Service struct {
 	apiRateWindow         time.Duration
 	withdrawRateLimit     int
 	withdrawRateWindow    time.Duration
+	proxyPolicy           trustedproxy.Policy
 	logger                *zap.Logger
 }
 
@@ -294,6 +300,10 @@ func New(cfg Config, store Store, verifier Verifier, logger *zap.Logger) (*Servi
 		cfg.OwnershipSyncBatch < 1 || cfg.OwnershipSyncBatch > 1000 {
 		return nil, fmt.Errorf("gift claim TTL is invalid")
 	}
+	proxyPolicy, err := trustedproxy.New(cfg.TrustedProxyCIDRs)
+	if err != nil {
+		return nil, fmt.Errorf("gift claim trusted proxies: %w", err)
+	}
 	if logger == nil {
 		logger = zap.NewNop()
 	}
@@ -312,6 +322,7 @@ func New(cfg Config, store Store, verifier Verifier, logger *zap.Logger) (*Servi
 		password: cfg.Password, logger: logger,
 		limiter: cfg.Limiter, apiRateLimit: cfg.APIRateLimit, apiRateWindow: cfg.APIRateWindow,
 		withdrawRateLimit: cfg.WithdrawRateLimit, withdrawRateWindow: cfg.WithdrawRateWindow,
+		proxyPolicy: proxyPolicy,
 	}, nil
 }
 

@@ -72,8 +72,9 @@ func TestPhotosGetUserPhotosOfFrozenPeerIsEmptyAlbum(t *testing.T) {
 		profilePhotosTotal: 1,
 	}
 	r := New(Config{}, Deps{
-		Users: appusers.NewService(userStore, appusers.WithAccountFreezeProvider(freeze)),
-		Files: files,
+		Users:   appusers.NewService(userStore, appusers.WithAccountFreezeProvider(freeze)),
+		Files:   files,
+		Privacy: &fakePhotoPrivacy{allow: true},
 	}, zaptest.NewLogger(t), clock.System)
 
 	got, err := r.onPhotosGetUserPhotos(WithUserID(ctx, viewer.ID), &tg.PhotosGetUserPhotosRequest{
@@ -124,6 +125,123 @@ func TestPhotosGetUserPhotosOfFrozenPeerIsEmptyAlbum(t *testing.T) {
 	}
 }
 
+type fakePhotoPrivacy struct {
+	allow bool
+	err   error
+	calls int
+}
+
+func (f *fakePhotoPrivacy) GetRules(context.Context, int64, domain.PrivacyKey) (domain.PrivacyRules, error) {
+	return domain.PrivacyRules{}, nil
+}
+func (f *fakePhotoPrivacy) SetRules(context.Context, int64, domain.PrivacyKey, []domain.PrivacyRule) (domain.PrivacyRules, error) {
+	return domain.PrivacyRules{}, nil
+}
+func (f *fakePhotoPrivacy) AddAllowUser(context.Context, int64, domain.PrivacyKey, int64) (domain.PrivacyRules, bool, error) {
+	return domain.PrivacyRules{}, false, nil
+}
+func (f *fakePhotoPrivacy) CanSee(context.Context, int64, int64, domain.PrivacyKey) (bool, error) {
+	f.calls++
+	return f.allow, f.err
+}
+
+func TestPhotosGetUserPhotosHonorsPrivacyAndAccessHash(t *testing.T) {
+	ctx := context.Background()
+	userStore := memory.NewUserStore()
+	target, err := userStore.Create(ctx, domain.User{AccessHash: 31, Phone: "15550002111", FirstName: "Target"})
+	if err != nil {
+		t.Fatalf("create target: %v", err)
+	}
+	viewer, err := userStore.Create(ctx, domain.User{AccessHash: 32, Phone: "15550002112", FirstName: "Viewer"})
+	if err != nil {
+		t.Fatalf("create viewer: %v", err)
+	}
+	files := &fakeFiles{
+		profilePhotos:      []domain.Photo{{ID: 9100000000000000401, AccessHash: 91, DCID: 2}},
+		profilePhotosTotal: 1,
+	}
+	privacy := &fakePhotoPrivacy{allow: false}
+	r := New(Config{}, Deps{
+		Users:   appusers.NewService(userStore),
+		Files:   files,
+		Privacy: privacy,
+	}, zaptest.NewLogger(t), clock.System)
+	reqCtx := WithUserID(ctx, viewer.ID)
+
+	// Hidden profile photo returns an empty album without touching Files.
+	album, err := r.onPhotosGetUserPhotos(reqCtx, &tg.PhotosGetUserPhotosRequest{
+		UserID: &tg.InputUser{UserID: target.ID, AccessHash: target.AccessHash},
+		Limit:  10,
+	})
+	if err != nil {
+		t.Fatalf("hidden album: %v", err)
+	}
+	photos, ok := album.(*tg.PhotosPhotos)
+	if !ok || len(photos.Photos) != 0 {
+		t.Fatalf("hidden album = %#v, want empty PhotosPhotos", album)
+	}
+	if privacy.calls != 1 || files.lastProfileCalls != 0 {
+		t.Fatalf("hidden album calls privacy=%d files=%d, want 1/0", privacy.calls, files.lastProfileCalls)
+	}
+
+	// Zero and wrong access hashes are rejected before any lookup.
+	for _, hash := range []int64{0, target.AccessHash + 1} {
+		if _, err := r.onPhotosGetUserPhotos(reqCtx, &tg.PhotosGetUserPhotosRequest{
+			UserID: &tg.InputUser{UserID: target.ID, AccessHash: hash},
+			Limit:  10,
+		}); err == nil {
+			t.Fatalf("access_hash %d was accepted", hash)
+		}
+	}
+	if files.lastProfileCalls != 0 {
+		t.Fatalf("rejected access hashes hit Files store %d times", files.lastProfileCalls)
+	}
+
+	// Friendly privacy opens the album.
+	privacy.allow = true
+	album, err = r.onPhotosGetUserPhotos(reqCtx, &tg.PhotosGetUserPhotosRequest{
+		UserID: &tg.InputUser{UserID: target.ID, AccessHash: target.AccessHash},
+		Limit:  10,
+	})
+	if err != nil {
+		t.Fatalf("allowed album: %v", err)
+	}
+	if photos, ok := album.(*tg.PhotosPhotos); !ok || len(photos.Photos) != 1 {
+		t.Fatalf("allowed album = %#v, want one photo", album)
+	}
+
+	// Self lookup never consults privacy and succeeds even with nil privacy.
+	selfFiles := &fakeFiles{
+		profilePhotos:      []domain.Photo{{ID: 9100000000000000402, AccessHash: 92, DCID: 2}},
+		profilePhotosTotal: 1,
+	}
+	selfRouter := New(Config{}, Deps{Users: appusers.NewService(userStore), Files: selfFiles}, zaptest.NewLogger(t), clock.System)
+	album, err = selfRouter.onPhotosGetUserPhotos(WithUserID(ctx, viewer.ID), &tg.PhotosGetUserPhotosRequest{
+		UserID: &tg.InputUser{UserID: viewer.ID, AccessHash: viewer.AccessHash},
+		Limit:  10,
+	})
+	if err != nil {
+		t.Fatalf("self album: %v", err)
+	}
+	if photos, ok := album.(*tg.PhotosPhotos); !ok || len(photos.Photos) != 1 {
+		t.Fatalf("self album = %#v, want one photo", album)
+	}
+
+	// Missing privacy wiring fails closed for another account's album.
+	noPrivacyFiles := &fakeFiles{profilePhotosTotal: 1}
+	noPrivacy := New(Config{}, Deps{Users: appusers.NewService(userStore), Files: noPrivacyFiles}, zaptest.NewLogger(t), clock.System)
+	album, err = noPrivacy.onPhotosGetUserPhotos(reqCtx, &tg.PhotosGetUserPhotosRequest{
+		UserID: &tg.InputUser{UserID: target.ID, AccessHash: target.AccessHash},
+		Limit:  10,
+	})
+	if err != nil {
+		t.Fatalf("nil privacy album: %v", err)
+	}
+	if photos, ok := album.(*tg.PhotosPhotos); !ok || len(photos.Photos) != 0 || noPrivacyFiles.lastProfileCalls != 0 {
+		t.Fatalf("nil privacy album = %#v filesCalls=%d, want empty", album, noPrivacyFiles.lastProfileCalls)
+	}
+}
+
 func TestPhotosGetUserPhotosProjectsStoryPeerFlags(t *testing.T) {
 	ctx := context.Background()
 	userStore := memory.NewUserStore()
@@ -150,6 +268,7 @@ func TestPhotosGetUserPhotosProjectsStoryPeerFlags(t *testing.T) {
 		Users:   appusers.NewService(userStore),
 		Stories: appstories.NewService(storyStore),
 		Files:   files,
+		Privacy: &fakePhotoPrivacy{allow: true},
 	}, zaptest.NewLogger(t), fixedClock{now: time.Unix(1700000100, 0)})
 	reqCtx := WithUserID(ctx, viewer.ID)
 	if ok, err := r.onStoriesTogglePeerStoriesHidden(reqCtx, &tg.StoriesTogglePeerStoriesHiddenRequest{

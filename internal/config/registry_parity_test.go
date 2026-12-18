@@ -267,6 +267,7 @@ var parityAccessors = map[string]func(Config) any{
 	"TELESRV_TELEGRAM_LOGIN_SWEEP_INTERVAL":              func(c Config) any { return c.TelegramLoginSweepInterval },
 	"TELESRV_TELEGRAM_LOGIN_TRUSTED_PROXY_CIDRS":         func(c Config) any { return c.TelegramLoginTrustedProxyCIDRs },
 	"TELESRV_TEMP_KEY_CACHE_MAX_ENTRIES":                 func(c Config) any { return c.TempKeyResolveCacheMaxEntries },
+	"TELESRV_TRUSTED_PROXY_CIDRS":                        func(c Config) any { return c.TrustedProxyCIDRs },
 	"TELESRV_TEMP_KEY_CACHE_TTL":                         func(c Config) any { return c.TempKeyResolveCacheTTL },
 	"TELESRV_TRANSLATION_ENABLED":                        func(c Config) any { return c.TranslationEnabled },
 	"TELESRV_TRANSLATION_PROVIDERS":                      func(c Config) any { return c.TranslationProviders },

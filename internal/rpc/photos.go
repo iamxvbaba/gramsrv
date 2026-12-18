@@ -108,7 +108,7 @@ func (r *Router) onPhotosUpdateProfilePhoto(ctx context.Context, req *tg.PhotosU
 	}
 	switch in := req.ID.(type) {
 	case *tg.InputPhoto:
-		photo, found, err := r.deps.Files.SetCurrentProfilePhotoKind(ctx, domain.PeerTypeUser, targetUserID, kind, in.ID, int(r.clock.Now().Unix()))
+		photo, found, err := r.deps.Files.SetCurrentProfilePhotoKindOwned(ctx, domain.PeerTypeUser, targetUserID, kind, in.ID, in.AccessHash, int(r.clock.Now().Unix()))
 		if err != nil {
 			return nil, internalErr()
 		}
@@ -459,10 +459,16 @@ func (r *Router) onPhotosGetUserPhotos(ctx context.Context, req *tg.PhotosGetUse
 		}
 	}
 	profileAllowed := true
-	if target.ID != currentUserID && r.deps.Privacy != nil {
-		profileAllowed, err = r.deps.Privacy.CanSee(ctx, target.ID, currentUserID, domain.PrivacyKeyProfilePhoto)
-		if err != nil {
-			return nil, internalErr()
+	if target.ID != currentUserID {
+		if r.deps.Privacy == nil {
+			// Fail closed if privacy evaluation is not wired: an observer must
+			// not get a hidden profile album just because the dependency is absent.
+			profileAllowed = false
+		} else {
+			profileAllowed, err = r.deps.Privacy.CanSee(ctx, target.ID, currentUserID, domain.PrivacyKeyProfilePhoto)
+			if err != nil {
+				return nil, internalErr()
+			}
 		}
 	}
 	offset := req.Offset

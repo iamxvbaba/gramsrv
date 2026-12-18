@@ -15,7 +15,6 @@ import (
 	"image/draw"
 	"image/png"
 	"math"
-	"net"
 	"net/http"
 	"path"
 	"strconv"
@@ -141,7 +140,7 @@ func (s *Service) allowPost(w http.ResponseWriter, r *http.Request) bool {
 	if window <= 0 {
 		window = defaultGiftAPIRateWindow
 	}
-	sum := sha256.Sum256([]byte(giftAPIIP(r)))
+	sum := sha256.Sum256([]byte(s.proxyPolicy.ClientIP(r)))
 	allowed, retryAfter, err := s.limiter.Allow(
 		r.Context(),
 		"customfragment:api:"+hex.EncodeToString(sum[:]),
@@ -161,30 +160,6 @@ func (s *Service) allowPost(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 	writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests, retry later"})
 	return false
-}
-
-// giftAPIIP trusts nginx-set headers only when the immediate peer is the local
-// reverse proxy (loopback). Directly reachable listeners ignore spoofable
-// X-Real-IP/X-Forwarded-For values and rate-limit by the actual peer address.
-func giftAPIIP(r *http.Request) string {
-	peer := r.RemoteAddr
-	if host, _, err := net.SplitHostPort(peer); err == nil {
-		peer = host
-	}
-	ip := net.ParseIP(strings.Trim(peer, "[]"))
-	if ip == nil || !ip.IsLoopback() {
-		return peer
-	}
-	if forwardedIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); forwardedIP != "" {
-		return forwardedIP
-	}
-	if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
-		if i := strings.LastIndexByte(forwarded, ','); i >= 0 {
-			return strings.TrimSpace(forwarded[i+1:])
-		}
-		return forwarded
-	}
-	return peer
 }
 
 func (s *Service) serveGiftAPI(w http.ResponseWriter, r *http.Request) {

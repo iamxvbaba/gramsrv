@@ -130,11 +130,12 @@ const (
 	// removes a section from a session that already had manage.
 	permissionServerRead = "server.read"
 
-	// permissionServerSecretsWrite gates writing and rotating secrets. It is a
-	// separate grant from server.manage because handing out "edit config" must
-	// not implicitly hand out credentials. A secret write additionally requires
-	// server.manage (see the route wiring), so it is never the only right a
-	// session needs.
+	// permissionServerSecretsWrite gates reading and writing the .env editor
+	// and writing/rotating/deleting secrets. It is a separate grant from
+	// server.manage because handing out "edit config" must not implicitly hand
+	// out credentials. Both .env directions and secret writes additionally
+	// require server.manage (see the route wiring), so it is never the only
+	// right a session needs.
 	permissionServerSecretsWrite = "server.secrets.write"
 
 	// permissionSessionOnly marks the handful of routes that need a session but

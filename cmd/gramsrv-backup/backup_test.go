@@ -1,15 +1,18 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/klauspost/compress/zstd"
 	"telesrv/internal/testenv"
 )
 
@@ -457,21 +460,96 @@ func TestSafeArchivePathRejectsTraversal(t *testing.T) {
 
 func TestExtractArchiveRejectsSymlinkEscape(t *testing.T) {
 	for _, linkTarget := range []string{"/tmp/outside-dir", "../../outside"} {
-		var buf bytes.Buffer
-		items := []archiveItem{
-			{name: "data", symlink: linkTarget},
-			{name: "data/pwn", generated: []byte("owned")},
+		headers := []*tar.Header{
+			{Name: "data", Typeflag: tar.TypeSymlink, Linkname: linkTarget},
+			{Name: "data/pwn", Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len("owned"))},
 		}
-		if err := writeArchive(items, &buf, 1); err != nil {
-			t.Fatalf("writeArchive: %v", err)
-		}
+		raw := rawArchive(t, headers)
 		dest := t.TempDir()
-		if _, err := extractArchive(bytes.NewReader(buf.Bytes()), dest, true); err == nil {
+		if _, err := extractArchive(bytes.NewReader(raw), dest, true); err == nil {
 			t.Fatalf("extractArchive accepted escaping symlink target %q", linkTarget)
 		}
 		if _, err := os.Stat(filepath.Join(dest, "data", "pwn")); err == nil {
 			t.Fatalf("escaping archive wrote a file through symlink %q", linkTarget)
 		}
+	}
+}
+
+func rawArchive(t *testing.T, headers []*tar.Header) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw, err := zstd.NewWriter(&buf)
+	if err != nil {
+		t.Fatalf("zstd writer: %v", err)
+	}
+	tw := tar.NewWriter(zw)
+	for _, header := range headers {
+		if err := tw.WriteHeader(header); err != nil {
+			t.Fatalf("write header %s: %v", header.Name, err)
+		}
+		if header.Typeflag == tar.TypeReg && header.Size > 0 {
+			if _, err := tw.Write(bytes.Repeat([]byte("x"), int(header.Size))); err != nil {
+				t.Fatalf("write body %s: %v", header.Name, err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("close tar: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close zstd: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// A chained symlink pair can pass lexical per-link validation yet escape once
+// the links are composed; extraction and verify must validate the whole set
+// regardless of entry order.
+func TestArchiveRejectsChainedSymlinkEscape(t *testing.T) {
+	orders := [][]*tar.Header{
+		{
+			{Name: "sub", Typeflag: tar.TypeDir, Mode: 0o755},
+			{Name: "sub/a", Typeflag: tar.TypeSymlink, Linkname: ".."},
+			{Name: "sub/b", Typeflag: tar.TypeSymlink, Linkname: "a/../../etc"},
+		},
+		{
+			{Name: "sub/b", Typeflag: tar.TypeSymlink, Linkname: "a/../../etc"},
+			{Name: "sub/a", Typeflag: tar.TypeSymlink, Linkname: ".."},
+			{Name: "sub", Typeflag: tar.TypeDir, Mode: 0o755},
+		},
+	}
+	for i, headers := range orders {
+		raw := rawArchive(t, headers)
+		dest := t.TempDir()
+		if _, err := extractArchive(bytes.NewReader(raw), dest, true); err == nil {
+			t.Fatalf("order %d: extractArchive accepted chained escaping symlinks", i)
+		}
+		if _, err := os.Lstat(filepath.Join(dest, "sub", "b")); !os.IsNotExist(err) {
+			t.Fatalf("order %d: escaping symlink was created (err=%v)", i, err)
+		}
+		path := filepath.Join(t.TempDir(), "data.tar.zst")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := inspectArchive(path, "data.tar.zst"); err == nil {
+			t.Fatalf("order %d: inspectArchive accepted chained escaping symlinks", i)
+		}
+	}
+
+	// Backup creation must not emit such a chain either.
+	items := []archiveItem{
+		{name: "data/sub", mode: fs.ModeDir | 0o755, dir: true},
+		{name: "data/sub/a", symlink: ".."},
+		{name: "data/sub/b", symlink: "a/../../etc"},
+	}
+	var out bytes.Buffer
+	if err := writeArchive(items, &out, 1); err == nil {
+		t.Fatal("writeArchive accepted chained escaping symlinks")
+	}
+	// Absolute/out-of-tree targets are rejected at creation as well.
+	var absOut bytes.Buffer
+	if err := writeArchive([]archiveItem{{name: "data/link", symlink: "/etc/passwd"}}, &absOut, 1); err == nil {
+		t.Fatal("writeArchive emitted an absolute symlink")
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -132,9 +133,35 @@ func zstdLevel(level int) zstd.EncoderLevel {
 	}
 }
 
+// validateArchiveItems validates all symlink entries in an archive item list
+// before anything is written, so backup creation cannot emit a bundle that
+// verify/restore would reject (including chained symlink escapes).
+func validateArchiveItems(items []archiveItem) error {
+	links := map[string]string{}
+	entryKeys := map[string]struct{}{}
+	for _, item := range items {
+		name := strings.TrimPrefix(filepath.ToSlash(item.name), "./")
+		if name == "" {
+			continue
+		}
+		key, err := archiveEntryKey(name)
+		if err != nil {
+			return err
+		}
+		entryKeys[key] = struct{}{}
+		if item.symlink != "" {
+			links[key] = item.symlink
+		}
+	}
+	return validateArchiveLinks(links, entryKeys)
+}
+
 // writeArchive writes items as a zstd compressed tar stream at the requested
 // level.
 func writeArchive(items []archiveItem, dst io.Writer, level int) error {
+	if err := validateArchiveItems(items); err != nil {
+		return fmt.Errorf("archive validation: %w", err)
+	}
 	enc, err := zstd.NewWriter(dst, zstd.WithEncoderLevel(zstdLevel(level)), zstd.WithEncoderConcurrency(2))
 	if err != nil {
 		return fmt.Errorf("zstd encoder: %w", err)
@@ -204,6 +231,11 @@ func writeArchiveItem(tw *tar.Writer, item archiveItem) error {
 		}
 		header.Size = info.Size()
 	}
+	if header.Typeflag == tar.TypeSymlink {
+		if err := validateArchiveLink(name, header.Linkname); err != nil {
+			return fmt.Errorf("refusing to archive symlink: %w", err)
+		}
+	}
 	if err := tw.WriteHeader(header); err != nil {
 		return fmt.Errorf("write header %s: %w", name, err)
 	}
@@ -242,11 +274,18 @@ func extractArchive(src io.Reader, dest string, overwrite bool) ([]string, error
 	defer dec.Close()
 
 	var written []string
+	type pendingSymlink struct {
+		clean    string
+		linkname string
+	}
+	var pending []pendingSymlink
+	links := map[string]string{}
+	entryKeys := map[string]struct{}{}
 	tr := tar.NewReader(dec)
 	for {
 		header, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return written, nil
+			break
 		}
 		if err != nil {
 			return written, fmt.Errorf("read tar: %w", err)
@@ -255,6 +294,17 @@ func extractArchive(src io.Reader, dest string, overwrite bool) ([]string, error
 		if err != nil {
 			return written, err
 		}
+		key, err := archiveEntryKey(filepath.ToSlash(header.Name))
+		if err != nil {
+			return written, err
+		}
+		if _, duplicate := entryKeys[key]; duplicate {
+			return written, fmt.Errorf("archive entry %q appears more than once", header.Name)
+		}
+		if parent := archiveSymlinkAncestor(key, links); parent != "" {
+			return written, fmt.Errorf("archive entry %q is below symlink %q", header.Name, parent)
+		}
+		entryKeys[key] = struct{}{}
 		switch header.Typeflag {
 		case tar.TypeDir:
 			if err := ensureNoSymlinkComponents(dest, clean, true); err != nil {
@@ -277,12 +327,11 @@ func extractArchive(src io.Reader, dest string, overwrite bool) ([]string, error
 			if err := ensureNoSymlinkComponents(dest, clean, false); err != nil {
 				return written, err
 			}
-			if err := replaceForWrite(clean, overwrite); err != nil {
-				return written, err
-			}
-			if err := os.Symlink(filepath.FromSlash(header.Linkname), clean); err != nil {
-				return written, fmt.Errorf("symlink %s: %w", clean, err)
-			}
+			// Creation is deferred until every symlink in the archive has been
+			// checked together: a later link can chain through an earlier one
+			// (or vice versa), so order-independent validation is required.
+			links[key] = header.Linkname
+			pending = append(pending, pendingSymlink{clean: clean, linkname: header.Linkname})
 		case tar.TypeLink:
 			return written, fmt.Errorf("archive entry %q: hard links are not allowed", header.Name)
 		case tar.TypeReg:
@@ -321,6 +370,21 @@ func extractArchive(src io.Reader, dest string, overwrite bool) ([]string, error
 			continue
 		}
 	}
+	if err := validateArchiveLinks(links, entryKeys); err != nil {
+		return written, err
+	}
+	for _, link := range pending {
+		if err := ensureNoSymlinkComponents(dest, link.clean, false); err != nil {
+			return written, err
+		}
+		if err := replaceForWrite(link.clean, overwrite); err != nil {
+			return written, err
+		}
+		if err := os.Symlink(filepath.FromSlash(link.linkname), link.clean); err != nil {
+			return written, fmt.Errorf("symlink %s: %w", link.clean, err)
+		}
+	}
+	return written, nil
 }
 
 // safeArchivePath rejects absolute paths and traversal so a hostile bundle
@@ -338,6 +402,20 @@ func safeArchivePath(dest, name string) (string, error) {
 	return target, nil
 }
 
+// archiveEntryKey normalizes a slash-separated tar entry name into a clean
+// relative key, rejecting absolute paths and traversal.
+func archiveEntryKey(name string) (string, error) {
+	if strings.HasPrefix(name, "/") || strings.HasPrefix(name, `\`) {
+		return "", fmt.Errorf("archive entry %q escapes the destination", name)
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(name))
+	if filepath.IsAbs(cleaned) || filepath.VolumeName(cleaned) != "" ||
+		cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("archive entry %q escapes the destination", name)
+	}
+	return filepath.ToSlash(cleaned), nil
+}
+
 // validateArchiveLink rejects symlink targets that are absolute or escape the
 // archive root relative to the symlink's own directory. The linkname is stored
 // as the original slash-separated tar value.
@@ -346,13 +424,117 @@ func validateArchiveLink(entryName, linkname string) error {
 		return fmt.Errorf("archive symlink %q has an empty target", entryName)
 	}
 	linkPath := filepath.FromSlash(linkname)
-	if filepath.IsAbs(linkPath) || filepath.VolumeName(linkPath) != "" {
+	if strings.HasPrefix(linkname, "/") || strings.HasPrefix(linkname, `\`) ||
+		filepath.IsAbs(linkPath) || filepath.VolumeName(linkPath) != "" {
 		return fmt.Errorf("archive symlink %q has an absolute target %q", entryName, linkname)
 	}
-	entryDir := filepath.Dir(filepath.Clean(filepath.FromSlash(entryName)))
+	entryKey, err := archiveEntryKey(entryName)
+	if err != nil {
+		return err
+	}
+	entryDir := filepath.Dir(filepath.FromSlash(entryKey))
 	resolved := filepath.Clean(filepath.Join(entryDir, linkPath))
-	if resolved == ".." || strings.HasPrefix(resolved, ".."+string(filepath.Separator)) || filepath.IsAbs(resolved) {
+	if resolved == ".." || strings.HasPrefix(resolved, ".."+string(filepath.Separator)) || filepath.IsAbs(resolved) ||
+		filepath.VolumeName(resolved) != "" {
 		return fmt.Errorf("archive symlink %q target %q escapes the destination", entryName, linkname)
+	}
+	return nil
+}
+
+func archivePathParts(name string) []string {
+	normalized := filepath.ToSlash(filepath.FromSlash(name))
+	raw := strings.Split(normalized, "/")
+	parts := make([]string, 0, len(raw))
+	for _, part := range raw {
+		if part == "" {
+			continue
+		}
+		parts = append(parts, part)
+	}
+	return parts
+}
+
+func archiveSymlinkAncestor(entryKey string, links map[string]string) string {
+	parts := archivePathParts(entryKey)
+	for i := 1; i < len(parts); i++ {
+		prefix := strings.Join(parts[:i], "/")
+		if _, ok := links[prefix]; ok {
+			return prefix
+		}
+	}
+	return ""
+}
+
+// validateArchiveLinks validates every symlink target in the archive as a whole,
+// following chains through other symlink entries regardless of tar order. This
+// rejects cycles, links that live below another symlink, and chained targets
+// that escape the archive root even when each link looks in-tree on its own.
+func validateArchiveLinks(links map[string]string, entryKeys map[string]struct{}) error {
+	if len(links) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(links))
+	for name := range links {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if err := validateArchiveLink(name, links[name]); err != nil {
+			return err
+		}
+	}
+	for entry := range entryKeys {
+		if prefix := archiveSymlinkAncestor(entry, links); prefix != "" {
+			return fmt.Errorf("archive entry %q is below symlink %q", entry, prefix)
+		}
+	}
+	for _, name := range names {
+		if err := resolveArchiveLinkTarget(name, links[name], links); err != nil {
+			return fmt.Errorf("archive symlink %q target %q: %w", name, links[name], err)
+		}
+	}
+	return nil
+}
+
+func resolveArchiveLinkTarget(entryName, target string, links map[string]string) error {
+	entryKey, err := archiveEntryKey(entryName)
+	if err != nil {
+		return err
+	}
+	dir := filepath.ToSlash(filepath.Dir(filepath.FromSlash(entryKey)))
+	stack := archivePathParts(dir)
+	if dir == "." {
+		stack = nil
+	}
+	pending := archivePathParts(target)
+	expansions := 0
+	for len(pending) > 0 {
+		comp := pending[0]
+		pending = pending[1:]
+		switch comp {
+		case "", ".":
+			continue
+		case "..":
+			if len(stack) == 0 {
+				return fmt.Errorf("resolves outside the archive root")
+			}
+			stack = stack[:len(stack)-1]
+		default:
+			stack = append(stack, comp)
+			key := strings.Join(stack, "/")
+			if linkTarget, ok := links[key]; ok {
+				expansions++
+				if expansions > 40 {
+					return fmt.Errorf("symlink chain is too deep or cyclic")
+				}
+				stack = stack[:len(stack)-1]
+				nextPath := filepath.FromSlash(linkTarget)
+				if filepath.IsAbs(nextPath) || filepath.VolumeName(nextPath) != "" {
+					return fmt.Errorf("symlink chain reaches an absolute target")
+				}
+				pending = append(archivePathParts(linkTarget), pending...)
+			}
+		}
 	}
 	return nil
 }

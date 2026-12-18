@@ -128,6 +128,10 @@ type uiConfig struct {
 	// ConfigMode is TELESRV_CONFIG_MODE. In production the .env editor is hidden
 	// and its endpoints refuse (docs/configuration-center.md §4.1).
 	ConfigMode string
+	// TrustedProxyCIDRs lists extra reverse-proxy CIDRs whose forwarding
+	// headers may supply the client IP for login rate limiting (loopback is
+	// always trusted).
+	TrustedProxyCIDRs []string
 	// Vault bootstrap settings for the Configuration Center's secret store
 	// (internal/vault). Read from the same config sources as everything else.
 	VaultAddr       string
@@ -198,6 +202,7 @@ func loadConfig() (uiConfig, error) {
 		RedisDB:                    appCfg.RedisDB,
 		ServerPort:                 serverPort,
 		ConfigMode:                 appCfg.ConfigMode,
+		TrustedProxyCIDRs:          appCfg.TrustedProxyCIDRs,
 		VaultAddr:                  appCfg.VaultAddr,
 		VaultRole:                  appCfg.VaultRole,
 		VaultNamespace:             appCfg.VaultNamespace,

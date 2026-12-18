@@ -106,23 +106,7 @@ func (t *FFmpegVideoThumbnailer) Extract(ctx context.Context, data []byte, mimeT
 	output.Close()
 	defer os.Remove(outputPath)
 
-	cmd := exec.CommandContext(
-		runCtx,
-		t.path,
-		"-hide_banner",
-		"-loglevel", "error",
-		"-nostdin",
-		"-y",
-		"-protocol_whitelist", "file,crypto",
-		"-f", inputFormat,
-		"-i", inputPath,
-		"-map", "0:v:0",
-		"-frames:v", "1",
-		"-an",
-		"-vf", "scale=320:320:force_original_aspect_ratio=decrease",
-		"-q:v", "3",
-		outputPath,
-	)
+	cmd := exec.CommandContext(runCtx, t.path, videoThumbnailArgs(inputPath, outputPath, inputFormat)...)
 	stderr, err := cmd.CombinedOutput()
 	if runCtx.Err() != nil {
 		return nil, runCtx.Err()
@@ -142,6 +126,28 @@ func (t *FFmpegVideoThumbnailer) Extract(ctx context.Context, data []byte, mimeT
 		return nil, fmt.Errorf("ffmpeg produced empty thumbnail")
 	}
 	return thumb, nil
+}
+
+// videoThumbnailArgs builds the fixed, protocol-restricted ffmpeg argument
+// vector. The input format comes from the MIME allowlist and the only allowed
+// protocols are the local temp file (and crypto for encrypted containers);
+// network and pipe protocols are never reachable from uploaded bytes.
+func videoThumbnailArgs(inputPath, outputPath, inputFormat string) []string {
+	return []string{
+		"-hide_banner",
+		"-loglevel", "error",
+		"-nostdin",
+		"-y",
+		"-protocol_whitelist", "file,crypto",
+		"-f", inputFormat,
+		"-i", inputPath,
+		"-map", "0:v:0",
+		"-frames:v", "1",
+		"-an",
+		"-vf", "scale=320:320:force_original_aspect_ratio=decrease",
+		"-q:v", "3",
+		outputPath,
+	}
 }
 
 func videoInputFormat(mimeType string) string {

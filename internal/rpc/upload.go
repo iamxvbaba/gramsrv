@@ -368,7 +368,10 @@ func (r *Router) validatePeerPhotoAccess(ctx context.Context, userID int64, peer
 	if domainPeer.Type != domain.PeerTypeUser {
 		return false
 	}
-	if domainPeer.ID != userID && r.deps.Privacy != nil {
+	if domainPeer.ID != userID {
+		if r.deps.Privacy == nil {
+			return false
+		}
 		allowed, err := r.deps.Privacy.CanSee(ctx, domainPeer.ID, userID, domain.PrivacyKeyProfilePhoto)
 		if err != nil || !allowed {
 			return false

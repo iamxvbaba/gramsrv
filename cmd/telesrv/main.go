@@ -1787,6 +1787,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 			Limiter:             rateLimiter,
 			APIRateLimit:        cfg.ClaimAPIRateLimit,
 			APIRateWindow:       cfg.ClaimAPIRateWindow,
+			TrustedProxyCIDRs:   cfg.TrustedProxyCIDRs,
 		}, giftsService, nil, logger.Named("custom-fragment"))
 		if err != nil {
 			return fmt.Errorf("init CustomFragment: %w", err)
@@ -1801,6 +1802,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 	var giftClaimTestService *giftclaim.Service
 	claimAPIRateLimit, claimAPIRateWindow := cfg.ClaimAPIRateLimit, cfg.ClaimAPIRateWindow
 	claimWithdrawRateLimit, claimWithdrawRateWindow := cfg.ClaimWithdrawRateLimit, cfg.ClaimWithdrawRateWindow
+	trustedProxyCIDRs := cfg.TrustedProxyCIDRs
 	wireGiftClaim := func(cfg giftClaimInstanceConfig) (*giftclaim.Service, error) {
 		if !cfg.Enabled {
 			return nil, nil
@@ -1833,6 +1835,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 			Limiter:      rateLimiter,
 			APIRateLimit: claimAPIRateLimit, APIRateWindow: claimAPIRateWindow,
 			WithdrawRateLimit: claimWithdrawRateLimit, WithdrawRateWindow: claimWithdrawRateWindow,
+			TrustedProxyCIDRs: trustedProxyCIDRs,
 		}, starGiftClaimStore, claimVerifier, logger.Named("gift-claim"))
 		if err != nil {
 			claimVerifier.Close()

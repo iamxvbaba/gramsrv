@@ -165,6 +165,28 @@ func TestOriginEnforcement(t *testing.T) {
 	}); !errors.Is(err, webauthn.ErrOriginNotAllowed) {
 		t.Fatalf("empty allowlist foreign origin err = %v, want ErrOriginNotAllowed", err)
 	}
+	// Empty allowlist also rejects a non-default port on the RP hostname; the
+	// explicit default port remains accepted.
+	portCD, portAD, portSig, err := auth.Assert(testRPID, "https://telesrv.test:8443", ch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := webauthn.VerifyAssertion(webauthn.VerifyAssertionInput{
+		COSEPublicKey: cred.COSEPublicKey, ClientDataJSON: portCD, AuthenticatorData: portAD, Signature: portSig,
+		RPID: testRPID, Challenge: ch, StoredSignCount: cred.SignCount,
+	}); !errors.Is(err, webauthn.ErrOriginNotAllowed) {
+		t.Fatalf("empty allowlist non-default port err = %v, want ErrOriginNotAllowed", err)
+	}
+	defaultPortCD, defaultPortAD, defaultPortSig, err := auth.Assert(testRPID, "https://telesrv.test:443", ch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := webauthn.VerifyAssertion(webauthn.VerifyAssertionInput{
+		COSEPublicKey: cred.COSEPublicKey, ClientDataJSON: defaultPortCD, AuthenticatorData: defaultPortAD, Signature: defaultPortSig,
+		RPID: testRPID, Challenge: ch, StoredSignCount: cred.SignCount,
+	}); err != nil {
+		t.Fatalf("empty allowlist default https port rejected: %v", err)
+	}
 }
 
 func TestBuildOptionsContainPublicKey(t *testing.T) {

@@ -270,6 +270,8 @@ func inspectArchive(path, name string) (string, error) {
 		tr := tar.NewReader(reader)
 		var entries int
 		var payload int64
+		links := map[string]string{}
+		entryKeys := map[string]struct{}{}
 		for {
 			header, err := tr.Next()
 			if errors.Is(err, io.EOF) {
@@ -279,17 +281,26 @@ func inspectArchive(path, name string) (string, error) {
 				return "", fmt.Errorf("tar stream is truncated after %d entries: %w", entries, err)
 			}
 			entries++
+			key, err := archiveEntryKey(header.Name)
+			if err != nil {
+				return "", err
+			}
+			if _, duplicate := entryKeys[key]; duplicate {
+				return "", fmt.Errorf("archive entry %q appears more than once", header.Name)
+			}
+			entryKeys[key] = struct{}{}
 			if header.Typeflag == tar.TypeReg {
 				payload += header.Size
 			}
 			if header.Typeflag == tar.TypeSymlink {
-				if err := validateArchiveLink(header.Name, header.Linkname); err != nil {
-					return "", err
-				}
+				links[key] = header.Linkname
 			}
 			if header.Typeflag == tar.TypeLink {
 				return "", fmt.Errorf("archive entry %q: hard links are not allowed", header.Name)
 			}
+		}
+		if err := validateArchiveLinks(links, entryKeys); err != nil {
+			return "", err
 		}
 		return fmt.Sprintf("%d entries, %s payload", entries, humanBytes(payload)), nil
 	}

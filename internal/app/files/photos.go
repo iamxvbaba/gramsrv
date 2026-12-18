@@ -706,6 +706,25 @@ func (s *Service) SetCurrentProfilePhoto(ctx context.Context, ownerType domain.P
 	return s.SetCurrentProfilePhotoKind(ctx, ownerType, ownerID, domain.ProfilePhotoKindProfile, photoID, date)
 }
 
+// SetCurrentProfilePhotoKindOwned selects an existing photo already present in
+// the owner's active profile photo history, verifying both the supplied access
+// hash and ownership. Used by photos.updateProfilePhoto; unlike the upload path,
+// it cannot bind an arbitrary photo id from another account.
+func (s *Service) SetCurrentProfilePhotoKindOwned(ctx context.Context, ownerType domain.PeerType, ownerID int64, kind domain.ProfilePhotoKind, photoID, accessHash int64, date int) (domain.Photo, bool, error) {
+	if s == nil || s.media == nil || ownerID == 0 || photoID == 0 || accessHash == 0 {
+		return domain.Photo{}, false, nil
+	}
+	photo, found, err := s.media.GetPhoto(ctx, photoID)
+	if err != nil || !found || photo.AccessHash == 0 || photo.AccessHash != accessHash {
+		return domain.Photo{}, false, err
+	}
+	owned, err := s.media.ProfilePhotoOwned(ctx, ownerType, ownerID, photoID)
+	if err != nil || !owned {
+		return domain.Photo{}, false, err
+	}
+	return s.SetCurrentProfilePhotoKind(ctx, ownerType, ownerID, kind, photoID, date)
+}
+
 // SetCurrentProfilePhotoKind sets an existing photo as current for profile or fallback history.
 func (s *Service) SetCurrentProfilePhotoKind(ctx context.Context, ownerType domain.PeerType, ownerID int64, kind domain.ProfilePhotoKind, photoID int64, date int) (domain.Photo, bool, error) {
 	photo, ok, err := s.media.GetPhoto(ctx, photoID)

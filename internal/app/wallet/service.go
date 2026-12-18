@@ -219,9 +219,11 @@ func (s *Service) Backup(ctx context.Context, userID int64) (domain.WalletBackup
 }
 
 // VerifyOwnership re-verifies an ownership proof against the challenge this
-// authorization most recently requested, without consuming it. It gates wallet
-// management actions (backup enable/disable) on possession of the wallet key, the
-// same proof wallet.replaceWallet uses to import a wallet.
+// authorization most recently requested and consumes that challenge so the same
+// signed proof cannot be replayed. It gates wallet management actions (backup
+// enable/disable) on possession of the wallet key, the same proof
+// wallet.replaceWallet uses to import a wallet. Each management action needs a
+// fresh challenge from GetProofChallenge.
 func (s *Service) VerifyOwnership(ctx context.Context, userID int64, key [8]byte, timestamp int, signature []byte) error {
 	if s == nil || s.store == nil || userID <= 0 || key == ([8]byte{}) || timestamp <= 0 {
 		return domain.ErrWalletProofInvalid

@@ -153,6 +153,54 @@ func TestDatabaseRejectsVacuumInto(t *testing.T) {
 	}
 }
 
+func TestDatabaseRejectsMultiStatementAndDangerousPragmas(t *testing.T) {
+	db := NewDatabase(t.TempDir())
+	defer db.Close()
+	ctx := context.Background()
+	app := App{ID: "app1"}
+	dbExec(t, db, app, "run", "CREATE TABLE secret (v TEXT)")
+
+	for _, statement := range []string{
+		"SELECT 1; VACUUM INTO '/tmp/escape.sqlite'",
+		"; VACUUM INTO '/tmp/escape.sqlite'",
+		"SELECT 1; SELECT 2",
+		"PRAGMA writable_schema = ON",
+		"PRAGMA temp_store_directory = '/tmp'",
+		"PRAGMA main.writable_schema = ON",
+		"PRAGMA journal_mode(WAL)",
+	} {
+		payload, err := json.Marshal(dbRequest{Mode: "run", SQL: statement})
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if _, err := db.Execute(ctx, app, payload); err == nil {
+			t.Fatalf("forbidden statement %q was accepted", statement)
+		}
+	}
+
+	// Semicolons inside literals and read-only introspection pragmas remain valid.
+	if got := string(dbExec(t, db, app, "get", "SELECT ';' AS marker")); got != `{"marker":";"}` {
+		t.Fatalf("string literal with semicolon = %s", got)
+	}
+	if got := string(dbExec(t, db, app, "all", "PRAGMA table_info(secret)")); got == "" || got == "null" {
+		t.Fatalf("table_info returned %q", got)
+	}
+
+	// The connection authorizer is defense in depth: bypassing the SQL filter
+	// and issuing a forbidden pragma/function on the underlying connection is
+	// still denied.
+	raw, err := db.open(app.ID)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := raw.ExecContext(ctx, "PRAGMA writable_schema=ON"); err == nil {
+		t.Fatal("authorizer allowed PRAGMA writable_schema=ON")
+	}
+	if _, err := raw.ExecContext(ctx, "SELECT load_extension('x')"); err == nil {
+		t.Fatal("authorizer allowed load_extension")
+	}
+}
+
 func TestDatabaseNormalizesBoolParams(t *testing.T) {
 	db := NewDatabase("")
 	defer db.Close()

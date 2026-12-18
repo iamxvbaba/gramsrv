@@ -22,6 +22,12 @@ import (
 // serverless connection is opened.
 var installAuthorizerOnce sync.Once
 
+var forbiddenPragmas = map[string]bool{
+	"writable_schema":      true,
+	"temp_store_directory": true,
+	"data_store_directory": true,
+}
+
 func installAuthorizer() {
 	installAuthorizerOnce.Do(func() {
 		sqlite.RegisterConnectionHook(func(driverConn sqlite.ExecQuerierContext, _ string) error {
@@ -29,13 +35,20 @@ func installAuthorizer() {
 			if !ok {
 				return fmt.Errorf("serverless: driver does not support a connection authorizer")
 			}
-			return registerer.RegisterAuthorizer(func(action sqlite.AuthorizerActionCode, _, _, _, _ string) sqlite.AuthorizerReturnCode {
+			return registerer.RegisterAuthorizer(func(action sqlite.AuthorizerActionCode, arg1, _, _, _ string) sqlite.AuthorizerReturnCode {
 				switch action {
 				case sqlite.AuthAttach, sqlite.AuthDetach:
 					return sqlite.AuthorizerDeny
-				default:
-					return sqlite.AuthorizerOK
+				case sqlite.AuthPragma:
+					if forbiddenPragmas[strings.ToLower(strings.TrimSpace(arg1))] {
+						return sqlite.AuthorizerDeny
+					}
+				case sqlite.AuthFunction:
+					if strings.EqualFold(strings.TrimSpace(arg1), "load_extension") {
+						return sqlite.AuthorizerDeny
+					}
 				}
+				return sqlite.AuthorizerOK
 			})
 		})
 	})
@@ -112,36 +125,156 @@ func (d *Database) open(appID string) (*sql.DB, error) {
 	return db, nil
 }
 
-// rejectForbiddenSQL denies statements that can touch files outside the app's
-// database. SQLite's authorizer does not expose VACUUM INTO as ATTACH, so the
-// leading keyword is checked here as well.
-func rejectForbiddenSQL(sql string) error {
-	s := strings.TrimSpace(sql)
+// readOnlyPragmaWithArgs lists schema-introspection PRAGMAs that legitimately
+// use the function-call form (PRAGMA table_info(t)) without changing files or
+// connection state.
+var readOnlyPragmaWithArgs = map[string]bool{
+	"table_info":       true,
+	"table_xinfo":      true,
+	"table_list":       true,
+	"index_info":       true,
+	"index_list":       true,
+	"index_xinfo":      true,
+	"foreign_key_list": true,
+}
+
+// splitSQLStatements splits sqlText on top-level semicolons while respecting
+// SQLite string/identifier quotes and comments. It returns the raw statement
+// chunks between terminators.
+func splitSQLStatements(sqlText string) ([]string, error) {
+	var out []string
+	start := 0
+	for i := 0; i < len(sqlText); i++ {
+		c := sqlText[i]
+		switch {
+		case c == '-' && i+1 < len(sqlText) && sqlText[i+1] == '-':
+			for i < len(sqlText) && sqlText[i] != '\n' {
+				i++
+			}
+		case c == '/' && i+1 < len(sqlText) && sqlText[i+1] == '*':
+			end := strings.Index(sqlText[i+2:], "*/")
+			if end < 0 {
+				return nil, errors.New("serverless: unterminated SQL comment")
+			}
+			i += end + 3
+		case c == '\'' || c == '"' || c == '`':
+			quote := c
+			i++
+			closed := false
+			for i < len(sqlText) {
+				if sqlText[i] == quote {
+					if i+1 < len(sqlText) && sqlText[i+1] == quote {
+						i += 2
+						continue
+					}
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return nil, errors.New("serverless: unterminated SQL string")
+			}
+		case c == '[':
+			end := strings.IndexByte(sqlText[i+1:], ']')
+			if end < 0 {
+				return nil, errors.New("serverless: unterminated SQL identifier")
+			}
+			i += end + 1
+		case c == ';':
+			out = append(out, sqlText[start:i])
+			start = i + 1
+		}
+	}
+	out = append(out, sqlText[start:])
+	return out, nil
+}
+
+// trimSQLPrefix skips leading whitespace and SQL comments.
+func trimSQLPrefix(s string) (string, error) {
 	for {
+		s = strings.TrimLeft(s, " \t\r\n")
 		switch {
 		case strings.HasPrefix(s, "--"):
-			if i := strings.IndexByte(s, '\n'); i >= 0 {
-				s = strings.TrimSpace(s[i+1:])
-				continue
+			i := strings.IndexByte(s, '\n')
+			if i < 0 {
+				return "", nil
 			}
-			return errors.New("serverless: db request has no statement")
+			s = s[i+1:]
 		case strings.HasPrefix(s, "/*"):
 			end := strings.Index(s[2:], "*/")
 			if end < 0 {
-				return errors.New("serverless: unterminated SQL comment")
+				return "", errors.New("serverless: unterminated SQL comment")
 			}
-			s = strings.TrimSpace(s[2+end+2:])
-			continue
+			s = s[2+end+2:]
+		default:
+			return s, nil
 		}
-		break
 	}
-	i := 0
-	for i < len(s) && ((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || s[i] == '_') {
+}
+
+func readSQLIdent(s string, i int) (string, int) {
+	start := i
+	for i < len(s) && ((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '_') {
 		i++
 	}
-	switch strings.ToUpper(s[:i]) {
+	return s[start:i], i
+}
+
+// rejectForbiddenSQL enforces single-statement requests and denies statements
+// that can touch files outside the app's database. SQLite's authorizer also
+// blocks ATTACH/DETACH and forbidden pragmas on every connection; this is the
+// fast, explicit pre-check.
+func rejectForbiddenSQL(sql string) error {
+	raw, err := splitSQLStatements(sql)
+	if err != nil {
+		return err
+	}
+	var statements []string
+	for _, chunk := range raw {
+		s, err := trimSQLPrefix(chunk)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(s) != "" {
+			statements = append(statements, s)
+		}
+	}
+	if len(statements) == 0 {
+		return errors.New("serverless: db request has no statement")
+	}
+	if len(statements) > 1 {
+		return errors.New("serverless: only a single SQL statement is allowed")
+	}
+	s := statements[0]
+	keyword, next := readSQLIdent(s, 0)
+	upper := strings.ToUpper(keyword)
+	switch upper {
 	case "VACUUM", "ATTACH", "DETACH":
-		return fmt.Errorf("serverless: %s statements are not allowed", strings.ToUpper(s[:i]))
+		return fmt.Errorf("serverless: %s statements are not allowed", upper)
+	case "PRAGMA":
+		rest := strings.TrimSpace(s[next:])
+		name, after := readSQLIdent(rest, 0)
+		// Accept an optional schema prefix: PRAGMA main.table_info(t).
+		if after < len(rest) && rest[after] == '.' {
+			name, after = readSQLIdent(rest, after+1)
+		}
+		lowerName := strings.ToLower(name)
+		if name == "" {
+			return errors.New("serverless: malformed PRAGMA statement")
+		}
+		tail := strings.TrimSpace(rest[after:])
+		if forbiddenPragmas[lowerName] {
+			return fmt.Errorf("serverless: PRAGMA %s is not allowed", lowerName)
+		}
+		switch {
+		case strings.HasPrefix(tail, "="):
+			return fmt.Errorf("serverless: PRAGMA %s assignment is not allowed", lowerName)
+		case strings.HasPrefix(tail, "("):
+			if !readOnlyPragmaWithArgs[lowerName] {
+				return fmt.Errorf("serverless: PRAGMA %s with arguments is not allowed", lowerName)
+			}
+		}
 	}
 	return nil
 }

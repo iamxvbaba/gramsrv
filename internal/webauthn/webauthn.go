@@ -190,13 +190,15 @@ func verifyClientData(clientDataJSON []byte, wantType string, challenge []byte, 
 	}
 	if len(allowedOrigins) == 0 {
 		if u, err := url.Parse(cd.Origin); err == nil && u.User == nil && (u.Path == "" || u.Path == "/") &&
-			strings.EqualFold(u.Hostname(), rpID) {
+			u.RawQuery == "" && u.Fragment == "" && strings.EqualFold(u.Hostname(), rpID) {
 			switch strings.ToLower(u.Scheme) {
 			case "https":
-				ok = true
+				port := u.Port()
+				ok = port == "" || port == "443"
 			case "http":
 				host := strings.ToLower(u.Hostname())
-				ok = host == "localhost" || host == "127.0.0.1" || host == "::1"
+				port := u.Port()
+				ok = (host == "localhost" || host == "127.0.0.1" || host == "::1") && (port == "" || port == "80")
 			}
 		}
 	}

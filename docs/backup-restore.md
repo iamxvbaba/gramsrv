@@ -42,6 +42,14 @@ restore to prove the copy is complete.
 and the Telegram Login signing keys. Keep it out of version control, transfer it
 over a channel you trust, and delete it once the new host is verified.
 
+**Symlinks are restricted.** Capture, `verify` and restore reject symlinks with
+absolute targets or targets that resolve outside the bundle root, including
+chained symlinks whose individual targets look in-tree. Replace external
+symlinks in the captured data tree with real files or directories before
+backing up. PostgreSQL restore input is passed through a SQL-aware filter that
+rejects psql meta-commands (`\!`, `\copy`, ...) and `COPY ... FROM/TO PROGRAM`,
+but the restore database role should still be least-privileged.
+
 Two things are deliberately *not* in a bundle:
 
 - **Compiled binaries.** Rebuild from the commit in the manifest.

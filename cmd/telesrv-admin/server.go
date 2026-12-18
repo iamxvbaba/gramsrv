@@ -11,7 +11,6 @@ import (
 	"io"
 	"io/fs"
 	"mime/multipart"
-	"net"
 	"net/http"
 	"path"
 	"strconv"
@@ -26,6 +25,7 @@ import (
 	"telesrv/internal/identity"
 	"telesrv/internal/procctl"
 	"telesrv/internal/store"
+	"telesrv/internal/trustedproxy"
 	"telesrv/internal/vault"
 )
 
@@ -52,12 +52,19 @@ type server struct {
 	vaultErr   string
 	// secretLimit rate-limits secret writes per operator (CFG-036).
 	secretLimit *fixedWindowLimiter
-	// loginLimit rate-limits panel login attempts per remote address.
+	// loginLimit rate-limits panel login attempts per client address.
 	loginLimit *fixedWindowLimiter
+	// proxyPolicy resolves the client address for login rate limiting; only
+	// trusted proxy peers may supply forwarding headers.
+	proxyPolicy trustedproxy.Policy
 }
 
 func newServer(cfg uiConfig, read *readStore, hostStats *hoststats.Poller) (*server, error) {
 	web, err := fs.Sub(webDist, "web/dist")
+	if err != nil {
+		return nil, err
+	}
+	proxyPolicy, err := trustedproxy.New(cfg.TrustedProxyCIDRs)
 	if err != nil {
 		return nil, err
 	}
@@ -71,6 +78,7 @@ func newServer(cfg uiConfig, read *readStore, hostStats *hoststats.Poller) (*ser
 		envCtl:      procctl.NewManager(cfg.RepoRoot),
 		secretLimit: newFixedWindowLimiter(10, time.Minute),
 		loginLimit:  newFixedWindowLimiter(10, time.Minute),
+		proxyPolicy: proxyPolicy,
 	}, nil
 }
 
@@ -496,10 +504,7 @@ func (s *server) handleAPILogin(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusForbidden, "origin is not allowed")
 		return
 	}
-	loginHost := r.RemoteAddr
-	if host, _, err := net.SplitHostPort(loginHost); err == nil {
-		loginHost = host
-	}
+	loginHost := s.proxyPolicy.ClientIP(r)
 	if s.loginLimit != nil && !s.loginLimit.allow(loginHost) {
 		w.Header().Set("Retry-After", "60")
 		writeAPIError(w, http.StatusTooManyRequests, "too many login attempts, retry later")

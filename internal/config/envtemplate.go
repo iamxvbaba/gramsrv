@@ -21,6 +21,20 @@ const envExampleHeader = `# Optional local config file for telesrv.
 # Complete reference: docs/configuration.en.md
 `
 
+// envExampleOverrides are the few values that differ between the code default
+// and the copy-paste local-development .env.example. The bundled example uses
+// the fixed development OTP provider, so its listener must be loopback and the
+// explicit development-auth opt-in must be active for `cp .env.example .env` to
+// start. The code defaults stay fail-closed (0.0.0.0 listener with development
+// auth refused until explicitly opted in on loopback).
+var envExampleOverrides = map[string]struct {
+	value   string
+	enabled bool
+}{
+	"TELESRV_LISTEN": {value: "127.0.0.1:2398", enabled: true},
+	"TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH": {value: "true", enabled: true},
+}
+
 // FormatDefault renders a Spec's default as .env text. Secrets render empty and
 // multi-line templates render empty (they are not representable in .env); the
 // registry still carries the real default for the effective value.
@@ -51,7 +65,12 @@ func GenerateEnvExample() string {
 				fmt.Fprintf(&b, "# %s\n", s.Description)
 			}
 			line := s.Key + "=" + formatSpecValue(s)
-			if !s.EnabledByDefault {
+			enabled := s.EnabledByDefault
+			if override, ok := envExampleOverrides[s.Key]; ok {
+				line = s.Key + "=" + override.value
+				enabled = override.enabled
+			}
+			if !enabled {
 				line = "# " + line
 			}
 			b.WriteString(line + "\n")

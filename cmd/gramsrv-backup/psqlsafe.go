@@ -13,16 +13,17 @@ import (
 // executes a shell command as the restore user. Restore input comes from an
 // untrusted bundle, so the SQL stream is passed through this filter before it
 // reaches psql:
-//   - COPY ... FROM stdin data blocks are passed verbatim until the \. line;
+//   - SQL lexical state (single/double quotes, E” escapes, dollar-quoted
+//     bodies, line comments and nested block comments) is tracked across lines;
+//   - COPY ... FROM stdin data blocks are passed verbatim until the \. line,
+//     but copy mode is only entered for a top-level COPY ... FROM STDIN
+//     statement discovered by the tokenizer (never for text inside a string or
+//     comment);
+//   - COPY ... FROM PROGRAM / TO PROGRAM is rejected token-wise across lines
+//     and comments;
 //   - the harmless pg_dump 17.6+ \restrict / \unrestrict commands are allowed;
 //   - any other backslash outside SQL strings/comments/dollar-quotes is refused.
-//
-// SQL string, double-quoted identifier, dollar-quoted body, line comment and
-// nested block comment state is tracked across lines so legitimate backslashes
-// inside string literals remain accepted.
-var copyFromStdinLine = regexp.MustCompile(`(?i)^\s*COPY\b.*\bFROM\s+STDIN\s*;\s*$`)
-var copyFromProgramLine = regexp.MustCompile(`(?i)\bCOPY\b.*\bFROM\s+PROGRAM\b`)
-var allowedRestrictLine = regexp.MustCompile(`^\\(restrict|unrestrict)([ \t]+[^\s]+)?[ \t]*\r?\n?$`)
+var allowedRestrictLine = regexp.MustCompile(`^\\(restrict|unrestrict)([ \t]+[^\s]+)?[ \t]*$`)
 
 type psqlLexState struct {
 	singleQuote  bool
@@ -32,13 +33,23 @@ type psqlLexState struct {
 	blockDepth   int
 }
 
+type psqlStmtState struct {
+	started    bool
+	firstWord  string
+	depth      int
+	copyExpect string // "FROM" or "TO" at top level awaiting the next token
+	copyStdin  bool
+}
+
 type psqlSafeReader struct {
-	r      *bufio.Reader
-	out    bytes.Buffer
-	inCopy bool
-	state  psqlLexState
-	done   bool
-	err    error
+	r        *bufio.Reader
+	out      bytes.Buffer
+	inCopy   bool
+	state    psqlLexState
+	stmt     psqlStmtState
+	tokenErr error
+	done     bool
+	err      error
 }
 
 func newPSQLSafeReader(r io.Reader) *psqlSafeReader {
@@ -82,28 +93,14 @@ func (p *psqlSafeReader) processLine(line string) (string, error) {
 		}
 		return line, nil
 	}
-	trimmed := strings.TrimLeft(line, " \t")
-	if strings.HasPrefix(trimmed, `\`) {
-		body := strings.TrimRight(line, "\r\n")
-		trimmedBody := strings.TrimLeft(body, " \t")
-		if trimmedBody == `\.` || allowedRestrictLine.MatchString(trimmedBody) {
-			return line, nil
-		}
-		return "", fmt.Errorf("refusing psql meta-command in restore input: %q", strings.TrimSpace(body))
-	}
-	if copyFromProgramLine.MatchString(strings.TrimRight(line, "\r\n")) {
-		return "", fmt.Errorf("refusing COPY FROM PROGRAM in restore input")
-	}
 	if err := p.scanLine(line); err != nil {
 		return "", err
-	}
-	if copyFromStdinLine.MatchString(strings.TrimRight(line, "\r\n")) {
-		p.inCopy = true
 	}
 	return line, nil
 }
 
 func (p *psqlSafeReader) scanLine(line string) error {
+	p.tokenErr = nil
 	for i := 0; i < len(line); i++ {
 		c := line[i]
 		if p.state.blockDepth > 0 {
@@ -158,21 +155,132 @@ func (p *psqlSafeReader) scanLine(line string) error {
 			p.state.blockDepth = 1
 			i++
 		case c == '\'':
+			p.otherToken()
 			p.state.singleQuote = true
 			p.state.escapeString = i > 0 && (line[i-1] == 'E' || line[i-1] == 'e') &&
 				(i == 1 || !isSQLIdentByte(line[i-2]))
 		case c == '"':
+			p.otherToken()
 			p.state.doubleQuote = true
 		case c == '$':
 			if tag, ok := dollarQuoteTagAt(line, i); ok {
+				p.otherToken()
 				p.state.dollarTag = tag
 				i += len(tag) - 1
+			} else {
+				p.otherToken()
 			}
 		case c == '\\':
-			return fmt.Errorf("refusing psql meta-command in restore input: %q", strings.TrimSpace(line))
+			body := strings.TrimRight(line, "\r\n")
+			trimmedBody := strings.TrimLeft(body, " \t")
+			if i == len(body)-len(trimmedBody) && onlySpacesOrTabs(line[:i]) &&
+				!p.stmt.started && allowedRestrictLine.MatchString(trimmedBody) {
+				return nil
+			}
+			return fmt.Errorf("refusing psql meta-command in restore input: %q", strings.TrimSpace(body))
+		case isSQLWordStart(c):
+			start := i
+			for i+1 < len(line) && isSQLIdentByte(line[i+1]) {
+				i++
+			}
+			p.wordToken(strings.ToUpper(line[start : i+1]))
+			if p.tokenErr != nil {
+				return p.tokenErr
+			}
+		case c >= '0' && c <= '9':
+			for i+1 < len(line) && (isSQLIdentByte(line[i+1]) || line[i+1] == '.') {
+				i++
+			}
+			p.otherToken()
+		case c == ' ' || c == '\t' || c == '\r' || c == '\n':
+			// Whitespace separates tokens.
+		default:
+			p.punctToken(c)
 		}
 	}
-	return nil
+	return p.tokenErr
+}
+
+func onlySpacesOrTabs(b string) bool {
+	for i := 0; i < len(b); i++ {
+		if b[i] != ' ' && b[i] != '\t' {
+			return false
+		}
+	}
+	return true
+}
+
+func isSQLWordStart(c byte) bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func (p *psqlSafeReader) beginToken(word string) {
+	if p.stmt.started {
+		return
+	}
+	p.stmt.started = true
+	p.stmt.firstWord = word
+}
+
+func (p *psqlSafeReader) clearCopyExpect() {
+	if p.stmt.firstWord == "COPY" && p.stmt.depth == 0 {
+		p.stmt.copyExpect = ""
+	}
+}
+
+func (p *psqlSafeReader) otherToken() {
+	p.beginToken("")
+	p.clearCopyExpect()
+}
+
+func (p *psqlSafeReader) punctToken(c byte) {
+	p.beginToken("")
+	switch c {
+	case '(':
+		p.clearCopyExpect()
+		p.stmt.depth++
+	case ')':
+		p.clearCopyExpect()
+		if p.stmt.depth > 0 {
+			p.stmt.depth--
+		}
+	case ';':
+		if p.stmt.depth == 0 {
+			if p.stmt.firstWord == "COPY" && p.stmt.copyStdin {
+				p.inCopy = true
+			}
+			p.stmt = psqlStmtState{}
+		} else {
+			p.clearCopyExpect()
+		}
+	default:
+		p.clearCopyExpect()
+	}
+}
+
+func (p *psqlSafeReader) wordToken(word string) {
+	p.beginToken(word)
+	if p.stmt.firstWord != "COPY" || p.stmt.depth != 0 {
+		return
+	}
+	if p.stmt.copyExpect != "" {
+		expect := p.stmt.copyExpect
+		p.stmt.copyExpect = ""
+		if word == "PROGRAM" {
+			p.tokenErr = fmt.Errorf("refusing COPY %s PROGRAM in restore input", expect)
+			return
+		}
+		if expect == "FROM" && word == "STDIN" {
+			p.stmt.copyStdin = true
+			return
+		}
+	}
+	switch word {
+	case "FROM":
+		p.stmt.copyExpect = "FROM"
+	case "TO":
+		p.stmt.copyExpect = "TO"
+	}
 }
 
 func isSQLIdentByte(c byte) bool {

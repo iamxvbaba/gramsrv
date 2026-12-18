@@ -12,7 +12,7 @@ Initialization options (used only when deploy/docker/.env is absent):
   --admin-bind-ip IP
   --host-network          Direct host networking for the monolith (default).
   --bridge-network        Docker port publishing compatibility mode.
-  --allow-insecure-development-auth
+  --otp-webhook-url URL   Use the webhook OTP provider (required for non-loopback --advertise-ip).
 
 Other options:
   --build                 Build local images instead of pulling published images.
@@ -35,7 +35,7 @@ public_base_url=
 public_web_base_url=
 admin_bind_ip=
 network_mode=
-allow_insecure=false
+otp_webhook_url=
 build=false
 pull=true
 initialization_options=false
@@ -48,7 +48,7 @@ while [[ $# -gt 0 ]]; do
     --admin-bind-ip) [[ $# -ge 2 ]] || { printf '%s requires a value\n' "$1" >&2; exit 1; }; admin_bind_ip=$2; initialization_options=true; shift 2 ;;
     --host-network) network_mode=host; initialization_options=true; shift ;;
     --bridge-network) network_mode=bridge; initialization_options=true; shift ;;
-    --allow-insecure-development-auth) allow_insecure=true; initialization_options=true; shift ;;
+    --otp-webhook-url) [[ $# -ge 2 ]] || { printf '%s requires a value\n' "$1" >&2; exit 1; }; otp_webhook_url=$2; initialization_options=true; shift 2 ;;
     --build) build=true; shift ;;
     --no-pull) pull=false; shift ;;
     --help|-h) usage; exit 0 ;;
@@ -64,7 +64,7 @@ if [[ ! -f "$env_path" ]]; then
   [[ -z "$admin_bind_ip" ]] || generator_args+=(--admin-bind-ip "$admin_bind_ip")
   [[ "$network_mode" != host ]] || generator_args+=(--host-network)
   [[ "$network_mode" != bridge ]] || generator_args+=(--bridge-network)
-  [[ "$allow_insecure" = false ]] || generator_args+=(--allow-insecure-development-auth)
+  [[ -z "$otp_webhook_url" ]] || generator_args+=(--otp-webhook-url "$otp_webhook_url")
   "$generator_path" "${generator_args[@]}"
 elif [[ "$initialization_options" = true ]]; then
   printf 'start-docker: deploy/docker/.env already exists; initialization options were ignored to preserve credentials and deployment identity.\n' >&2
