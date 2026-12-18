@@ -104,8 +104,8 @@
 | `admins.manage` | Manage operators — Create operators and decide what everyone can do |
 | `audit.read` | View the audit log — See who did what across the console |
 | `server.read` | View server configuration — Read the configuration, feature catalog, history and secret metadata without changing anything |
-| `server.manage` | Manage server settings — Edit the server identity, login-notification templates and .env, and view service status |
-| `server.secrets.write` | Write secrets — Write, rotate and delete secrets (requires Manage server settings too) |
+| `server.manage` | Manage server settings — Edit the server identity and login-notification templates, and view service status (the .env editor also needs Read/write .env and secrets) |
+| `server.secrets.write` | Read/write .env and secrets — Read and edit the .env file, and write, rotate and delete secrets (requires Manage server settings too) |
 | `*` | Every right, including ones added later (wildcard). |
 <!-- END GENERATED:permissions -->
 

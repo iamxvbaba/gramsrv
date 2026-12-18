@@ -71,6 +71,7 @@ func postClaim(s *Service, path, ip string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/claim"+path, strings.NewReader("{}"))
 	req.Header.Set("Content-Type", "application/json")
 	if ip != "" {
+		req.RemoteAddr = "127.0.0.1:1234"
 		req.Header.Set("X-Real-IP", ip)
 	}
 	rec := httptest.NewRecorder()
@@ -170,6 +171,7 @@ func TestClaimRateLimitSeparatesIPsAndHashesKeys(t *testing.T) {
 		t.Fatalf("second IP status = %d, want 401", got)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/claim/api/challenge", strings.NewReader("{}"))
+	req.RemoteAddr = "127.0.0.1:1234"
 	req.Header.Set("X-Forwarded-For", "192.0.2.55, 203.0.113.9")
 	rec := httptest.NewRecorder()
 	svc.ServeHTTP(rec, req)

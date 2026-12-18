@@ -19,7 +19,7 @@ param(
     [switch]$BridgeNetwork,
 
     [Parameter()]
-    [switch]$AllowInsecureDevelopmentAuth,
+    [string]$OTPWebhookURL = "",
 
     [Parameter()]
     [switch]$Build,
@@ -48,7 +48,7 @@ if (-not (Test-Path -LiteralPath $envPath -PathType Leaf)) {
     if (-not [string]::IsNullOrWhiteSpace($AdminBindIP)) { $generatorArguments.AdminBindIP = $AdminBindIP }
     if ($HostNetwork) { $generatorArguments.HostNetwork = $true }
     if ($BridgeNetwork) { $generatorArguments.BridgeNetwork = $true }
-    if ($AllowInsecureDevelopmentAuth) { $generatorArguments.AllowInsecureDevelopmentAuth = $true }
+    if (-not [string]::IsNullOrWhiteSpace($OTPWebhookURL)) { $generatorArguments.OTPWebhookURL = $OTPWebhookURL }
     & $generatorPath @generatorArguments
 }
 elseif ($PSBoundParameters.Keys | Where-Object { $_ -notin @("Build", "NoPull") }) {

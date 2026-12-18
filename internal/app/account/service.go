@@ -779,7 +779,7 @@ func (s *Service) SendLoginEmailCode(ctx context.Context, userID int64, phone, p
 		} else if found {
 			targetUserID = existingUserID
 		}
-		if phoneRec.IssuedUserID != targetUserID {
+		if phoneRec.IssuedUserID != targetUserID || targetUserID != 0 {
 			return "", 0, domain.ErrEmailInvalid
 		}
 		if err := s.ensureLoginEmailAvailable(ctx, targetUserID, email); err != nil {
@@ -899,7 +899,7 @@ func (s *Service) VerifyLoginEmail(ctx context.Context, userID int64, phone, pho
 		} else if found {
 			targetUserID = existingUserID
 		}
-		if phoneRec.IssuedUserID != targetUserID {
+		if phoneRec.IssuedUserID != targetUserID || targetUserID != 0 {
 			s.invalidateLoginCode(ctx, phoneCodeHash, phone)
 			return "", domain.ErrEmailCodeInvalid
 		}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/iamxvbaba/td/tlprofile"
 	"telesrv/internal/domain"
+	"telesrv/internal/safehttp"
 )
 
 // validFiniteCoord validates that a coordinate is finite and within [-bound, bound]
@@ -213,57 +214,11 @@ func defaultFetchInlineWebFile(ctx context.Context, document domain.BotInlineWeb
 }
 
 func safeExternalDialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(address)
-	if err != nil {
-		return nil, err
-	}
-	if port == "" {
-		port = "443"
-	}
-	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil {
-		return nil, err
-	}
-	var lastErr error
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	for _, candidate := range ips {
-		if !safeExternalIP(candidate.IP) {
-			lastErr = errors.New("unsafe webfile host")
-			continue
-		}
-		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(candidate.IP.String(), port))
-		if err == nil {
-			return conn, nil
-		}
-		lastErr = err
-	}
-	if lastErr != nil {
-		return nil, lastErr
-	}
-	return nil, errors.New("webfile host has no safe address")
+	return safehttp.DialContext(ctx, network, address)
 }
 
 func safeExternalIP(ip net.IP) bool {
-	if ip == nil {
-		return false
-	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsMulticast() ||
-		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-		return false
-	}
-	if v4 := ip.To4(); v4 != nil {
-		first, second := v4[0], v4[1]
-		if first == 0 || first >= 224 || first == 127 || first == 169 && second == 254 {
-			return false
-		}
-		if first == 100 && second >= 64 && second <= 127 {
-			return false
-		}
-		if first == 198 && (second == 18 || second == 19) {
-			return false
-		}
-	}
-	return true
+	return safehttp.PublicIP(ip)
 }
 
 func normalizeInlineWebFileMime(header string, data []byte, fallback string) string {

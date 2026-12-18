@@ -8,8 +8,10 @@ authentication attempt succeeds.
 ## Routing
 
 - `TELESRV_PHONE_CODE_DELIVERY_PROVIDER=development` preserves the local fixed
-  code. `webhook` generates random SMS codes for login, registration,
-  login-email reset fallback, and phone changes.
+  code only on a loopback `TELESRV_LISTEN` with
+  `TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH=true`; non-loopback listeners and
+  production configuration mode refuse startup. `webhook` generates random SMS
+  codes for login, registration, login-email reset fallback, and phone changes.
 - `TELESRV_EMAIL_CODE_DELIVERY_PROVIDER=smtp` preserves direct SMTP delivery.
   `webhook` handles login-email, login-email setup, and login-email change.
 - One Webhook endpoint may handle both channels. `channel` and `purpose` in the

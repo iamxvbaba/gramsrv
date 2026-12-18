@@ -25,6 +25,8 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/url"
+	"strings"
 
 	"github.com/fxamacker/cbor/v2"
 
@@ -159,10 +161,12 @@ type clientData struct {
 	Origin    string `json:"origin"`
 }
 
-// verifyClientData validates type/challenge/origin. An empty allowedOrigins means
-// origin is not strictly validated (dev: the server usually cannot know the
-// Android apk-key-hash origin in advance).
-func verifyClientData(clientDataJSON []byte, wantType string, challenge []byte, allowedOrigins []string) error {
+// verifyClientData validates type/challenge/origin. When allowedOrigins is
+// empty, the browser origin must still belong to the configured relying-party
+// domain (https://<rpID> or localhost http for development); apps with a
+// platform-specific origin such as android:apk-key-hash must configure the
+// explicit allowlist.
+func verifyClientData(clientDataJSON []byte, wantType string, challenge []byte, rpID string, allowedOrigins []string) error {
 	var cd clientData
 	if err := json.Unmarshal(clientDataJSON, &cd); err != nil {
 		return ErrClientDataInvalid
@@ -177,17 +181,29 @@ func verifyClientData(clientDataJSON []byte, wantType string, challenge []byte, 
 	if subtle.ConstantTimeCompare(got, challenge) != 1 {
 		return ErrChallengeMismatch
 	}
-	if len(allowedOrigins) > 0 {
-		ok := false
-		for _, o := range allowedOrigins {
-			if o == cd.Origin {
-				ok = true
-				break
+	ok := false
+	for _, o := range allowedOrigins {
+		if o == cd.Origin {
+			ok = true
+			break
+		}
+	}
+	if len(allowedOrigins) == 0 {
+		if u, err := url.Parse(cd.Origin); err == nil && u.User == nil && (u.Path == "" || u.Path == "/") &&
+			u.RawQuery == "" && u.Fragment == "" && strings.EqualFold(u.Hostname(), rpID) {
+			switch strings.ToLower(u.Scheme) {
+			case "https":
+				port := u.Port()
+				ok = port == "" || port == "443"
+			case "http":
+				host := strings.ToLower(u.Hostname())
+				port := u.Port()
+				ok = (host == "localhost" || host == "127.0.0.1" || host == "::1") && (port == "" || port == "80")
 			}
 		}
-		if !ok {
-			return fmt.Errorf("%w: %q", ErrOriginNotAllowed, cd.Origin)
-		}
+	}
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrOriginNotAllowed, cd.Origin)
 	}
 	return nil
 }
@@ -283,7 +299,7 @@ type attestationObject struct {
 // passkeys are generally "none"; the attestation statement signature is not
 // verified).
 func VerifyRegistration(in VerifyRegistrationInput) (*Credential, error) {
-	if err := verifyClientData(in.ClientDataJSON, "webauthn.create", in.Challenge, in.AllowedOrigins); err != nil {
+	if err := verifyClientData(in.ClientDataJSON, "webauthn.create", in.Challenge, in.RPID, in.AllowedOrigins); err != nil {
 		return nil, err
 	}
 	var att attestationObject
@@ -329,7 +345,7 @@ type VerifyAssertionInput struct {
 
 // VerifyAssertion validates the login assertion and returns the new signature counter on success (for persistence).
 func VerifyAssertion(in VerifyAssertionInput) (uint32, error) {
-	if err := verifyClientData(in.ClientDataJSON, "webauthn.get", in.Challenge, in.AllowedOrigins); err != nil {
+	if err := verifyClientData(in.ClientDataJSON, "webauthn.get", in.Challenge, in.RPID, in.AllowedOrigins); err != nil {
 		return 0, err
 	}
 	ad, err := parseAuthData(in.AuthenticatorData)

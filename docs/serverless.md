@@ -32,7 +32,8 @@ When disabled, nothing is allocated and no route is mounted.
 
 ### Runtime prerequisites
 
-The `node` engine spawns a Node.js process (≥ 18) that loads
+The `node` engine spawns a Node.js 20 or newer process (started with
+`--no-node-snapshot` as required by current `isolated-vm`) that loads
 [`isolated-vm`](https://github.com/laverdet/isolated-vm) for genuine V8 isolates:
 
 ```sh

@@ -28,6 +28,7 @@ import (
 	"telesrv/internal/domain"
 	"telesrv/internal/lottierender"
 	"telesrv/internal/ton"
+	"telesrv/internal/trustedproxy"
 )
 
 const (
@@ -66,6 +67,10 @@ type Config struct {
 	APIRateLimit int
 	// APIRateWindow is the sliding window for APIRateLimit.
 	APIRateWindow time.Duration
+	// TrustedProxyCIDRs lists extra reverse-proxy CIDRs whose forwarding
+	// headers may supply the client IP for rate limiting (loopback is always
+	// trusted).
+	TrustedProxyCIDRs []string
 }
 
 type ModelRenderFunc func(data []byte, width, height int, position float64) (*image.NRGBA, error)
@@ -109,6 +114,7 @@ type Service struct {
 	limiter        Limiter
 	apiRateLimit   int
 	apiRateWindow  time.Duration
+	proxyPolicy    trustedproxy.Policy
 	logger         *zap.Logger
 }
 
@@ -182,6 +188,10 @@ func New(cfg Config, ledger GiftLedger, verifier Verifier, logger *zap.Logger) (
 	if renderModel == nil {
 		renderModel = lottierender.Render
 	}
+	proxyPolicy, err := trustedproxy.New(cfg.TrustedProxyCIDRs)
+	if err != nil {
+		return nil, fmt.Errorf("CustomFragment trusted proxies: %w", err)
+	}
 	appName := strings.TrimSpace(cfg.AppName)
 	if appName == "" {
 		appName = "Gramsrv"
@@ -205,7 +215,8 @@ func New(cfg Config, ledger GiftLedger, verifier Verifier, logger *zap.Logger) (
 		ledger: ledger, verifier: verifier, logger: logger,
 		renderModel: renderModel,
 		limiter:     cfg.Limiter, apiRateLimit: cfg.APIRateLimit, apiRateWindow: cfg.APIRateWindow,
-		imageCache: make(map[string][]byte), animationCache: make(map[string][]byte),
+		proxyPolicy: proxyPolicy,
+		imageCache:  make(map[string][]byte), animationCache: make(map[string][]byte),
 	}, nil
 }
 

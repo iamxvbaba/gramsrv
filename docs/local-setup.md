@@ -29,9 +29,9 @@ environment variable before starting the server.
 
 Review at least these values in `.env`:
 
-- `TELESRV_LISTEN` is the MTProto bind address. Use `0.0.0.0:2398` when
-  external clients must connect to this host, or `127.0.0.1:2398` for
-  same-machine testing only.
+- `TELESRV_LISTEN` is the MTProto bind address. `.env.example` defaults to
+  `127.0.0.1:2398` so the copied development configuration is loopback-only;
+  use `0.0.0.0:2398` only when external clients must connect to this host.
 - `TELESRV_ADVERTISE_IP` must be a client-reachable IPv4 or IPv6 address, not a
   DNS name. Use `127.0.0.1` only when the patched client runs on the same
   machine. Use a LAN or public IP for phones, other computers, or remote tests.
@@ -39,7 +39,14 @@ Review at least these values in `.env`:
   used in generated public links. Put hostnames here, not in
   `TELESRV_ADVERTISE_IP`.
 - `TELESRV_DEV_AUTH_CODE=12345` is convenient for local development but must not
-  be exposed as a production login code.
+  be exposed as a production login code. The fixed-code `development` OTP
+  provider only starts on a loopback `TELESRV_LISTEN` with
+  `TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH=true` (both enabled in
+  `.env.example` for local development) and is refused in production
+  configuration mode. Before binding a non-loopback listener, switch to
+  `TELESRV_PHONE_CODE_DELIVERY_PROVIDER=webhook` with a configured
+  `TELESRV_OTP_WEBHOOK_URL`, and never reverse-proxy or port-forward a listener
+  that still runs the fixed development code.
 
 ## 3. Start Postgres and Redis
 

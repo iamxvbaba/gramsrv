@@ -85,14 +85,21 @@ func TestAdyenCreateAndVerifyCallback(t *testing.T) {
 		t.Fatalf("Create: %+v err=%v", charge, err)
 	}
 
-	payload := "PSP::M:ref-1:1234:EUR:AUTHORISATION:true"
+	payload := "PSP::M:ref-1:1234:EUR:CAPTURE:true"
 	mac := hmac.New(sha256.New, []byte("key"))
 	mac.Write([]byte(payload))
 	sig := base64.StdEncoding.EncodeToString(mac.Sum(nil))
-	body := []byte(fmt.Sprintf(`{"notificationItems":[{"NotificationRequestItem":{"pspReference":"PSP","originalReference":"","merchantAccountCode":"M","merchantReference":"ref-1","eventCode":"AUTHORISATION","success":"true","amount":{"value":1234,"currency":"EUR"},"additionalData":{"hmacSignature":%q}}}]}`, sig))
+	body := []byte(fmt.Sprintf(`{"notificationItems":[{"NotificationRequestItem":{"pspReference":"PSP","originalReference":"","merchantAccountCode":"M","merchantReference":"ref-1","eventCode":"CAPTURE","success":"true","amount":{"value":1234,"currency":"EUR"},"additionalData":{"hmacSignature":%q}}}]}`, sig))
 	cb, err := p.VerifyCallback(http.Header{}, body)
 	if err != nil || !cb.Paid || cb.ProviderPaymentID != "ref-1" || cb.Amount != "12.34" {
 		t.Fatalf("VerifyCallback: %+v err=%v", cb, err)
+	}
+	authPayload := "PSP::M:ref-1:1234:EUR:AUTHORISATION:true"
+	authMac := hmac.New(sha256.New, []byte("key"))
+	authMac.Write([]byte(authPayload))
+	authBody := []byte(fmt.Sprintf(`{"notificationItems":[{"NotificationRequestItem":{"pspReference":"PSP","originalReference":"","merchantAccountCode":"M","merchantReference":"ref-1","eventCode":"AUTHORISATION","success":"true","amount":{"value":1234,"currency":"EUR"},"additionalData":{"hmacSignature":%q}}}]}`, base64.StdEncoding.EncodeToString(authMac.Sum(nil))))
+	if authCallback, err := p.VerifyCallback(http.Header{}, authBody); err != nil || authCallback.Paid {
+		t.Fatalf("AUTHORISATION must not settle: %+v err=%v", authCallback, err)
 	}
 	bad := []byte(fmt.Sprintf(`{"notificationItems":[{"NotificationRequestItem":{"pspReference":"PSP","merchantAccountCode":"M","merchantReference":"ref-1","eventCode":"AUTHORISATION","success":"true","amount":{"value":1234,"currency":"EUR"},"additionalData":{"hmacSignature":%q}}}]}`, "AAAA"))
 	if _, err := p.VerifyCallback(http.Header{}, bad); err == nil {
@@ -114,13 +121,19 @@ func TestCheckoutComCreateAndVerifyCallback(t *testing.T) {
 	if err != nil || charge.ProviderPaymentID != "ref-1" || charge.PayURL == "" {
 		t.Fatalf("Create: %+v err=%v", charge, err)
 	}
-	body := []byte(`{"type":"payment_approved","data":{"id":"pay_1","reference":"ref-1","status":"Authorized","amount":1234,"currency":"EUR"}}`)
+	body := []byte(`{"type":"payment_captured","data":{"id":"pay_1","reference":"ref-1","status":"Captured","amount":1234,"currency":"EUR"}}`)
 	mac := hmac.New(sha256.New, []byte("sigkey"))
 	mac.Write(body)
 	header := http.Header{"Cko-Signature": {hex.EncodeToString(mac.Sum(nil))}}
 	cb, err := p.VerifyCallback(header, body)
 	if err != nil || !cb.Paid || cb.ProviderPaymentID != "ref-1" || cb.Amount != "12.34" {
 		t.Fatalf("VerifyCallback: %+v err=%v", cb, err)
+	}
+	approved := []byte(`{"type":"payment_approved","data":{"id":"pay_1","reference":"ref-1","status":"Authorized","amount":1234,"currency":"EUR"}}`)
+	approvedMac := hmac.New(sha256.New, []byte("sigkey"))
+	approvedMac.Write(approved)
+	if approvedCallback, err := p.VerifyCallback(http.Header{"Cko-Signature": {hex.EncodeToString(approvedMac.Sum(nil))}}, approved); err != nil || approvedCallback.Paid {
+		t.Fatalf("payment_approved must not settle: %+v err=%v", approvedCallback, err)
 	}
 	if _, err := p.VerifyCallback(http.Header{"Cko-Signature": {"deadbeef"}}, body); err == nil {
 		t.Fatal("expected invalid signature error")

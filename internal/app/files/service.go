@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -75,6 +76,11 @@ type Service struct {
 	stickerSetNegCache *stickerSetNegativeCache
 	uploadQuota        domain.UploadPartQuota
 	mapTiles           *mapTileProxy
+	mapTileSlots       chan struct{}
+	thumbsReadSlots    chan struct{}
+	mapTileCacheMu     sync.Mutex
+	mapTileCache       map[mapTileCacheKey]mapTileCacheEntry
+	mapTileCacheBytes  int
 	externalMedia      *externalMediaFetcher
 	webpage            *webpageFetcher
 	// effects is the message effect catalog (messages.getAvailableEffects). Globally static, written
@@ -267,6 +273,9 @@ func NewService(media store.MediaStore, blobs BlobBackend, dc int, opts ...Optio
 			MaxParts: DefaultUploadInFlightMaxParts,
 			MaxFiles: DefaultUploadInFlightMaxFiles,
 		},
+		mapTileSlots:    make(chan struct{}, mapTileRenderSlots),
+		thumbsReadSlots: make(chan struct{}, videoThumbnailMaxConcurrent),
+		mapTileCache:    make(map[mapTileCacheKey]mapTileCacheEntry),
 	}
 	if partBackend, ok := blobs.(UploadPartBackend); ok {
 		s.uploadParts = partBackend
@@ -340,6 +349,8 @@ func (s *Service) SeedTx(ctx context.Context, fn func(ctx context.Context, tx bo
 			stickerSetCache:    s.stickerSetCache,
 			stickerSetNegCache: s.stickerSetNegCache,
 			uploadQuota:        s.uploadQuota,
+			mapTileSlots:       s.mapTileSlots,
+			thumbsReadSlots:    s.thumbsReadSlots,
 			mapTiles:           s.mapTiles,
 			externalMedia:      s.externalMedia,
 			webpage:            s.webpage,
@@ -812,10 +823,18 @@ func orderDocuments(docs []domain.Document, ids []int64) []domain.Document {
 	return out
 }
 
+// errUploadTooLarge means an upload's validated part sizes exceed the caller's
+// byte budget; it is returned before any large buffer is allocated.
+var errUploadTooLarge = errors.New("upload exceeds size limit")
+
 // assembleUpload assembles uploaded parts into complete bytes in part order and cleans up the parts.
 // The final positive part count must match all contiguous stored parts.
 func (s *Service) assembleUpload(ctx context.Context, ownerUserID, fileID int64, expectedParts int) ([]byte, error) {
-	buf, err := s.readUploadBytes(ctx, ownerUserID, fileID, expectedParts)
+	return s.assembleUploadLimit(ctx, ownerUserID, fileID, expectedParts, DefaultUploadInFlightMaxBytes)
+}
+
+func (s *Service) assembleUploadLimit(ctx context.Context, ownerUserID, fileID int64, expectedParts int, maxBytes int64) ([]byte, error) {
+	buf, err := s.readUploadBytesLimit(ctx, ownerUserID, fileID, expectedParts, maxBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -829,11 +848,20 @@ func (s *Service) assembleUpload(ctx context.Context, ownerUserID, fileID int64,
 // materialization persists an upload receipt before cleanup; callers that do not need replayability
 // continue to use assembleUpload.
 func (s *Service) readUploadBytes(ctx context.Context, ownerUserID, fileID int64, expectedParts int) ([]byte, error) {
-	parts, _, err := s.loadAndValidateUploadParts(ctx, ownerUserID, fileID, expectedParts)
+	return s.readUploadBytesLimit(ctx, ownerUserID, fileID, expectedParts, DefaultUploadInFlightMaxBytes)
+}
+
+// readUploadBytesLimit is readUploadBytes with an explicit byte budget checked
+// against the validated part metadata before the destination buffer is allocated.
+func (s *Service) readUploadBytesLimit(ctx context.Context, ownerUserID, fileID int64, expectedParts int, maxBytes int64) ([]byte, error) {
+	parts, total, err := s.loadAndValidateUploadParts(ctx, ownerUserID, fileID, expectedParts)
 	if err != nil {
 		return nil, err
 	}
-	buf := make([]byte, 0, uploadPartsTotalSize(parts))
+	if maxBytes > 0 && total > maxBytes {
+		return nil, errUploadTooLarge
+	}
+	buf := make([]byte, 0, int(total))
 	for _, p := range parts {
 		if s.uploadParts == nil {
 			return nil, fmt.Errorf("upload part backend not configured")

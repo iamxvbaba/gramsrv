@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"html/template"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -407,7 +406,7 @@ func (s *Service) allowPost(w http.ResponseWriter, r *http.Request) bool {
 	if window <= 0 {
 		window = defaultClaimRateWindow
 	}
-	sum := sha256.Sum256([]byte(claimClientIP(r)))
+	sum := sha256.Sum256([]byte(s.proxyPolicy.ClientIP(r)))
 	allowed, retryAfter, err := s.limiter.Allow(
 		r.Context(),
 		"giftclaim:"+bucket+":"+hex.EncodeToString(sum[:]),
@@ -428,26 +427,4 @@ func (s *Service) allowPost(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 	writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests, retry later"})
 	return false
-}
-
-// claimClientIP trusts the nginx-set headers first; RemoteAddr (loopback, port stripped) is the direct-call fallback.
-func claimClientIP(r *http.Request) string {
-	ip := strings.TrimSpace(r.Header.Get("X-Real-IP"))
-	if ip == "" {
-		if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
-			if i := strings.LastIndexByte(forwarded, ','); i >= 0 {
-				ip = forwarded[i+1:]
-			} else {
-				ip = forwarded
-			}
-			ip = strings.TrimSpace(ip)
-		}
-	}
-	if ip == "" {
-		ip = r.RemoteAddr
-		if host, _, err := net.SplitHostPort(ip); err == nil {
-			ip = host
-		}
-	}
-	return ip
 }

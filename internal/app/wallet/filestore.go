@@ -231,6 +231,29 @@ func (s *FileStore) WalletChallenge(ctx context.Context, userID int64, key [8]by
 	return c.Challenge, ok, nil
 }
 
+// ConsumeWalletChallenge marks a challenge consumed by a non-mutating ownership
+// proof (VerifyOwnership), preventing replay of the same signed challenge.
+func (s *FileStore) ConsumeWalletChallenge(ctx context.Context, c domain.WalletChallenge, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	record, err := s.read(c.UserID)
+	if err != nil {
+		return err
+	}
+	key := hex.EncodeToString(c.AuthKeyID[:])
+	stored, found := record.Challenges[key]
+	if !found || stored.Consumed || stored.Challenge.Payload != c.Payload || stored.Challenge.Domain != c.Domain || !now.Before(stored.Challenge.ExpiresAt) {
+		return domain.ErrWalletProofInvalid
+	}
+	stored.Consumed = true
+	stored.Operation = "verify"
+	record.Challenges[key] = stored
+	return s.write(c.UserID, record)
+}
+
 func (s *FileStore) CommitWalletLink(ctx context.Context, c domain.WalletChallenge, link domain.WalletLink, hash [32]byte, allowReplacement bool, now time.Time, prepare func(domain.WalletLink) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

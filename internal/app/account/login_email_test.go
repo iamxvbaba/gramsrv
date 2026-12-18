@@ -610,11 +610,10 @@ func TestConcurrentWrongLoginEmailCodesNeverAuthorize(t *testing.T) {
 	}
 }
 
-func TestEmailSetupOwnerTransferDuringSaveNeverWritesFactorToNewOwner(t *testing.T) {
+func TestEmailSetupRejectsExistingAccountPlaceholder(t *testing.T) {
 	ctx := context.Background()
 	baseUsers := memory.NewUserStore()
 	ownerA := createUser(t, baseUsers, "15550010241")
-	ownerB := createUser(t, baseUsers, "15550010242")
 	users := &switchableEmailOwnerStore{UserStore: baseUsers}
 	basePasswords := memory.NewPasswordStore()
 	passwords := &afterSavePasswordStore{PasswordStore: basePasswords}
@@ -633,21 +632,18 @@ func TestEmailSetupOwnerTransferDuringSaveNeverWritesFactorToNewOwner(t *testing
 	}, time.Minute); err != nil {
 		t.Fatalf("seed phone code: %v", err)
 	}
-	if _, _, err := svc.SendLoginEmailCode(ctx, 0, ownerA.Phone, hash, "owner-a@example.test", true); err != nil {
-		t.Fatalf("SendLoginEmailCode: %v", err)
+	// An existing account must not be able to use the pre-auth email setup
+	// flow; it has to prove phone ownership via the ordinary phone code first.
+	if _, _, err := svc.SendLoginEmailCode(ctx, 0, ownerA.Phone, hash, "owner-a@example.test", true); !errors.Is(err, domain.ErrEmailInvalid) {
+		t.Fatalf("SendLoginEmailCode for existing account err=%v, want ErrEmailInvalid", err)
 	}
-	passwords.afterSave = func(userID int64, settings domain.PasswordSettings) {
-		if userID == ownerA.ID && settings.LoginEmail == "owner-a@example.test" {
-			users.switchOwner(ownerA.Phone, ownerB)
-		}
+	if len(sender.requests) != 0 {
+		t.Fatalf("setup code was sent for existing account: %+v", sender.requests)
 	}
-	if _, err := svc.VerifyLoginEmail(ctx, 0, ownerA.Phone, hash, sender.code, true); !errors.Is(err, domain.ErrEmailCodeInvalid) {
-		t.Fatalf("VerifyLoginEmail across save-time owner transfer err=%v, want invalid", err)
+	if _, err := svc.VerifyLoginEmail(ctx, 0, ownerA.Phone, hash, "123456", true); !errors.Is(err, domain.ErrEmailCodeInvalid) {
+		t.Fatalf("VerifyLoginEmail for existing account err=%v, want ErrEmailCodeInvalid", err)
 	}
-	if settings, found, err := basePasswords.GetByUser(ctx, ownerB.ID); err != nil || (found && settings.LoginEmail != "") {
-		t.Fatalf("new owner settings=%+v found=%v err=%v, SMTP factor leaked to B", settings, found, err)
-	}
-	if _, found, err := codes.GetSnapshot(ctx, hash); err != nil || found {
-		t.Fatalf("owner-drift phone hash found=%v err=%v, want invalidated", found, err)
+	if settings, found, err := basePasswords.GetByUser(ctx, ownerA.ID); err != nil || (found && settings.LoginEmail != "") {
+		t.Fatalf("existing owner settings=%+v found=%v err=%v, login email was modified", settings, found, err)
 	}
 }

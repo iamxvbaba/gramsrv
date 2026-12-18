@@ -34,10 +34,11 @@ func secretRateKey(r *http.Request, actor string) string {
 
 // fixedWindowLimiter is a tiny per-key limiter for secret endpoints (CFG-036).
 type fixedWindowLimiter struct {
-	mu     sync.Mutex
-	window time.Duration
-	limit  int
-	hits   map[string][]time.Time
+	mu        sync.Mutex
+	window    time.Duration
+	limit     int
+	hits      map[string][]time.Time
+	nextSweep time.Time
 }
 
 func newFixedWindowLimiter(limit int, window time.Duration) *fixedWindowLimiter {
@@ -49,6 +50,25 @@ func (l *fixedWindowLimiter) allow(key string) bool {
 	defer l.mu.Unlock()
 	now := time.Now()
 	cutoff := now.Add(-l.window)
+	// Periodically drop keys whose window has fully expired; otherwise a
+	// stream of distinct client IPs behind a trusted proxy would grow hits
+	// without bound.
+	if l.nextSweep.IsZero() || !now.Before(l.nextSweep) {
+		for existing, times := range l.hits {
+			kept := times[:0]
+			for _, at := range times {
+				if at.After(cutoff) {
+					kept = append(kept, at)
+				}
+			}
+			if len(kept) == 0 {
+				delete(l.hits, existing)
+			} else {
+				l.hits[existing] = kept
+			}
+		}
+		l.nextSweep = now.Add(l.window)
+	}
 	kept := l.hits[key][:0]
 	for _, at := range l.hits[key] {
 		if at.After(cutoff) {

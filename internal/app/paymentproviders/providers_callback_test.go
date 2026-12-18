@@ -8,6 +8,7 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -82,6 +83,78 @@ func TestCloudPaymentsCallback(t *testing.T) {
 	cb, err := provider.VerifyCallback(http.Header{"X-Content-Hmac": []string{sig}}, body)
 	if err != nil || !cb.Paid || cb.ProviderPaymentID != "cp-1" {
 		t.Fatalf("verify: cb=%+v err=%v", cb, err)
+	}
+	// A callback with no signature header must be rejected, never skipped.
+	if _, err := provider.VerifyCallback(http.Header{}, body); err == nil {
+		t.Fatal("missing CloudPayments signature was accepted")
+	}
+	// An Authorized (two-stage) callback is authenticated but is not captured
+	// yet and must not settle on its own.
+	authorizedBody := []byte("Status=Authorized&InvoiceId=cp-1&AuthCode=123456")
+	authorizedSig := hmacSHA256B64([]byte("secret"), authorizedBody)
+	if cb, err := provider.VerifyCallback(http.Header{"X-Content-Hmac": []string{authorizedSig}}, authorizedBody); err != nil || cb.Paid {
+		t.Fatalf("Authorized callback = %+v err=%v, want Paid=false", cb, err)
+	}
+}
+
+func TestCloudPaymentsCheckUsesPaymentsFind(t *testing.T) {
+	type responseCase struct {
+		status int
+		body   string
+	}
+	next := responseCase{status: http.StatusOK, body: `{"Success":true,"Model":{"InvoiceId":"cp-1","Status":"Completed","Amount":100.50,"Currency":"rub"}}`}
+	var gotPath, gotUser, gotPass, gotBody string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotUser, gotPass, _ = r.BasicAuth()
+		raw, _ := io.ReadAll(r.Body)
+		gotBody = string(raw)
+		w.WriteHeader(next.status)
+		_, _ = w.Write([]byte(next.body))
+	}))
+	defer server.Close()
+
+	provider := &CloudPayments{publicID: "pub", apiSecret: "sec", baseURL: server.URL, client: server.Client()}
+	check := func() (Callback, error) {
+		return provider.Check(context.Background(), "cp-1")
+	}
+
+	cb, err := check()
+	if err != nil || !cb.Paid || cb.Status != "Completed" || cb.Amount != "100.50" || cb.Currency != "RUB" {
+		t.Fatalf("Completed check = %+v err=%v", cb, err)
+	}
+	if gotPath != "/payments/find" || gotUser != "pub" || gotPass != "sec" || gotBody != `{"InvoiceId":"cp-1"}` {
+		t.Fatalf("request path=%q user=%q pass=%q body=%q", gotPath, gotUser, gotPass, gotBody)
+	}
+
+	// Authorized (DMS) is not captured yet and must not settle.
+	next = responseCase{status: http.StatusOK, body: `{"Success":true,"Model":{"InvoiceId":"cp-1","Status":"Authorized","Amount":100.50,"Currency":"RUB"}}`}
+	if cb, err := check(); err != nil || cb.Paid || cb.Status != "Authorized" {
+		t.Fatalf("Authorized check = %+v err=%v, want Paid=false", cb, err)
+	}
+
+	// Declined is a valid response with Paid=false.
+	next = responseCase{status: http.StatusOK, body: `{"Success":true,"Model":{"InvoiceId":"cp-1","Status":"Declined","Amount":100.50,"Currency":"RUB"}}`}
+	if cb, err := check(); err != nil || cb.Paid {
+		t.Fatalf("Declined check = %+v err=%v, want Paid=false", cb, err)
+	}
+
+	// The documented not-found response is not retryable; it settles nothing.
+	next = responseCase{status: http.StatusOK, body: `{"Success":false,"Message":"Not found"}`}
+	if cb, err := check(); err != nil || cb.Paid {
+		t.Fatalf("not-found check = %+v err=%v, want Paid=false no error", cb, err)
+	}
+
+	// An invoice mismatch cannot be used to settle a different intent.
+	next = responseCase{status: http.StatusOK, body: `{"Success":true,"Model":{"InvoiceId":"other","Status":"Completed","Amount":100.50,"Currency":"RUB"}}`}
+	if _, err := check(); err == nil {
+		t.Fatal("invoice mismatch was accepted")
+	}
+
+	// An API-level failure remains an error so the webhook is retried.
+	next = responseCase{status: http.StatusOK, body: `{"Success":false,"Message":"Internal error"}`}
+	if _, err := check(); err == nil {
+		t.Fatal("Success=false API error was accepted")
 	}
 }
 

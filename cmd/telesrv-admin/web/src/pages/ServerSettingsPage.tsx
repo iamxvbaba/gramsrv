@@ -6,6 +6,7 @@ import { ActionButton } from "../components/ActionButton";
 import { ConfigFeatures, ConfigHistory, ConfigSecrets } from "../components/config";
 import { Alert, LoadingSurface, PageFrame, SectionHead } from "../components/ui";
 import { useI18n } from "../i18n";
+import { permissionServerManage, permissionServerSecretsWrite, usePermissions } from "../permissions";
 import type { DockerService, EnvGroup, ServerIdentity, ServerStatus } from "../types";
 import { withBase } from "../lib/base";
 
@@ -16,13 +17,27 @@ type SettingsSection = "status" | "identity" | "messages" | "features" | "secret
 
 export function ServerSettingsPage({ search }: { search?: URLSearchParams }) {
   const { t } = useI18n();
-  const [section, setSection] = useState<SettingsSection>("status");
+  const { can } = usePermissions();
+  const canManage = can(permissionServerManage);
+  // The .env editor reads and writes credential-bearing configuration, so
+  // both directions require server.manage AND server.secrets.write. Hide the
+  // whole env surface for sessions with only one of the two instead of
+  // fetching it and rendering a 403 error.
+  const canEditEnv = canManage && can(permissionServerSecretsWrite);
+  const [section, setSection] = useState<SettingsSection>(canManage ? "status" : "features");
   const [groups, setGroups] = useState<EnvGroup[]>([]);
   const [values, setValues] = useState<Record<string, string>>({});
+  const [initialValues, setInitialValues] = useState<Record<string, string>>({});
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [envError, setEnvError] = useState("");
   const [needle, setNeedle] = useState("");
 
   const loadEnv = useCallback(async () => {
+    if (!canEditEnv) {
+      setGroups([]);
+      setEnvError("");
+      return;
+    }
     setEnvError("");
     try {
       const list = await api.serverEnv();
@@ -34,12 +49,24 @@ export function ServerSettingsPage({ search }: { search?: URLSearchParams }) {
       }
       setGroups(Array.isArray(list) ? list : []);
       setValues(next);
+      setInitialValues(next);
+      setTouched({});
     } catch (err) {
       setEnvError(errorMessage(err));
     }
+  }, [canEditEnv]);
+
+  const markTouched = useCallback((key: string) => {
+    setTouched((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
   }, []);
+  const handleEnvSaved = useCallback(() => { void loadEnv(); }, [loadEnv]);
 
   useEffect(() => { void loadEnv(); }, [loadEnv]);
+  useEffect(() => {
+    if (!canManage && (section === "status" || section === "identity" || section === "messages")) {
+      setSection("features");
+    }
+  }, [canManage, section]);
 
   // ?focus=identity|login|env jumps to a section on load.
   const focus = search?.get("focus");
@@ -95,21 +122,23 @@ export function ServerSettingsPage({ search }: { search?: URLSearchParams }) {
     <PageFrame title={t("route.serverSettings")} eyebrow={t("serverSettings.eyebrow")}>
       <div className="settings-layout">
         <nav className="settings-nav" aria-label={t("serverSettings.tabsLabel")}>
-          <label className="searchbox settings-search">
-            <Search size={15} />
-            <input value={needle} onChange={(event) => setNeedle(event.target.value)} placeholder={t("serverSettings.searchSettings")} aria-label={t("serverSettings.searchSettings")} />
-          </label>
+          {canEditEnv && (
+            <label className="searchbox settings-search">
+              <Search size={15} />
+              <input value={needle} onChange={(event) => setNeedle(event.target.value)} placeholder={t("serverSettings.searchSettings")} aria-label={t("serverSettings.searchSettings")} />
+            </label>
+          )}
           {!q && (
             <>
-              <SettingsNavItem label={t("serverSettings.statusLabel")} active={section === "status"} onClick={() => setSection("status")} />
-              <SettingsNavItem label={t("serverSettings.identityTitle")} active={section === "identity"} onClick={() => setSection("identity")} />
-              <SettingsNavItem label={t("nav.loginMessages")} active={section === "messages"} onClick={() => setSection("messages")} />
+              {canManage && <SettingsNavItem label={t("serverSettings.statusLabel")} active={section === "status"} onClick={() => setSection("status")} />}
+              {canManage && <SettingsNavItem label={t("serverSettings.identityTitle")} active={section === "identity"} onClick={() => setSection("identity")} />}
+              {canManage && <SettingsNavItem label={t("nav.loginMessages")} active={section === "messages"} onClick={() => setSection("messages")} />}
               <div className="settings-nav-label">{t("config.navLabel")}</div>
               <SettingsNavItem label={t("config.navFeatures")} active={section === "features"} onClick={() => setSection("features")} />
               <SettingsNavItem label={t("config.navSecrets")} active={section === "secrets"} onClick={() => setSection("secrets")} />
               <SettingsNavItem label={t("config.navHistory")} active={section === "history"} onClick={() => setSection("history")} />
-              {groups.length > 0 && <div className="settings-nav-label">{t("nav.configuration")}</div>}
-              {groups.map((group) => (
+              {canEditEnv && groups.length > 0 && <div className="settings-nav-label">{t("nav.configuration")}</div>}
+              {canEditEnv && groups.map((group) => (
                 <SettingsNavItem
                   key={group.title}
                   label={group.title}
@@ -128,7 +157,7 @@ export function ServerSettingsPage({ search }: { search?: URLSearchParams }) {
               <p className="about-text">{`${t("serverSettings.noMatch")} "${needle.trim()}".`}</p>
             ) : (
               matches.map((group) => (
-                <EnvGroupPanel key={group.title} group={group} values={values} setValues={setValues} onSaved={() => undefined} />
+                <EnvGroupPanel key={group.title} group={group} values={values} initialValues={initialValues} touched={touched} setValues={setValues} markTouched={markTouched} onSaved={handleEnvSaved} />
               ))
             )
           ) : section === "status" ? (
@@ -144,7 +173,7 @@ export function ServerSettingsPage({ search }: { search?: URLSearchParams }) {
           ) : section === "history" ? (
             <ConfigHistory />
           ) : activeGroup ? (
-            <EnvGroupPanel group={activeGroup} values={values} setValues={setValues} onSaved={() => undefined} />
+            <EnvGroupPanel group={activeGroup} values={values} initialValues={initialValues} touched={touched} setValues={setValues} markTouched={markTouched} onSaved={handleEnvSaved} />
           ) : (
             <LoadingSurface label={t("common.loading")} />
           )}
@@ -548,12 +577,18 @@ export function ServerIconModal({ hasIcon, onClose, onDone }: { hasIcon: boolean
 function EnvGroupPanel({
   group,
   values,
+  initialValues,
+  touched,
   setValues,
+  markTouched,
   onSaved
 }: {
   group: EnvGroup;
   values: Record<string, string>;
+  initialValues: Record<string, string>;
+  touched: Record<string, boolean>;
   setValues: Dispatch<SetStateAction<Record<string, string>>>;
+  markTouched: (key: string) => void;
   onSaved: () => void;
 }) {
   const { t } = useI18n();
@@ -570,7 +605,10 @@ function EnvGroupPanel({
             payload={() => {
               const changed: Record<string, string> = {};
               for (const field of group.fields) {
-                changed[field.key] = values[field.key] ?? "";
+                const next = values[field.key] ?? "";
+                if (next !== (initialValues[field.key] ?? "") || (field.sensitive && touched[field.key] && next === "")) {
+                  changed[field.key] = next;
+                }
               }
               return { values: changed };
             }}
@@ -579,16 +617,33 @@ function EnvGroupPanel({
         }
       />
       {group.fields.map((field) => (
-        <label key={field.key} className="form-field env-field">
+        <div key={field.key} className="form-field env-field">
           <span className="mono">{field.key}</span>
           {field.description && <span className="env-field-desc">{field.description}</span>}
-          <input
-            type={field.sensitive ? "password" : "text"}
-            value={values[field.key] ?? ""}
-            placeholder={field.default_value}
-            onChange={(event) => setValues((prev) => ({ ...prev, [field.key]: event.target.value }))}
-          />
-        </label>
+          <div className="env-field-row">
+            <input
+              type={field.sensitive ? "password" : "text"}
+              value={values[field.key] ?? ""}
+              placeholder={field.default_value}
+              onChange={(event) => {
+                setValues((prev) => ({ ...prev, [field.key]: event.target.value }));
+                markTouched(field.key);
+              }}
+            />
+            {field.sensitive && (
+              <button
+                type="button"
+                className="btn compact-btn"
+                onClick={() => {
+                  setValues((prev) => ({ ...prev, [field.key]: "" }));
+                  markTouched(field.key);
+                }}
+              >
+                {t("common.clear")}
+              </button>
+            )}
+          </div>
+        </div>
       ))}
     </section>
   );

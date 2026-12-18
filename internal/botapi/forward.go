@@ -208,7 +208,7 @@ func (h *handler) writeMessageResult(w http.ResponseWriter, r *http.Request, bot
 		writeAPIError(w, http.StatusBadRequest, "MESSAGE_ID_INVALID")
 		return
 	}
-	writeAPIOK(w, apiMessage(messages[0], h.messageUsers(r, botID)))
+	writeAPIOK(w, apiMessage(botID, messages[0], h.messageUsers(r, botID)))
 }
 
 func (h *handler) writeMessageIDsResult(w http.ResponseWriter, messages []domain.Message) {

@@ -96,14 +96,44 @@ func TestDatabaseReturningAndGetMissAndForeignKeyOff(t *testing.T) {
 		t.Fatalf("missing get = %s, want null", got)
 	}
 
-	// The platform runs with foreign keys off.
-	row := dbExec(t, db, app, "get", "PRAGMA foreign_keys")
-	var pragma map[string]any
-	if err := json.Unmarshal(row, &pragma); err != nil {
-		t.Fatalf("decode pragma: %v", err)
+	// The platform runs with foreign keys off: an unsatisfied reference must
+	// be accepted by the connection setup applied from the DSN.
+	dbExec(t, db, app, "run", "CREATE TABLE parent (id INTEGER PRIMARY KEY)")
+	dbExec(t, db, app, "run", "CREATE TABLE child (pid INTEGER REFERENCES parent(id))")
+	dbExec(t, db, app, "run", "INSERT INTO child (pid) VALUES (999)")
+}
+
+func TestDatabaseAllowsQueryFormPragmas(t *testing.T) {
+	db := NewDatabase("")
+	defer db.Close()
+	app := App{ID: "app1"}
+	for _, pragma := range []string{
+		"PRAGMA journal_mode",
+		"PRAGMA busy_timeout",
+		"PRAGMA user_version",
+		"PRAGMA database_list",
+	} {
+		_ = dbExec(t, db, app, "all", pragma)
 	}
-	if pragma["foreign_keys"] != float64(0) {
-		t.Fatalf("foreign_keys = %#v, want 0", pragma["foreign_keys"])
+}
+
+func TestDatabaseLineCommentEndsOnlyAtLF(t *testing.T) {
+	db := NewDatabase(t.TempDir())
+	defer db.Close()
+	app := App{ID: "app1"}
+	ctx := context.Background()
+	payloadSQL := "-- x\rCREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT 1;\n" +
+		"CREATE TABLE z (v TEXT); INSERT INTO z VALUES ('a');"
+	payload, _ := json.Marshal(dbRequest{Mode: "run", SQL: payloadSQL})
+	if _, err := db.Execute(ctx, app, payload); err == nil {
+		t.Fatal("comment-CR trigger desync payload was accepted")
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(dbExec(t, db, app, "all", "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'z'"), &rows); err != nil {
+		t.Fatalf("decode sqlite_master: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("multi-statement payload executed DDL: %#v", rows)
 	}
 }
 
@@ -128,6 +158,177 @@ func TestDatabaseDeniesAttachAcrossApps(t *testing.T) {
 	}
 	if _, err := db.Execute(ctx, app2, payload); err == nil {
 		t.Fatal("ATTACH to another app's database must be denied")
+	}
+}
+
+func TestDatabaseRejectsVacuumInto(t *testing.T) {
+	db := NewDatabase(t.TempDir())
+	defer db.Close()
+	ctx := context.Background()
+	app := App{ID: "app1"}
+	dbExec(t, db, app, "run", "CREATE TABLE secret (v TEXT)")
+
+	for _, statement := range []string{
+		"VACUUM INTO '" + filepath.Join(t.TempDir(), "escape.sqlite") + "'",
+		"-- comment\nVACUUM INTO '/tmp/escape.sqlite'",
+		"ATTACH DATABASE '/tmp/escape.sqlite' AS other",
+	} {
+		payload, err := json.Marshal(dbRequest{Mode: "run", SQL: statement})
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if _, err := db.Execute(ctx, app, payload); err == nil {
+			t.Fatalf("forbidden statement %q was accepted", statement)
+		}
+	}
+}
+
+func TestDatabaseRejectsMultiStatementAndDangerousPragmas(t *testing.T) {
+	db := NewDatabase(t.TempDir())
+	defer db.Close()
+	ctx := context.Background()
+	app := App{ID: "app1"}
+	dbExec(t, db, app, "run", "CREATE TABLE secret (v TEXT)")
+
+	for _, statement := range []string{
+		"SELECT 1; VACUUM INTO '/tmp/escape.sqlite'",
+		"; VACUUM INTO '/tmp/escape.sqlite'",
+		"SELECT 1; SELECT 2",
+		"PRAGMA writable_schema = ON",
+		"PRAGMA temp_store_directory = '/tmp'",
+		"PRAGMA main.writable_schema = ON",
+		"PRAGMA journal_mode(WAL)",
+		// SQLite accepts whitespace/comments between PRAGMA tokens.
+		"PRAGMA main . cache_size = 17",
+		"PRAGMA cache_size/*x*/= 23",
+		"PRAGMA cache_size -- comment\n = 23",
+		"PRAGMA hard_heap_limit = 1",
+		"PRAGMA soft_heap_limit = 1",
+		"PRAGMA cache_size = ''",
+		"PRAGMA foreign_keys = ON",
+		"PRAGMA main . journal_mode ( WAL )",
+		"PRAGMA table_info = 1",
+	} {
+		payload, err := json.Marshal(dbRequest{Mode: "run", SQL: statement})
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if _, err := db.Execute(ctx, app, payload); err == nil {
+			t.Fatalf("forbidden statement %q was accepted", statement)
+		}
+	}
+
+	// Semicolons inside literals and read-only introspection pragmas remain valid.
+	if got := string(dbExec(t, db, app, "get", "SELECT ';' AS marker")); got != `{"marker":";"}` {
+		t.Fatalf("string literal with semicolon = %s", got)
+	}
+	if got := string(dbExec(t, db, app, "all", "PRAGMA table_info(secret)")); got == "" || got == "null" {
+		t.Fatalf("table_info returned %q", got)
+	}
+
+	// The connection authorizer is defense in depth: bypassing the SQL filter
+	// and issuing a forbidden pragma/function on the underlying connection is
+	// still denied.
+	raw, err := db.open(app.ID)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	for _, pragma := range []string{
+		"PRAGMA writable_schema=ON",
+		"PRAGMA cache_size=23",
+		"PRAGMA main . cache_size = 17",
+		"PRAGMA cache_size/*x*/= 23",
+		"PRAGMA cache_size=''",
+		"PRAGMA hard_heap_limit=1",
+		"PRAGMA soft_heap_limit=1",
+		"PRAGMA foreign_keys",
+		"PRAGMA foreign_keys=ON",
+	} {
+		if _, err := raw.ExecContext(ctx, pragma); err == nil {
+			t.Fatalf("authorizer allowed %s", pragma)
+		}
+	}
+	if _, err := raw.ExecContext(ctx, "SELECT load_extension('x')"); err == nil {
+		t.Fatal("authorizer allowed load_extension")
+	}
+}
+
+func TestDatabaseAllowsSingleCreateTriggerWithInternalSemicolons(t *testing.T) {
+	db := NewDatabase("")
+	defer db.Close()
+	app := App{ID: "app1"}
+	dbExec(t, db, app, "run", "CREATE TABLE items (id INTEGER PRIMARY KEY, touched INTEGER NOT NULL DEFAULT 0)")
+	dbExec(t, db, app, "run", "CREATE TABLE audit (item_id INTEGER NOT NULL)")
+	dbExec(t, db, app, "run", `CREATE TRIGGER items_touch AFTER UPDATE ON items
+BEGIN
+  UPDATE items SET touched = new.touched + 1 WHERE id = new.id;
+  INSERT INTO audit (item_id) VALUES (new.id);
+END`)
+	dbExec(t, db, app, "run", "INSERT INTO items (id) VALUES (1)")
+	dbExec(t, db, app, "run", "UPDATE items SET touched = 1 WHERE id = 1")
+	var got map[string]any
+	if err := json.Unmarshal(dbExec(t, db, app, "get", "SELECT touched FROM items WHERE id = 1"), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got["touched"] != float64(2) {
+		t.Fatalf("touched = %#v, want trigger to increment to 2", got["touched"])
+	}
+	var audit []map[string]any
+	if err := json.Unmarshal(dbExec(t, db, app, "all", "SELECT item_id FROM audit"), &audit); err != nil {
+		t.Fatalf("decode audit: %v", err)
+	}
+	if len(audit) != 1 || audit[0]["item_id"] != float64(1) {
+		t.Fatalf("audit = %#v", audit)
+	}
+	// A second top-level statement after the trigger is still rejected.
+	payload, _ := json.Marshal(dbRequest{Mode: "run", SQL: "CREATE TRIGGER x AFTER UPDATE ON items BEGIN SELECT 1; END; SELECT 2"})
+	if _, err := db.Execute(context.Background(), app, payload); err == nil {
+		t.Fatal("multiple statements around CREATE TRIGGER were accepted")
+	}
+}
+
+func TestDatabaseTriggerParserDoesNotCountKeywordIdentifiers(t *testing.T) {
+	db := NewDatabase(t.TempDir())
+	defer db.Close()
+	ctx := context.Background()
+	app := App{ID: "app1"}
+	dbExec(t, db, app, "run", "CREATE TABLE t (id INTEGER PRIMARY KEY, begin INTEGER NOT NULL DEFAULT 0, end INTEGER NOT NULL DEFAULT 0)")
+
+	// Keyword-valued column names and CASE ... END inside a trigger body must
+	// not confuse the statement splitter or hide a following statement.
+	rejected := []string{
+		`CREATE TRIGGER tr AFTER UPDATE ON t BEGIN
+  UPDATE t SET begin = new.begin + 1;
+END;
+PRAGMA cache_size = 31;`,
+		`CREATE TRIGGER tr AFTER UPDATE ON t BEGIN
+  UPDATE t SET begin = CASE WHEN new.begin > 0 THEN 1 ELSE 2 END;
+END;
+SELECT 2;`,
+		`CREATE TRIGGER tr AFTER INSERT ON t BEGIN
+  UPDATE t SET end = 1;
+END;
+CREATE TABLE hidden (v TEXT);`,
+	}
+	for _, statement := range rejected {
+		payload, _ := json.Marshal(dbRequest{Mode: "run", SQL: statement})
+		if _, err := db.Execute(ctx, app, payload); err == nil {
+			t.Fatalf("multi-statement trigger payload was accepted: %q", statement)
+		}
+	}
+
+	dbExec(t, db, app, "run", `CREATE TRIGGER tr_ok AFTER UPDATE ON t
+BEGIN
+  UPDATE t SET begin = new.begin + 1, end = CASE WHEN new.begin > 0 THEN 2 ELSE 3 END WHERE id = new.id;
+END`)
+	dbExec(t, db, app, "run", "INSERT INTO t (id, begin) VALUES (1, 0)")
+	dbExec(t, db, app, "run", "UPDATE t SET id = 1 WHERE id = 1")
+	var got map[string]any
+	if err := json.Unmarshal(dbExec(t, db, app, "get", "SELECT begin, end FROM t WHERE id = 1"), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got["begin"] != float64(1) || got["end"] != float64(3) {
+		t.Fatalf("trigger with keyword identifiers result = %#v", got)
 	}
 }
 

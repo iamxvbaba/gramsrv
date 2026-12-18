@@ -91,6 +91,10 @@ type MediaStore interface {
 	ListProfilePhotoDetailsKind(ctx context.Context, ownerType domain.PeerType, ownerID int64, kind domain.ProfilePhotoKind, offset, limit int, maxID int64) (photos []domain.Photo, total int, err error)
 	DeleteProfilePhotos(ctx context.Context, ownerType domain.PeerType, ownerID int64, photoIDs []int64) ([]int64, error)
 	DeleteProfilePhotosKind(ctx context.Context, ownerType domain.PeerType, ownerID int64, kind domain.ProfilePhotoKind, photoIDs []int64) ([]int64, error)
+	// ProfilePhotoOwned reports whether photoID is an active photo in the
+	// owner's profile photo history (either kind), used to stop updateProfilePhoto
+	// from binding an arbitrary photo id as the caller's avatar.
+	ProfilePhotoOwned(ctx context.Context, ownerType domain.PeerType, ownerID, photoID int64) (bool, error)
 }
 
 // SeedThumbState is the servability validation info for one document thumbnail. Head is the

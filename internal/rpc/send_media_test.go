@@ -29,6 +29,7 @@ type fakeFiles struct {
 	docs               map[int64]domain.Document
 	photos             map[int64]domain.Photo
 	profile            map[fakeProfilePhotoKey]int64
+	profileOwned       map[fakeProfilePhotoKey]map[int64]bool
 	reactions          []domain.AvailableReaction
 	effects            []domain.AvailableEffect
 	sets               map[domain.StickerSetKind][]domain.StickerSet
@@ -674,8 +675,29 @@ func (f *fakeFiles) UploadProfilePhotoKind(_ context.Context, ownerType domain.P
 	if f.profile == nil {
 		f.profile = map[fakeProfilePhotoKey]int64{}
 	}
+	f.recordProfilePhotoOwner(fakeProfilePhotoKey{ownerType: ownerType, ownerID: ownerID, kind: kind}, photo.ID)
 	f.profile[fakeProfilePhotoKey{ownerType: ownerType, ownerID: ownerID, kind: kind}] = photo.ID
 	return photo, nil
+}
+func (f *fakeFiles) recordProfilePhotoOwner(key fakeProfilePhotoKey, photoID int64) {
+	if f.profileOwned == nil {
+		f.profileOwned = map[fakeProfilePhotoKey]map[int64]bool{}
+	}
+	if f.profileOwned[key] == nil {
+		f.profileOwned[key] = map[int64]bool{}
+	}
+	f.profileOwned[key][photoID] = true
+}
+func (f *fakeFiles) SetCurrentProfilePhotoKindOwned(_ context.Context, ownerType domain.PeerType, ownerID int64, kind domain.ProfilePhotoKind, photoID, accessHash int64, _ int) (domain.Photo, bool, error) {
+	photo, ok := f.photos[photoID]
+	if !ok || accessHash == 0 || photo.AccessHash != accessHash {
+		return domain.Photo{}, false, nil
+	}
+	key := fakeProfilePhotoKey{ownerType: ownerType, ownerID: ownerID, kind: kind}
+	if !f.profileOwned[key][photoID] {
+		return domain.Photo{}, false, nil
+	}
+	return f.SetCurrentProfilePhotoKind(context.Background(), ownerType, ownerID, kind, photoID, 0)
 }
 func (f *fakeFiles) SetCurrentProfilePhoto(ctx context.Context, ownerType domain.PeerType, ownerID, photoID int64, date int) (domain.Photo, bool, error) {
 	return f.SetCurrentProfilePhotoKind(ctx, ownerType, ownerID, domain.ProfilePhotoKindProfile, photoID, date)
@@ -688,7 +710,9 @@ func (f *fakeFiles) SetCurrentProfilePhotoKind(_ context.Context, ownerType doma
 	if f.profile == nil {
 		f.profile = map[fakeProfilePhotoKey]int64{}
 	}
-	f.profile[fakeProfilePhotoKey{ownerType: ownerType, ownerID: ownerID, kind: kind}] = photoID
+	key := fakeProfilePhotoKey{ownerType: ownerType, ownerID: ownerID, kind: kind}
+	f.recordProfilePhotoOwner(key, photoID)
+	f.profile[key] = photoID
 	return photo, true, nil
 }
 func (f *fakeFiles) CurrentProfilePhoto(ctx context.Context, ownerType domain.PeerType, ownerID int64) (domain.Photo, bool, error) {

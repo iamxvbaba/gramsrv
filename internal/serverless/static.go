@@ -106,6 +106,9 @@ func (s *StaticServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for _, rule := range cfg.Headers {
 		if matchPath(rule.Path, servedPath) {
 			for key, value := range rule.Set {
+				if !staticHeaderAllowed(key) || strings.ContainsAny(value, "\r\n") {
+					continue
+				}
 				w.Header().Set(key, value)
 			}
 		}
@@ -121,6 +124,26 @@ func (s *StaticServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = w.Write(content)
+}
+
+// staticHeaderAllowed limits app-authored response headers to a safe allowlist
+// on the shared public web origin; notably Set-Cookie, Location and arbitrary
+// headers must not be app-controlled.
+func staticHeaderAllowed(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "cache-control",
+		"content-security-policy",
+		"permissions-policy",
+		"referrer-policy",
+		"x-content-type-options",
+		"x-frame-options",
+		"cross-origin-opener-policy",
+		"cross-origin-embedder-policy",
+		"cross-origin-resource-policy":
+		return true
+	default:
+		return false
+	}
 }
 
 func matchRedirect(rules []staticRedirect, requestPath string) (string, int, bool) {

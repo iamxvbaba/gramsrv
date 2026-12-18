@@ -23,6 +23,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"telesrv/internal/safehttp"
 )
 
 // errNoWebPush means the service was asked to deliver web push without VAPID
@@ -48,9 +50,11 @@ func parseWebPushSubscription(token string) (webPushSubscription, error) {
 	if sub.Endpoint == "" || sub.Keys.P256DH == "" || sub.Keys.Auth == "" {
 		return webPushSubscription{}, errors.New("web push token is missing endpoint or keys")
 	}
-	if _, err := url.Parse(sub.Endpoint); err != nil {
-		return webPushSubscription{}, fmt.Errorf("web push endpoint: %w", err)
+	endpoint, err := url.Parse(strings.TrimSpace(sub.Endpoint))
+	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil {
+		return webPushSubscription{}, errors.New("web push endpoint must be an absolute https URL without userinfo")
 	}
+	sub.Endpoint = endpoint.String()
 	return sub, nil
 }
 
@@ -107,8 +111,16 @@ func NewWebPushSender(privateKeyB64, publicKeyB64, subject string, ttl int, time
 		vapidPublic:  pub,
 		subject:      subject,
 		ttl:          ttl,
-		client:       &http.Client{Timeout: timeout},
-		now:          time.Now,
+		client: &http.Client{
+			Timeout: timeout,
+			Transport: &http.Transport{
+				DialContext:       safehttp.DialContext,
+				Proxy:             nil,
+				DisableKeepAlives: true,
+			},
+			CheckRedirect: noRedirect,
+		},
+		now: time.Now,
 	}, nil
 }
 

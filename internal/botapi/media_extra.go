@@ -71,7 +71,7 @@ func (h *handler) sendMediaGroup(w http.ResponseWriter, r *http.Request, botID i
 			writeAPIError(w, http.StatusBadRequest, "MEDIA_INVALID")
 			return
 		}
-		file, ok := botAPIFileInput(entry.Media, files, "", values)
+		file, ok := botAPIFileInput(botID, entry.Media, files, "", values)
 		if !ok {
 			writeAPIError(w, http.StatusBadRequest, "FILE_ID_INVALID")
 			return
@@ -94,7 +94,7 @@ func (h *handler) sendMediaGroup(w http.ResponseWriter, r *http.Request, botID i
 	users := h.messageUsers(r, botID)
 	out := make([]map[string]any, 0, len(messages))
 	for _, msg := range messages {
-		out = append(out, apiMessage(msg, users))
+		out = append(out, apiMessage(botID, msg, users))
 	}
 	writeAPIOK(w, out)
 }
@@ -136,7 +136,7 @@ func (h *handler) sendDice(w http.ResponseWriter, r *http.Request, botID int64) 
 		writeAPIError(w, http.StatusBadRequest, apiErrorDescription(err))
 		return
 	}
-	writeAPIOK(w, apiMessage(msg, h.messageUsers(r, botID)))
+	writeAPIOK(w, apiMessage(botID, msg, h.messageUsers(r, botID)))
 }
 
 func (h *handler) sendPoll(w http.ResponseWriter, r *http.Request, botID int64) {
@@ -163,7 +163,7 @@ func (h *handler) sendPoll(w http.ResponseWriter, r *http.Request, botID int64) 
 		writeAPIError(w, http.StatusBadRequest, apiErrorDescription(err))
 		return
 	}
-	writeAPIOK(w, apiMessage(msg, h.messageUsers(r, botID)))
+	writeAPIOK(w, apiMessage(botID, msg, h.messageUsers(r, botID)))
 }
 
 func parseBotAPIPollInput(values map[string]string, w http.ResponseWriter) (domain.BotAPIPollInput, bool) {
@@ -287,5 +287,5 @@ func (h *handler) stopPoll(w http.ResponseWriter, r *http.Request, botID int64) 
 	if self, err := h.gateway.BotAPISelf(r.Context(), botID); err == nil && self.ID != 0 {
 		users[self.ID] = self
 	}
-	writeAPIOK(w, apiPoll(poll, users))
+	writeAPIOK(w, apiPoll(botID, poll, users))
 }

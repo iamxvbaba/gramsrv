@@ -21,6 +21,9 @@ import (
 type Store interface {
 	PutWalletChallenge(context.Context, domain.WalletChallenge) error
 	WalletChallenge(context.Context, int64, [8]byte) (domain.WalletChallenge, bool, error)
+	// ConsumeWalletChallenge atomically marks one ownership challenge used by
+	// VerifyOwnership so the same proof cannot be replayed.
+	ConsumeWalletChallenge(context.Context, domain.WalletChallenge, time.Time) error
 	// CommitWalletLink atomically consumes the exact challenge, compares the
 	// existing wallet, and commits a link. Only an identical request may replay.
 	CommitWalletLink(context.Context, domain.WalletChallenge, domain.WalletLink, [32]byte, bool, time.Time, func(domain.WalletLink) error) error
@@ -216,9 +219,11 @@ func (s *Service) Backup(ctx context.Context, userID int64) (domain.WalletBackup
 }
 
 // VerifyOwnership re-verifies an ownership proof against the challenge this
-// authorization most recently requested, without consuming it. It gates wallet
-// management actions (backup enable/disable) on possession of the wallet key, the
-// same proof wallet.replaceWallet uses to import a wallet.
+// authorization most recently requested and consumes that challenge so the same
+// signed proof cannot be replayed. It gates wallet management actions (backup
+// enable/disable) on possession of the wallet key, the same proof
+// wallet.replaceWallet uses to import a wallet. Each management action needs a
+// fresh challenge from GetProofChallenge.
 func (s *Service) VerifyOwnership(ctx context.Context, userID int64, key [8]byte, timestamp int, signature []byte) error {
 	if s == nil || s.store == nil || userID <= 0 || key == ([8]byte{}) || timestamp <= 0 {
 		return domain.ErrWalletProofInvalid
@@ -242,6 +247,9 @@ func (s *Service) VerifyOwnership(ctx context.Context, userID int64, key [8]byte
 	}
 	if err := VerifyProof(0, addr.Data(), publicKey, c.Domain, uint64(timestamp), c.Payload, signature); err != nil {
 		return domain.ErrWalletProofInvalid
+	}
+	if err := s.store.ConsumeWalletChallenge(ctx, c, now); err != nil {
+		return err
 	}
 	return nil
 }

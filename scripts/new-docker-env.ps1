@@ -20,7 +20,7 @@ param(
     [switch]$BridgeNetwork,
 
     [Parameter()]
-    [switch]$AllowInsecureDevelopmentAuth
+    [string]$OTPWebhookURL = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -64,8 +64,11 @@ function Assert-HTTPURL {
 
 Assert-HTTPURL -Name "PublicBaseURL" -Value $PublicBaseURL
 Assert-HTTPURL -Name "PublicWebBaseURL" -Value $PublicWebBaseURL
-if (-not $isLoopback -and -not $AllowInsecureDevelopmentAuth) {
-    throw "Internet/LAN development-code auth requires AllowInsecureDevelopmentAuth; for production generate on loopback, then configure the webhook provider before startup."
+if (-not [string]::IsNullOrWhiteSpace($OTPWebhookURL)) {
+    Assert-HTTPURL -Name "OTPWebhookURL" -Value $OTPWebhookURL
+}
+if (-not $isLoopback -and [string]::IsNullOrWhiteSpace($OTPWebhookURL)) {
+    throw "Non-loopback deployments must configure the webhook OTP provider (-OTPWebhookURL); the fixed development login code is only allowed on a loopback listener."
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -149,7 +152,9 @@ $values = [ordered]@{
     TELESRV_ADMIN_SESSION_KEY               = New-HexSecret 32
     TELESRV_TURN_SECRET                      = New-HexSecret 32
     TELESRV_OTP_WEBHOOK_SECRET              = New-HexSecret 32
-    TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH = ($isLoopback -or $AllowInsecureDevelopmentAuth).ToString().ToLowerInvariant()
+    TELESRV_OTP_WEBHOOK_URL                 = $OTPWebhookURL
+    TELESRV_PHONE_CODE_DELIVERY_PROVIDER    = $(if ([string]::IsNullOrWhiteSpace($OTPWebhookURL)) { "development" } else { "webhook" })
+    TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH = $(if ([string]::IsNullOrWhiteSpace($OTPWebhookURL)) { "true" } else { "false" })
     TELESRV_ADVERTISE_IP                    = $parsedIP.ToString()
     TELESRV_PUBLIC_BASE_URL                 = $PublicBaseURL
     TELESRV_PUBLIC_WEB_BASE_URL             = $PublicWebBaseURL

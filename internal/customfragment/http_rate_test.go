@@ -60,6 +60,7 @@ func newGiftRateService(t *testing.T, limiter Limiter, limit int) *Service {
 func postGiftAPI(s *Service, ip string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/custom-fragment/api/gifts/onepart", nil)
 	if ip != "" {
+		req.RemoteAddr = "127.0.0.1:1234"
 		req.Header.Set("X-Real-IP", ip)
 	}
 	rec := httptest.NewRecorder()

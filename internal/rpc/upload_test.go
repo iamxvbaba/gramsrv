@@ -80,15 +80,18 @@ func TestUploadGetFilePublishesImmutableReplaySource(t *testing.T) {
 		RangeSHA256: sha256.Sum256(data),
 	}
 	files := &immutableReplayFiles{
-		fakeFiles: &fakeFiles{getFileFound: true, getFileChunk: domain.FileChunk{
-			Bytes: data, MimeType: range_.MimeType, Total: range_.Total, ImmutableRange: range_,
-		}},
+		fakeFiles: &fakeFiles{
+			docs:         map[int64]domain.Document{42: {ID: 42, AccessHash: 420}},
+			getFileFound: true, getFileChunk: domain.FileChunk{
+				Bytes: data, MimeType: range_.MimeType, Total: range_.Total, ImmutableRange: range_,
+			},
+		},
 		replay: data,
 	}
 	r := &Router{deps: Deps{Files: files}}
 	ctx, capture := rpcresult.WithCapture(context.Background())
 	result, err := r.onUploadGetFile(ctx, &tg.UploadGetFileRequest{
-		Location: &tg.InputDocumentFileLocation{ID: 42}, Limit: len(data),
+		Location: &tg.InputDocumentFileLocation{ID: 42, AccessHash: 420}, Limit: len(data),
 	})
 	if err != nil || result == nil {
 		t.Fatalf("get file result=%v err=%v", result, err)

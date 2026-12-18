@@ -204,7 +204,11 @@ func ReadChecksums(path string) ([]Artifact, error) {
 func VerifyFiles(dir string, artifacts []Artifact) error {
 	var failures []string
 	for _, a := range artifacts {
-		path := filepath.Join(dir, filepath.FromSlash(a.Path))
+		path, err := safeArchivePath(dir, a.Path)
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", a.Path, err))
+			continue
+		}
 		sum, size, err := hashFile(path)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", a.Path, err))
@@ -231,7 +235,11 @@ func VerifyFiles(dir string, artifacts []Artifact) error {
 func VerifyArchives(dir string, artifacts []Artifact) error {
 	var failures []string
 	for _, a := range artifacts {
-		path := filepath.Join(dir, filepath.FromSlash(a.Path))
+		path, pathErr := safeArchivePath(dir, a.Path)
+		if pathErr != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", a.Path, pathErr))
+			continue
+		}
 		detail, err := inspectArchive(path, a.Path)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", a.Path, err))
@@ -262,6 +270,8 @@ func inspectArchive(path, name string) (string, error) {
 		tr := tar.NewReader(reader)
 		var entries int
 		var payload int64
+		links := map[string]string{}
+		entryKeys := map[string]struct{}{}
 		for {
 			header, err := tr.Next()
 			if errors.Is(err, io.EOF) {
@@ -271,9 +281,26 @@ func inspectArchive(path, name string) (string, error) {
 				return "", fmt.Errorf("tar stream is truncated after %d entries: %w", entries, err)
 			}
 			entries++
+			key, err := archiveEntryKey(header.Name)
+			if err != nil {
+				return "", err
+			}
+			if _, duplicate := entryKeys[key]; duplicate {
+				return "", fmt.Errorf("archive entry %q appears more than once", header.Name)
+			}
+			entryKeys[key] = struct{}{}
 			if header.Typeflag == tar.TypeReg {
 				payload += header.Size
 			}
+			if header.Typeflag == tar.TypeSymlink {
+				links[key] = header.Linkname
+			}
+			if header.Typeflag == tar.TypeLink {
+				return "", fmt.Errorf("archive entry %q: hard links are not allowed", header.Name)
+			}
+		}
+		if err := validateArchiveLinks(links, entryKeys); err != nil {
+			return "", err
 		}
 		return fmt.Sprintf("%d entries, %s payload", entries, humanBytes(payload)), nil
 	}

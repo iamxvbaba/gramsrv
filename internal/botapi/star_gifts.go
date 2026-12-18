@@ -17,7 +17,7 @@ import (
 // is sold out or a gift that is not yet released still appears, because
 // remaining_count is what tells a bot it cannot be bought right now. Availability
 // is enforced where it is atomic, in the purchase transaction behind sendGift.
-func (h *handler) getAvailableGifts(w http.ResponseWriter, r *http.Request) {
+func (h *handler) getAvailableGifts(w http.ResponseWriter, r *http.Request, botID int64) {
 	service, ok := h.gateway.(StarGiftGatewayService)
 	if !ok {
 		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
@@ -30,7 +30,7 @@ func (h *handler) getAvailableGifts(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]map[string]any, 0, len(gifts))
 	for _, gift := range gifts {
-		out = append(out, apiStarGift(gift))
+		out = append(out, apiStarGift(botID, gift))
 	}
 	writeAPIOK(w, map[string]any{"gifts": out})
 }
@@ -43,13 +43,13 @@ func (h *handler) getAvailableGifts(w http.ResponseWriter, r *http.Request) {
 // server would then refuse is worse than omitting the field. total_count and
 // remaining_count are limited-gift inventory and are omitted for unlimited gifts,
 // which is what the Bot API contract expects.
-func apiStarGift(gift domain.StarGift) map[string]any {
+func apiStarGift(botID int64, gift domain.StarGift) map[string]any {
 	item := map[string]any{
 		"id":         strconv.FormatInt(gift.ID, 10),
 		"star_count": gift.Stars,
 	}
 	if gift.Sticker.ID > 0 {
-		item["sticker"] = apiSticker(gift.Sticker)
+		item["sticker"] = apiSticker(botID, gift.Sticker)
 	}
 	if gift.UpgradeStars >= 0 && gift.UpgradeIssued < gift.UpgradeTotal {
 		item["upgrade_star_count"] = gift.UpgradeStars

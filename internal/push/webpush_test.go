@@ -79,9 +79,12 @@ func TestParseWebPushSubscription(t *testing.T) {
 		t.Fatalf("parsed = %+v", sub)
 	}
 	for name, token := range map[string]string{
-		"not json":  `nope`,
-		"no keys":   `{"endpoint":"https://x"}`,
-		"empty key": `{"endpoint":"https://x","keys":{"p256dh":"","auth":"a"}}`,
+		"not json":    `nope`,
+		"no keys":     `{"endpoint":"https://x"}`,
+		"empty key":   `{"endpoint":"https://x","keys":{"p256dh":"","auth":"a"}}`,
+		"http scheme": `{"endpoint":"http://fcm.googleapis.com/x","keys":{"p256dh":"a","auth":"b"}}`,
+		"userinfo":    `{"endpoint":"https://user:pass@fcm.googleapis.com/x","keys":{"p256dh":"a","auth":"b"}}`,
+		"no host":     `{"endpoint":"https:///x","keys":{"p256dh":"a","auth":"b"}}`,
 	} {
 		if _, err := parseWebPushSubscription(token); err == nil {
 			t.Fatalf("%s accepted", name)
@@ -118,7 +121,7 @@ func TestWebPushSenderEndToEnd(t *testing.T) {
 	var gotAuth, gotEncoding string
 	var gotBody []byte
 	var gotTTL string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
 		gotEncoding = r.Header.Get("Content-Encoding")
 		gotTTL = r.Header.Get("TTL")
@@ -133,6 +136,10 @@ func TestWebPushSenderEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The production client pins public IPs through safehttp; the test server is
+	// loopback with a self-signed certificate, so use its test transport here.
+	sender.client = srv.Client()
+	sender.client.CheckRedirect = noRedirect
 	payload := []byte(`{"loc_key":"MESSAGE_TEXT","title":"Alice"}`)
 	if err := sender.Send(context.Background(), token, payload); err != nil {
 		t.Fatalf("send: %v", err)

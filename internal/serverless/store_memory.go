@@ -14,7 +14,13 @@ import (
 
 // prepareTTL bounds how long a static bundle stays uploadable after
 // /static/prepare, mirroring the CLI's "the upload window expired" guidance.
-const prepareTTL = 15 * time.Minute
+const (
+	prepareTTL = 15 * time.Minute
+
+	memoryStaticMaxBlobs   = 1024
+	memoryStaticMaxBytes   = int64(64 << 20)
+	memoryStaticMaxBundles = 64
+)
 
 // MemoryStore is an in-process Store. State is lost on restart, which is
 // acceptable while the feature is opt-in and bootstrapped from config; a
@@ -200,6 +206,8 @@ func (s *MemoryStore) PrepareStatic(_ context.Context, appID string, manifest ma
 	if state.bundles == nil {
 		state.bundles = make(map[string]preparedBundle)
 	}
+	now := s.now()
+	s.pruneStaticBundles(state, now)
 
 	missingSet := make(map[string]struct{})
 	for _, file := range manifest {
@@ -214,11 +222,31 @@ func (s *MemoryStore) PrepareStatic(_ context.Context, appID string, manifest ma
 	sort.Strings(missing)
 
 	bundle := staticBundleHash(manifest, config)
-	expiry := s.now().Add(prepareTTL)
+	if _, exists := state.prepared[bundle]; !exists && len(state.prepared) >= memoryStaticMaxBundles {
+		return StaticPrepare{}, fmt.Errorf("serverless: too many prepared static bundles")
+	}
+	expiry := now.Add(prepareTTL)
 	state.prepared[bundle] = expiry
 	state.bundles[bundle] = preparedBundle{manifest: copyManifest(manifest), config: config}
 
 	return StaticPrepare{Hash: bundle, Missing: missing, ExpiresAt: expiry.Unix()}, nil
+}
+
+// pruneStaticBundles drops expired prepare windows and any bundle metadata that
+// is neither currently prepared nor deployed as the active site.
+func (s *MemoryStore) pruneStaticBundles(state *appState, now time.Time) {
+	for hash, expiry := range state.prepared {
+		if !now.Before(expiry) {
+			delete(state.prepared, hash)
+		}
+	}
+	for hash := range state.bundles {
+		_, prepared := state.prepared[hash]
+		deployed := state.site != nil && state.site.Hash == hash
+		if !prepared && !deployed {
+			delete(state.bundles, hash)
+		}
+	}
 }
 
 // PutBlob implements Store.
@@ -229,7 +257,13 @@ func (s *MemoryStore) PutBlob(_ context.Context, appID, hash, bundle string, dat
 	if !ok {
 		return ErrAppNotFound
 	}
-	if expires, prepared := state.prepared[bundle]; bundle != "" && (!prepared || s.now().After(expires)) {
+	if bundle == "" {
+		return ErrStaticBundleUnavailable
+	}
+	now := s.now()
+	s.pruneStaticBundles(state, now)
+	expires, prepared := state.prepared[bundle]
+	if !prepared || !now.Before(expires) {
 		return ErrStaticBundleUnavailable
 	}
 	sum := sha256.Sum256(data)
@@ -238,6 +272,15 @@ func (s *MemoryStore) PutBlob(_ context.Context, appID, hash, bundle string, dat
 	}
 	if state.blobs == nil {
 		state.blobs = make(map[string][]byte)
+	}
+	if _, exists := state.blobs[hash]; !exists {
+		var total int64
+		for _, blob := range state.blobs {
+			total += int64(len(blob))
+		}
+		if len(state.blobs) >= memoryStaticMaxBlobs || total+int64(len(data)) > memoryStaticMaxBytes {
+			return fmt.Errorf("serverless: static storage limit exceeded")
+		}
 	}
 	stored := make([]byte, len(data))
 	copy(stored, data)

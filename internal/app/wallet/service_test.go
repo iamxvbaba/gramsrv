@@ -178,6 +178,23 @@ func TestServiceVerifyOwnership(t *testing.T) {
 	if err := service.VerifyOwnership(ctx, 42, [8]byte{1}, int(timestamp), sig); err != nil {
 		t.Fatalf("valid proof rejected: %v", err)
 	}
+	// The same proof challenge must not be replayable.
+	if err := service.VerifyOwnership(ctx, 42, [8]byte{1}, int(timestamp), sig); !errors.Is(err, domain.ErrWalletProofInvalid) {
+		t.Fatalf("replayed proof err = %v, want ErrWalletProofInvalid", err)
+	}
+	// A sequential management action works after fetching a fresh challenge.
+	fresh, err := service.GetProofChallenge(ctx, 42, [8]byte{1})
+	if err != nil {
+		t.Fatalf("GetProofChallenge fresh: %v", err)
+	}
+	freshTimestamp := time.Now().Unix()
+	freshHash, err := ProofHash(0, addr.Data(), fresh.Domain, uint64(freshTimestamp), fresh.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.VerifyOwnership(ctx, 42, [8]byte{1}, int(freshTimestamp), ed25519.Sign(private, freshHash[:])); err != nil {
+		t.Fatalf("fresh proof after replay rejected: %v", err)
+	}
 	// A signature from another key must not verify.
 	_, other, _ := ed25519.GenerateKey(nil)
 	if err := service.VerifyOwnership(ctx, 42, [8]byte{1}, int(timestamp), ed25519.Sign(other, hash[:])); !errors.Is(err, domain.ErrWalletProofInvalid) {
