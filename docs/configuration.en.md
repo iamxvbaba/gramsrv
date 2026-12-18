@@ -33,7 +33,8 @@ About privacy hides the entire user About projection, including the warning. A u
 
 | Setting | Type / code default | Description and constraints |
 |---|---|---|
-| `TELESRV_LISTEN` | string / `0.0.0.0:2398` | MTProto TCP listen address. Must match the address/port reachable by patched clients. |
+| `TELESRV_LISTEN` | string / `0.0.0.0:2398` | MTProto TCP listen address. Must match the address/port reachable by patched clients. `.env.example` uses `127.0.0.1:2398` so its local-development default stays loopback-only; change it explicitly for LAN/public clients. |
+| `TELESRV_TRUSTED_PROXY_CIDRS` | comma-separated CIDRs / empty | Extra reverse-proxy CIDRs trusted to supply `X-Real-IP`/`X-Forwarded-For` to the admin panel login rate limiter, CustomFragment and Gift Claim. Loopback is always trusted; add the proxy address when nginx runs in another container or host. Untrusted peers never have forwarding headers honored. |
 | `TELESRV_ADVERTISE_IP` | string / `127.0.0.1` | Client-reachable server IP written to `help.getConfig.DCOptions` and used by media/call fallbacks. The loopback default is only safe for pure local TDesktop validation; Android, LAN, and remote validation must set the host LAN/public IP explicitly. On Windows, prefer `scripts\restart-local-server.ps1 -Listen 0.0.0.0:2398 -AdvertiseIP <client-reachable-ip>` so a manual `Start-Process` launch cannot drop the environment. |
 | `TELESRV_RSA_KEY` | path / `data/server_rsa.pem` | MTProto RSA private key. Generated when missing. Treat the file as a secret and keep it stable across restarts. |
 | `TELESRV_DC` | positive TL int32 / `2` | Canonical server DC ID used in server-originated configuration, media/DC metadata, and `channelFull.stats_dc`. It must be within `1..2147483647` or startup fails. It does not partition key-exchange state on the current single backend. |
@@ -526,6 +527,7 @@ objects, verified size/SHA-256, and updated `file_blobs.backend`.
 | Setting | Type / code default | Description and constraints |
 |---|---|---|
 | `TELESRV_DEV_AUTH_CODE` | sensitive string / `12345` | Fixed code used by `PHONE_CODE_DELIVERY_PROVIDER=development`; do not expose this default publicly. |
+| `TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH` | bool / `false` | Explicitly allows the fixed development login code on a loopback listener. Refused on non-loopback listeners and in production configuration mode. `.env.example` enables it for its loopback local-development listener; use the webhook OTP provider for public deployments and never proxy or port-forward a listener that runs the fixed development code. |
 | `TELESRV_IDENTITY_DIR` | path / `data/identity` | Shared directory for the Admin-managed 777000 name, avatar, and login-code template. New code deliveries read the template override live. |
 | `TELESRV_LOGIN_CODE_MESSAGE_TEMPLATE` | text / built-in template | Default 777000 login-code message for existing accounts; the Admin override takes precedence. Include `{{code}}` exactly once; `{{server_name}}` is optional. Changes affect new deliveries, while retries restore the first message. |
 | `TELESRV_AUTH_CODE_TTL` | duration / `5m` | Login/registration/email verification code lifetime; must be positive. |
@@ -534,13 +536,13 @@ objects, verified size/SHA-256, and updated `file_blobs.backend`.
 | `TELESRV_AUTH_CODE_PHONE_RATE_LIMIT` | int / `5` | Code issuance limit per normalized phone digest per rate window; `<=0` disables this dimension. |
 | `TELESRV_AUTH_CODE_AUTH_KEY_RATE_LIMIT` | int / `20` | Code issuance limit per raw auth key per rate window; `<=0` disables this dimension. |
 | `TELESRV_AUTH_CODE_RATE_WINDOW` | duration / `10m` | Shared window for phone and auth-key issuance limits. |
-| `TELESRV_PHONE_CODE_DELIVERY_PROVIDER` | enum / `development` | `development` uses fixed codes; `webhook` generates random SMS codes for login, registration, and phone changes. Both modes first commit the same code to the durable 777000 dialog for existing accounts; Webhook is additive. |
+| `TELESRV_PHONE_CODE_DELIVERY_PROVIDER` | enum / `development` | `development` uses fixed codes only on a loopback listener with `TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH=true`; `webhook` generates random SMS codes for login, registration, and phone changes. Both modes first commit the same code to the durable 777000 dialog for existing accounts; Webhook is additive. |
 | `TELESRV_EMAIL_CODE_DELIVERY_PROVIDER` | enum / `smtp` | Delivery implementation for login-email and email setup/change codes: `smtp` or `webhook`. Existing-account login-email codes are first mirrored to 777000; setup/change remains provider-only. |
 | `TELESRV_OTP_WEBHOOK_URL` | absolute URL / empty | Required when any provider selects `webhook`; see [otp-delivery.md](otp-delivery.md) for the fixed v1 contract. Any valid `http://` or `https://` host/IP and port is accepted; userinfo is rejected. |
 | `TELESRV_OTP_WEBHOOK_SECRET` | secret string / empty | Optional HMAC-SHA256 signing secret; enables `X-Telesrv-Signature` when non-empty. |
 | `TELESRV_OTP_WEBHOOK_TIMEOUT` | duration / `5s` | Webhook HTTP timeout; must be positive when Webhook delivery is enabled. |
 | `TELESRV_LOGIN_EMAIL_ENABLE` | bool / `false` | Enables login-email verification. SMTP settings are required only when the email provider is `smtp`. |
-| `TELESRV_LOGIN_EMAIL_REQUIRE_SETUP` | bool / `false` | Forces accounts without a login email to configure one. Requires `TELESRV_LOGIN_EMAIL_ENABLE=true`. |
+| `TELESRV_LOGIN_EMAIL_REQUIRE_SETUP` | bool / `false` | Forces new sign-up phone numbers without a login email to verify one before account creation. Existing accounts are not forced through a pre-authentication setup step; after proving phone OTP they can add a login email from the signed-in account flow. Requires `TELESRV_LOGIN_EMAIL_ENABLE=true`. |
 | `TELESRV_LOGIN_EMAIL_CODE_LENGTH` | int / `6` | Email verification-code length; allowed range `4..10`. |
 | `TELESRV_SMTP_HOST` | string / empty | SMTP server host; required when login email is enabled with the `smtp` provider. |
 | `TELESRV_SMTP_PORT` | int / `587` | SMTP port; must be `1..65535` when the SMTP provider is used. |
@@ -551,7 +553,7 @@ objects, verified size/SHA-256, and updated `file_blobs.backend`.
 | `TELESRV_SMTP_TLS` | enum / `starttls` | `starttls`, `tls`, or `none`; any other value fails startup. |
 | `TELESRV_SMTP_TIMEOUT` | duration / `10s` | SMTP operation timeout; must be positive when the SMTP provider is used. |
 | `TELESRV_PASSKEY_RP_ID` | hostname / `telesrv.net` | WebAuthn relying-party ID used for `rpIdHash`. Android Credential Manager requires alignment with hosted `assetlinks.json`. |
-| `TELESRV_PASSKEY_ALLOWED_ORIGINS` | list / empty | Allowed WebAuthn origins. Empty disables explicit origin enforcement because Android APK-key-hash origins may not be known in advance. |
+| `TELESRV_PASSKEY_ALLOWED_ORIGINS` | list / empty | Allowed WebAuthn origins, matched exactly against `clientDataJSON.origin`. Empty allows only `https://<TELESRV_PASSKEY_RP_ID>` on the default port and loopback HTTP development on port 80; Android `android:apk-key-hash:<hash>` origins must be listed explicitly. |
 
 ## 6. Maps, external media, previews, and uploads
 

@@ -869,7 +869,9 @@ func checkBotDownloadFileParams(ctx context.Context, fileName, rawURL string) bo
 		return false
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+	// A redirect we refused (ErrUseLastResponse) or any non-2xx is not proof
+	// that the extension is downloadable.
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return false
 	}
 	if resp.ContentLength > maxBotDownloadBytes {

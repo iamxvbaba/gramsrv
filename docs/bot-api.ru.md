@@ -494,9 +494,11 @@ Ephemeral-сообщения (Bot API 10.2) видны только получа
 
 ### `getFile`
 
-`file_id` должен быть выдан telesrv. В результате всегда
-`file_unique_id == file_id` и `file_path == file_id`, поэтому URL скачивания —
-`/file/bot<TOKEN>/<file_id>`. Чужие или неизвестные id — `FILE_ID_INVALID`.
+`file_id` должен быть выдан telesrv и привязан к вызывающему боту и этому
+развёртыванию; старые file id в виде простого base64 больше не принимаются.
+`file_unique_id` выводится из расположения файла, поэтому стабилен между ботами и
+перезапусками, а `file_path == file_id`, поэтому URL скачивания —
+`/file/bot<TOKEN>/<file_id>`. Чужие, устаревшие или неизвестные id — `FILE_ID_INVALID`.
 
 ### `GET /file/bot<TOKEN>/<file_path>`
 

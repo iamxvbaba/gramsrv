@@ -90,7 +90,7 @@ func (h *handler) editMessageMedia(w http.ResponseWriter, r *http.Request, botID
 		writeAPIError(w, http.StatusBadRequest, "MEDIA_INVALID")
 		return
 	}
-	file, ok := botAPIFileInput(entry.Media, files, "", values)
+	file, ok := botAPIFileInput(botID, entry.Media, files, "", values)
 	if !ok {
 		writeAPIError(w, http.StatusBadRequest, "FILE_ID_INVALID")
 		return

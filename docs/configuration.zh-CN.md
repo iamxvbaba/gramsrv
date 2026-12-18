@@ -33,7 +33,8 @@
 
 | 参数 | 类型 / 代码默认值 | 说明与约束 |
 |---|---|---|
-| `TELESRV_LISTEN` | string / `0.0.0.0:2398` | MTProto TCP 监听地址，必须与 patched 客户端可达地址/端口一致。 |
+| `TELESRV_LISTEN` | string / `0.0.0.0:2398` | MTProto TCP 监听地址，必须与 patched 客户端可达地址/端口一致。`.env.example` 使用 `127.0.0.1:2398`，确保其本地开发默认只监听回环地址；需要局域网/公网客户端连接时必须显式修改。 |
+| `TELESRV_TRUSTED_PROXY_CIDRS` | 逗号分隔 CIDR / 空 | 额外信任的反向代理 CIDR，允许其提供 `X-Real-IP`/`X-Forwarded-For` 给管理面板登录限流、CustomFragment 和 Gift Claim。回环地址始终受信任；当 nginx 运行在其他容器或主机时需加入代理地址。未受信任的直连 peer 不会采纳转发头。 |
 | `TELESRV_ADVERTISE_IP` | string / `127.0.0.1` | 写入 `help.getConfig.DCOptions`、媒体与通话回退路径的客户端可达 IP。默认 loopback 只适合纯本机 TDesktop；Android、局域网或远端验证必须显式设为宿主机 LAN IP/公网 IP。Windows 本地重启优先用 `scripts\restart-local-server.ps1 -Listen 0.0.0.0:2398 -AdvertiseIP <client-reachable-ip>`，避免手动 `Start-Process` 漏掉环境变量。 |
 | `TELESRV_RSA_KEY` | path / `data/server_rsa.pem` | MTProto RSA 私钥；缺失时自动生成。属于敏感文件，重启和升级间必须稳定保存。 |
 | `TELESRV_DC` | positive TL int32 / `2` | 服务端输出配置、媒体/DC 元数据和 `channelFull.stats_dc` 使用的规范 DC ID；必须在 `1..2147483647`，否则启动失败。当前单后端不会按它分区密钥交换状态。 |
@@ -476,6 +477,7 @@ active key。不要手工编辑 manifest 或 PEM，不要在各实例上分别�
 | 参数 | 类型 / 代码默认值 | 说明与约束 |
 |---|---|---|
 | `TELESRV_DEV_AUTH_CODE` | sensitive string / `12345` | `PHONE_CODE_DELIVERY_PROVIDER=development` 使用的固定开发登录码；不得把默认值暴露在公网环境。 |
+| `TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH` | bool / `false` | 显式允许在回环监听地址上使用固定开发登录码。非回环监听地址和生产配置模式一律拒绝。`.env.example` 为其回环本地开发监听地址启用该选项；公网部署请使用 webhook OTP provider，且不要在启用固定开发码时反向代理或端口转发该监听地址。 |
 | `TELESRV_IDENTITY_DIR` | path / `data/identity` | Admin 管理的 777000 名称、头像及登录码模板共用目录；新验证码投递时实时读取模板覆盖。 |
 | `TELESRV_LOGIN_CODE_MESSAGE_TEMPLATE` | text / 内置模板 | 已有账号的 777000 登录码消息默认模板；管理面板覆盖优先。必须恰好含一次 `{{code}}`，可含 `{{server_name}}`；修改仅影响新投递，幂等重试恢复首次内容。 |
 | `TELESRV_AUTH_CODE_TTL` | duration / `5m` | 登录/注册/邮箱验证码有效期，必须为正数。 |
@@ -484,13 +486,13 @@ active key。不要手工编辑 manifest 或 PEM，不要在各实例上分别�
 | `TELESRV_AUTH_CODE_PHONE_RATE_LIMIT` | int / `5` | 每个规范化手机号摘要在窗口内的发码上限；`<=0` 关闭该维度。 |
 | `TELESRV_AUTH_CODE_AUTH_KEY_RATE_LIMIT` | int / `20` | 每个 raw auth key 在窗口内的发码上限；`<=0` 关闭该维度。 |
 | `TELESRV_AUTH_CODE_RATE_WINDOW` | duration / `10m` | 手机号与 auth-key 发码限流共用窗口。 |
-| `TELESRV_PHONE_CODE_DELIVERY_PROVIDER` | enum / `development` | `development` 使用固定码；`webhook` 为登录、注册、改号生成随机 SMS code 并调用 OTP Webhook。已有账号在两种模式下都先 durable 写入同码 777000 消息，Webhook 只是附加渠道。 |
+| `TELESRV_PHONE_CODE_DELIVERY_PROVIDER` | enum / `development` | `development` 仅在回环监听地址且 `TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH=true` 时使用固定码；`webhook` 为登录、注册、改号生成随机 SMS code 并调用 OTP Webhook。已有账号在两种模式下都先 durable 写入同码 777000 消息，Webhook 只是附加渠道。 |
 | `TELESRV_EMAIL_CODE_DELIVERY_PROVIDER` | enum / `smtp` | 登录邮箱、邮箱 setup/change 的投递实现：`smtp` 或 `webhook`。已有账号的登录邮箱码会先同码镜像到 777000；邮箱 setup/change 仍只走 provider。 |
 | `TELESRV_OTP_WEBHOOK_URL` | absolute URL / 空 | 任一 provider 选择 `webhook` 时必填；固定 v1 协议见 [otp-delivery.md](otp-delivery.md)。允许任意合法 `http://` 或 `https://` 主机/IP 与端口，不得含 userinfo。 |
 | `TELESRV_OTP_WEBHOOK_SECRET` | secret string / 空 | 可选 HMAC-SHA256 签名密钥；非空时发送 `X-Telesrv-Signature`。 |
 | `TELESRV_OTP_WEBHOOK_TIMEOUT` | duration / `5s` | Webhook HTTP 请求超时，启用 Webhook 时必须为正数。 |
 | `TELESRV_LOGIN_EMAIL_ENABLE` | bool / `false` | 启用登录邮箱验证码；email provider 为 `smtp` 时要求 SMTP 配置，`webhook` 时不依赖 SMTP。 |
-| `TELESRV_LOGIN_EMAIL_REQUIRE_SETUP` | bool / `false` | 强制没有登录邮箱的账号设置邮箱；要求 `TELESRV_LOGIN_EMAIL_ENABLE=true`。 |
+| `TELESRV_LOGIN_EMAIL_REQUIRE_SETUP` | bool / `false` | 仅要求没有登录邮箱的新注册手机号在创建账号前验证并设置邮箱。已有账号不会被强制进入未认证的邮箱设置流程；在通过手机验证码登录后，可在已登录账号流程中添加或修改登录邮箱。要求 `TELESRV_LOGIN_EMAIL_ENABLE=true`。 |
 | `TELESRV_LOGIN_EMAIL_CODE_LENGTH` | int / `6` | 邮箱验证码长度，允许 `4..10`。 |
 | `TELESRV_SMTP_HOST` | string / 空 | SMTP host；启用登录邮箱且 email provider 为 `smtp` 时必填。 |
 | `TELESRV_SMTP_PORT` | int / `587` | SMTP 端口；使用 SMTP provider 时必须为 `1..65535`。 |
@@ -501,7 +503,7 @@ active key。不要手工编辑 manifest 或 PEM，不要在各实例上分别�
 | `TELESRV_SMTP_TLS` | enum / `starttls` | 仅允许 `starttls`、`tls`、`none`，其它值阻止启动。 |
 | `TELESRV_SMTP_TIMEOUT` | duration / `10s` | SMTP 操作超时；使用 SMTP provider 时必须为正数。 |
 | `TELESRV_PASSKEY_RP_ID` | hostname / `telesrv.net` | WebAuthn relying-party ID，用于校验 `rpIdHash`；Android Credential Manager 必须与公网 `assetlinks.json` 对齐。 |
-| `TELESRV_PASSKEY_ALLOWED_ORIGINS` | list / 空 | WebAuthn origin 白名单；空值不做显式 origin 校验，因为服务端可能无法预知 Android APK-key-hash origin。 |
+| `TELESRV_PASSKEY_ALLOWED_ORIGINS` | list / 空 | WebAuthn origin 白名单，与 `clientDataJSON.origin` 精确匹配。空值仅允许默认端口的 `https://<TELESRV_PASSKEY_RP_ID>` 以及 80 端口的本机 HTTP 开发地址；Android `android:apk-key-hash:<hash>` 等平台专用 origin 必须显式列出。 |
 
 ## 6. 地图、外链媒体、链接预览与上传
 

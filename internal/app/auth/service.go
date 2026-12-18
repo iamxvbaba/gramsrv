@@ -557,7 +557,11 @@ func (s *Service) SendCode(ctx context.Context, phone string) (string, error) {
 		if found && strings.TrimSpace(email) != "" {
 			return s.createEmailLoginCode(ctx, phone, email, issuedUserID)
 		}
-		if s.loginEmailRequireSetup {
+		// Email login setup is a sign-up flow only. An existing account must
+		// prove phone ownership through the ordinary phone code before it can
+		// change its login email; issuing a pre-auth setup marker for an
+		// existing account would let anyone bind an email and sign in as it.
+		if s.loginEmailRequireSetup && issuedUserID == 0 {
 			return s.createSetupRequiredCode(ctx, phone, issuedUserID)
 		}
 	}

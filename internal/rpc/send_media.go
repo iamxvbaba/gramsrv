@@ -786,11 +786,12 @@ func (r *Router) resolveInputMedia(ctx context.Context, userID int64, input tg.I
 		if !ok {
 			return nil, photoInvalidErr()
 		}
+		inputPhoto, _ := in.ID.(*tg.InputPhoto)
 		photo, found, err := r.deps.Files.GetPhoto(ctx, photoID)
 		if err != nil {
 			return nil, internalErr()
 		}
-		if !found {
+		if !found || inputPhoto == nil || inputPhoto.AccessHash == 0 || photo.AccessHash != inputPhoto.AccessHash {
 			return nil, photoInvalidErr()
 		}
 		return &domain.MessageMedia{Kind: domain.MessageMediaKindPhoto, Photo: &photo, Spoiler: in.Spoiler, TTLSeconds: in.TTLSeconds}, nil
@@ -803,6 +804,7 @@ func (r *Router) resolveInputMedia(ctx context.Context, userID int64, input tg.I
 			r.log.Warn("sendMedia InputMediaDocument unresolvable id", zap.String("id_type", fmt.Sprintf("%T", in.ID)))
 			return nil, mediaInvalidErr()
 		}
+		inputDoc, _ := in.ID.(*tg.InputDocument)
 		var doc domain.Document
 		found := false
 		for _, docID := range docIDs {
@@ -815,8 +817,8 @@ func (r *Router) resolveInputMedia(ctx context.Context, userID int64, input tg.I
 				break
 			}
 		}
-		if !found {
-			r.log.Warn("sendMedia references unknown document", zap.Int64s("doc_ids", docIDs), zap.Int64("user_id", userID))
+		if !found || inputDoc == nil || inputDoc.AccessHash == 0 || doc.AccessHash != inputDoc.AccessHash {
+			r.log.Warn("sendMedia references unknown or unauthorized document", zap.Int64s("doc_ids", docIDs), zap.Int64("user_id", userID))
 			return nil, mediaInvalidErr()
 		}
 		return messageMediaFromDocument(doc, in.Spoiler, in.TTLSeconds), nil

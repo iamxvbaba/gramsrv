@@ -798,14 +798,14 @@ func validateISOBMFF(b []byte, truncated bool) bool {
 		if off+8 > len(b) {
 			return sawBox || truncated
 		}
-		size := int64(binary.BigEndian.Uint32(b[off:]))
+		size := uint64(binary.BigEndian.Uint32(b[off:]))
 		typ := string(b[off+4 : off+8])
-		header := int64(8)
+		header := uint64(8)
 		if size == 1 {
 			if off+16 > len(b) {
 				return sawBox
 			}
-			size = int64(binary.BigEndian.Uint64(b[off+8:]))
+			size = binary.BigEndian.Uint64(b[off+8:])
 			header = 16
 		} else if size == 0 {
 			return sawBox || truncated
@@ -814,7 +814,7 @@ func validateISOBMFF(b []byte, truncated bool) bool {
 			return false
 		}
 		sawBox = true
-		if off+int(size) > len(b) {
+		if size > uint64(len(b)-off) {
 			return true // box extends past the sample; consistent with truncation
 		}
 		off += int(size)

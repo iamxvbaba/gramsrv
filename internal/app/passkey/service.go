@@ -41,8 +41,9 @@ type Option func(*Service)
 // WithRPName sets the relying-party display name (shown in the authenticator UI).
 func WithRPName(name string) Option { return func(s *Service) { s.rpName = name } }
 
-// WithAllowedOrigins sets the whitelist of allowed WebAuthn origins; an empty value means
-// origins are not strictly validated (the server usually cannot know the Android apk-key-hash origin in advance).
+// WithAllowedOrigins sets the whitelist of allowed WebAuthn origins; an empty value
+// restricts origins to the configured RPID (https://<rpID>, or localhost http for dev).
+// Platform-specific origins such as android:apk-key-hash must be listed explicitly.
 func WithAllowedOrigins(origins []string) Option {
 	return func(s *Service) { s.allowedOrigins = append([]string(nil), origins...) }
 }

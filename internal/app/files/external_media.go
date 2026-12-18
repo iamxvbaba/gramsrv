@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/safehttp"
 )
 
 // External media: inputMediaPhotoExternal / inputMediaDocumentExternal — the client provides a
@@ -103,17 +104,9 @@ func newExternalMediaFetcher(maxBytes int64, ratePerMin int, allowPrivate bool) 
 }
 
 // isBlockedExternalIP reports whether an address is an internal/special one that must not be fetched externally (SSRF protection).
+// It uses the same public-IP policy as safehttp so special ranges (documentation, NAT64, 6to4, Teredo, site-local, ...) cannot drift.
 func isBlockedExternalIP(ip net.IP) bool {
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() ||
-		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsMulticast() || ip.IsInterfaceLocalMulticast() {
-		return true
-	}
-	// CGNAT 100.64.0.0/10 (carrier-grade NAT, often used for internal infrastructure).
-	if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
-		return true
-	}
-	return false
+	return !safehttp.PublicIP(ip)
 }
 
 func (f *externalMediaFetcher) allowFetch() bool {

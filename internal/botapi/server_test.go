@@ -3,6 +3,7 @@ package botapi
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
@@ -481,7 +482,7 @@ func TestEphemeralReplyProjectionContainsValidOneLevelTarget(t *testing.T) {
 		Date: 1_900_000_001, ReplyToEphemeralID: target.ID,
 		Content: domain.EphemeralContent{Message: "answer"}, BotAPIReply: &target,
 	}
-	projected, ok := apiEphemeralMessage(message, []domain.User{{ID: 1001, Bot: true}, {ID: 2001}}, []domain.Channel{{ID: 3001, Title: "Group", Megagroup: true}})
+	projected, ok := apiEphemeralMessage(1001, message, []domain.User{{ID: 1001, Bot: true}, {ID: 2001}}, []domain.Channel{{ID: 3001, Title: "Group", Megagroup: true}})
 	if !ok {
 		t.Fatal("reply was not projectable")
 	}
@@ -503,8 +504,8 @@ func TestEphemeralSendMethodsRouteAllOfficialMediaKinds(t *testing.T) {
 	}
 	h := (&handler{bots: bots, gateway: gateway}).routes()
 	chatID := int64(-1000000003001)
-	documentID := encodeBotAPIFileID("doc:7001")
-	photoID := encodeBotAPIFileID("photo:7002:m")
+	documentID := encodeBotAPIFileID(1001, "doc:7001")
+	photoID := encodeBotAPIFileID(1001, "photo:7002:m")
 	tests := []struct {
 		method string
 		kind   string
@@ -566,7 +567,7 @@ func TestEphemeralSendRejectsOfficiallyUnsupportedMediaURLs(t *testing.T) {
 	bots := &fakeBotAPIBots{profile: domain.BotProfile{BotUserID: 1001, TokenSecret: "secret"}}
 	gateway := &fakeBotAPIGateway{}
 	h := (&handler{bots: bots, gateway: gateway}).routes()
-	photoID := encodeBotAPIFileID("photo:7002:m")
+	photoID := encodeBotAPIFileID(1001, "photo:7002:m")
 
 	tests := []struct {
 		method string
@@ -612,7 +613,7 @@ func TestEphemeralCallbackReplyEditAndDeleteContracts(t *testing.T) {
 		t.Fatalf("reply send status=%d body=%s input=%+v", rec.Code, rec.Body.String(), gateway.ephemeralSends[1])
 	}
 
-	photoID := encodeBotAPIFileID("photo:7002:m")
+	photoID := encodeBotAPIFileID(1001, "photo:7002:m")
 	media, _ := json.Marshal(map[string]any{"type": "photo", "media": photoID, "caption": "new"})
 	edits := []struct {
 		method string
@@ -1259,7 +1260,7 @@ func TestSendDocumentMultipartParsesFileAndCaption(t *testing.T) {
 func TestEditDeleteCallbackAndFileEndpoints(t *testing.T) {
 	bots := &fakeBotAPIBots{profile: domain.BotProfile{BotUserID: 1001, TokenSecret: "secret"}}
 	locationKey := "doc:42"
-	fileID := encodeBotAPIFileID(locationKey)
+	fileID := encodeBotAPIFileID(1001, locationKey)
 	gateway := &fakeBotAPIGateway{
 		self: domain.User{ID: 1001, FirstName: "Echo", Username: "echo_bot", Bot: true},
 		editMessage: domain.Message{
@@ -1303,15 +1304,18 @@ func TestEditDeleteCallbackAndFileEndpoints(t *testing.T) {
 	var fileResp struct {
 		OK     bool `json:"ok"`
 		Result struct {
-			FileID   string `json:"file_id"`
-			FilePath string `json:"file_path"`
-			FileSize int64  `json:"file_size"`
+			FileID       string `json:"file_id"`
+			FileUniqueID string `json:"file_unique_id"`
+			FilePath     string `json:"file_path"`
+			FileSize     int64  `json:"file_size"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(file.Body.Bytes(), &fileResp); err != nil {
 		t.Fatalf("decode getFile: %v", err)
 	}
-	if !fileResp.OK || fileResp.Result.FileID != fileID || fileResp.Result.FilePath != fileID || fileResp.Result.FileSize != int64(len("hello file")) || gateway.fileLocationKey != locationKey {
+	if !fileResp.OK || fileResp.Result.FileID != fileID || fileResp.Result.FileUniqueID != botAPIFileUniqueID(locationKey) ||
+		fileResp.Result.FileUniqueID == fileResp.Result.FileID || fileResp.Result.FilePath != fileID ||
+		fileResp.Result.FileSize != int64(len("hello file")) || gateway.fileLocationKey != locationKey {
 		t.Fatalf("getFile response = %s gateway=%#v", file.Body.String(), gateway)
 	}
 
@@ -1321,6 +1325,44 @@ func TestEditDeleteCallbackAndFileEndpoints(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || rec.Body.String() != "hello file" || rec.Header().Get("Content-Type") != "text/plain" {
 		t.Fatalf("download status=%d content-type=%q body=%q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+}
+
+func TestBotAPIFileIDRejectsForgedAndCrossBotTokens(t *testing.T) {
+	fileID := encodeBotAPIFileID(1001, "doc:42")
+	if key, ok := decodeBotAPIFileID(fileID, 1001); !ok || key != "doc:42" {
+		t.Fatalf("own file_id decode = %q ok=%v", key, ok)
+	}
+	if _, ok := decodeBotAPIFileID(fileID, 2002); ok {
+		t.Fatal("file_id issued to one bot decoded for another bot")
+	}
+	forged := encodeBotAPIFileID(1001, "doc:42")
+	data, _ := base64.RawURLEncoding.DecodeString(forged)
+	data[len(data)-1] ^= 0x01
+	if _, ok := decodeBotAPIFileID(base64.RawURLEncoding.EncodeToString(data), 1001); ok {
+		t.Fatal("tampered file_id decoded")
+	}
+}
+
+func TestBotAPIFileUniqueIDStableAcrossBots(t *testing.T) {
+	const locationKey = "doc:42"
+	uniqueA := botAPIFileUniqueID(locationKey)
+	fileA := encodeBotAPIFileID(1001, locationKey)
+	fileB := encodeBotAPIFileID(2002, locationKey)
+	if uniqueA == "" || uniqueA == fileA || uniqueA != botAPIFileUniqueID(locationKey) {
+		t.Fatalf("file_unique_id %q is not stable/independent from file_id %q", uniqueA, fileA)
+	}
+	if fileA == fileB {
+		t.Fatal("file_id is not bound to the issuing bot")
+	}
+	doc := domain.Document{ID: 42, MimeType: "text/plain"}
+	projectedA := apiDocument(1001, doc)
+	projectedB := apiDocument(2002, doc)
+	if projectedA["file_id"] == projectedB["file_id"] {
+		t.Fatalf("apiDocument file_id is not bot-bound: %#v", projectedA["file_id"])
+	}
+	if projectedA["file_unique_id"] != uniqueA || projectedB["file_unique_id"] != uniqueA {
+		t.Fatalf("apiDocument file_unique_id = %#v / %#v, want %q", projectedA["file_unique_id"], projectedB["file_unique_id"], uniqueA)
 	}
 }
 
@@ -1346,7 +1388,7 @@ func TestAPIMessageProjectsMediaCaptionAndFileID(t *testing.T) {
 			},
 		},
 	}
-	projected := apiMessage(msg, []domain.User{{ID: 2001, FirstName: "Alice"}})
+	projected := apiMessage(1001, msg, []domain.User{{ID: 2001, FirstName: "Alice"}})
 	if _, hasText := projected["text"]; hasText {
 		t.Fatalf("media message has text field: %#v", projected)
 	}
@@ -1361,11 +1403,53 @@ func TestAPIMessageProjectsMediaCaptionAndFileID(t *testing.T) {
 		t.Fatalf("document = %#v", projected["document"])
 	}
 	fileID, _ := document["file_id"].(string)
-	if locationKey, ok := decodeBotAPIFileID(fileID); !ok || locationKey != "doc:42" {
+	if locationKey, ok := decodeBotAPIFileID(fileID, 1001); !ok || locationKey != "doc:42" {
 		t.Fatalf("file_id %q decodes to %q ok=%v", fileID, locationKey, ok)
 	}
 	if document["file_name"] != "note.txt" || document["mime_type"] != "text/plain" {
 		t.Fatalf("document = %#v", document)
+	}
+}
+
+// A bot API update event's media file_id is bound to the bot receiving the
+// update (event.UserID), not to the message author or another bot.
+func TestAPIUpdateBindsMediaFileIDToReceivingBot(t *testing.T) {
+	item, kind, ok := apiUpdate(domain.UpdateEvent{
+		Type:           domain.UpdateEventNewMessage,
+		BotAPIUpdateID: 77,
+		UserID:         1001,
+		Message: domain.Message{
+			ID:          8,
+			OwnerUserID: 2001,
+			Peer:        domain.Peer{Type: domain.PeerTypeUser, ID: 1001},
+			From:        domain.Peer{Type: domain.PeerTypeUser, ID: 2001},
+			Date:        1700000009,
+			Media: &domain.MessageMedia{
+				Kind: domain.MessageMediaKindPhoto,
+				Photo: &domain.Photo{
+					ID: 7002, DCID: 2,
+					Sizes: []domain.PhotoSize{{Kind: domain.PhotoSizeKindDefault, Type: "m", W: 320, H: 240}},
+				},
+			},
+		},
+	})
+	if !ok || kind != "message" {
+		t.Fatalf("apiUpdate ok=%v kind=%q item=%#v", ok, kind, item)
+	}
+	message := item["message"].(map[string]any)
+	sizes, ok := message["photo"].([]map[string]any)
+	if !ok || len(sizes) != 1 {
+		t.Fatalf("photo sizes = %#v", message["photo"])
+	}
+	fileID, _ := sizes[0]["file_id"].(string)
+	if fileID == "" {
+		t.Fatalf("photo update has no file_id: %#v", sizes[0])
+	}
+	if locationKey, ok := decodeBotAPIFileID(fileID, 1001); !ok || locationKey != "photo:7002:m" {
+		t.Fatalf("update file_id %q decodes for bot 1001 to %q ok=%v", fileID, locationKey, ok)
+	}
+	if _, ok := decodeBotAPIFileID(fileID, 2002); ok {
+		t.Fatal("update file_id decoded for a different bot")
 	}
 }
 
@@ -1417,7 +1501,7 @@ func TestAPIMessageProjectsReplyKeyboardResponses(t *testing.T) {
 		msg.Media = &domain.MessageMedia{Kind: domain.MessageMediaKindContact, Contact: &domain.MessageContact{
 			PhoneNumber: "+12025550123", FirstName: "Alice", LastName: "Example", Vcard: "VCARD", UserID: 2001,
 		}}
-		contact := apiMessage(msg, nil)["contact"].(map[string]any)
+		contact := apiMessage(1001, msg, nil)["contact"].(map[string]any)
 		if contact["phone_number"] != "+12025550123" || contact["user_id"] != int64(2001) {
 			t.Fatalf("contact=%#v", contact)
 		}
@@ -1425,14 +1509,14 @@ func TestAPIMessageProjectsReplyKeyboardResponses(t *testing.T) {
 	t.Run("locations", func(t *testing.T) {
 		msg := base
 		msg.Media = &domain.MessageMedia{Kind: domain.MessageMediaKindGeo, Geo: &domain.MessageGeoPoint{Lat: 1.5, Long: 2.5, AccuracyRadius: 7}}
-		location := apiMessage(msg, nil)["location"].(map[string]any)
+		location := apiMessage(1001, msg, nil)["location"].(map[string]any)
 		if location["latitude"] != 1.5 || location["horizontal_accuracy"] != float64(7) {
 			t.Fatalf("location=%#v", location)
 		}
 		msg.Media = &domain.MessageMedia{Kind: domain.MessageMediaKindGeoLive, GeoLive: &domain.MessageGeoLive{
 			Geo: domain.MessageGeoPoint{Lat: 3.5, Long: 4.5}, Period: 60, Heading: 90, ProximityNotificationRadius: 25,
 		}}
-		location = apiMessage(msg, nil)["location"].(map[string]any)
+		location = apiMessage(1001, msg, nil)["location"].(map[string]any)
 		if location["live_period"] != 60 || location["heading"] != 90 || location["proximity_alert_radius"] != 25 {
 			t.Fatalf("live location=%#v", location)
 		}
@@ -1443,7 +1527,7 @@ func TestAPIMessageProjectsReplyKeyboardResponses(t *testing.T) {
 			Geo: domain.MessageGeoPoint{Lat: 1, Long: 2}, Title: "Cafe", Address: "Main St",
 			Provider: "foursquare", VenueID: "place-1", VenueType: "food/cafe",
 		}}
-		venue := apiMessage(msg, nil)["venue"].(map[string]any)
+		venue := apiMessage(1001, msg, nil)["venue"].(map[string]any)
 		if venue["title"] != "Cafe" || venue["foursquare_id"] != "place-1" {
 			t.Fatalf("venue=%#v", venue)
 		}
@@ -1457,7 +1541,7 @@ func TestAPIMessageProjectsReplyKeyboardResponses(t *testing.T) {
 				{Option: []byte{1}, Voters: 1}, {Option: []byte{2}, Voters: 2, Correct: true},
 			}, Solution: "Because B"},
 		}}
-		poll := apiMessage(msg, nil)["poll"].(map[string]any)
+		poll := apiMessage(1001, msg, nil)["poll"].(map[string]any)
 		options := poll["options"].([]map[string]any)
 		correct := poll["correct_option_ids"].([]int)
 		if poll["id"] != "77" || poll["type"] != "quiz" || poll["allows_revoting"] != false ||
@@ -1471,7 +1555,7 @@ func TestAPIMessageProjectsReplyKeyboardResponses(t *testing.T) {
 			Kind:        domain.MessageServiceActionWebViewDataSent,
 			WebViewData: &domain.MessageWebViewDataAction{ButtonText: "Open", Data: `{"ok":true}`},
 		}}
-		data := apiMessage(msg, nil)["web_app_data"].(map[string]any)
+		data := apiMessage(1001, msg, nil)["web_app_data"].(map[string]any)
 		if data["button_text"] != "Open" || data["data"] != `{"ok":true}` {
 			t.Fatalf("web_app_data=%#v", data)
 		}
@@ -1491,7 +1575,7 @@ func TestAPIMessageProjectsReplyKeyboardResponses(t *testing.T) {
 				NameRequested: true, UsernameRequested: true, PhotoRequested: true,
 			},
 		}}
-		projected := apiMessage(msg, nil)
+		projected := apiMessage(1001, msg, nil)
 		usersShared := projected["users_shared"].(map[string]any)
 		sharedUsers := usersShared["users"].([]map[string]any)
 		if usersShared["request_id"] != 42 || sharedUsers[0]["user_id"] != int64(3001) || sharedUsers[0]["username"] != "shared_user" || len(sharedUsers[0]["photo"].([]map[string]any)) != 1 {
@@ -1501,7 +1585,7 @@ func TestAPIMessageProjectsReplyKeyboardResponses(t *testing.T) {
 		msg.Media.ServiceAction.RequestedPeer.Details = []domain.MessageRequestedPeerDetails{{
 			Peer: domain.Peer{Type: domain.PeerTypeChannel, ID: 55}, Title: "Shared Chat", Username: "shared_chat",
 		}}
-		projected = apiMessage(msg, nil)
+		projected = apiMessage(1001, msg, nil)
 		chatShared := projected["chat_shared"].(map[string]any)
 		if chatShared["request_id"] != 42 || chatShared["chat_id"] != int64(-1000000000055) || chatShared["title"] != "Shared Chat" {
 			t.Fatalf("chat_shared=%#v", chatShared)

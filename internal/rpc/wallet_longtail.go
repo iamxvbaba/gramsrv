@@ -50,15 +50,16 @@ type WalletBackupService interface {
 	DisableBackup(ctx context.Context, userID int64) (domain.WalletLink, int64, error)
 	Backup(ctx context.Context, userID int64) (domain.WalletBackup, bool, error)
 	BackupDC() int
-	// VerifyOwnership re-verifies an ownership proof without consuming it, so a
-	// management action can require key possession.
+	// VerifyOwnership re-verifies and consumes a fresh ownership proof, so each
+	// management action requires key possession and a proof cannot be replayed.
 	VerifyOwnership(ctx context.Context, userID int64, key [8]byte, timestamp int, signature []byte) error
 }
 
 // requireWalletManagementAuth gates a destructive wallet action on either a
-// verified 2FA password or a fresh ownership proof, matching wallet.replaceWallet.
-// Buying one's way past the wallet key is not enough to destroy or replace the
-// recovery material.
+// verified 2FA password or a fresh (one-time) ownership proof, matching
+// wallet.replaceWallet. Buying one's way past the wallet key is not enough to
+// destroy or replace the recovery material; after a proof-gated action the
+// client must request a new challenge before another management action.
 func (r *Router) requireWalletManagementAuth(ctx context.Context, uid int64, key [8]byte, password tg.InputCheckPasswordSRPClass, passwordProvided bool, proof tg.WalletOwnershipProof) error {
 	if passwordProvided {
 		if r.deps.Account == nil {

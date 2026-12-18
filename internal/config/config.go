@@ -321,9 +321,14 @@ type Config struct {
 	TelegramLoginCodeTTL           time.Duration
 	TelegramLoginIDTokenTTL        time.Duration
 	TelegramLoginTrustedProxyCIDRs []string
-	TelegramLoginRetention         time.Duration
-	TelegramLoginSweepInterval     time.Duration
-	TelegramLoginSweepBatch        int
+	// TrustedProxyCIDRs lists extra reverse-proxy CIDRs trusted by HTTP
+	// adapters (admin panel login rate limiting, CustomFragment and Gift Claim
+	// client IP resolution). Loopback is always trusted; add the proxy address
+	// when nginx runs in another container or host.
+	TrustedProxyCIDRs          []string
+	TelegramLoginRetention     time.Duration
+	TelegramLoginSweepInterval time.Duration
+	TelegramLoginSweepBatch    int
 	// WalletStateDir is the private state directory for the Layer 230 in-app TON wallet: one 0600 JSON
 	// per account (challenge + verified address binding); the directory must have no group/other permissions.
 	// Empty disables the wallet, in which case wallet.* returns WALLET_UNAVAILABLE.
@@ -419,6 +424,11 @@ type Config struct {
 
 	// DevAuthCode is the fixed development verification code; production SMS/anti-fraud is out of current scope.
 	DevAuthCode string
+	// AllowInsecureDevelopmentAuth explicitly opts into the fixed development
+	// verification code (PhoneCodeDeliveryProvider=development). Without it the
+	// server refuses to start in that mode, and production configuration mode
+	// always refuses it.
+	AllowInsecureDevelopmentAuth bool
 	// AuthCodeTTL is the validity period of the login/register/email verification code.
 	AuthCodeTTL time.Duration
 	// PhoneCodeLength is the length of the SMS verification code generated when an external provider is used. The
@@ -436,7 +446,7 @@ type Config struct {
 	AuthCodeRateWindow       time.Duration
 	// LoginEmailEnable enables email verification-code delivery in the phone login flow.
 	LoginEmailEnable bool
-	// When LoginEmailRequireSetup is true, an account/new phone number without a login email is required to set one up first.
+	// When LoginEmailRequireSetup is true, a new phone number signing up without a login email must verify one before the account is created. Existing accounts are never forced through a pre-authentication setup step; after proving phone OTP they can set a login email from the signed-in account flow.
 	LoginEmailRequireSetup bool
 	// LoginEmailCodeLength is the email verification-code length.
 	LoginEmailCodeLength int
@@ -892,8 +902,9 @@ type Config struct {
 	// domain hosting assetlinks.json (see docs). Any stable value works for local/software-authenticator
 	// verification.
 	PasskeyRPID string
-	// PasskeyAllowedOrigins is the allowed WebAuthn origin allowlist; empty means origins are not strictly checked
-	// (the server usually does not know the Android apk-key-hash origin in advance).
+	// PasskeyAllowedOrigins is the allowed WebAuthn origin allowlist; empty allows only the
+	// configured RPID origin (https://<rpID>, or localhost http for development). Platform
+	// origins such as android:apk-key-hash must be listed explicitly.
 	PasskeyAllowedOrigins []string
 	// StarsStartingGrant is the starting balance of the local Stars ledger (granted lazily on first read, the
 	// granted boolean is idempotent, covering new and old accounts with no backfill migration); 0 disables the automatic grant.
@@ -1407,6 +1418,7 @@ func Load() (Config, error) {
 		TelegramLoginCodeTTL:                  envDurationOr("TELESRV_TELEGRAM_LOGIN_CODE_TTL", 2*time.Minute),
 		TelegramLoginIDTokenTTL:               envDurationOr("TELESRV_TELEGRAM_LOGIN_ID_TOKEN_TTL", time.Hour),
 		TelegramLoginTrustedProxyCIDRs:        envListOr("TELESRV_TELEGRAM_LOGIN_TRUSTED_PROXY_CIDRS", nil),
+		TrustedProxyCIDRs:                     envListOr("TELESRV_TRUSTED_PROXY_CIDRS", nil),
 		TelegramLoginRetention:                envDurationOr("TELESRV_TELEGRAM_LOGIN_RETENTION", 7*24*time.Hour),
 		TelegramLoginSweepInterval:            envDurationOr("TELESRV_TELEGRAM_LOGIN_SWEEP_INTERVAL", 5*time.Minute),
 		TelegramLoginSweepBatch:               envIntOr("TELESRV_TELEGRAM_LOGIN_SWEEP_BATCH", 500),
@@ -1461,6 +1473,7 @@ func Load() (Config, error) {
 		RedisDB:          envIntOr("TELESRV_REDIS_DB", 0),
 
 		DevAuthCode:                       envOr("TELESRV_DEV_AUTH_CODE", "12345"),
+		AllowInsecureDevelopmentAuth:      envBoolOr("TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH", false),
 		AuthCodeTTL:                       envDurationOr("TELESRV_AUTH_CODE_TTL", 5*time.Minute),
 		PhoneCodeLength:                   envIntOr("TELESRV_PHONE_CODE_LENGTH", 5),
 		AuthCodeMaxAttempts:               envIntOr("TELESRV_AUTH_CODE_MAX_ATTEMPTS", 5),
@@ -1810,6 +1823,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if err := validateAdminRBACConfig(cfg); err != nil {
+		return Config{}, err
+	}
+	if err := validateTrustedProxyConfig(cfg); err != nil {
 		return Config{}, err
 	}
 	if err := validateTelegramLoginConfig(cfg); err != nil {
@@ -2364,6 +2380,20 @@ func parseServerlessToken(token string) (appID, secret string, ok bool) {
 	return domain.ParseBotCLIToken(token)
 }
 
+func validateTrustedProxyConfig(cfg Config) error {
+	for _, raw := range cfg.TelegramLoginTrustedProxyCIDRs {
+		if _, err := netip.ParsePrefix(strings.TrimSpace(raw)); err != nil {
+			return fmt.Errorf("TELESRV_TELEGRAM_LOGIN_TRUSTED_PROXY_CIDRS contains invalid CIDR %q: %w", raw, err)
+		}
+	}
+	for _, raw := range cfg.TrustedProxyCIDRs {
+		if _, err := netip.ParsePrefix(strings.TrimSpace(raw)); err != nil {
+			return fmt.Errorf("TELESRV_TRUSTED_PROXY_CIDRS contains invalid CIDR %q: %w", raw, err)
+		}
+	}
+	return nil
+}
+
 func validateTelegramLoginConfig(cfg Config) error {
 	if !cfg.TelegramLoginEnabled {
 		return nil
@@ -2397,11 +2427,6 @@ func validateTelegramLoginConfig(cfg Config) error {
 		cfg.TelegramLoginSweepInterval < 10*time.Second || cfg.TelegramLoginSweepInterval > time.Hour ||
 		cfg.TelegramLoginSweepBatch <= 0 || cfg.TelegramLoginSweepBatch > 1000 {
 		return fmt.Errorf("TELESRV_TELEGRAM_LOGIN retention must be 1h..90d, sweep interval 10s..1h, and sweep batch 1..1000")
-	}
-	for _, raw := range cfg.TelegramLoginTrustedProxyCIDRs {
-		if _, err := netip.ParsePrefix(strings.TrimSpace(raw)); err != nil {
-			return fmt.Errorf("TELESRV_TELEGRAM_LOGIN_TRUSTED_PROXY_CIDRS contains invalid CIDR %q: %w", raw, err)
-		}
 	}
 	return nil
 }

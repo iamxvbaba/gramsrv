@@ -124,7 +124,8 @@ func (p *CheckoutCom) VerifyCallback(header http.Header, body []byte) (Callback,
 		return Callback{}, fmt.Errorf("checkoutcom: decode callback: %w", err)
 	}
 	eventType := strings.ToLower(strings.TrimSpace(event.Type))
-	paid := eventType == "payment_approved" || eventType == "payment_captured"
+	// payment_approved is only an authorization; funds are settled on capture.
+	paid := eventType == "payment_captured"
 	amount := ""
 	if event.Data.Amount != "" {
 		if minor, err := event.Data.Amount.Int64(); err == nil {

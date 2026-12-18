@@ -1840,6 +1840,17 @@ td.evidence-message-cell {
   letter-spacing: normal;
 }
 
+.env-field-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.env-field-row input {
+  flex: 1;
+  min-width: 0;
+}
+
 .env-save-row {
   margin-top: 12px;
 }

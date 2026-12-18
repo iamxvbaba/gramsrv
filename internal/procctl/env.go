@@ -24,7 +24,7 @@ import (
 var (
 	activeFieldRe    = regexp.MustCompile(`^(TELESRV_[A-Z0-9_]+)=(.*)$`)
 	commentedFieldRe = regexp.MustCompile(`^#\s*(TELESRV_[A-Z0-9_]+)=(.*)$`)
-	sensitiveKeyRe   = regexp.MustCompile(`(PASSWORD|SECRET|_TOKEN|API_KEY)`)
+	sensitiveKeyRe   = regexp.MustCompile(`(PASSWORD|SECRET|_TOKEN|API_KEY|SESSION_KEY|WALLET_KEY|PRIVATE_KEY|SIGNING_KEY|ENCRYPTION_KEY|ACCESS_KEY_ID|_DSN)`)
 	// sensitiveKeyExceptRe excludes keys where the sensitive-word match "SECRET" actually
 	// refers to Telegram's secret-chat feature rather than a credential (e.g.
 	// TELESRV_SECRET_CHAT_DELETE_FILE_AFTER_DOWNLOAD): there is nothing to mask there,
@@ -102,12 +102,18 @@ func (m *Manager) ReadEnvGroups() ([]EnvGroup, error) {
 				value = ""
 			}
 		}
+		sensitive := sensitiveKeyRe.MatchString(key) && !sensitiveKeyExceptRe.MatchString(key)
+		if sensitive {
+			// Never send live credential values back to the browser; the panel
+			// only submits fields the operator actually changed.
+			value = ""
+		}
 		current.Fields = append(current.Fields, EnvField{
 			Key:              key,
 			DefaultValue:     defaultValue,
 			Description:      description,
 			EnabledByDefault: enabledByDefault,
-			Sensitive:        sensitiveKeyRe.MatchString(key) && !sensitiveKeyExceptRe.MatchString(key),
+			Sensitive:        sensitive,
 			Value:            value,
 		})
 	}

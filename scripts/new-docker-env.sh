@@ -12,7 +12,7 @@ Options:
   --admin-bind-ip IP
   --host-network          Bind the monolith's media sockets directly on the host (default).
   --bridge-network        Publish a bounded TURN relay range through Docker.
-  --allow-insecure-development-auth
+  --otp-webhook-url URL   Use the webhook OTP provider (required when --advertise-ip is not loopback).
   --output PATH
   --help
 EOF
@@ -92,7 +92,7 @@ public_base_url=
 public_web_base_url=
 admin_bind_ip=127.0.0.1
 server_host_network=true
-allow_insecure=false
+otp_webhook_url=
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -118,7 +118,11 @@ while [ "$#" -gt 0 ]; do
       ;;
     --host-network) server_host_network=true; shift ;;
     --bridge-network) server_host_network=false; shift ;;
-    --allow-insecure-development-auth) allow_insecure=true; shift ;;
+    --otp-webhook-url)
+      [ "$#" -ge 2 ] || die "$1 requires a value"
+      otp_webhook_url=$2
+      shift 2
+      ;;
     --output)
       [ "$#" -ge 2 ] || die "$1 requires a value"
       output_path=$2
@@ -159,8 +163,9 @@ fi
 validate_http_url "--public-base-url" "$public_base_url"
 validate_http_url "--public-web-base-url" "$public_web_base_url"
 
-if [ "$is_loopback" = false ] && [ "$allow_insecure" = false ]; then
-  die "Internet/LAN development-code auth requires --allow-insecure-development-auth; for production generate on loopback, then configure the webhook provider before startup"
+[ -z "$otp_webhook_url" ] || validate_http_url "--otp-webhook-url" "$otp_webhook_url"
+if [ "$is_loopback" = false ] && [ -z "$otp_webhook_url" ]; then
+  die "non-loopback deployments must configure the webhook OTP provider (--otp-webhook-url); the fixed development login code is only allowed on a loopback listener"
 fi
 
 public_bind_ip=0.0.0.0
@@ -215,8 +220,14 @@ TELESRV_ADMIN_UI_PASSWORD=$(random_hex 24)
 TELESRV_ADMIN_SESSION_KEY=$(random_hex 32)
 TELESRV_TURN_SECRET=$(random_hex 32)
 TELESRV_OTP_WEBHOOK_SECRET=$(random_hex 32)
-TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH=$allow_insecure
-[ "$is_loopback" = true ] && TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH=true
+TELESRV_OTP_WEBHOOK_URL=$otp_webhook_url
+if [ -n "$otp_webhook_url" ]; then
+  TELESRV_PHONE_CODE_DELIVERY_PROVIDER=webhook
+  TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH=false
+else
+  TELESRV_PHONE_CODE_DELIVERY_PROVIDER=development
+  TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH=true
+fi
 TELESRV_ADVERTISE_IP=$advertise_ip
 TELESRV_PUBLIC_BASE_URL=$public_base_url
 TELESRV_PUBLIC_WEB_BASE_URL=$public_web_base_url
@@ -235,10 +246,10 @@ TELESRV_ADMIN_BIND_IP=$admin_bind_ip
 TELESRV_ADMIN_LISTEN_HOST=$admin_listen_host
 TELESRV_ADMIN_HEALTH_IP=$admin_health_ip
 
-replacement_keys='TELESRV_BUILD_COMMIT TELESRV_BUILD_BRANCH TELESRV_BUILD_TREE_STATE TELESRV_BUILD_DATE POSTGRES_PASSWORD TELESRV_POSTGRES_DSN TELESRV_REDIS_PASSWORD TELESRV_ADMIN_API_TOKEN TELESRV_ADMIN_UI_PASSWORD TELESRV_ADMIN_SESSION_KEY TELESRV_TURN_SECRET TELESRV_OTP_WEBHOOK_SECRET TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH TELESRV_ADVERTISE_IP TELESRV_PUBLIC_BASE_URL TELESRV_PUBLIC_WEB_BASE_URL TELESRV_SERVER_HOST_NETWORK TELESRV_SFU_ADVERTISE_IP TELESRV_TURN_ENABLE TELESRV_TURN_ADVERTISE_IP TELESRV_LIVESTREAM_RTMP_URL TELESRV_PUBLIC_BIND_IP TELESRV_PUBLIC_LISTEN_HOST TELESRV_LOCAL_BIND_IP TELESRV_LOCAL_LISTEN_HOST TELESRV_SERVER_HEALTH_IP TELESRV_SERVER_HEALTH_URL_HOST TELESRV_ADMIN_BIND_IP TELESRV_ADMIN_LISTEN_HOST TELESRV_ADMIN_HEALTH_IP'
+replacement_keys='TELESRV_BUILD_COMMIT TELESRV_BUILD_BRANCH TELESRV_BUILD_TREE_STATE TELESRV_BUILD_DATE POSTGRES_PASSWORD TELESRV_POSTGRES_DSN TELESRV_REDIS_PASSWORD TELESRV_ADMIN_API_TOKEN TELESRV_ADMIN_UI_PASSWORD TELESRV_ADMIN_SESSION_KEY TELESRV_TURN_SECRET TELESRV_OTP_WEBHOOK_SECRET TELESRV_PHONE_CODE_DELIVERY_PROVIDER TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH TELESRV_OTP_WEBHOOK_URL TELESRV_ADVERTISE_IP TELESRV_PUBLIC_BASE_URL TELESRV_PUBLIC_WEB_BASE_URL TELESRV_SERVER_HOST_NETWORK TELESRV_SFU_ADVERTISE_IP TELESRV_TURN_ENABLE TELESRV_TURN_ADVERTISE_IP TELESRV_LIVESTREAM_RTMP_URL TELESRV_PUBLIC_BIND_IP TELESRV_PUBLIC_LISTEN_HOST TELESRV_LOCAL_BIND_IP TELESRV_LOCAL_LISTEN_HOST TELESRV_SERVER_HEALTH_IP TELESRV_SERVER_HEALTH_URL_HOST TELESRV_ADMIN_BIND_IP TELESRV_ADMIN_LISTEN_HOST TELESRV_ADMIN_HEALTH_IP'
 export POSTGRES_PASSWORD TELESRV_BUILD_COMMIT TELESRV_BUILD_BRANCH TELESRV_BUILD_TREE_STATE TELESRV_BUILD_DATE
 export TELESRV_POSTGRES_DSN TELESRV_REDIS_PASSWORD TELESRV_ADMIN_API_TOKEN TELESRV_ADMIN_UI_PASSWORD
-export TELESRV_ADMIN_SESSION_KEY TELESRV_TURN_SECRET TELESRV_OTP_WEBHOOK_SECRET TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH
+export TELESRV_ADMIN_SESSION_KEY TELESRV_TURN_SECRET TELESRV_OTP_WEBHOOK_SECRET TELESRV_PHONE_CODE_DELIVERY_PROVIDER TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH TELESRV_OTP_WEBHOOK_URL
 export TELESRV_ADVERTISE_IP TELESRV_PUBLIC_BASE_URL TELESRV_PUBLIC_WEB_BASE_URL TELESRV_SERVER_HOST_NETWORK
 export TELESRV_SFU_ADVERTISE_IP TELESRV_TURN_ENABLE TELESRV_TURN_ADVERTISE_IP TELESRV_LIVESTREAM_RTMP_URL
 export TELESRV_PUBLIC_BIND_IP TELESRV_PUBLIC_LISTEN_HOST TELESRV_LOCAL_BIND_IP TELESRV_LOCAL_LISTEN_HOST

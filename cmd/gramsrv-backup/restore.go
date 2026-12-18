@@ -215,7 +215,10 @@ func printRestorePlan(c component, meta Component) {
 
 // withArtifact decompresses an artifact and hands it to fn.
 func withArtifact(dir string, a Artifact, fn func(io.Reader) error) error {
-	path := filepath.Join(dir, filepath.FromSlash(a.Path))
+	path, err := safeArchivePath(dir, a.Path)
+	if err != nil {
+		return fmt.Errorf("%s: %w", a.Path, err)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", a.Path, err)
@@ -234,7 +237,10 @@ func withArtifact(dir string, a Artifact, fn func(io.Reader) error) error {
 
 // extractBundleFile unpacks a tar artifact into dest.
 func extractBundleFile(dir string, a Artifact, dest string, force bool) (int, error) {
-	path := filepath.Join(dir, filepath.FromSlash(a.Path))
+	path, err := safeArchivePath(dir, a.Path)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", a.Path, err)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, fmt.Errorf("open %s: %w", a.Path, err)

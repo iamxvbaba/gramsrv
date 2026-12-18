@@ -47,7 +47,7 @@ func TestGetUserProfilePhotos(t *testing.T) {
 		t.Fatalf("photo size = %#v", photo)
 	}
 	fileID, _ := photo["file_id"].(string)
-	if location, ok := decodeBotAPIFileID(fileID); !ok || location != "photo:77:m" {
+	if location, ok := decodeBotAPIFileID(fileID, 1001); !ok || location != "photo:77:m" {
 		t.Fatalf("file_id %q decoded=%q ok=%v, want photo:77:m", fileID, location, ok)
 	}
 }

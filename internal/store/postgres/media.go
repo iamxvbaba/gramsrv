@@ -1709,6 +1709,22 @@ RETURNING photo_id
 	return deleted, nil
 }
 
+func (s *MediaStore) ProfilePhotoOwned(ctx context.Context, ownerType domain.PeerType, ownerID, photoID int64) (bool, error) {
+	if photoID == 0 {
+		return false, nil
+	}
+	var exists bool
+	err := s.db.QueryRow(ctx, `
+SELECT EXISTS (
+  SELECT 1 FROM profile_photos
+  WHERE owner_peer_type = $1
+    AND owner_peer_id = $2
+    AND photo_id = $3
+    AND active
+)`, string(ownerType), ownerID, photoID).Scan(&exists)
+	return exists, err
+}
+
 func (s *MediaStore) nextProfilePhotoOrder(ctx context.Context, ownerType domain.PeerType, ownerID int64, kind domain.ProfilePhotoKind) (int64, error) {
 	var maxOrder int64
 	err := s.db.QueryRow(ctx, `

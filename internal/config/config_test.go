@@ -1330,7 +1330,6 @@ func TestValidateTelegramLoginConfigRejectsUnsafeOrUnboundedSettings(t *testing.
 		{name: "id token ttl too long", mutate: func(c *Config) { c.TelegramLoginIDTokenTTL = 25 * time.Hour }},
 		{name: "retention too short", mutate: func(c *Config) { c.TelegramLoginRetention = 59 * time.Minute }},
 		{name: "sweep unbounded", mutate: func(c *Config) { c.TelegramLoginSweepBatch = 1001 }},
-		{name: "invalid proxy CIDR", mutate: func(c *Config) { c.TelegramLoginTrustedProxyCIDRs = []string{"10.0.0.0/33"} }},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1338,6 +1337,32 @@ func TestValidateTelegramLoginConfigRejectsUnsafeOrUnboundedSettings(t *testing.
 			tc.mutate(&cfg)
 			if err := validateTelegramLoginConfig(cfg); err == nil {
 				t.Fatal("unsafe Telegram Login config was accepted")
+			}
+		})
+	}
+}
+
+func TestValidateTrustedProxyConfigRejectsInvalidCIDRs(t *testing.T) {
+	valid := Config{
+		TelegramLoginTrustedProxyCIDRs: []string{"127.0.0.0/8", "10.0.0.0/8"},
+		TrustedProxyCIDRs:              []string{"::1/128", "192.0.2.0/24"},
+	}
+	if err := validateTrustedProxyConfig(valid); err != nil {
+		t.Fatalf("valid config: %v", err)
+	}
+	tests := []struct {
+		name   string
+		mutate func(*Config)
+	}{
+		{name: "invalid telegram login proxy CIDR", mutate: func(c *Config) { c.TelegramLoginTrustedProxyCIDRs = []string{"10.0.0.0/33"} }},
+		{name: "invalid trusted proxy CIDR", mutate: func(c *Config) { c.TrustedProxyCIDRs = []string{"not-a-cidr"} }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := valid
+			tc.mutate(&cfg)
+			if err := validateTrustedProxyConfig(cfg); err == nil {
+				t.Fatal("invalid trusted proxy CIDR was accepted")
 			}
 		})
 	}

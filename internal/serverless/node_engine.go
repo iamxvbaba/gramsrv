@@ -53,7 +53,30 @@ type NodeEngine struct {
 	logger      *zap.Logger
 	memoryMB    int
 	timeout     time.Duration
-	mu          sync.Mutex
+	slots       chan struct{}
+}
+
+const nodeEngineMaxConcurrentRuns = 4
+
+func (e *NodeEngine) acquireRunSlot(ctx context.Context) error {
+	if e.slots == nil {
+		return nil
+	}
+	select {
+	case e.slots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (e *NodeEngine) releaseRunSlot() {
+	if e.slots != nil {
+		select {
+		case <-e.slots:
+		default:
+		}
+	}
 }
 
 // NewNodeEngine validates the Node toolchain and prepares the worker script.
@@ -86,6 +109,7 @@ func NewNodeEngine(cfg NodeEngineConfig) (*NodeEngine, error) {
 		logger:      cfg.Logger,
 		memoryMB:    cfg.MemoryMB,
 		timeout:     cfg.Timeout,
+		slots:       make(chan struct{}, nodeEngineMaxConcurrentRuns),
 	}
 	if e.workerPath == "" {
 		path, err := extractWorker()
@@ -135,13 +159,14 @@ func (e *NodeEngine) Run(ctx context.Context, app App, module string, sources ma
 		return RunResult{}, err
 	}
 
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
 	timeoutCtx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
+	if err := e.acquireRunSlot(timeoutCtx); err != nil {
+		return RunResult{}, err
+	}
+	defer e.releaseRunSlot()
 
-	cmd := exec.Command(e.nodePath, e.workerPath)
+	cmd := exec.Command(e.nodePath, "--no-node-snapshot", e.workerPath)
 	cmd.Env = workerEnv(e.runtimeRoot)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -212,18 +237,21 @@ func (e *NodeEngine) runLoop(ctx context.Context, stdout io.Reader, write func(a
 		}
 		switch msg.Type {
 		case "hostcall":
-			go func(msg nodeMessage) {
-				payload, callErr := e.handleHost(ctx, app, msg)
-				response := map[string]any{"type": "hostresult", "call": msg.Call, "ok": callErr == nil}
-				if callErr != nil {
-					response["error"] = callErr.Error()
-				} else if len(payload) > 0 {
-					response["payload"] = payload
-				} else {
-					response["payload"] = nil
-				}
-				_ = write(response)
-			}(msg)
+			// Serialize host calls inside one run: the worker is already blocked
+			// waiting for this reply, and spawning a goroutine per message lets a
+			// handler queue unbounded work in the host process.
+			payload, callErr := e.handleHost(ctx, app, msg)
+			response := map[string]any{"type": "hostresult", "call": msg.Call, "ok": callErr == nil}
+			if callErr != nil {
+				response["error"] = callErr.Error()
+			} else if len(payload) > 0 {
+				response["payload"] = payload
+			} else {
+				response["payload"] = nil
+			}
+			if err := write(response); err != nil {
+				return RunResult{}, err
+			}
 		default:
 			if msg.ID != runID {
 				continue
@@ -315,13 +343,14 @@ func (e *NodeEngine) Schema(ctx context.Context, _ App, sources map[string]strin
 		return SchemaDescriptor{}, err
 	}
 
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
 	timeoutCtx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
+	if err := e.acquireRunSlot(timeoutCtx); err != nil {
+		return SchemaDescriptor{}, err
+	}
+	defer e.releaseRunSlot()
 
-	cmd := exec.Command(e.nodePath, e.workerPath)
+	cmd := exec.Command(e.nodePath, "--no-node-snapshot", e.workerPath)
 	cmd.Env = workerEnv(e.runtimeRoot)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

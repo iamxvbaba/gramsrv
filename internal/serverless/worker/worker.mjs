@@ -26,6 +26,9 @@ const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity 
 let callSeq = 0;
 let currentRunId = null;
 const pendingHostCalls = new Map();
+const completedHostCalls = new Map();
+const hostSignal = new SharedArrayBuffer(4);
+const hostSignalInt = new Int32Array(hostSignal);
 let queue = Promise.resolve();
 
 function writeLine(obj) {
@@ -82,7 +85,7 @@ function bootstrapFactory() {
     }
   };
   const log = (level, ...parts) => {
-    __log.applySync(undefined, [level, parts.map(stringify).join(' ')]);
+    __log(level, parts.map(stringify).join(' '));
   };
   const consoleShim = {
     log: (...a) => log('log', ...a),
@@ -91,12 +94,53 @@ function bootstrapFactory() {
     error: (...a) => log('err', ...a),
     debug: (...a) => log('dbg', ...a),
   };
-  const callHost = async (name, payload) => {
-    const out = await __host.apply(undefined, [name, JSON.stringify(payload === undefined ? null : payload)], {
-      arguments: { copy: true },
-      result: { promise: true, copy: true },
+  // Host calls are asynchronous on the Node side but the isolate handler expects
+  // an awaitable result. Use a shared 4-byte readiness signal plus two plain
+  // ivm.Callback functions: never hand an isolated-vm Reference to the isolate.
+  const hostSignalView = new Int32Array(__hostSignal);
+  let hostChain = Promise.resolve();
+  const callHost = (name, payload) => {
+    const run = hostChain.then(async () => {
+      Atomics.store(hostSignalView, 0, 0);
+      const token = await __hostStart(name, JSON.stringify(payload === undefined ? null : payload));
+      let waitedMs = 0;
+      let waitSupported = true;
+      while (Atomics.load(hostSignalView, 0) === 0) {
+        if (waitSupported) {
+          try {
+            Atomics.wait(hostSignalView, 0, 0, 1000);
+          } catch {
+            waitSupported = false;
+          }
+        } else {
+          // Some runtimes disallow Atomics.wait on their main V8 isolate; the
+          // isolate runs on its own thread here, so a bounded spin is safe.
+          const deadline = Date.now() + 30000;
+          while (Atomics.load(hostSignalView, 0) === 0 && Date.now() < deadline) {
+            // spin
+          }
+          if (Atomics.load(hostSignalView, 0) === 0) {
+            throw new Error('host call timed out');
+          }
+          break;
+        }
+        waitedMs += 1000;
+        if (waitedMs > 30000) {
+          throw new Error('host call timed out');
+        }
+      }
+      const result = await __hostResult(token);
+      if (typeof result !== 'string' || result.length === 0) {
+        throw new Error('host call failed');
+      }
+      if (result[0] === 'E') {
+        throw new Error(result.slice(1));
+      }
+      const json = result.slice(1);
+      return json ? JSON.parse(json) : null;
     });
-    return out ? JSON.parse(out) : null;
+    hostChain = run.catch(() => {});
+    return run;
   };
 
   const api = new Proxy({}, {
@@ -767,7 +811,10 @@ async function handleRun(msg) {
     const context = await isolate.createContext();
     const jail = context.global;
     await jail.set('global', jail.derefInto());
-    await jail.set('__log', new ivm.Reference((level, text) => {
+    // Use ivm.Callback so the isolate receives plain functions (arguments and
+    // return values are copied). Never expose Reference/ExternalCopy objects to
+    // handler code: isolated-vm documents them as a trivial escape springboard.
+    await jail.set('__log', new ivm.Callback((level, text) => {
       if (logs.length >= MAX_LOG_ENTRIES || logBytes >= MAX_LOG_BYTES) {
         logTruncated = true;
         return;
@@ -779,16 +826,36 @@ async function handleRun(msg) {
       if (s.length > 4096) entry.M = clipped;
       else entry.m = clipped;
       logs.push(entry);
-    }));
-    await jail.set('__host', new ivm.Reference((name, payloadJson) => {
+    }, { sync: true }));
+    Atomics.store(hostSignalInt, 0, 0);
+    completedHostCalls.clear();
+    await jail.set('__hostSignal', new ivm.ExternalCopy(hostSignal).copyInto());
+    await jail.set('__hostStart', new ivm.Callback((name, payloadJson) => {
       let payload = null;
       try {
         payload = payloadJson ? JSON.parse(payloadJson) : null;
       } catch {
         payload = null;
       }
-      return hostCall(name, payload).then((value) => JSON.stringify(value === undefined ? null : value));
-    }));
+      const token = ++callSeq;
+      hostCall(name, payload).then(
+        (value) => {
+          completedHostCalls.set(token, 'V' + JSON.stringify(value === undefined ? null : value));
+        },
+        (err) => {
+          completedHostCalls.set(token, 'E' + String((err && err.message) || err));
+        },
+      ).finally(() => {
+        Atomics.store(hostSignalInt, 0, 1);
+        Atomics.notify(hostSignalInt, 0);
+      });
+      return token;
+    }, { async: true }));
+    await jail.set('__hostResult', new ivm.Callback((token) => {
+      const result = completedHostCalls.get(token);
+      completedHostCalls.delete(token);
+      return result;
+    }, { async: true }));
     await jail.set('__args', new ivm.ExternalCopy(msg.args === undefined ? null : msg.args).copyInto());
     await jail.set('__ctx', new ivm.ExternalCopy(msg.ctx === undefined ? null : msg.ctx).copyInto());
     await jail.set('__bundle', new ivm.ExternalCopy(String(msg.bundle || '')).copyInto());
@@ -803,6 +870,7 @@ async function handleRun(msg) {
     currentRunId = null;
     for (const pending of pendingHostCalls.values()) pending.reject(new Error('run ended'));
     pendingHostCalls.clear();
+    completedHostCalls.clear();
   }
   if (logTruncated) {
     logs.push({ _: 'wrn', t: (Date.now() - started) / 1000, m: '[console output truncated]' });

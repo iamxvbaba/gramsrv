@@ -75,7 +75,7 @@ func (h *handler) sendInvoice(w http.ResponseWriter, r *http.Request, botID int6
 	if self, err := h.gateway.BotAPISelf(r.Context(), botID); err == nil && self.ID != 0 {
 		users = append(users, self)
 	}
-	writeAPIOK(w, apiMessage(msg, users))
+	writeAPIOK(w, apiMessage(botID, msg, users))
 }
 
 // refundStarPayment implements the Bot API refundStarPayment method. It reverses

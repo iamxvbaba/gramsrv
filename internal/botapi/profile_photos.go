@@ -53,7 +53,7 @@ func (h *handler) getUserProfilePhotos(w http.ResponseWriter, r *http.Request, b
 	}
 	groups := make([][]map[string]any, 0, len(photos))
 	for _, photo := range photos {
-		sizes := apiPhotoSizes(photo)
+		sizes := apiPhotoSizes(botID, photo)
 		if sizes == nil {
 			sizes = []map[string]any{}
 		}

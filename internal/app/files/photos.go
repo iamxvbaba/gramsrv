@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -58,8 +59,11 @@ func (s *Service) CreatePhotoFromUpload(ctx context.Context, file domain.Uploade
 	if photo, found, err := s.replayUploadedPhoto(ctx, file, intentHash); err != nil || found {
 		return photo, err
 	}
-	data, err := s.readUploadBytes(ctx, file.OwnerUserID, file.FileID, file.Parts)
+	data, err := s.readUploadBytesLimit(ctx, file.OwnerUserID, file.FileID, file.Parts, photoMessageMaxBytes)
 	if err != nil {
+		if errors.Is(err, errUploadTooLarge) {
+			return domain.Photo{}, domain.ErrPhotoInvalid
+		}
 		return domain.Photo{}, err
 	}
 	if len(data) == 0 {
@@ -306,8 +310,11 @@ func (s *Service) CreateAvatarVideoFromBytes(ctx context.Context, data []byte, v
 // 'a'/'c' matching the InputPeerPhotoFileLocation big/small and channelFull download paths), without
 // binding to profile_photos. Used for channel editPhoto.
 func (s *Service) CreateAvatarFromUpload(ctx context.Context, file domain.UploadedFileRef) (domain.Photo, error) {
-	data, err := s.assembleUpload(ctx, file.OwnerUserID, file.FileID, file.Parts)
+	data, err := s.assembleUploadLimit(ctx, file.OwnerUserID, file.FileID, file.Parts, avatarSourceMaxBytes)
 	if err != nil {
+		if errors.Is(err, errUploadTooLarge) {
+			return domain.Photo{}, domain.ErrPhotoInvalid
+		}
 		return domain.Photo{}, err
 	}
 	if len(data) == 0 {
@@ -492,7 +499,7 @@ func (s *Service) CreateDocumentFromUploadFresh(ctx context.Context, file domain
 	}
 	thumbMaterialized := false
 	if spec.Thumb != nil {
-		thumbData, err := s.readUploadBytes(ctx, spec.Thumb.OwnerUserID, spec.Thumb.FileID, spec.Thumb.Parts)
+		thumbData, err := s.readUploadBytesLimit(ctx, spec.Thumb.OwnerUserID, spec.Thumb.FileID, spec.Thumb.Parts, photoMessageMaxBytes)
 		if err == nil && len(thumbData) > 0 {
 			if thumb, err := s.putDocumentThumb(ctx, docID, thumbData); err == nil {
 				doc.Thumbs = []domain.PhotoSize{thumb}
@@ -847,6 +854,25 @@ func (s *Service) SetCurrentProfilePhoto(ctx context.Context, ownerType domain.P
 	return s.SetCurrentProfilePhotoKind(ctx, ownerType, ownerID, domain.ProfilePhotoKindProfile, photoID, date)
 }
 
+// SetCurrentProfilePhotoKindOwned selects an existing photo already present in
+// the owner's active profile photo history, verifying both the supplied access
+// hash and ownership. Used by photos.updateProfilePhoto; unlike the upload path,
+// it cannot bind an arbitrary photo id from another account.
+func (s *Service) SetCurrentProfilePhotoKindOwned(ctx context.Context, ownerType domain.PeerType, ownerID int64, kind domain.ProfilePhotoKind, photoID, accessHash int64, date int) (domain.Photo, bool, error) {
+	if s == nil || s.media == nil || ownerID == 0 || photoID == 0 || accessHash == 0 {
+		return domain.Photo{}, false, nil
+	}
+	photo, found, err := s.media.GetPhoto(ctx, photoID)
+	if err != nil || !found || photo.AccessHash == 0 || photo.AccessHash != accessHash {
+		return domain.Photo{}, false, err
+	}
+	owned, err := s.media.ProfilePhotoOwned(ctx, ownerType, ownerID, photoID)
+	if err != nil || !owned {
+		return domain.Photo{}, false, err
+	}
+	return s.SetCurrentProfilePhotoKind(ctx, ownerType, ownerID, kind, photoID, date)
+}
+
 // SetCurrentProfilePhotoKind sets an existing photo as current for profile or fallback history.
 func (s *Service) SetCurrentProfilePhotoKind(ctx context.Context, ownerType domain.PeerType, ownerID int64, kind domain.ProfilePhotoKind, photoID int64, date int) (domain.Photo, bool, error) {
 	photo, ok, err := s.media.GetPhoto(ctx, photoID)
@@ -1194,9 +1220,14 @@ func (s *Service) generateVideoThumbFallback(ctx context.Context, docID int64, d
 }
 
 func (s *Service) generateVideoThumbFallbackFromBlob(ctx context.Context, docID int64, objectKey string, size int64, spec domain.DocumentSpec) (domain.PhotoSize, bool) {
-	if s.thumbs == nil || !documentSpecIsVideo(spec) || size > videoThumbnailMaxInputBytes {
+	if s.thumbs == nil || !documentSpecIsVideo(spec) || size <= 0 || size > videoThumbnailMaxInputBytes {
 		return domain.PhotoSize{}, false
 	}
+	release, err := s.acquireThumbReadSlot(ctx)
+	if err != nil {
+		return domain.PhotoSize{}, false
+	}
+	defer release()
 	data, total, err := s.blobs.GetRange(ctx, objectKey, 0, size)
 	if err != nil {
 		s.log.Warn("read video blob for thumbnail fallback failed",
@@ -1286,6 +1317,7 @@ const (
 	// reads and decodes (Telegram caps photos at 10 MB; the pixel cap matches maxWebpageImagePixels).
 	avatarSourceMaxBytes  = int64(10 << 20)
 	avatarSourceMaxPixels = int64(25_000_000)
+	photoMessageMaxBytes  = int64(10 << 20)
 )
 
 // avatarVideoStill generates the static size bytes for an animated avatar. When the emoji/sticker
@@ -1299,21 +1331,26 @@ func (s *Service) avatarVideoStill(ctx context.Context, body assembledUploadBlob
 		return still
 	}
 	if s.thumbs != nil && body.Size > 0 && body.Size <= videoThumbnailMaxInputBytes {
-		data, total, err := s.blobs.GetRange(ctx, body.ObjectKey, 0, body.Size)
-		if err == nil && int64(len(data)) == total && total == body.Size {
-			if thumb, err := s.thumbs.Extract(ctx, data, "video/mp4"); err == nil && len(thumb) > 0 {
+		release, err := s.acquireThumbReadSlot(ctx)
+		if err != nil {
+			return s.generatedAvatarStill(ctx, markup)
+		}
+		defer release()
+		data, total, readErr := s.blobs.GetRange(ctx, body.ObjectKey, 0, body.Size)
+		if readErr == nil && int64(len(data)) == total && total == body.Size {
+			if thumb, extractErr := s.thumbs.Extract(ctx, data, "video/mp4"); extractErr == nil && len(thumb) > 0 {
 				return thumb
-			} else if err != nil {
+			} else if extractErr != nil {
 				s.log.Debug("extract avatar video first frame failed, falling back to composed still",
 					zap.String("object_key", body.ObjectKey),
 					zap.Int64("bytes", body.Size),
-					zap.Error(err))
+					zap.Error(extractErr))
 			}
-		} else if err != nil {
+		} else if readErr != nil {
 			s.log.Warn("read avatar video blob for still failed",
 				zap.String("object_key", body.ObjectKey),
 				zap.Int64("bytes", body.Size),
-				zap.Error(err))
+				zap.Error(readErr))
 		}
 	}
 	return s.generatedAvatarStill(ctx, markup)

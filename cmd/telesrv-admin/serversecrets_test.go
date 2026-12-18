@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -201,5 +202,27 @@ func TestServerSecretRejectsNonSecretKey(t *testing.T) {
 	srv.handleWriteServerSecretAPI(rec, authedRequest(http.MethodPost, "/api/actions/write-server-secret", body))
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestFixedWindowLimiterPrunesExpiredKeys(t *testing.T) {
+	limiter := newFixedWindowLimiter(10, time.Minute)
+	old := time.Now().Add(-2 * time.Minute)
+	limiter.mu.Lock()
+	for i := 0; i < 1000; i++ {
+		limiter.hits[fmt.Sprintf("198.51.100.%d", i)] = []time.Time{old}
+	}
+	limiter.mu.Unlock()
+
+	if !limiter.allow("203.0.113.1") {
+		t.Fatal("fresh key was rate-limited")
+	}
+	limiter.mu.Lock()
+	defer limiter.mu.Unlock()
+	if len(limiter.hits) != 1 {
+		t.Fatalf("expired limiter keys were not pruned: %d keys remain", len(limiter.hits))
+	}
+	if len(limiter.hits["203.0.113.1"]) != 1 {
+		t.Fatalf("fresh key hits = %#v", limiter.hits["203.0.113.1"])
 	}
 }

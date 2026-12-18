@@ -15,7 +15,6 @@ import (
 	"image/draw"
 	"image/png"
 	"math"
-	"net"
 	"net/http"
 	"path"
 	"strconv"
@@ -141,7 +140,7 @@ func (s *Service) allowPost(w http.ResponseWriter, r *http.Request) bool {
 	if window <= 0 {
 		window = defaultGiftAPIRateWindow
 	}
-	sum := sha256.Sum256([]byte(giftAPIIP(r)))
+	sum := sha256.Sum256([]byte(s.proxyPolicy.ClientIP(r)))
 	allowed, retryAfter, err := s.limiter.Allow(
 		r.Context(),
 		"customfragment:api:"+hex.EncodeToString(sum[:]),
@@ -161,28 +160,6 @@ func (s *Service) allowPost(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 	writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many requests, retry later"})
 	return false
-}
-
-// giftAPIIP trusts the nginx-set headers first; RemoteAddr (loopback, port stripped) is the direct-call fallback.
-func giftAPIIP(r *http.Request) string {
-	ip := strings.TrimSpace(r.Header.Get("X-Real-IP"))
-	if ip == "" {
-		if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
-			if i := strings.LastIndexByte(forwarded, ','); i >= 0 {
-				ip = forwarded[i+1:]
-			} else {
-				ip = forwarded
-			}
-			ip = strings.TrimSpace(ip)
-		}
-	}
-	if ip == "" {
-		ip = r.RemoteAddr
-		if host, _, err := net.SplitHostPort(ip); err == nil {
-			ip = host
-		}
-	}
-	return ip
 }
 
 func (s *Service) serveGiftAPI(w http.ResponseWriter, r *http.Request) {

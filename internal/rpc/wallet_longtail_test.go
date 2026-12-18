@@ -125,8 +125,9 @@ func TestWalletLongtailMethodsAreHandled(t *testing.T) {
 
 type walletBackupFixture struct {
 	*walletRPCFixture
-	backup domain.WalletBackup
-	found  bool
+	backup     domain.WalletBackup
+	found      bool
+	seenProofs map[walletProofKey]bool
 }
 
 func (f *walletBackupFixture) EnableBackup(_ context.Context, uid int64, parts [][]byte, newPublicKey []byte) (domain.WalletLink, int64, error) {
@@ -143,9 +144,22 @@ func (f *walletBackupFixture) Backup(context.Context, int64) (domain.WalletBacku
 }
 func (f *walletBackupFixture) BackupDC() int { return 2 }
 
-// VerifyOwnership accepts any proof in the stub: the real check lives in
-// app/wallet.Service.VerifyOwnership.
-func (f *walletBackupFixture) VerifyOwnership(context.Context, int64, [8]byte, int, []byte) error {
+// VerifyOwnership enforces one-time proof consumption like the real
+// app/wallet.Service; cryptographic verification lives in that service.
+type walletProofKey struct {
+	timestamp int
+	signature string
+}
+
+func (f *walletBackupFixture) VerifyOwnership(_ context.Context, _ int64, _ [8]byte, timestamp int, signature []byte) error {
+	key := walletProofKey{timestamp: timestamp, signature: string(signature)}
+	if f.seenProofs == nil {
+		f.seenProofs = map[walletProofKey]bool{}
+	}
+	if f.seenProofs[key] {
+		return domain.ErrWalletProofInvalid
+	}
+	f.seenProofs[key] = true
 	return nil
 }
 
@@ -156,7 +170,10 @@ func TestWalletBackupFlow(t *testing.T) {
 	}}
 	r := New(Config{}, Deps{Wallet: f}, zaptest.NewLogger(t), clock.System)
 
-	enable := &tg.WalletEnableBackupRequest{Parts: [][]byte{[]byte("shard-1"), []byte("shard-2")}}
+	enable := &tg.WalletEnableBackupRequest{
+		Parts: [][]byte{[]byte("shard-1"), []byte("shard-2")},
+		Proof: tg.WalletOwnershipProof{Timestamp: 101, Signature: []byte("proof-1")},
+	}
 	enable.SetNewPublicKey([]byte("pubkey"))
 	out, err := dispatchWalletCanonical(t, r, enable)
 	if err != nil {
@@ -191,12 +208,39 @@ func TestWalletBackupFlow(t *testing.T) {
 		t.Fatalf("getBackupHolderDcs: %v", err)
 	}
 
-	disabled, err := dispatchWalletCanonical(t, r, &tg.WalletDisableBackupRequest{})
+	disabled, err := dispatchWalletCanonical(t, r, &tg.WalletDisableBackupRequest{
+		Proof: tg.WalletOwnershipProof{Timestamp: 102, Signature: []byte("proof-2")},
+	})
 	if err != nil {
 		t.Fatalf("disableBackup: %v", err)
 	}
 	if state, ok := disabled.(*tg.WalletState); !ok || state.BackupEnabled {
 		t.Fatalf("disableBackup state = %#v", disabled)
+	}
+}
+
+// A management proof is single-use: replaying the raw socket request must fail
+// and the client must fetch a fresh challenge before the next action.
+func TestWalletBackupRejectsReplayedOwnershipProof(t *testing.T) {
+	f := &walletBackupFixture{walletRPCFixture: &walletRPCFixture{
+		links:   []domain.WalletLink{{UserID: 42, Address: "EQ-sender", PublicKey: make([]byte, 32)}},
+		balance: 1000,
+	}}
+	r := New(Config{}, Deps{Wallet: f}, zaptest.NewLogger(t), clock.System)
+
+	proof := tg.WalletOwnershipProof{Timestamp: 201, Signature: []byte("one-shot")}
+	enable := &tg.WalletEnableBackupRequest{Parts: [][]byte{[]byte("shard")}, Proof: proof}
+	if _, err := dispatchWalletCanonical(t, r, enable); err != nil {
+		t.Fatalf("first enableBackup: %v", err)
+	}
+	disable := &tg.WalletDisableBackupRequest{Proof: proof}
+	if _, err := dispatchWalletCanonical(t, r, disable); err == nil {
+		t.Fatal("replayed ownership proof was accepted for disableBackup")
+	}
+	// A new challenge produces a new proof and succeeds.
+	disable.Proof = tg.WalletOwnershipProof{Timestamp: 202, Signature: []byte("fresh")}
+	if _, err := dispatchWalletCanonical(t, r, disable); err != nil {
+		t.Fatalf("disableBackup with fresh proof: %v", err)
 	}
 }
 
