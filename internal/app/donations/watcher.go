@@ -265,6 +265,17 @@ func (s *Service) refreshConfirmationsAndCredit(ctx context.Context, client depo
 		}
 		return nil
 	}
+	ignoreDeposit := func(d domain.DonationDeposit, reason string) error {
+		ignored, err := s.store.IgnoreDonationDeposit(ctx, d.ID)
+		if err != nil {
+			return err
+		}
+		if ignored {
+			log.Warn("donation deposit ignored as permanently uncreditable",
+				zap.Int64("deposit_id", d.ID), zap.String("tx_hash", d.TxHash), zap.String("reason", reason))
+		}
+		return nil
+	}
 	applyCanonicalBlock := func(d *domain.DonationDeposit, canonicalBlock int64) error {
 		if d == nil || canonicalBlock < 0 || canonicalBlock == d.BlockNumber {
 			return nil
@@ -407,7 +418,10 @@ func (s *Service) refreshConfirmationsAndCredit(ctx context.Context, client depo
 			}
 			amount, ok := new(big.Int).SetString(d.AmountRaw, 10)
 			if !ok {
-				log.Error("donation deposit has unparseable amount, skipping credit", zap.Int64("deposit_id", d.ID), zap.String("amount_raw", d.AmountRaw))
+				log.Error("donation deposit has unparseable amount, ignoring credit", zap.Int64("deposit_id", d.ID), zap.String("amount_raw", d.AmountRaw))
+				if err := ignoreDeposit(d, "unparseable amount"); err != nil {
+					return err
+				}
 				continue
 			}
 			// Stablecoins are pegged 1:1 to USD; native currency uses the
@@ -420,30 +434,40 @@ func (s *Service) refreshConfirmationsAndCredit(ctx context.Context, client depo
 			usdMicros := usdMicrosForAmount(amount, decimals, rateMicros)
 			stars := starsForUSDMicros(usdMicros)
 			if stars <= 0 {
-				log.Warn("donation deposit priced to zero stars, skipping credit", zap.Int64("deposit_id", d.ID), zap.Int64("usd_micros", usdMicros))
+				log.Warn("donation deposit priced to zero stars, ignoring credit", zap.Int64("deposit_id", d.ID), zap.Int64("usd_micros", usdMicros))
+				if err := ignoreDeposit(d, "zero stars"); err != nil {
+					return err
+				}
 				continue
 			}
 			credited, ok, err := s.store.CreditDonationDeposit(ctx, d.ID, usdMicros, stars, int(time.Now().Unix()))
 			if err != nil {
 				return err
 			}
-			if ok {
-				log.Info("donation deposit credited", zap.Int64("user_id", d.UserID), zap.Int64("deposit_id", d.ID),
-					zap.Int64("stars", credited.StarsCredited), zap.Int64("usd_micros", credited.USDValueMicros))
-				if s.notifier != nil {
-					assetSymbol := chain.NativeSymbol
-					if d.TokenSymbol != "" {
-						assetSymbol = d.TokenSymbol
-					}
-					notifyDeposit := d
-					notifyDeposit.Status = domain.DonationDepositCredited
-					notifyDeposit.StarsCredited = credited.StarsCredited
-					notifyDeposit.USDValueMicros = credited.USDValueMicros
-					s.notifier.NotifyDonationCredited(ctx, domain.DonationCreditNotice{
-						UserID: d.UserID, ChainName: chain.Name, AssetSymbol: assetSymbol,
-						AssetDecimals: decimals, Deposit: notifyDeposit,
-					})
+			if !ok {
+				// Another credited row already owns this transfer identity, or a
+				// concurrent pass changed the row; mark a still-confirmed duplicate
+				// ignored so it is not re-verified on every tick.
+				if err := ignoreDeposit(d, "already credited or duplicate"); err != nil {
+					return err
 				}
+				continue
+			}
+			log.Info("donation deposit credited", zap.Int64("user_id", d.UserID), zap.Int64("deposit_id", d.ID),
+				zap.Int64("stars", credited.StarsCredited), zap.Int64("usd_micros", credited.USDValueMicros))
+			if s.notifier != nil {
+				assetSymbol := chain.NativeSymbol
+				if d.TokenSymbol != "" {
+					assetSymbol = d.TokenSymbol
+				}
+				notifyDeposit := d
+				notifyDeposit.Status = domain.DonationDepositCredited
+				notifyDeposit.StarsCredited = credited.StarsCredited
+				notifyDeposit.USDValueMicros = credited.USDValueMicros
+				s.notifier.NotifyDonationCredited(ctx, domain.DonationCreditNotice{
+					UserID: d.UserID, ChainName: chain.Name, AssetSymbol: assetSymbol,
+					AssetDecimals: decimals, Deposit: notifyDeposit,
+				})
 			}
 		}
 		if len(confirmed) < 100 {

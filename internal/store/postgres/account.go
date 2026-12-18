@@ -391,6 +391,51 @@ ON CONFLICT (user_id) DO UPDATE SET
 	return nil
 }
 
+func (s *PasswordStore) MutateAccountSettings(
+	ctx context.Context,
+	userID int64,
+	mutate func(domain.AccountSettings) (domain.AccountSettings, bool, error),
+) (domain.AccountSettings, bool, error) {
+	if userID <= 0 || mutate == nil {
+		return domain.AccountSettings{}, false, domain.ErrAccountSettingsInvalid
+	}
+	var (
+		out     domain.AccountSettings
+		changed bool
+	)
+	err := withTx(ctx, s.db, "mutate account settings", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+			"account-settings:"+strconv.FormatInt(userID, 10)); err != nil {
+			return fmt.Errorf("lock account settings: %w", err)
+		}
+		current, found, err := (&PasswordStore{db: tx}).GetAccountSettings(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			current = domain.DefaultAccountSettings()
+		}
+		current = domain.NormalizeAccountSettings(current)
+		next, didChange, err := mutate(current)
+		if err != nil {
+			return err
+		}
+		next = domain.NormalizeAccountSettings(next)
+		if didChange {
+			if err := (&PasswordStore{db: tx}).SaveAccountSettings(ctx, userID, next); err != nil {
+				return err
+			}
+		}
+		out = next
+		changed = didChange
+		return nil
+	})
+	if err != nil {
+		return domain.AccountSettings{}, false, err
+	}
+	return out, changed, nil
+}
+
 func notifyScopeColumns(scope domain.NotifyScope) (kind, peerType string, peerID int64, topicID int) {
 	kind = string(scope.Kind)
 	if scope.Kind == domain.NotifyScopePeer {

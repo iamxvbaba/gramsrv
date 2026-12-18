@@ -424,14 +424,23 @@ func (r *Router) onContactsBlockFromReplies(ctx context.Context, req *tg.Contact
 			break
 		}
 	}
-	if senderID == 0 {
+	// Own/saved messages carry the caller as sender; blocking yourself is
+	// invalid and must not leave report-spam side effects behind.
+	if senderID == 0 || senderID == userID {
 		return tgEmptyUpdates(int(r.clock.Now().Unix())), nil
 	}
 	target := domain.Peer{Type: domain.PeerTypeUser, ID: senderID}
+	if req.ReportSpam && r.deps.Moderation == nil {
+		return nil, internalErr()
+	}
+	// Apply the blocklist mutation before any report-spam side effects so a
+	// rejected block request cannot leave the caller with a partial spam mark.
+	if _, err := r.mutateContactBlocklist(ctx, store.BlocklistBlock, []tg.InputPeerClass{
+		&tg.InputPeerUser{UserID: senderID},
+	}); err != nil {
+		return nil, err
+	}
 	if req.ReportSpam {
-		if r.deps.Moderation == nil {
-			return nil, internalErr()
-		}
 		if _, _, err := r.deps.Moderation.ReportPeer(
 			ctx, userID, domain.ModerationSourceMessagesSpam, target,
 			domain.ModerationReasonSpam, "spam", "", r.clock.Now(),
@@ -441,11 +450,6 @@ func (r *Router) onContactsBlockFromReplies(ctx context.Context, req *tg.Contact
 		if err := r.setPeerSpam(ctx, userID, target, true); err != nil {
 			return nil, err
 		}
-	}
-	if _, err := r.mutateContactBlocklist(ctx, store.BlocklistBlock, []tg.InputPeerClass{
-		&tg.InputPeerUser{UserID: senderID},
-	}); err != nil {
-		return nil, err
 	}
 	if req.DeleteHistory {
 		if _, err := r.deps.Messages.DeleteHistory(ctx, userID, domain.DeleteHistoryRequest{
@@ -536,6 +540,34 @@ func (r *Router) onMessagesGetDocumentByHash(ctx context.Context, req *tg.Messag
 		return nil, internalErr()
 	}
 	if !found {
+		return &tg.DocumentEmpty{ID: 0}, nil
+	}
+	// messages.getDocumentByHash is a public sticker/custom-emoji lookup: do
+	// not expose private uploaded documents whose content hash was guessed.
+	// FilesService enforces the same restriction, but repeat it here so every
+	// FilesService implementation fails closed.
+	if !doc.IsStickerLike() {
+		return &tg.DocumentEmpty{ID: 0}, nil
+	}
+	setID, _, ok := doc.StickerSetRef()
+	if !ok || setID == 0 {
+		return &tg.DocumentEmpty{ID: 0}, nil
+	}
+	set, _, setFound, err := r.deps.Files.ResolveStickerSet(ctx, domain.StickerSetRef{Kind: domain.StickerSetRefByID, ID: setID})
+	if err != nil {
+		return nil, internalErr()
+	}
+	if !setFound || set.Deleted {
+		return &tg.DocumentEmpty{ID: 0}, nil
+	}
+	member := false
+	for _, id := range set.DocumentIDs {
+		if id == doc.ID {
+			member = true
+			break
+		}
+	}
+	if !member {
 		return &tg.DocumentEmpty{ID: 0}, nil
 	}
 	return tgDocument(doc), nil

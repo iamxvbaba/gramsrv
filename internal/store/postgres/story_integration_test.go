@@ -2260,7 +2260,7 @@ func TestStoryStoreAlbumsHiddenAllAndMusicPostgres(t *testing.T) {
 	video := &domain.Document{ID: 9702, AccessHash: 98, MimeType: "video/mp4", Attributes: []domain.DocumentAttribute{{Kind: domain.DocAttrVideo, W: 100, H: 100, Duration: 5}}}
 	music := &domain.Document{ID: 9703, AccessHash: 99, MimeType: "audio/mpeg", Attributes: []domain.DocumentAttribute{{Kind: domain.DocAttrAudio, Title: "Song"}}}
 	first, err := store.UpsertStory(ctx, domain.UpsertStoryRequest{Story: domain.Story{
-		Owner: ownerPeer, ID: 1, Date: 1700001000, ExpireDate: 1700087400, Public: true,
+		Owner: ownerPeer, ID: 1, Date: 1700001000, ExpireDate: 2_000_000_000, Public: true,
 		Media: &domain.MessageMedia{Kind: domain.MessageMediaKindPhoto, Photo: photo}, Music: music,
 	}})
 	if err != nil {
@@ -2270,7 +2270,7 @@ func TestStoryStoreAlbumsHiddenAllAndMusicPostgres(t *testing.T) {
 		t.Fatalf("first story music = %+v, want %d", first.Music, music.ID)
 	}
 	if _, err := store.UpsertStory(ctx, domain.UpsertStoryRequest{Story: domain.Story{
-		Owner: ownerPeer, ID: 2, Date: 1700001001, ExpireDate: 1700087400, Public: true,
+		Owner: ownerPeer, ID: 2, Date: 1700001001, ExpireDate: 2_000_000_000, Public: true,
 		Media: &domain.MessageMedia{Kind: domain.MessageMediaKindDocument, Document: video},
 	}}); err != nil {
 		t.Fatalf("upsert second story: %v", err)

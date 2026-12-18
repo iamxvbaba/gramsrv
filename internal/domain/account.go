@@ -302,6 +302,9 @@ type AccountSettings struct {
 // ErrAutoSavePeerInvalid marks an auto-save exception peer that is neither a user nor a channel peer.
 var ErrAutoSavePeerInvalid = errors.New("auto save peer invalid")
 
+// ErrAccountSettingsInvalid marks an invalid account-settings mutation call.
+var ErrAccountSettingsInvalid = errors.New("account settings invalid")
+
 // ErrAutoSaveLimit marks an auto-save update that exceeds the bounded exception
 // count or serialized settings size.
 var ErrAutoSaveLimit = errors.New("auto save settings limit exceeded")
@@ -434,6 +437,18 @@ func (s AccountSettings) NormalizedTTLDays() int {
 		return DefaultAccountTTLDays
 	}
 	return s.AccountTTLDays
+}
+
+// NormalizeAccountSettings clamps persisted account-settings fields to the
+// values the service exposes: valid TTL, non-negative paid-message stars, and
+// normalized auto-save defaults/exceptions.
+func NormalizeAccountSettings(s AccountSettings) AccountSettings {
+	s.AccountTTLDays = s.NormalizedTTLDays()
+	if s.GlobalPrivacy.NoncontactPeersPaidStars < 0 {
+		s.GlobalPrivacy.NoncontactPeersPaidStars = 0
+	}
+	s.AutoSave = NormalizeAutoSaveSettings(s.AutoSave)
+	return s
 }
 
 // MaskEmail masks an email address following the Telegram pattern convention (keeping one local-name

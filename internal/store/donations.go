@@ -85,6 +85,10 @@ type DonationStore interface {
 	// after a reorg removes or replaces its transaction. It returns true when
 	// the state transition happened; credited deposits are never changed.
 	OrphanDonationDeposit(ctx context.Context, depositID int64) (orphaned bool, err error)
+	// IgnoreDonationDeposit marks a confirmed deposit that can never be priced
+	// or credited (for example an unparseable amount or zero Stars) as
+	// ignored, a terminal state, so the watcher stops re-verifying it.
+	IgnoreDonationDeposit(ctx context.Context, depositID int64) (ignored bool, err error)
 	// CreditDonationDeposit atomically credits the deposit's user with
 	// stars (via the Stars ledger, in the same transaction) and marks the
 	// deposit DonationDepositCredited. Idempotent: if the deposit is not in

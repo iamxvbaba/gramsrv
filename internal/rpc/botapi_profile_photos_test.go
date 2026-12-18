@@ -23,8 +23,9 @@ func TestBotAPIGetUserProfilePhotosUsesProfileAlbum(t *testing.T) {
 		profilePhotosTotal: 1,
 	}
 	r := New(Config{}, Deps{
-		Users: appusers.NewService(userStore),
-		Files: files,
+		Users:   appusers.NewService(userStore),
+		Files:   files,
+		Privacy: &fakePhotoPrivacy{allow: true},
 	}, zaptest.NewLogger(t), fixedClock{})
 
 	photos, total, err := r.BotAPIGetUserProfilePhotos(ctx, 1001, target.ID, 2, 5)
@@ -43,6 +44,48 @@ func TestBotAPIGetUserProfilePhotosUsesProfileAlbum(t *testing.T) {
 	}
 	if _, _, err := r.BotAPIGetUserProfilePhotos(ctx, 1001, target.ID, -1, 10); err == nil || !strings.Contains(err.Error(), "OFFSET_INVALID") {
 		t.Fatalf("negative offset err = %v, want OFFSET_INVALID", err)
+	}
+}
+
+func TestBotAPIGetUserProfilePhotosEnforcesProfilePhotoPrivacy(t *testing.T) {
+	ctx := context.Background()
+	userStore := memory.NewUserStore()
+	target, err := userStore.Create(ctx, domain.User{AccessHash: 33, Phone: "15550003103", FirstName: "Private"})
+	if err != nil {
+		t.Fatalf("create target: %v", err)
+	}
+	files := &fakeFiles{
+		profilePhotos:      []domain.Photo{{ID: 9100000000000000402, AccessHash: 10, DCID: 2}},
+		profilePhotosTotal: 1,
+	}
+	privacy := &fakePhotoPrivacy{allow: false}
+	r := New(Config{}, Deps{
+		Users:   appusers.NewService(userStore),
+		Files:   files,
+		Privacy: privacy,
+	}, zaptest.NewLogger(t), fixedClock{})
+	photos, total, err := r.BotAPIGetUserProfilePhotos(ctx, 1001, target.ID, 0, 10)
+	if err != nil || len(photos) != 0 || total != 0 {
+		t.Fatalf("hidden profile photos=%+v total=%d err=%v, want empty", photos, total, err)
+	}
+	if privacy.calls != 1 {
+		t.Fatalf("privacy checks = %d, want 1", privacy.calls)
+	}
+	if files.lastProfileCalls != 0 {
+		t.Fatalf("hidden profile hit files %d times, want 0", files.lastProfileCalls)
+	}
+
+	// Missing privacy wiring must fail closed rather than expose the album.
+	rNoPrivacy := New(Config{}, Deps{
+		Users: appusers.NewService(userStore),
+		Files: files,
+	}, zaptest.NewLogger(t), fixedClock{})
+	photos, total, err = rNoPrivacy.BotAPIGetUserProfilePhotos(ctx, 1001, target.ID, 0, 10)
+	if err != nil || len(photos) != 0 || total != 0 {
+		t.Fatalf("missing privacy photos=%+v total=%d err=%v, want empty", photos, total, err)
+	}
+	if files.lastProfileCalls != 0 {
+		t.Fatalf("missing privacy hit files %d times, want 0", files.lastProfileCalls)
 	}
 }
 

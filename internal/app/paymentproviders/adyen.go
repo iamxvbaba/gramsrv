@@ -12,9 +12,10 @@ import (
 	"strings"
 )
 
-// Adyen is a global acquirer. Pay by Link creates a hosted payment page and the
-// AUTHORISATION webhook reports the outcome, authenticated with an HMAC-SHA256
-// signature over a fixed subset of the notification fields.
+// Adyen is a global acquirer. Pay by Link creates a hosted payment page;
+// AUTHORISATION reports the reservation outcome and CAPTURE reports settlement,
+// authenticated with an HMAC-SHA256 signature over a fixed subset of the
+// notification fields.
 type Adyen struct {
 	apiKey          string
 	merchantAccount string
@@ -102,8 +103,8 @@ func (p *Adyen) Create(ctx context.Context, req ChargeRequest) (Charge, error) {
 	if parsed.ID == "" || parsed.URL == "" {
 		return Charge{}, fmt.Errorf("adyen: incomplete response: %s", snippet(raw))
 	}
-	// The AUTHORISATION webhook echoes our reference as merchantReference, so it
-	// is the id the service matches on.
+	// Adyen webhooks echo our reference as merchantReference, so it is the id
+	// the service matches on.
 	return Charge{ProviderPaymentID: req.Token, PayURL: parsed.URL}, nil
 }
 

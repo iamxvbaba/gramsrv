@@ -693,7 +693,7 @@ func (r *Router) onBotsGetBotMenuButton(ctx context.Context, userid tg.InputUser
 	} else if svc, ok := r.deps.Bots.(botMenuButtonForUserService); ok {
 		button, err = svc.GetBotMenuButtonForUser(ctx, botID, targetUserID)
 	} else {
-		button, err = r.deps.Bots.GetBotMenuButton(ctx, botID)
+		err = domain.ErrBotMenuButtonInvalid
 	}
 	if err != nil {
 		return nil, setBotMenuButtonErr(err)

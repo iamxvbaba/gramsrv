@@ -164,6 +164,21 @@ func (r *Router) BotAPIGetUserProfilePhotos(ctx context.Context, botID, userID i
 	if target.Deleted {
 		return []domain.Photo{}, 0, nil
 	}
+	if target.ID != botID {
+		if r.deps.Privacy == nil {
+			// Fail closed when privacy evaluation is not wired, mirroring
+			// photos.getUserPhotos: a bot must not bypass hidden profile photos
+			// because the dependency is missing.
+			return []domain.Photo{}, 0, nil
+		}
+		allowed, err := r.deps.Privacy.CanSee(ctx, target.ID, botID, domain.PrivacyKeyProfilePhoto)
+		if err != nil {
+			return nil, 0, err
+		}
+		if !allowed {
+			return []domain.Photo{}, 0, nil
+		}
+	}
 	photos, total, err := r.deps.Files.GetProfilePhotos(ctx, domain.PeerTypeUser, userID, offset, limit, 0)
 	if err != nil {
 		return nil, 0, err

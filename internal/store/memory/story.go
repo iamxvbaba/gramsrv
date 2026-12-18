@@ -1145,7 +1145,7 @@ func (s *StoryStore) ListStoryAlbumsAt(_ context.Context, viewerUserID int64, ow
 			visibleIDs = append(visibleIDs, storyID)
 		}
 		cloned.StoryIDs = visibleIDs
-		s.populateStoryAlbumIconLocked(&cloned)
+		s.populateStoryAlbumIconLocked(&cloned, now)
 		out = append(out, cloned)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -1225,6 +1225,10 @@ func (s *StoryStore) CreateStoryAlbum(_ context.Context, req domain.StoryAlbumCr
 	if count >= domain.MaxStoryAlbums || nextID > domain.MaxStoryID {
 		return domain.StoryAlbum{}, domain.ErrStoryIDInvalid
 	}
+	now := req.Now
+	if now <= 0 {
+		now = int(time.Now().Unix())
+	}
 	seen := make(map[int]struct{}, len(req.Stories))
 	for _, storyID := range req.Stories {
 		if _, duplicate := seen[storyID]; duplicate {
@@ -1232,7 +1236,7 @@ func (s *StoryStore) CreateStoryAlbum(_ context.Context, req domain.StoryAlbumCr
 		}
 		seen[storyID] = struct{}{}
 		story, ok := s.stories[keyForStory(req.Owner, storyID)]
-		if !ok || story.Deleted {
+		if !ok || !story.Active(now) {
 			return domain.StoryAlbum{}, domain.ErrStoryNotFound
 		}
 	}
@@ -1248,7 +1252,7 @@ func (s *StoryStore) CreateStoryAlbum(_ context.Context, req domain.StoryAlbumCr
 		s.addAlbumIDToStoryLocked(req.Owner, storyID, album.ID)
 	}
 	out := cloneStoryAlbum(album)
-	s.populateStoryAlbumIconLocked(&out)
+	s.populateStoryAlbumIconLocked(&out, now)
 	return out, nil
 }
 
@@ -1283,10 +1287,14 @@ func (s *StoryStore) UpdateStoryAlbum(_ context.Context, req domain.StoryAlbumUp
 		}
 		updated.StoryIDs = kept
 	}
+	now := req.Now
+	if now <= 0 {
+		now = int(time.Now().Unix())
+	}
 	added := make([]int, 0, len(req.AddStories))
 	for _, storyID := range req.AddStories {
 		story, found := s.stories[keyForStory(req.Owner, storyID)]
-		if !found || story.Deleted {
+		if !found || !story.Active(now) {
 			return domain.StoryAlbum{}, domain.ErrStoryNotFound
 		}
 		if !intSliceContains(updated.StoryIDs, storyID) {
@@ -1327,7 +1335,7 @@ func (s *StoryStore) UpdateStoryAlbum(_ context.Context, req domain.StoryAlbumUp
 	}
 	s.albums[key] = updated
 	out := cloneStoryAlbum(updated)
-	s.populateStoryAlbumIconLocked(&out)
+	s.populateStoryAlbumIconLocked(&out, now)
 	return out, nil
 }
 
@@ -1489,16 +1497,20 @@ func (s *StoryStore) removeAlbumIDFromStoryLocked(owner domain.Peer, storyID, al
 	}
 }
 
-func (s *StoryStore) populateStoryAlbumIconLocked(album *domain.StoryAlbum) {
+func (s *StoryStore) populateStoryAlbumIconLocked(album *domain.StoryAlbum, now int) {
 	if album == nil {
 		return
 	}
+	activeIDs := make([]int, 0, len(album.StoryIDs))
+	album.IconPhoto = nil
+	album.IconVideo = nil
 	for _, storyID := range album.StoryIDs {
 		story, ok := s.stories[keyForStory(album.Owner, storyID)]
-		if !ok || story.Deleted {
+		if !ok || !story.Active(now) {
 			continue
 		}
-		if story.Media != nil {
+		activeIDs = append(activeIDs, storyID)
+		if album.IconPhoto == nil && album.IconVideo == nil && story.Media != nil {
 			switch story.Media.Kind {
 			case domain.MessageMediaKindPhoto:
 				if story.Media.Photo != nil {
@@ -1511,8 +1523,8 @@ func (s *StoryStore) populateStoryAlbumIconLocked(album *domain.StoryAlbum) {
 				}
 			}
 		}
-		return
 	}
+	album.StoryIDs = activeIDs
 }
 
 func storyDocumentIsVideo(doc domain.Document) bool {

@@ -23,6 +23,7 @@ type orphanTestStore struct {
 	updated   map[string]int
 	blocks    map[int64]int64
 	orphaned  []int64
+	ignored   []int64
 	credits   []int64
 }
 
@@ -90,6 +91,17 @@ func (s *orphanTestStore) OrphanDonationDeposit(_ context.Context, depositID int
 	}
 	for i := range s.confirmed {
 		if s.confirmed[i].ID == depositID {
+			s.confirmed = append(s.confirmed[:i], s.confirmed[i+1:]...)
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *orphanTestStore) IgnoreDonationDeposit(_ context.Context, depositID int64) (bool, error) {
+	for i := range s.confirmed {
+		if s.confirmed[i].ID == depositID {
+			s.ignored = append(s.ignored, depositID)
 			s.confirmed = append(s.confirmed[:i], s.confirmed[i+1:]...)
 			return true, nil
 		}

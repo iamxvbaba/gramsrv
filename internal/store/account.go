@@ -40,6 +40,18 @@ type AccountSettingsStore interface {
 	SaveAccountSettings(ctx context.Context, userID int64, settings domain.AccountSettings) error
 }
 
+// AccountSettingsMutator is an optional AccountSettingsStore capability that
+// performs an atomic read-modify-write of one user's singleton settings under
+// a store-level lock/transaction so concurrent updates cannot overwrite each
+// other.
+type AccountSettingsMutator interface {
+	MutateAccountSettings(
+		ctx context.Context,
+		userID int64,
+		mutate func(domain.AccountSettings) (domain.AccountSettings, bool, error),
+	) (domain.AccountSettings, bool, error)
+}
+
 // AccountSettingsBatchStore is the cold-load boundary for the per-user account
 // settings read model. Production stores implement it so a 100-user
 // users.getRequirementsToContact request never becomes 100 SQL queries.

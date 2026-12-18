@@ -23,9 +23,10 @@ var (
 
 // DonationDepositStatus is the deposit's lifecycle: pending (seen, not yet
 // at the required confirmation depth) -> confirmed (depth reached, about to
-// be priced and credited) -> credited (Stars granted; terminal) or orphaned
+// be priced and credited) -> credited (Stars granted; terminal), orphaned
 // (the block it was in was reorganized out of the canonical chain before
-// reaching depth; terminal, never credited).
+// reaching depth; terminal, never credited), or ignored (permanently
+// uncreditable, for example a tiny amount that prices to zero Stars; terminal).
 type DonationDepositStatus string
 
 const (
@@ -33,6 +34,7 @@ const (
 	DonationDepositConfirmed DonationDepositStatus = "confirmed"
 	DonationDepositCredited  DonationDepositStatus = "credited"
 	DonationDepositOrphaned  DonationDepositStatus = "orphaned"
+	DonationDepositIgnored   DonationDepositStatus = "ignored"
 )
 
 // DonationChain is one configured EVM-compatible network. Disabled chains

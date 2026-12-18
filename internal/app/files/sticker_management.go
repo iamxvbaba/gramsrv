@@ -19,11 +19,25 @@ func (s *Service) AddStickerToSet(ctx context.Context, actorUserID int64, ref do
 	if err != nil {
 		return domain.StickerSet{}, nil, err
 	}
+	sourceDocID := doc.ID
 	doc, err = s.materialDocumentForStickerSet(ctx, doc, set.ID)
 	if err != nil {
 		return domain.StickerSet{}, nil, err
 	}
+	clonedID := int64(0)
+	if doc.ID != sourceDocID {
+		clonedID = doc.ID
+	}
+	committed := false
+	if clonedID != 0 {
+		defer func() {
+			if !committed {
+				s.rollbackClonedStickerDocument(ctx, clonedID)
+			}
+		}()
+	}
 	if containsInt64(set.DocumentIDs, doc.ID) {
+		committed = true
 		return set, docs, nil
 	}
 	emoji := strings.TrimSpace(item.Emoji)
@@ -47,7 +61,12 @@ func (s *Service) AddStickerToSet(ctx context.Context, actorUserID int64, ref do
 	}
 	set.Hash = stickerSetHash(set)
 	docs = append(docs, doc)
-	return s.persistStickerSetMutation(ctx, set, docs, []domain.Document{doc})
+	updated, ordered, err := s.persistStickerSetMutation(ctx, set, docs, []domain.Document{doc})
+	if err != nil {
+		return domain.StickerSet{}, nil, err
+	}
+	committed = true
+	return updated, ordered, nil
 }
 
 func (s *Service) RemoveStickerFromSet(ctx context.Context, actorUserID int64, documentID int64, accessHash int64) (domain.StickerSet, []domain.Document, error) {
@@ -527,9 +546,22 @@ func (s *Service) ReplaceSticker(ctx context.Context, actorUserID int64, documen
 	if newDoc.ID == documentID || containsInt64(set.DocumentIDs, newDoc.ID) {
 		return domain.StickerSet{}, nil, domain.ErrStickerSetFileInvalid
 	}
+	sourceDocID := newDoc.ID
 	newDoc, err = s.materialDocumentForStickerSet(ctx, newDoc, set.ID)
 	if err != nil {
 		return domain.StickerSet{}, nil, err
+	}
+	clonedID := int64(0)
+	if newDoc.ID != sourceDocID {
+		clonedID = newDoc.ID
+	}
+	committed := false
+	if clonedID != 0 {
+		defer func() {
+			if !committed {
+				s.rollbackClonedStickerDocument(ctx, clonedID)
+			}
+		}()
 	}
 	if containsInt64(set.DocumentIDs, newDoc.ID) {
 		return domain.StickerSet{}, nil, domain.ErrStickerSetFileInvalid
@@ -559,7 +591,12 @@ func (s *Service) ReplaceSticker(ctx context.Context, actorUserID int64, documen
 	if set.Hash == oldHash {
 		set.Hash = oldHash + 1
 	}
-	return s.persistStickerSetMutation(ctx, set, docs, []domain.Document{oldDoc, newDoc})
+	updated, ordered, err := s.persistStickerSetMutation(ctx, set, docs, []domain.Document{oldDoc, newDoc})
+	if err != nil {
+		return domain.StickerSet{}, nil, err
+	}
+	committed = true
+	return updated, ordered, nil
 }
 
 // SetStickerSetThumb updates or clears the thumbnail of an owned sticker set.

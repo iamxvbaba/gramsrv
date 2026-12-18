@@ -2072,8 +2072,8 @@ func TestStoryStoreAlbumsHiddenAllAndMusic(t *testing.T) {
 	video := &domain.Document{ID: 66, AccessHash: 6, MimeType: "video/mp4", Attributes: []domain.DocumentAttribute{{Kind: domain.DocAttrVideo, W: 100, H: 100, Duration: 10}}}
 	music := &domain.Document{ID: 77, AccessHash: 7, MimeType: "audio/mpeg", Attributes: []domain.DocumentAttribute{{Kind: domain.DocAttrAudio, Title: "Song"}}}
 	for _, story := range []domain.Story{
-		{Owner: owner, ID: 1, Date: 100, ExpireDate: 1000, Public: true, Media: &domain.MessageMedia{Kind: domain.MessageMediaKindPhoto, Photo: photo}},
-		{Owner: owner, ID: 2, Date: 101, ExpireDate: 1000, Public: true, Media: &domain.MessageMedia{Kind: domain.MessageMediaKindDocument, Document: video}, Music: music},
+		{Owner: owner, ID: 1, Date: 100, ExpireDate: 2_000_000_000, Public: true, Media: &domain.MessageMedia{Kind: domain.MessageMediaKindPhoto, Photo: photo}},
+		{Owner: owner, ID: 2, Date: 101, ExpireDate: 2_000_000_000, Public: true, Media: &domain.MessageMedia{Kind: domain.MessageMediaKindDocument, Document: video}, Music: music},
 	} {
 		if _, err := store.UpsertStory(ctx, domain.UpsertStoryRequest{Story: story}); err != nil {
 			t.Fatalf("upsert story %d: %v", story.ID, err)

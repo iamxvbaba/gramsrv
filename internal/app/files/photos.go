@@ -156,6 +156,8 @@ func makeDocumentHashKey(digest []byte, size int64, mimeType string) (documentHa
 	return key, true
 }
 
+const maxDocumentHashFallbackCandidates = 64
+
 func (s *Service) rememberDocumentHash(digest []byte, size int64, mimeType string, docID int64) {
 	key, ok := makeDocumentHashKey(digest, size, mimeType)
 	if !ok || docID == 0 {
@@ -163,16 +165,93 @@ func (s *Service) rememberDocumentHash(digest []byte, size int64, mimeType strin
 	}
 	s.documentHashMu.Lock()
 	if s.documentHashIndex == nil {
-		s.documentHashIndex = make(map[documentHashKey]int64)
+		s.documentHashIndex = make(map[documentHashKey][]int64)
 	}
-	s.documentHashIndex[key] = docID
+	ids := s.documentHashIndex[key]
+	for _, existing := range ids {
+		if existing == docID {
+			s.documentHashMu.Unlock()
+			return
+		}
+	}
+	ids = append(ids, docID)
+	if len(ids) > maxDocumentHashFallbackCandidates {
+		ids = append([]int64(nil), ids[len(ids)-maxDocumentHashFallbackCandidates:]...)
+	}
+	s.documentHashIndex[key] = ids
 	s.documentHashMu.Unlock()
+}
+
+func (s *Service) forgetDocumentHashDocument(docID int64) {
+	if s == nil || docID == 0 {
+		return
+	}
+	s.documentHashMu.Lock()
+	defer s.documentHashMu.Unlock()
+	for key, ids := range s.documentHashIndex {
+		kept := ids[:0]
+		for _, id := range ids {
+			if id != docID {
+				kept = append(kept, id)
+			}
+		}
+		if len(kept) == 0 {
+			delete(s.documentHashIndex, key)
+		} else {
+			s.documentHashIndex[key] = kept
+		}
+	}
+}
+
+func (s *Service) pruneDocumentHashCandidate(key documentHashKey, docID int64) {
+	if s == nil {
+		return
+	}
+	s.documentHashMu.Lock()
+	defer s.documentHashMu.Unlock()
+	ids := s.documentHashIndex[key]
+	kept := ids[:0]
+	for _, id := range ids {
+		if id != docID {
+			kept = append(kept, id)
+		}
+	}
+	if len(kept) == 0 {
+		delete(s.documentHashIndex, key)
+	} else {
+		s.documentHashIndex[key] = kept
+	}
+}
+
+// documentByHashVisibleForStickerLookup limits messages.getDocumentByHash to
+// documents publicly exposed through an existing sticker/custom-emoji set.
+// Private uploaded media must not become downloadable just because its content
+// hash, size and MIME type were guessed.
+func (s *Service) documentByHashVisibleForStickerLookup(ctx context.Context, doc domain.Document) (bool, error) {
+	if !doc.IsStickerLike() {
+		return false, nil
+	}
+	setID, _, ok := doc.StickerSetRef()
+	if !ok || setID == 0 {
+		return false, nil
+	}
+	set, found, err := s.media.GetStickerSetByID(ctx, setID)
+	if err != nil || !found || set.Deleted {
+		return false, err
+	}
+	for _, id := range set.DocumentIDs {
+		if id == doc.ID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // GetDocumentByHash resolves a previously stored document by its content
 // SHA-256, size and MIME type (messages.getDocumentByHash). Production
 // PostgreSQL answers from its indexed blob table; backends without that
-// capability fall back to the documents materialized by this service.
+// capability fall back to the documents materialized by this service. Only
+// documents belonging to a non-deleted sticker/custom-emoji set are returned.
 func (s *Service) GetDocumentByHash(ctx context.Context, digest []byte, size int64, mimeType string) (domain.Document, bool, error) {
 	if s == nil || s.media == nil {
 		return domain.Document{}, false, nil
@@ -184,27 +263,41 @@ func (s *Service) GetDocumentByHash(ctx context.Context, digest []byte, size int
 	if lookup, ok := s.media.(interface {
 		GetDocumentByHash(context.Context, []byte, int64, string) (domain.Document, bool, error)
 	}); ok {
-		return lookup.GetDocumentByHash(ctx, digest, size, mimeType)
+		doc, found, err := lookup.GetDocumentByHash(ctx, digest, size, mimeType)
+		if err != nil || !found {
+			return doc, found, err
+		}
+		visible, err := s.documentByHashVisibleForStickerLookup(ctx, doc)
+		if err != nil {
+			return domain.Document{}, false, err
+		}
+		if !visible {
+			return domain.Document{}, false, nil
+		}
+		return doc, true, nil
 	}
 	s.documentHashMu.RLock()
-	docID := s.documentHashIndex[key]
+	candidates := append([]int64(nil), s.documentHashIndex[key]...)
 	s.documentHashMu.RUnlock()
-	if docID == 0 {
-		return domain.Document{}, false, nil
-	}
-	doc, found, err := s.media.GetDocument(ctx, docID)
-	if err != nil {
-		return domain.Document{}, false, err
-	}
-	if !found {
-		s.documentHashMu.Lock()
-		if s.documentHashIndex[key] == docID {
-			delete(s.documentHashIndex, key)
+	for _, docID := range candidates {
+		doc, found, err := s.media.GetDocument(ctx, docID)
+		if err != nil {
+			return domain.Document{}, false, err
 		}
-		s.documentHashMu.Unlock()
-		return domain.Document{}, false, nil
+		if !found {
+			s.pruneDocumentHashCandidate(key, docID)
+			continue
+		}
+		visible, err := s.documentByHashVisibleForStickerLookup(ctx, doc)
+		if err != nil {
+			return domain.Document{}, false, err
+		}
+		if !visible {
+			continue
+		}
+		return doc, true, nil
 	}
-	return doc, true, nil
+	return domain.Document{}, false, nil
 }
 
 // mediaDocumentDiscarder is the optional MediaStore capability used to remove a
@@ -230,6 +323,7 @@ func (s *Service) DiscardUploadedDocument(ctx context.Context, file domain.Uploa
 	if err != nil {
 		return err
 	}
+	s.forgetDocumentHashDocument(docID)
 	maintenance, ok := s.blobs.(BlobMaintenanceBackend)
 	if !ok || len(blobs) == 0 {
 		return nil

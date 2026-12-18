@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
+
+	"go.uber.org/zap"
 
 	"telesrv/internal/domain"
 )
@@ -34,6 +37,36 @@ func (s *Service) materialDocumentForStickerSet(ctx context.Context, doc domain.
 		return s.cloneStickerSetDocument(ctx, doc)
 	}
 	return doc, nil
+}
+
+type clonedDocumentBlobDeleter interface {
+	DeleteDocumentFileBlobs(ctx context.Context, docID int64) ([]string, error)
+}
+
+// rollbackClonedStickerDocument removes the file_blobs rows (and cache
+// entries) written while cloning a sticker document before a later validation
+// or persistence step rejected the request.
+func (s *Service) rollbackClonedStickerDocument(ctx context.Context, docID int64) {
+	if s == nil || s.media == nil || docID <= 0 {
+		return
+	}
+	deleter, ok := s.media.(clonedDocumentBlobDeleter)
+	if !ok {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	keys, err := deleter.DeleteDocumentFileBlobs(cleanupCtx, docID)
+	if err != nil {
+		if s.log != nil {
+			s.log.Warn("rollback cloned sticker document blobs failed",
+				zap.Int64("document_id", docID), zap.Error(err))
+		}
+		return
+	}
+	for _, key := range keys {
+		s.blobCache.delete(key)
+	}
 }
 
 func (s *Service) cloneStickerSetDocument(ctx context.Context, source domain.Document) (domain.Document, error) {

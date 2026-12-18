@@ -211,6 +211,41 @@ func (s *PasswordStore) SaveAccountSettings(_ context.Context, userID int64, set
 	return nil
 }
 
+func (s *PasswordStore) MutateAccountSettings(
+	_ context.Context,
+	userID int64,
+	mutate func(domain.AccountSettings) (domain.AccountSettings, bool, error),
+) (domain.AccountSettings, bool, error) {
+	if userID <= 0 || mutate == nil {
+		return domain.AccountSettings{}, false, domain.ErrAccountSettingsInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, ok := s.accountSettings[userID]
+	if !ok {
+		current = domain.DefaultAccountSettings()
+	} else {
+		current = cloneAccountSettings(current)
+	}
+	current = domain.NormalizeAccountSettings(current)
+	next, changed, err := mutate(current)
+	if err != nil {
+		return domain.AccountSettings{}, false, err
+	}
+	next = domain.NormalizeAccountSettings(next)
+	if changed {
+		encoded, err := json.Marshal(next.AutoSave)
+		if err != nil {
+			return domain.AccountSettings{}, false, err
+		}
+		if len(encoded) > domain.MaxAutoSaveJSONBytes {
+			return domain.AccountSettings{}, false, domain.ErrAutoSaveLimit
+		}
+		s.accountSettings[userID] = cloneAccountSettings(next)
+	}
+	return cloneAccountSettings(next), changed, nil
+}
+
 type notifySettingsKey struct {
 	owner    int64
 	kind     domain.NotifyScopeKind

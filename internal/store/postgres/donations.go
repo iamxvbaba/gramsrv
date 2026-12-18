@@ -380,6 +380,22 @@ WHERE id = $1 AND status IN ('pending', 'confirmed')`, depositID)
 	return result.RowsAffected() > 0, nil
 }
 
+// IgnoreDonationDeposit marks a confirmed deposit that can never be priced or
+// credited as ignored. The WHERE guard keeps credited/orphaned rows immutable
+// and makes the transition idempotent.
+func (s *DonationStore) IgnoreDonationDeposit(ctx context.Context, depositID int64) (bool, error) {
+	if depositID <= 0 {
+		return false, domain.ErrDonationDepositInvalid
+	}
+	result, err := s.db.Exec(ctx, `
+UPDATE donation_deposits SET status = 'ignored'
+WHERE id = $1 AND status = 'confirmed'`, depositID)
+	if err != nil {
+		return false, fmt.Errorf("ignore donation deposit: %w", err)
+	}
+	return result.RowsAffected() > 0, nil
+}
+
 // CreditDonationDeposit is the only place a deposit's stars_credited is ever
 // written, guarded by the WHERE status='confirmed' below: a deposit already
 // credited (or somehow orphaned) matches zero rows, so a duplicate watcher

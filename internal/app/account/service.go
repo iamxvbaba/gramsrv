@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"telesrv/internal/domain"
@@ -39,6 +40,7 @@ type Service struct {
 	passwords   store.PasswordStore
 	reactions   store.AccountReactionSettingsStore
 	settings    store.AccountSettingsStore
+	settingsMu  sync.Mutex
 	notify      store.NotifySettingsStore
 	stickers    store.StickerCollectionStore
 	stickerSets store.UserStickerSetStore
@@ -1322,143 +1324,162 @@ func (s *Service) GetAccountSettingsBatch(ctx context.Context, userIDs []int64) 
 	return out, nil
 }
 
-// SetGlobalPrivacy persists the account's global privacy switches and returns the merged complete settings.
-func (s *Service) SetGlobalPrivacy(ctx context.Context, userID int64, privacy domain.GlobalPrivacy) (domain.AccountSettings, error) {
-	settings, err := s.GetAccountSettings(ctx, userID)
+// mutateAccountSettings serializes a read-modify-write of one user's account
+// settings. Stores with AccountSettingsMutator (PostgreSQL and memory) run the
+// mutation under a cross-instance lock; lightweight stores fall back to a
+// per-service mutex around load/save.
+func (s *Service) mutateAccountSettings(ctx context.Context, userID int64, mutate func(domain.AccountSettings) (domain.AccountSettings, error)) (domain.AccountSettings, error) {
+	if s == nil || s.settings == nil || userID == 0 {
+		settings, err := mutate(domain.DefaultAccountSettings())
+		if err != nil {
+			return domain.AccountSettings{}, err
+		}
+		return domain.NormalizeAccountSettings(settings), nil
+	}
+	if mutator, ok := s.settings.(store.AccountSettingsMutator); ok {
+		out, _, err := mutator.MutateAccountSettings(ctx, userID, func(current domain.AccountSettings) (domain.AccountSettings, bool, error) {
+			next, err := mutate(domain.NormalizeAccountSettings(current))
+			if err != nil {
+				return domain.AccountSettings{}, false, err
+			}
+			return domain.NormalizeAccountSettings(next), true, nil
+		})
+		if err != nil {
+			return domain.AccountSettings{}, err
+		}
+		return domain.NormalizeAccountSettings(out), nil
+	}
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	current, err := s.GetAccountSettings(ctx, userID)
 	if err != nil {
 		return domain.AccountSettings{}, err
 	}
+	next, err := mutate(current)
+	if err != nil {
+		return domain.AccountSettings{}, err
+	}
+	return s.saveAccountSettings(ctx, userID, next)
+}
+
+// SetGlobalPrivacy persists the account's global privacy switches and returns the merged complete settings.
+func (s *Service) SetGlobalPrivacy(ctx context.Context, userID int64, privacy domain.GlobalPrivacy) (domain.AccountSettings, error) {
 	if privacy.NoncontactPeersPaidStars < 0 {
 		privacy.NoncontactPeersPaidStars = 0
 	}
-	settings.GlobalPrivacy = privacy
-	return s.saveAccountSettings(ctx, userID, settings)
+	return s.mutateAccountSettings(ctx, userID, func(settings domain.AccountSettings) (domain.AccountSettings, error) {
+		settings.GlobalPrivacy = privacy
+		return settings, nil
+	})
 }
 
 // SetAccountTTL persists the account self-destruct period (clamped >0).
 func (s *Service) SetAccountTTL(ctx context.Context, userID int64, days int) (domain.AccountSettings, error) {
-	settings, err := s.GetAccountSettings(ctx, userID)
-	if err != nil {
-		return domain.AccountSettings{}, err
-	}
-	settings.AccountTTLDays = days
-	settings.AccountTTLDays = settings.NormalizedTTLDays()
-	return s.saveAccountSettings(ctx, userID, settings)
+	return s.mutateAccountSettings(ctx, userID, func(settings domain.AccountSettings) (domain.AccountSettings, error) {
+		settings.AccountTTLDays = days
+		settings.AccountTTLDays = settings.NormalizedTTLDays()
+		return settings, nil
+	})
 }
 
 // SetSensitiveContent persists the sensitive-content viewing switch.
 func (s *Service) SetSensitiveContent(ctx context.Context, userID int64, enabled bool) (domain.AccountSettings, error) {
-	settings, err := s.GetAccountSettings(ctx, userID)
-	if err != nil {
-		return domain.AccountSettings{}, err
-	}
-	settings.SensitiveContentEnabled = enabled
-	return s.saveAccountSettings(ctx, userID, settings)
+	return s.mutateAccountSettings(ctx, userID, func(settings domain.AccountSettings) (domain.AccountSettings, error) {
+		settings.SensitiveContentEnabled = enabled
+		return settings, nil
+	})
 }
 
 // SetContactSignUpSilent persists "whether to silently notify on contact sign-up".
 func (s *Service) SetContactSignUpSilent(ctx context.Context, userID int64, silent bool) (domain.AccountSettings, error) {
-	settings, err := s.GetAccountSettings(ctx, userID)
-	if err != nil {
-		return domain.AccountSettings{}, err
-	}
-	settings.ContactSignUpSilent = silent
-	return s.saveAccountSettings(ctx, userID, settings)
+	return s.mutateAccountSettings(ctx, userID, func(settings domain.AccountSettings) (domain.AccountSettings, error) {
+		settings.ContactSignUpSilent = silent
+		return settings, nil
+	})
 }
 
 // SaveAutoDownloadSettings persists one or more auto-download presets. low/high
 // select the non-default presets; when neither flag is set the medium preset is
 // updated (matching the TL flags semantics).
 func (s *Service) SaveAutoDownloadSettings(ctx context.Context, userID int64, low, high bool, preset domain.AutoDownloadPreset) (domain.AccountSettings, error) {
-	settings, err := s.GetAccountSettings(ctx, userID)
-	if err != nil {
-		return domain.AccountSettings{}, err
-	}
-	switch {
-	case low && high:
-		settings.AutoDownload.Low = preset
-		settings.AutoDownload.High = preset
-	case low:
-		settings.AutoDownload.Low = preset
-	case high:
-		settings.AutoDownload.High = preset
-	default:
-		settings.AutoDownload.Medium = preset
-	}
-	return s.saveAccountSettings(ctx, userID, settings)
+	return s.mutateAccountSettings(ctx, userID, func(settings domain.AccountSettings) (domain.AccountSettings, error) {
+		switch {
+		case low && high:
+			settings.AutoDownload.Low = preset
+			settings.AutoDownload.High = preset
+		case low:
+			settings.AutoDownload.Low = preset
+		case high:
+			settings.AutoDownload.High = preset
+		default:
+			settings.AutoDownload.Medium = preset
+		}
+		return settings, nil
+	})
 }
 
 // SaveAutoSaveSettings persists media autosave defaults for the selected
 // scopes and/or one peer-specific exception. Selecting no scope and no peer is
 // a no-op that still returns the current settings.
 func (s *Service) SaveAutoSaveSettings(ctx context.Context, userID int64, users, chats, broadcasts bool, peer *domain.Peer, settings domain.AutoSaveSettings) (domain.AccountSettings, error) {
-	account, err := s.GetAccountSettings(ctx, userID)
-	if err != nil {
-		return domain.AccountSettings{}, err
-	}
 	settings = settings.Normalize()
-	if users {
-		account.AutoSave.Users = settings
-	}
-	if chats {
-		account.AutoSave.Chats = settings
-	}
-	if broadcasts {
-		account.AutoSave.Broadcasts = settings
-	}
-	if peer != nil {
-		if peer.ID <= 0 || (peer.Type != domain.PeerTypeUser && peer.Type != domain.PeerTypeChannel) {
-			return domain.AccountSettings{}, domain.ErrAutoSavePeerInvalid
+	return s.mutateAccountSettings(ctx, userID, func(account domain.AccountSettings) (domain.AccountSettings, error) {
+		if users {
+			account.AutoSave.Users = settings
 		}
-		replaced := false
-		for i := range account.AutoSave.Exceptions {
-			if account.AutoSave.Exceptions[i].Peer == *peer {
-				account.AutoSave.Exceptions[i].Settings = settings
-				replaced = true
-				break
+		if chats {
+			account.AutoSave.Chats = settings
+		}
+		if broadcasts {
+			account.AutoSave.Broadcasts = settings
+		}
+		if peer != nil {
+			if peer.ID <= 0 || (peer.Type != domain.PeerTypeUser && peer.Type != domain.PeerTypeChannel) {
+				return domain.AccountSettings{}, domain.ErrAutoSavePeerInvalid
+			}
+			replaced := false
+			for i := range account.AutoSave.Exceptions {
+				if account.AutoSave.Exceptions[i].Peer == *peer {
+					account.AutoSave.Exceptions[i].Settings = settings
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				account.AutoSave = domain.NormalizeAutoSaveSettings(account.AutoSave)
+				if len(account.AutoSave.Exceptions) >= domain.MaxAutoSaveExceptions {
+					return domain.AccountSettings{}, domain.ErrAutoSaveLimit
+				}
+				account.AutoSave.Exceptions = append(account.AutoSave.Exceptions, domain.AutoSaveException{Peer: *peer, Settings: settings})
 			}
 		}
-		if !replaced {
-			account.AutoSave = domain.NormalizeAutoSaveSettings(account.AutoSave)
-			if len(account.AutoSave.Exceptions) >= domain.MaxAutoSaveExceptions {
-				return domain.AccountSettings{}, domain.ErrAutoSaveLimit
-			}
-			account.AutoSave.Exceptions = append(account.AutoSave.Exceptions, domain.AutoSaveException{Peer: *peer, Settings: settings})
+		account.AutoSave = domain.NormalizeAutoSaveSettings(account.AutoSave)
+		if len(account.AutoSave.Exceptions) > domain.MaxAutoSaveExceptions {
+			return domain.AccountSettings{}, domain.ErrAutoSaveLimit
 		}
-	}
-	account.AutoSave = domain.NormalizeAutoSaveSettings(account.AutoSave)
-	if len(account.AutoSave.Exceptions) > domain.MaxAutoSaveExceptions {
-		return domain.AccountSettings{}, domain.ErrAutoSaveLimit
-	}
-	return s.saveAccountSettings(ctx, userID, account)
+		return account, nil
+	})
 }
 
 // DeleteAutoSaveExceptions clears every peer-specific autosave exception while
 // keeping the default scope settings.
 func (s *Service) DeleteAutoSaveExceptions(ctx context.Context, userID int64) (domain.AccountSettings, error) {
-	account, err := s.GetAccountSettings(ctx, userID)
-	if err != nil {
-		return domain.AccountSettings{}, err
-	}
-	account.AutoSave.Exceptions = nil
-	return s.saveAccountSettings(ctx, userID, account)
+	return s.mutateAccountSettings(ctx, userID, func(account domain.AccountSettings) (domain.AccountSettings, error) {
+		account.AutoSave.Exceptions = nil
+		return account, nil
+	})
 }
 
 // SetAuthorizationTTL persists the current-session authorization TTL in days.
 func (s *Service) SetAuthorizationTTL(ctx context.Context, userID int64, days int) (domain.AccountSettings, error) {
-	settings, err := s.GetAccountSettings(ctx, userID)
-	if err != nil {
-		return domain.AccountSettings{}, err
-	}
-	settings.AuthorizationTTLDays = days
-	return s.saveAccountSettings(ctx, userID, settings)
+	return s.mutateAccountSettings(ctx, userID, func(settings domain.AccountSettings) (domain.AccountSettings, error) {
+		settings.AuthorizationTTLDays = days
+		return settings, nil
+	})
 }
 
 func (s *Service) saveAccountSettings(ctx context.Context, userID int64, settings domain.AccountSettings) (domain.AccountSettings, error) {
-	settings.AccountTTLDays = settings.NormalizedTTLDays()
-	if settings.GlobalPrivacy.NoncontactPeersPaidStars < 0 {
-		settings.GlobalPrivacy.NoncontactPeersPaidStars = 0
-	}
+	settings = domain.NormalizeAccountSettings(settings)
 	if s == nil || s.settings == nil || userID == 0 {
 		return settings, nil
 	}

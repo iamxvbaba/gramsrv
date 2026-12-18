@@ -588,6 +588,9 @@ type StoryAlbumCreateRequest struct {
 	Owner   Peer
 	Title   string
 	Stories []int
+	// Now is the owner-clock Unix timestamp used to reject expired stories;
+	// zero falls back to the store's wall clock.
+	Now int
 }
 
 // StoryAlbumUpdateRequest applies a partial story album mutation.
@@ -600,6 +603,9 @@ type StoryAlbumUpdateRequest struct {
 	AddStories    []int
 	Order         []int
 	UpdateOrder   bool
+	// Now is the owner-clock Unix timestamp used to reject expired stories;
+	// zero falls back to the store's wall clock.
+	Now int
 }
 
 // StoryEditResult describes a story edit and its previous visible facts.

@@ -69,3 +69,36 @@ func TestRefreshConfirmationsDefersWithMissingTokenOrAddress(t *testing.T) {
 		t.Fatalf("missing address orphaned=%v updated=%v, want skipped", noAddress.orphaned, noAddress.updated)
 	}
 }
+
+func TestRefreshConfirmationsIgnoresZeroStarDepositOnce(t *testing.T) {
+	address := common.HexToAddress("0x3333333333333333333333333333333333333333")
+	tx := types.NewTx(&types.LegacyTx{To: &address, Value: big.NewInt(1)})
+	header := &types.Header{Number: big.NewInt(10)}
+	chainReader := verificationChain{
+		tx:     tx,
+		header: header,
+		receipt: &types.Receipt{
+			Status: types.ReceiptStatusSuccessful, TxHash: tx.Hash(), BlockNumber: big.NewInt(10), BlockHash: header.Hash(),
+		},
+	}
+	chain := domain.DonationChain{Key: "test", NativeDecimals: 18, ConfirmationsRequired: 3, ManualUSDRateMicros: 1_000_000}
+	store := &orphanTestStore{
+		address: domain.DonationAddress{UserID: 7, Address: address.Hex()},
+		confirmed: []domain.DonationDeposit{{
+			ID: 9, UserID: 7, ChainKey: "test", TxHash: tx.Hash().Hex(), LogIndex: -1, BlockNumber: 10,
+			AmountRaw: "1", Status: domain.DonationDepositConfirmed,
+		}},
+	}
+	svc := &Service{store: store}
+	for pass := 0; pass < 3; pass++ {
+		if err := svc.refreshConfirmationsAndCredit(context.Background(), chainReader, chain, 12, zaptest.NewLogger(t)); err != nil {
+			t.Fatalf("zero-star pass %d: %v", pass, err)
+		}
+	}
+	if len(store.ignored) != 1 || store.ignored[0] != 9 {
+		t.Fatalf("ignored deposits = %v, want once for deposit 9", store.ignored)
+	}
+	if len(store.confirmed) != 0 || len(store.credits) != 0 {
+		t.Fatalf("confirmed=%v credits=%v, want deposit removed and never credited", store.confirmed, store.credits)
+	}
+}

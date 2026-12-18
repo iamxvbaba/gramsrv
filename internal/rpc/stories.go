@@ -981,6 +981,7 @@ func (r *Router) onStoriesCreateAlbum(ctx context.Context, req *tg.StoriesCreate
 		Owner:   peer,
 		Title:   req.Title,
 		Stories: append([]int(nil), req.Stories...),
+		Now:     int(r.clock.Now().Unix()),
 	})
 	if err != nil {
 		return nil, storyErr(err)
@@ -1003,6 +1004,7 @@ func (r *Router) onStoriesUpdateAlbum(ctx context.Context, req *tg.StoriesUpdate
 	update := domain.StoryAlbumUpdateRequest{
 		Owner: peer,
 		ID:    req.AlbumID,
+		Now:   int(r.clock.Now().Unix()),
 	}
 	if title, ok := req.GetTitle(); ok {
 		update.UpdateTitle = true

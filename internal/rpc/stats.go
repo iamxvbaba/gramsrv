@@ -434,8 +434,11 @@ func (r *Router) onStatsGetStoryPublicForwards(ctx context.Context, req *tg.Stat
 	if req.ID <= 0 || req.ID > domain.MaxStoryID {
 		return nil, storyIDInvalidErr()
 	}
-	if req.Limit < 0 || req.Limit > maxStatsPublicForwardsLimit || len(req.Offset) > maxStatsOffsetLength {
+	if req.Limit < 0 || req.Limit > maxStatsPublicForwardsLimit {
 		return nil, limitInvalidErr()
+	}
+	if len(req.Offset) > maxStatsOffsetLength {
+		return nil, tgerr400("OFFSET_INVALID")
 	}
 	if err := domain.ValidateStoryInteractionOffset(req.Offset, false); err != nil {
 		return nil, storyErr(err)

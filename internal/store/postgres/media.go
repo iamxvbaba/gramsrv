@@ -507,28 +507,90 @@ func (s *MediaStore) GetDocument(ctx context.Context, id int64) (domain.Document
 
 // GetDocumentByHash resolves a document by its content digest/size/mime as
 // required by messages.getDocumentByHash. Document blobs are indexed under the
-// exact location key doc:<id>.
+// exact location key doc:<id>. Only existing documents that belong to a
+// non-deleted public sticker/custom-emoji set are returned, and orphaned blob
+// rows (whose documents row is gone) are skipped rather than hiding a later
+// valid candidate with the same content.
 func (s *MediaStore) GetDocumentByHash(ctx context.Context, digest []byte, size int64, mimeType string) (domain.Document, bool, error) {
 	if len(digest) != sha256.Size || size <= 0 || mimeType == "" {
 		return domain.Document{}, false, nil
 	}
-	var docID int64
-	err := s.db.QueryRow(ctx, `
-SELECT substring(location_key FROM 5)::bigint
-FROM file_blobs
-WHERE sha256 = $1
-  AND size = $2
-  AND mime_type = $3
-  AND location_key ~ '^doc:[0-9]+$'
-ORDER BY location_key
-LIMIT 1`, digest, size, mimeType).Scan(&docID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.Document{}, false, nil
-	}
+	rows, err := s.db.Query(ctx, `
+SELECT d.id
+FROM file_blobs b
+JOIN documents d ON d.id = substring(b.location_key FROM 5)::bigint
+WHERE b.sha256 = $1
+  AND b.size = $2
+  AND b.mime_type = $3
+  AND b.location_key ~ '^doc:[0-9]+$'
+  AND EXISTS (
+    SELECT 1
+    FROM jsonb_array_elements(d.attributes) AS attr
+    JOIN sticker_sets s
+      ON s.id = CASE WHEN (attr->>'sticker_set_id') ~ '^[0-9]+$'
+                     THEN (attr->>'sticker_set_id')::bigint ELSE 0 END
+    WHERE attr->>'kind' IN ('sticker', 'custom_emoji')
+      AND s.deleted = false
+      AND s.document_ids @> jsonb_build_array(d.id)
+  )
+ORDER BY b.location_key`, digest, size, mimeType)
 	if err != nil {
 		return domain.Document{}, false, fmt.Errorf("get document by hash: %w", err)
 	}
-	return s.GetDocument(ctx, docID)
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return domain.Document{}, false, fmt.Errorf("scan document by hash: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return domain.Document{}, false, fmt.Errorf("iterate document by hash: %w", err)
+	}
+	rows.Close()
+	for _, docID := range ids {
+		doc, found, err := s.GetDocument(ctx, docID)
+		if err != nil {
+			return domain.Document{}, false, err
+		}
+		if found {
+			return doc, true, nil
+		}
+	}
+	return domain.Document{}, false, nil
+}
+
+// DeleteDocumentFileBlobs deletes the blob index rows belonging to one
+// document (main blob plus thumbnails) and returns their location keys. It is
+// used to roll back a cloned sticker document whose owning mutation failed.
+func (s *MediaStore) DeleteDocumentFileBlobs(ctx context.Context, docID int64) ([]string, error) {
+	if s == nil || s.db == nil || docID <= 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(ctx, `
+DELETE FROM file_blobs
+WHERE location_key = $1 OR location_key LIKE $2
+RETURNING location_key`,
+		fmt.Sprintf("doc:%d", docID), fmt.Sprintf("doc:%d:%%", docID))
+	if err != nil {
+		return nil, fmt.Errorf("delete document file blobs: %w", err)
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, fmt.Errorf("scan deleted document file blob: %w", err)
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate deleted document file blobs: %w", err)
+	}
+	return keys, nil
 }
 
 // DeleteUploadedDocument removes a freshly materialized uploaded document's
