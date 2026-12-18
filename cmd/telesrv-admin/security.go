@@ -116,9 +116,10 @@ const (
 
 	// permissionServerManage gates the writable Server Settings surface:
 	// editing the server identity (name/description/icon), the 777000
-	// login-notification templates, the .env file, and the Configuration
-	// Center's apply/rollback actions. See permissionServerRead for the
-	// read-only half and permissionServerSecretsWrite for secret writes.
+	// login-notification templates, and the Configuration Center's
+	// apply/rollback actions. The .env editor additionally requires
+	// permissionServerSecretsWrite in both directions. See permissionServerRead
+	// for the read-only half and permissionServerSecretsWrite for secret writes.
 	permissionServerManage = "server.manage"
 
 	// permissionServerRead gates the read-only Configuration Center surface:

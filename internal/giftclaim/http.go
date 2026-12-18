@@ -430,24 +430,26 @@ func (s *Service) allowPost(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-// claimClientIP trusts the nginx-set headers first; RemoteAddr (loopback, port stripped) is the direct-call fallback.
+// claimClientIP trusts nginx-set headers only when the immediate peer is the
+// local reverse proxy (loopback). Directly reachable listeners ignore spoofable
+// X-Real-IP/X-Forwarded-For values and rate-limit by the actual peer address.
 func claimClientIP(r *http.Request) string {
-	ip := strings.TrimSpace(r.Header.Get("X-Real-IP"))
-	if ip == "" {
-		if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
-			if i := strings.LastIndexByte(forwarded, ','); i >= 0 {
-				ip = forwarded[i+1:]
-			} else {
-				ip = forwarded
-			}
-			ip = strings.TrimSpace(ip)
-		}
+	peer := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(peer); err == nil {
+		peer = host
 	}
-	if ip == "" {
-		ip = r.RemoteAddr
-		if host, _, err := net.SplitHostPort(ip); err == nil {
-			ip = host
-		}
+	ip := net.ParseIP(strings.Trim(peer, "[]"))
+	if ip == nil || !ip.IsLoopback() {
+		return peer
 	}
-	return ip
+	if forwardedIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); forwardedIP != "" {
+		return forwardedIP
+	}
+	if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
+		if i := strings.LastIndexByte(forwarded, ','); i >= 0 {
+			return strings.TrimSpace(forwarded[i+1:])
+		}
+		return forwarded
+	}
+	return peer
 }

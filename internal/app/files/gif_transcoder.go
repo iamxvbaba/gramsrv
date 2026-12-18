@@ -99,7 +99,8 @@ func (t *FFmpegGIFTranscoder) Transcode(ctx context.Context, data []byte) (GIFVi
 	defer os.Remove(outputPath)
 
 	cmd := exec.CommandContext(runCtx, t.ffmpeg,
-		"-hide_banner", "-loglevel", "error", "-y",
+		"-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+		"-protocol_whitelist", "file,crypto", "-f", "gif",
 		"-i", inputPath, "-map", "0:v:0", "-an",
 		"-vf", "scale=ceil(iw/2)*2:ceil(ih/2)*2:flags=lanczos",
 		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
@@ -128,7 +129,8 @@ func (t *FFmpegGIFTranscoder) Transcode(ctx context.Context, data []byte) (GIFVi
 }
 
 func (t *FFmpegGIFTranscoder) probe(ctx context.Context, path string) (GIFVideo, error) {
-	cmd := exec.CommandContext(ctx, t.ffprobe, "-v", "error", "-select_streams", "v:0",
+	cmd := exec.CommandContext(ctx, t.ffprobe, "-v", "error", "-protocol_whitelist", "file",
+		"-select_streams", "v:0",
 		"-show_entries", "stream=width,height,duration:format=duration", "-of", "json", path)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

@@ -15,6 +15,20 @@ const (
 	videoThumbnailMaxConcurrent = 2
 )
 
+// acquireThumbReadSlot bounds how many 200 MiB video blobs can be materialized
+// in memory concurrently before the ffmpeg slot is acquired.
+func (s *Service) acquireThumbReadSlot(ctx context.Context) (func(), error) {
+	if s == nil || s.thumbsReadSlots == nil {
+		return func() {}, nil
+	}
+	select {
+	case s.thumbsReadSlots <- struct{}{}:
+		return func() { <-s.thumbsReadSlots }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // VideoThumbnailer extracts a static thumbnail from video bytes. An implementation must be able to fail gracefully without affecting the original send flow.
 type VideoThumbnailer interface {
 	Extract(ctx context.Context, data []byte, mimeType string) ([]byte, error)
@@ -58,6 +72,15 @@ func (t *FFmpegVideoThumbnailer) Extract(ctx context.Context, data []byte, mimeT
 		return nil, ctx.Err()
 	}
 
+	mimeType = strings.ToLower(strings.TrimSpace(mimeType))
+	if i := strings.IndexByte(mimeType, ';'); i >= 0 {
+		mimeType = strings.TrimSpace(mimeType[:i])
+	}
+	inputFormat := videoInputFormat(mimeType)
+	if inputFormat == "" {
+		return nil, fmt.Errorf("unsupported video type for thumbnail: %q", mimeType)
+	}
+
 	runCtx, cancel := context.WithTimeout(ctx, t.timeout)
 	defer cancel()
 
@@ -88,7 +111,10 @@ func (t *FFmpegVideoThumbnailer) Extract(ctx context.Context, data []byte, mimeT
 		t.path,
 		"-hide_banner",
 		"-loglevel", "error",
+		"-nostdin",
 		"-y",
+		"-protocol_whitelist", "file,crypto",
+		"-f", inputFormat,
 		"-i", inputPath,
 		"-map", "0:v:0",
 		"-frames:v", "1",
@@ -116,6 +142,31 @@ func (t *FFmpegVideoThumbnailer) Extract(ctx context.Context, data []byte, mimeT
 		return nil, fmt.Errorf("ffmpeg produced empty thumbnail")
 	}
 	return thumb, nil
+}
+
+func videoInputFormat(mimeType string) string {
+	switch mimeType {
+	case "video/mp4":
+		return "mp4"
+	case "video/quicktime":
+		return "mov"
+	case "video/webm":
+		return "webm"
+	case "video/x-matroska", "video/matroska":
+		return "matroska"
+	case "video/x-msvideo", "video/avi":
+		return "avi"
+	case "video/mpeg":
+		return "mpeg"
+	case "video/3gpp":
+		return "3gp"
+	case "video/ogg":
+		return "ogg"
+	case "video/x-flv":
+		return "flv"
+	default:
+		return ""
+	}
 }
 
 func videoTempExt(mimeType string) string {

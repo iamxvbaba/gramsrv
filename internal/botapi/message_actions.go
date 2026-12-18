@@ -209,5 +209,5 @@ func (h *handler) writeEditedMessage(w http.ResponseWriter, r *http.Request, bot
 	if self, err := h.gateway.BotAPISelf(r.Context(), botID); err == nil && self.ID != 0 {
 		users = append(users, self)
 	}
-	writeAPIOK(w, apiMessage(msg, users))
+	writeAPIOK(w, apiMessage(botID, msg, users))
 }

@@ -149,7 +149,8 @@ func (p *Adyen) VerifyCallback(header http.Header, body []byte) (Callback, error
 	}
 	success := adyenBool(item.Success) == "true"
 	status := strings.ToUpper(strings.TrimSpace(item.EventCode))
-	paid := success && (status == "AUTHORISATION" || status == "CAPTURE")
+	// AUTHORISATION only reserves funds; settlement requires CAPTURE.
+	paid := success && status == "CAPTURE"
 	// Create stored our reference as the provider id, and Adyen echoes it as
 	// merchantReference in every notification.
 	return Callback{

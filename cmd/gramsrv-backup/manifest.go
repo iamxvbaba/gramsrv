@@ -204,7 +204,11 @@ func ReadChecksums(path string) ([]Artifact, error) {
 func VerifyFiles(dir string, artifacts []Artifact) error {
 	var failures []string
 	for _, a := range artifacts {
-		path := filepath.Join(dir, filepath.FromSlash(a.Path))
+		path, err := safeArchivePath(dir, a.Path)
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", a.Path, err))
+			continue
+		}
 		sum, size, err := hashFile(path)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", a.Path, err))
@@ -231,7 +235,11 @@ func VerifyFiles(dir string, artifacts []Artifact) error {
 func VerifyArchives(dir string, artifacts []Artifact) error {
 	var failures []string
 	for _, a := range artifacts {
-		path := filepath.Join(dir, filepath.FromSlash(a.Path))
+		path, pathErr := safeArchivePath(dir, a.Path)
+		if pathErr != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v", a.Path, pathErr))
+			continue
+		}
 		detail, err := inspectArchive(path, a.Path)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", a.Path, err))
@@ -273,6 +281,14 @@ func inspectArchive(path, name string) (string, error) {
 			entries++
 			if header.Typeflag == tar.TypeReg {
 				payload += header.Size
+			}
+			if header.Typeflag == tar.TypeSymlink {
+				if err := validateArchiveLink(header.Name, header.Linkname); err != nil {
+					return "", err
+				}
+			}
+			if header.Typeflag == tar.TypeLink {
+				return "", fmt.Errorf("archive entry %q: hard links are not allowed", header.Name)
 			}
 		}
 		return fmt.Sprintf("%d entries, %s payload", entries, humanBytes(payload)), nil

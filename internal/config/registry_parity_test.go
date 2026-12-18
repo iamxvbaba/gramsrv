@@ -24,6 +24,7 @@ var parityAccessors = map[string]func(Config) any{
 	"TELESRV_AI_RATE_WINDOW":                             func(c Config) any { return c.AIRateWindow },
 	"TELESRV_AI_TIMEOUT":                                 func(c Config) any { return c.AITimeout },
 	"TELESRV_ALLOW_DEV_PAYMENTS":                         func(c Config) any { return c.AllowDevPayments },
+	"TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH":            func(c Config) any { return c.AllowInsecureDevelopmentAuth },
 	"TELESRV_ASR_TIMEOUT":                                func(c Config) any { return c.ASRTimeout },
 	"TELESRV_AUTH_CODE_AUTH_KEY_RATE_LIMIT":              func(c Config) any { return c.AuthCodeAuthKeyRateLimit },
 	"TELESRV_AUTH_CODE_MAX_ATTEMPTS":                     func(c Config) any { return c.AuthCodeMaxAttempts },

@@ -52,7 +52,7 @@ func TestReadEnvGroupsNeverParsesPlaceholders(t *testing.T) {
 	if f := server.Fields[0]; f.Key != "TELESRV_PRODUCT_NAME" || f.Value != "telesrv" || !f.EnabledByDefault || f.Sensitive {
 		t.Fatalf("product field = %+v", f)
 	}
-	if f := server.Fields[1]; f.Key != "TELESRV_ADMIN_UI_PASSWORD" || f.Value != "changeme" || !f.Sensitive {
+	if f := server.Fields[1]; f.Key != "TELESRV_ADMIN_UI_PASSWORD" || f.Value != "" || !f.Sensitive || f.DefaultValue != "changeme" {
 		t.Fatalf("password field = %+v", f)
 	}
 	if f := server.Fields[2]; f.Key != "TELESRV_SECRET_CHAT_DELETE_FILE_AFTER_DOWNLOAD" || f.Sensitive {
@@ -83,11 +83,11 @@ func TestReadEnvGroupsFillsValuesFromEnv(t *testing.T) {
 	if v := groups[0].Fields[0].Value; v != "my-server" {
 		t.Fatalf(".env value not picked up: %q", v)
 	}
-	if v := groups[0].Fields[1].Value; v != "secretpw" {
-		t.Fatalf("password value not picked up: %q", v)
+	if v := groups[0].Fields[1].Value; v != "" {
+		t.Fatalf("sensitive password value leaked: %q", v)
 	}
 
-	// Optional field enabled in .env shows its .env value.
+	// Optional secret field enabled in .env is also redacted.
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("TELESRV_API_TOKEN=abc123\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -95,8 +95,8 @@ func TestReadEnvGroupsFillsValuesFromEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := groups[1].Fields[0].Value; v != "abc123" {
-		t.Fatalf("optional enabled value = %q, want abc123", v)
+	if v := groups[1].Fields[0].Value; v != "" {
+		t.Fatalf("sensitive API token leaked: %q", v)
 	}
 }
 

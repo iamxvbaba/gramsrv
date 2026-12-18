@@ -309,8 +309,8 @@ func (c pgClient) writeGlobals(dst io.Writer, noRolePasswords bool) error {
 // tolerated because the target host may ship its own superuser.
 func (c pgClient) applyGlobals(r io.Reader) error {
 	var errBuf strings.Builder
-	args := append(c.endpoint.args(), "--dbname="+c.endpoint.maintenanceDatabase(), "--quiet")
-	err := c.runner.run(r, io.Discard, &errBuf, c.endpoint.env(), "psql", args...)
+	args := append(c.endpoint.args(), "--dbname="+c.endpoint.maintenanceDatabase(), "--no-psqlrc", "--quiet")
+	err := c.runner.run(newPSQLSafeReader(r), io.Discard, &errBuf, c.endpoint.env(), "psql", args...)
 	if err != nil {
 		return fmt.Errorf("psql globals: %w: %s", err, tail(errBuf.String()))
 	}
@@ -348,7 +348,7 @@ func (c pgClient) applySchema(r io.Reader, database string) error {
 		"--set=ON_ERROR_STOP=1",
 		"--single-transaction",
 	)
-	err := c.runner.run(r, io.Discard, &errBuf, c.endpoint.env(), "psql", args...)
+	err := c.runner.run(newPSQLSafeReader(r), io.Discard, &errBuf, c.endpoint.env(), "psql", args...)
 	if err != nil {
 		return fmt.Errorf("restore schema into %s: %w: %s", database, err, tail(errBuf.String()))
 	}

@@ -450,6 +450,21 @@ func (r *Router) onPhotosGetUserPhotos(ctx context.Context, req *tg.PhotosGetUse
 	if !found {
 		return nil, userIDInvalidErr()
 	}
+	// Require the caller to actually know the target user's access hash when
+	// addressing another account by id. A zero access_hash must not be a
+	// skeleton key for enumerating arbitrary accounts' albums.
+	if in, ok := req.UserID.(*tg.InputUser); ok && in.UserID != currentUserID {
+		if in.AccessHash == 0 || in.AccessHash != target.AccessHash {
+			return nil, userIDInvalidErr()
+		}
+	}
+	profileAllowed := true
+	if target.ID != currentUserID && r.deps.Privacy != nil {
+		profileAllowed, err = r.deps.Privacy.CanSee(ctx, target.ID, currentUserID, domain.PrivacyKeyProfilePhoto)
+		if err != nil {
+			return nil, internalErr()
+		}
+	}
 	offset := req.Offset
 	if offset < -1 {
 		offset = -1
@@ -469,8 +484,8 @@ func (r *Router) onPhotosGetUserPhotos(ctx context.Context, req *tg.PhotosGetUse
 	// real photos are restored verbatim. Album data is not deleted.
 	var photos []domain.Photo
 	var total int
-	if target.ID != currentUserID && target.Deleted {
-		// tombstone: empty album
+	if (target.ID != currentUserID && target.Deleted) || !profileAllowed {
+		// tombstone or hidden profile photo: empty album
 	} else {
 		photos, total, err = r.deps.Files.GetProfilePhotos(ctx, domain.PeerTypeUser, target.ID, offset, limit, req.MaxID)
 		if err != nil {

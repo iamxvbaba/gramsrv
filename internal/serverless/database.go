@@ -112,6 +112,40 @@ func (d *Database) open(appID string) (*sql.DB, error) {
 	return db, nil
 }
 
+// rejectForbiddenSQL denies statements that can touch files outside the app's
+// database. SQLite's authorizer does not expose VACUUM INTO as ATTACH, so the
+// leading keyword is checked here as well.
+func rejectForbiddenSQL(sql string) error {
+	s := strings.TrimSpace(sql)
+	for {
+		switch {
+		case strings.HasPrefix(s, "--"):
+			if i := strings.IndexByte(s, '\n'); i >= 0 {
+				s = strings.TrimSpace(s[i+1:])
+				continue
+			}
+			return errors.New("serverless: db request has no statement")
+		case strings.HasPrefix(s, "/*"):
+			end := strings.Index(s[2:], "*/")
+			if end < 0 {
+				return errors.New("serverless: unterminated SQL comment")
+			}
+			s = strings.TrimSpace(s[2+end+2:])
+			continue
+		}
+		break
+	}
+	i := 0
+	for i < len(s) && ((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= 'A' && s[i] <= 'Z') || s[i] == '_') {
+		i++
+	}
+	switch strings.ToUpper(s[:i]) {
+	case "VACUUM", "ATTACH", "DETACH":
+		return fmt.Errorf("serverless: %s statements are not allowed", strings.ToUpper(s[:i]))
+	}
+	return nil
+}
+
 // Execute runs one sdk.db request and returns the result JSON the runtime
 // expects.
 func (d *Database) Execute(ctx context.Context, app App, payload json.RawMessage) (json.RawMessage, error) {
@@ -121,6 +155,9 @@ func (d *Database) Execute(ctx context.Context, app App, payload json.RawMessage
 	}
 	if strings.TrimSpace(req.SQL) == "" {
 		return nil, errors.New("serverless: db request has no sql")
+	}
+	if err := rejectForbiddenSQL(req.SQL); err != nil {
+		return nil, err
 	}
 	db, err := d.open(app.ID)
 	if err != nil {

@@ -217,12 +217,12 @@ func TestBotAPIInlineAndNestedMediaUseFormattedTextParser(t *testing.T) {
 		t.Fatalf("inline message=%q entities=%#v", message, entities)
 	}
 
-	fileID := encodeBotAPIFileID("photo:7002:m")
+	fileID := encodeBotAPIFileID(1001, "photo:7002:m")
 	raw, _ := json.Marshal(map[string]any{
 		"type": "photo", "media": fileID, "caption": "_media_", "parse_mode": "MarkdownV2",
 	})
 	var input domain.BotAPIEphemeralEditInput
-	if err := parseEphemeralEditMedia(string(raw), &input); err != nil {
+	if err := parseEphemeralEditMedia(1001, string(raw), &input); err != nil {
 		t.Fatal(err)
 	}
 	if input.Fields.Message != "media" || !reflect.DeepEqual(input.Fields.Entities, []domain.MessageEntity{{Type: domain.MessageEntityItalic, Offset: 0, Length: 5}}) {
@@ -246,7 +246,7 @@ func TestBotAPIFormattedTextIsUsedByAllMessageEntryPoints(t *testing.T) {
 		t.Fatalf("sendMessage status=%d body=%s text=%q entities=%#v", rec.Code, rec.Body.String(), gateway.sendText, gateway.sendEntities)
 	}
 
-	fileID := encodeBotAPIFileID("doc:7001")
+	fileID := encodeBotAPIFileID(1001, "doc:7001")
 	body, _ := json.Marshal(map[string]any{"chat_id": 2001, "document": fileID, "caption": "*caption*", "parse_mode": "MarkdownV2"})
 	rec = performBotAPIRequest(t, h, bots.profile, "sendDocument", string(body))
 	if rec.Code != http.StatusOK || gateway.sendMediaCaption != "caption" || len(gateway.sendMediaEntities) != 1 || gateway.sendMediaEntities[0].Type != domain.MessageEntityBold {

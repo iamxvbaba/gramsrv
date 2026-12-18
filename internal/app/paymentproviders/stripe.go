@@ -141,8 +141,11 @@ func (s *Stripe) VerifyCallback(header http.Header, body []byte) (Callback, erro
 	if err := json.Unmarshal(body, &event); err != nil {
 		return Callback{}, fmt.Errorf("stripe: decode callback: %w", err)
 	}
-	paid := event.Type == "checkout.session.completed" ||
-		event.Type == "checkout.session.async_payment_succeeded"
+	// checkout.session.completed can arrive with payment_status=unpaid for
+	// asynchronous payment methods; only a paid session (or the subsequent
+	// async_payment_succeeded event) has actually settled funds.
+	paid := event.Type == "checkout.session.async_payment_succeeded" ||
+		(event.Type == "checkout.session.completed" && strings.EqualFold(strings.TrimSpace(event.Data.Object.PaymentStat), "paid"))
 	amount := ""
 	if event.Data.Object.AmountTotal != "" {
 		if minor, err := event.Data.Object.AmountTotal.Int64(); err == nil {

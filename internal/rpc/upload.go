@@ -1,10 +1,12 @@
 package rpc
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/iamxvbaba/td/tg"
@@ -164,25 +166,230 @@ func (r *Router) onUploadGetFile(ctx context.Context, req *tg.UploadGetFileReque
 // authenticated caller who learned or guessed an id download ciphertext which was never
 // delivered to that caller.
 func (r *Router) authorizedFileLocationKey(ctx context.Context, location tg.InputFileLocationClass) (string, bool, error) {
-	loc, encrypted := location.(*tg.InputEncryptedFileLocation)
-	if !encrypted {
+	switch loc := location.(type) {
+	case *tg.InputEncryptedFileLocation:
+		if loc == nil || loc.ID == 0 || loc.AccessHash == 0 || r.deps.SecretChats == nil {
+			return "", false, nil
+		}
+		if _, err := r.secretChatRequireUser(ctx); err != nil {
+			return "", false, err
+		}
+		ref, found, err := r.deps.SecretChats.GetEncryptedFile(ctx, loc.ID, loc.AccessHash)
+		if err != nil {
+			return "", false, internalErr()
+		}
+		if !found || ref.ID != loc.ID || ref.AccessHash != loc.AccessHash {
+			return "", false, nil
+		}
+		return fmt.Sprintf("enc:%d", loc.ID), true, nil
+	case *tg.InputDocumentFileLocation:
+		if loc == nil || loc.ID == 0 || r.deps.Files == nil ||
+			!r.validateDocumentLocationAccess(ctx, loc.ID, loc.AccessHash, loc.FileReference) {
+			return "", false, nil
+		}
+	case *tg.InputPhotoFileLocation:
+		if loc == nil || loc.ID == 0 || r.deps.Files == nil ||
+			!r.validatePhotoLocationAccess(ctx, loc.ID, loc.AccessHash, loc.FileReference) {
+			return "", false, nil
+		}
+	case *tg.InputPhotoLegacyFileLocation:
+		if loc == nil || r.deps.Files == nil {
+			return "", false, nil
+		}
+		photoID := loc.ID
+		if photoID == 0 && loc.VolumeID < 0 {
+			photoID = -loc.VolumeID
+		}
+		if !r.validatePhotoLocationAccess(ctx, photoID, loc.AccessHash, loc.FileReference) {
+			return "", false, nil
+		}
+	case *tg.InputPeerPhotoFileLocation:
+		if loc == nil || loc.PhotoID == 0 || r.deps.Files == nil {
+			return "", false, nil
+		}
+		userID, ok, err := r.currentUserID(ctx)
+		if err != nil {
+			return "", false, internalErr()
+		}
+		if !ok || userID == 0 || !r.validatePeerPhotoAccess(ctx, userID, loc.Peer, loc.PhotoID) {
+			return "", false, nil
+		}
+	case *tg.InputPeerPhotoFileLocationLegacy:
+		if loc == nil || r.deps.Files == nil {
+			return "", false, nil
+		}
+		photoID := int64(0)
+		if loc.VolumeID < 0 {
+			photoID = -loc.VolumeID
+		}
+		userID, ok, err := r.currentUserID(ctx)
+		if err != nil {
+			return "", false, internalErr()
+		}
+		if !ok || userID == 0 || photoID == 0 || !r.validatePeerPhotoAccess(ctx, userID, loc.Peer, photoID) {
+			return "", false, nil
+		}
+	case *tg.InputFileLocation:
+		if loc == nil || r.deps.Files == nil {
+			return "", false, nil
+		}
+		key, ok := fileLocationKey(location)
+		if !ok || !r.validateLegacyLocationAccess(ctx, key, loc.FileReference) {
+			return "", false, nil
+		}
+	default:
 		key, ok := fileLocationKey(location)
 		return key, ok, nil
 	}
-	if loc.ID == 0 || loc.AccessHash == 0 || r.deps.SecretChats == nil {
-		return "", false, nil
+	key, ok := fileLocationKey(location)
+	return key, ok, nil
+}
+
+func (r *Router) validateDocumentLocationAccess(ctx context.Context, id, accessHash int64, fileRef []byte) bool {
+	if id == 0 || accessHash == 0 || r.deps.Files == nil {
+		return false
 	}
-	if _, err := r.secretChatRequireUser(ctx); err != nil {
-		return "", false, err
+	doc, found, err := r.deps.Files.GetDocument(ctx, id)
+	if err != nil || !found || doc.AccessHash != accessHash {
+		return false
 	}
-	ref, found, err := r.deps.SecretChats.GetEncryptedFile(ctx, loc.ID, loc.AccessHash)
+	if len(fileRef) > 0 && len(doc.FileReference) > 0 && !bytes.Equal(fileRef, doc.FileReference) {
+		return false
+	}
+	return true
+}
+
+func (r *Router) validatePhotoLocationAccess(ctx context.Context, id, accessHash int64, fileRef []byte) bool {
+	if id == 0 || accessHash == 0 || r.deps.Files == nil {
+		return false
+	}
+	photo, found, err := r.deps.Files.GetPhoto(ctx, id)
+	if err != nil || !found || photo.AccessHash != accessHash {
+		return false
+	}
+	if len(fileRef) > 0 && len(photo.FileReference) > 0 && !bytes.Equal(fileRef, photo.FileReference) {
+		return false
+	}
+	return true
+}
+
+// validateLegacyLocationAccess handles deprecated locations that carry no
+// access_hash; they are accepted only when the bundle's file_reference matches
+// the stored media's reference.
+func (r *Router) validateLegacyLocationAccess(ctx context.Context, key string, fileRef []byte) bool {
+	if len(fileRef) == 0 || r.deps.Files == nil {
+		return false
+	}
+	parts := strings.SplitN(key, ":", 3)
+	if len(parts) < 2 {
+		return false
+	}
+	id, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || id == 0 {
+		return false
+	}
+	switch parts[0] {
+	case "photo":
+		photo, found, err := r.deps.Files.GetPhoto(ctx, id)
+		return err == nil && found && len(photo.FileReference) > 0 && bytes.Equal(fileRef, photo.FileReference)
+	case "doc":
+		doc, found, err := r.deps.Files.GetDocument(ctx, id)
+		return err == nil && found && len(doc.FileReference) > 0 && bytes.Equal(fileRef, doc.FileReference)
+	default:
+		return false
+	}
+}
+
+// validatePeerPhotoAccess verifies both the peer's access hash and that the
+// requested photo is actually one of that peer's profile photos, so an
+// attacker cannot pair an arbitrary small peer reference with a victim's
+// media id.
+func (r *Router) validatePeerPhotoAccess(ctx context.Context, userID int64, peer tg.InputPeerClass, photoID int64) bool {
+	if userID == 0 || photoID == 0 || r.deps.Files == nil || inputPeerClassNil(peer) {
+		return false
+	}
+	domainPeer, ok := r.domainPeerFromInputPeer(userID, peer)
+	if !ok || domainPeer.ID == 0 {
+		return false
+	}
+	switch p := peer.(type) {
+	case *tg.InputPeerUser:
+		if p.UserID == 0 || p.AccessHash == 0 || r.deps.Users == nil {
+			return false
+		}
+		u, found, err := r.deps.Users.ByID(ctx, userID, p.UserID)
+		if err != nil || !found || u.AccessHash != p.AccessHash {
+			return false
+		}
+	case *tg.InputPeerChannel:
+		ref, ok := inputPeerChannelRef(peer)
+		if !ok || !ref.CheckAccessHash {
+			return false
+		}
+		// A community lives in its own store while channels live in the
+		// channel store; try both before rejecting the peer reference.
+		if r.deps.Channels != nil {
+			if view, err := r.deps.Channels.ResolveChannel(ctx, userID, domainPeer.ID); err == nil &&
+				view.Channel.ID != 0 && !view.Channel.Deleted && inputChannelAccessHashMatches(ref, view.Channel) &&
+				view.Channel.PhotoID == photoID {
+				return true
+			}
+		}
+		if r.deps.Communities != nil {
+			view, err := r.deps.Communities.Get(ctx, userID, domainPeer.ID)
+			if err == nil && view.Community.ID != 0 && !view.Community.Deleted &&
+				view.Community.AccessHash == ref.AccessHash && view.Community.PhotoID == photoID {
+				return true
+			}
+		}
+		return false
+	case *tg.InputPeerSelf:
+		// resolved below against the current user
+	default:
+		if _, err := r.checkedDomainPeerFromInputPeer(ctx, userID, peer); err != nil {
+			return false
+		}
+	}
+	if domainPeer.Type == domain.PeerTypeChannel {
+		if r.deps.Channels != nil {
+			if view, err := r.deps.Channels.ResolveChannel(ctx, userID, domainPeer.ID); err == nil &&
+				view.Channel.ID != 0 && !view.Channel.Deleted && view.Channel.PhotoID == photoID {
+				return true
+			}
+		}
+		if r.deps.Communities != nil {
+			view, err := r.deps.Communities.Get(ctx, userID, domainPeer.ID)
+			if err == nil && view.Community.ID != 0 && !view.Community.Deleted && view.Community.PhotoID == photoID {
+				return true
+			}
+		}
+		return false
+	}
+	if domainPeer.Type != domain.PeerTypeUser {
+		return false
+	}
+	if domainPeer.ID != userID && r.deps.Privacy != nil {
+		allowed, err := r.deps.Privacy.CanSee(ctx, domainPeer.ID, userID, domain.PrivacyKeyProfilePhoto)
+		if err != nil || !allowed {
+			return false
+		}
+	}
+	if photo, found, err := r.deps.Files.CurrentProfilePhotoKind(ctx, domain.PeerTypeUser, domainPeer.ID, domain.ProfilePhotoKindProfile); err == nil && found && photo.ID == photoID {
+		return true
+	}
+	if photo, found, err := r.deps.Files.CurrentProfilePhotoKind(ctx, domain.PeerTypeUser, domainPeer.ID, domain.ProfilePhotoKindFallback); err == nil && found && photo.ID == photoID {
+		return true
+	}
+	photos, _, err := r.deps.Files.GetProfilePhotos(ctx, domain.PeerTypeUser, domainPeer.ID, 0, 100, 0)
 	if err != nil {
-		return "", false, internalErr()
+		return false
 	}
-	if !found || ref.ID != loc.ID || ref.AccessHash != loc.AccessHash {
-		return "", false, nil
+	for _, photo := range photos {
+		if photo.ID == photoID {
+			return true
+		}
 	}
-	return fmt.Sprintf("enc:%d", loc.ID), true, nil
+	return false
 }
 
 // onUploadGetGroupCallStream handles RTMP livestream viewer pull: fetches a packaged

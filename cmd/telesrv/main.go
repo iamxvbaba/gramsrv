@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -764,6 +765,13 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+	if err := validateDevelopmentAuth(cfg); err != nil {
+		return err
+	}
+	if cfg.PhoneCodeDeliveryProvider == "development" {
+		logger.Warn("development fixed OTP login is enabled on a loopback listener; do not expose this instance publicly",
+			zap.String("listen", cfg.ListenAddr))
+	}
 	if opts.customPath != "" {
 		cfg.CustomDir = opts.customPath
 	}
@@ -821,6 +829,10 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 	if err != nil {
 		return fmt.Errorf("server rsa key: %w", err)
 	}
+	// Derive a stable per-deployment Bot API file_id HMAC key from the server
+	// identity key, so file IDs stay valid across restarts and cannot be forged
+	// without server-side secrets.
+	botapi.SetFileIDSecret(x509.MarshalPKCS1PrivateKey(rsaKey))
 	fingerprint := exchange.PrivateKey{RSA: rsaKey}.Fingerprint()
 
 	_, portStr, err := net.SplitHostPort(cfg.ListenAddr)

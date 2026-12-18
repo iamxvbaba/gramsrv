@@ -12,7 +12,7 @@ import (
 
 const (
 	testRPID   = "telesrv.test"
-	testOrigin = "android:apk-key-hash:Zm9vYmFy"
+	testOrigin = "https://telesrv.test"
 )
 
 func randChallenge(t *testing.T) []byte {
@@ -152,6 +152,18 @@ func TestOriginEnforcement(t *testing.T) {
 		RPID: testRPID, Challenge: ch, AllowedOrigins: []string{"android:apk-key-hash:other"}, StoredSignCount: cred.SignCount,
 	}); !errors.Is(err, webauthn.ErrOriginNotAllowed) {
 		t.Fatalf("err = %v, want ErrOriginNotAllowed", err)
+	}
+	// Empty allowlist derives the RP origin and rejects unrelated origins.
+	otherAuth, _ := webauthntest.New()
+	otherCD, otherAD, otherSig, err := otherAuth.Assert(testRPID, "https://attacker.example", ch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := webauthn.VerifyAssertion(webauthn.VerifyAssertionInput{
+		COSEPublicKey: cred.COSEPublicKey, ClientDataJSON: otherCD, AuthenticatorData: otherAD, Signature: otherSig,
+		RPID: testRPID, Challenge: ch, StoredSignCount: cred.SignCount,
+	}); !errors.Is(err, webauthn.ErrOriginNotAllowed) {
+		t.Fatalf("empty allowlist foreign origin err = %v, want ErrOriginNotAllowed", err)
 	}
 }
 

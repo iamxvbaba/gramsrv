@@ -21,6 +21,9 @@ import (
 type Store interface {
 	PutWalletChallenge(context.Context, domain.WalletChallenge) error
 	WalletChallenge(context.Context, int64, [8]byte) (domain.WalletChallenge, bool, error)
+	// ConsumeWalletChallenge atomically marks one ownership challenge used by
+	// VerifyOwnership so the same proof cannot be replayed.
+	ConsumeWalletChallenge(context.Context, domain.WalletChallenge, time.Time) error
 	// CommitWalletLink atomically consumes the exact challenge, compares the
 	// existing wallet, and commits a link. Only an identical request may replay.
 	CommitWalletLink(context.Context, domain.WalletChallenge, domain.WalletLink, [32]byte, bool, time.Time, func(domain.WalletLink) error) error
@@ -242,6 +245,9 @@ func (s *Service) VerifyOwnership(ctx context.Context, userID int64, key [8]byte
 	}
 	if err := VerifyProof(0, addr.Data(), publicKey, c.Domain, uint64(timestamp), c.Payload, signature); err != nil {
 		return domain.ErrWalletProofInvalid
+	}
+	if err := s.store.ConsumeWalletChallenge(ctx, c, now); err != nil {
+		return err
 	}
 	return nil
 }

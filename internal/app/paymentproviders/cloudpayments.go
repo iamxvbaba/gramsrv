@@ -67,7 +67,7 @@ func (p *CloudPayments) Create(ctx context.Context, req ChargeRequest) (Charge, 
 
 func (p *CloudPayments) VerifyCallback(header http.Header, body []byte) (Callback, error) {
 	signature := firstNonEmpty(header.Get("X-Content-HMAC"), header.Get("Content-HMAC"))
-	if signature != "" && !verifyCloudPaymentsHMAC(signature, body, p.apiSecret) {
+	if signature == "" || !verifyCloudPaymentsHMAC(signature, body, p.apiSecret) {
 		return Callback{}, fmt.Errorf("cloudpayments: invalid signature")
 	}
 	fields := parseCallbackFields(body)
@@ -76,6 +76,44 @@ func (p *CloudPayments) VerifyCallback(header http.Header, body []byte) (Callbac
 	return Callback{
 		ProviderPaymentID: firstNonEmpty(fields["InvoiceId"], fields["invoice_id"]), Status: status, Paid: paid,
 		Amount: fields["Amount"], Currency: strings.ToUpper(fields["Currency"]),
+	}, nil
+}
+
+// Check re-reads the authoritative order state from CloudPayments. It is used
+// by the settlement service in addition to the HMAC-verified callback so that a
+// callback payload alone can never mark an intent paid.
+func (p *CloudPayments) Check(ctx context.Context, providerPaymentID string) (Callback, error) {
+	status, raw, err := requestJSON(ctx, p.client, http.MethodPost, p.baseURL+"/orders/get",
+		headerBasic(p.publicID, p.apiSecret), map[string]any{"InvoiceId": providerPaymentID})
+	if err != nil {
+		return Callback{}, fmt.Errorf("cloudpayments: check: %w", err)
+	}
+	if status != http.StatusOK {
+		return Callback{}, fmt.Errorf("cloudpayments: check: %s", statusSnippet(status, raw))
+	}
+	var parsed struct {
+		Success bool `json:"Success"`
+		Model   struct {
+			InvoiceID string      `json:"InvoiceId"`
+			Status    string      `json:"Status"`
+			Amount    json.Number `json:"Amount"`
+			Currency  string      `json:"Currency"`
+		} `json:"Model"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return Callback{}, fmt.Errorf("cloudpayments: check decode: %w", err)
+	}
+	if !parsed.Success {
+		return Callback{}, fmt.Errorf("cloudpayments: check rejected: %s", snippet(raw))
+	}
+	orderStatus := strings.TrimSpace(parsed.Model.Status)
+	paid := strings.EqualFold(orderStatus, "Completed")
+	return Callback{
+		ProviderPaymentID: providerPaymentID,
+		Status:            orderStatus,
+		Paid:              paid,
+		Amount:            parsed.Model.Amount.String(),
+		Currency:          strings.ToUpper(strings.TrimSpace(parsed.Model.Currency)),
 	}, nil
 }
 
@@ -93,5 +131,7 @@ func verifyCloudPaymentsHMAC(signature string, body []byte, secret string) bool 
 	}
 	return false
 }
+
+var _ StatusChecker = (*CloudPayments)(nil)
 
 var _ = strings.TrimSpace

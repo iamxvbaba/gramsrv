@@ -1,16 +1,54 @@
 package botapi
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 
 	"telesrv/internal/domain"
 	"telesrv/internal/store"
 )
+
+const botAPIFileIDVersion byte = 1
+
+var botAPIFileIDSecret = struct {
+	sync.RWMutex
+	key []byte
+}{key: randomBotAPIFileIDKey()}
+
+func randomBotAPIFileIDKey() []byte {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		panic("botapi: generate file id key: " + err.Error())
+	}
+	return key
+}
+
+// SetFileIDSecret configures the HMAC key used to authenticate Bot API file
+// IDs. It must be called before serving requests; a stable secret keeps file
+// IDs valid across restarts.
+func SetFileIDSecret(secret []byte) {
+	if len(secret) == 0 {
+		return
+	}
+	sum := sha256.Sum256(secret)
+	botAPIFileIDSecret.Lock()
+	botAPIFileIDSecret.key = append([]byte(nil), sum[:]...)
+	botAPIFileIDSecret.Unlock()
+}
+
+func currentFileIDSecret() []byte {
+	botAPIFileIDSecret.RLock()
+	defer botAPIFileIDSecret.RUnlock()
+	return append([]byte(nil), botAPIFileIDSecret.key...)
+}
 
 func apiInt(raw string, fallback int) int {
 	raw = strings.TrimSpace(raw)
@@ -100,10 +138,11 @@ func apiUpdate(event domain.UpdateEvent) (map[string]any, string, bool) {
 	if updateID <= 0 {
 		return nil, "", false
 	}
+	botID := event.UserID
 	switch event.Type {
 	case domain.UpdateEventNewMessage:
 		if event.EphemeralMessage != nil {
-			message, ok := apiEphemeralMessage(*event.EphemeralMessage, event.Users, event.Channels)
+			message, ok := apiEphemeralMessage(botID, *event.EphemeralMessage, event.Users, event.Channels)
 			if !ok {
 				return nil, "", false
 			}
@@ -114,11 +153,11 @@ func apiUpdate(event domain.UpdateEvent) (map[string]any, string, bool) {
 		}
 		return map[string]any{
 			"update_id": updateID,
-			"message":   apiMessage(event.Message, event.Users, event.Channels),
+			"message":   apiMessage(botID, event.Message, event.Users, event.Channels),
 		}, "message", true
 	case domain.UpdateEventEditMessage:
 		if event.EphemeralMessage != nil {
-			message, ok := apiEphemeralMessage(*event.EphemeralMessage, event.Users, event.Channels)
+			message, ok := apiEphemeralMessage(botID, *event.EphemeralMessage, event.Users, event.Channels)
 			if !ok {
 				return nil, "", false
 			}
@@ -129,7 +168,7 @@ func apiUpdate(event domain.UpdateEvent) (map[string]any, string, bool) {
 		}
 		return map[string]any{
 			"update_id":      updateID,
-			"edited_message": apiMessage(event.Message, event.Users, event.Channels),
+			"edited_message": apiMessage(botID, event.Message, event.Users, event.Channels),
 		}, "edited_message", true
 	case domain.UpdateEventBotCallbackQuery:
 		callback := event.BotCallbackQuery
@@ -162,7 +201,7 @@ func apiUpdate(event domain.UpdateEvent) (map[string]any, string, bool) {
 			if callback.MessageID <= 0 || event.EphemeralMessage.ID != callback.MessageID || event.EphemeralMessage.Peer != callback.Peer {
 				return nil, "", false
 			}
-			message, ok := apiEphemeralMessage(*event.EphemeralMessage, event.Users, event.Channels)
+			message, ok := apiEphemeralMessage(botID, *event.EphemeralMessage, event.Users, event.Channels)
 			if !ok {
 				return nil, "", false
 			}
@@ -171,7 +210,7 @@ func apiUpdate(event domain.UpdateEvent) (map[string]any, string, bool) {
 			if callback.MessageID <= 0 || event.Message.ID != callback.MessageID {
 				return nil, "", false
 			}
-			query["message"] = apiMessage(event.Message, event.Users, event.Channels)
+			query["message"] = apiMessage(botID, event.Message, event.Users, event.Channels)
 		}
 		return map[string]any{
 			"update_id":      updateID,
@@ -208,11 +247,11 @@ func apiUpdate(event domain.UpdateEvent) (map[string]any, string, bool) {
 	}
 }
 
-func apiEphemeralMessage(message domain.EphemeralMessage, users []domain.User, channels []domain.Channel) (map[string]any, bool) {
-	return apiEphemeralMessageDepth(message, users, channels, 0)
+func apiEphemeralMessage(botID int64, message domain.EphemeralMessage, users []domain.User, channels []domain.Channel) (map[string]any, bool) {
+	return apiEphemeralMessageDepth(botID, message, users, channels, 0)
 }
 
-func apiEphemeralMessageDepth(message domain.EphemeralMessage, users []domain.User, channels []domain.Channel, depth int) (map[string]any, bool) {
+func apiEphemeralMessageDepth(botID int64, message domain.EphemeralMessage, users []domain.User, channels []domain.Channel, depth int) (map[string]any, bool) {
 	if message.ID <= 0 || message.Peer.Type != domain.PeerTypeChannel || message.Peer.ID <= 0 ||
 		message.SenderUserID <= 0 || message.ReceiverUserID <= 0 || message.Date <= 0 || message.Deleted {
 		return nil, false
@@ -220,7 +259,7 @@ func apiEphemeralMessageDepth(message domain.EphemeralMessage, users []domain.Us
 	if message.Content.Message == "" && (message.Content.Media == nil || message.Content.Media.IsZero()) {
 		return nil, false
 	}
-	projected := apiMessage(domain.Message{
+	projected := apiMessage(botID, domain.Message{
 		ID: 0, Peer: message.Peer, From: domain.Peer{Type: domain.PeerTypeUser, ID: message.SenderUserID},
 		Date: message.Date, EditDate: message.EditDate, Body: message.Content.Message,
 		Entities: message.Content.Entities, Media: message.Content.Media, ReplyMarkup: message.Content.ReplyMarkup,
@@ -239,7 +278,7 @@ func apiEphemeralMessageDepth(message domain.EphemeralMessage, users []domain.Us
 		if depth != 0 || message.BotAPIReply == nil || message.BotAPIReply.ID != message.ReplyToEphemeralID {
 			return nil, false
 		}
-		reply, ok := apiEphemeralMessageDepth(*message.BotAPIReply, users, channels, depth+1)
+		reply, ok := apiEphemeralMessageDepth(botID, *message.BotAPIReply, users, channels, depth+1)
 		if !ok {
 			return nil, false
 		}
@@ -290,7 +329,7 @@ func apiMessageProjectable(msg domain.Message) bool {
 	if apiSuccessfulPayment(msg.Media) != nil {
 		return true
 	}
-	return msg.Body != "" || (msg.RichMessage != nil && len(msg.RichMessage.BotAPIProjection) > 0) || len(apiMessageMedia(msg.Media, nil, nil)) > 0
+	return msg.Body != "" || (msg.RichMessage != nil && len(msg.RichMessage.BotAPIProjection) > 0) || len(apiMessageMedia(0, msg.Media, nil, nil)) > 0
 }
 
 func apiUser(u domain.User) map[string]any {
@@ -312,7 +351,7 @@ func apiUser(u domain.User) map[string]any {
 	return out
 }
 
-func apiMessage(msg domain.Message, users []domain.User, channelLists ...[]domain.Channel) map[string]any {
+func apiMessage(botID int64, msg domain.Message, users []domain.User, channelLists ...[]domain.Channel) map[string]any {
 	userByID := map[int64]domain.User{}
 	for _, u := range users {
 		userByID[u.ID] = u
@@ -343,7 +382,7 @@ func apiMessage(msg domain.Message, users []domain.User, channelLists ...[]domai
 	if payment := apiSuccessfulPayment(msg.Media); payment != nil {
 		out["successful_payment"] = payment
 	}
-	media := apiMessageMedia(msg.Media, userByID, channelByID)
+	media := apiMessageMedia(botID, msg.Media, userByID, channelByID)
 	if msg.Body != "" {
 		if apiMediaUsesCaption(media) {
 			out["caption"] = msg.Body
@@ -632,7 +671,7 @@ func apiSuccessfulPayment(media *domain.MessageMedia) map[string]any {
 	return out
 }
 
-func apiMessageMedia(media *domain.MessageMedia, users map[int64]domain.User, channels map[int64]domain.Channel) map[string]any {
+func apiMessageMedia(botID int64, media *domain.MessageMedia, users map[int64]domain.User, channels map[int64]domain.Channel) map[string]any {
 	if media.IsZero() {
 		return nil
 	}
@@ -641,12 +680,12 @@ func apiMessageMedia(media *domain.MessageMedia, users map[int64]domain.User, ch
 		if media.Photo == nil {
 			return nil
 		}
-		photos := apiPhotoSizes(*media.Photo)
+		photos := apiPhotoSizes(botID, *media.Photo)
 		if len(photos) == 0 {
 			return nil
 		}
 		if media.LivePhotoVideo != nil {
-			live := apiDocument(*media.LivePhotoVideo)
+			live := apiDocument(botID, *media.LivePhotoVideo)
 			live["photo"] = photos
 			for _, attribute := range media.LivePhotoVideo.Attributes {
 				if attribute.Kind == domain.DocAttrVideo {
@@ -661,7 +700,7 @@ func apiMessageMedia(media *domain.MessageMedia, users map[int64]domain.User, ch
 		if media.Document == nil {
 			return nil
 		}
-		return apiDocumentMedia(*media.Document)
+		return apiDocumentMedia(botID, *media.Document)
 	case domain.MessageMediaKindContact:
 		if media.Contact == nil {
 			return nil
@@ -704,7 +743,7 @@ func apiMessageMedia(media *domain.MessageMedia, users map[int64]domain.User, ch
 		if media.Poll == nil {
 			return nil
 		}
-		return map[string]any{"poll": apiPoll(*media.Poll, users)}
+		return map[string]any{"poll": apiPoll(botID, *media.Poll, users)}
 	case domain.MessageMediaKindService:
 		if media.ServiceAction == nil {
 			return nil
@@ -718,7 +757,7 @@ func apiMessageMedia(media *domain.MessageMedia, users map[int64]domain.User, ch
 				"data": media.ServiceAction.WebViewData.Data, "button_text": media.ServiceAction.WebViewData.ButtonText,
 			}}
 		case domain.MessageServiceActionRequestedPeer:
-			return apiRequestedPeer(media.ServiceAction.RequestedPeer, users, channels)
+			return apiRequestedPeer(botID, media.ServiceAction.RequestedPeer, users, channels)
 		default:
 			return nil
 		}
@@ -727,8 +766,8 @@ func apiMessageMedia(media *domain.MessageMedia, users map[int64]domain.User, ch
 	}
 }
 
-func apiDocumentMedia(document domain.Document) map[string]any {
-	base := apiDocument(document)
+func apiDocumentMedia(botID int64, document domain.Document) map[string]any {
+	base := apiDocument(botID, document)
 	for _, attribute := range document.Attributes {
 		switch attribute.Kind {
 		case domain.DocAttrSticker:
@@ -830,7 +869,7 @@ func apiVenue(venue domain.MessageVenue) map[string]any {
 	return out
 }
 
-func apiPoll(poll domain.MessagePoll, users map[int64]domain.User) map[string]any {
+func apiPoll(botID int64, poll domain.MessagePoll, users map[int64]domain.User) map[string]any {
 	resultByOption := make(map[string]domain.MessagePollAnswerVoters)
 	totalVoters := 0
 	if poll.Results != nil {
@@ -854,7 +893,7 @@ func apiPoll(poll domain.MessagePoll, users map[int64]domain.User) map[string]an
 			option["text_entities"] = entities
 		}
 		if answer.Media != nil {
-			if projected := apiPollMedia(answer.Media); len(projected) > 0 {
+			if projected := apiPollMedia(botID, answer.Media); len(projected) > 0 {
 				option["media"] = projected
 			}
 		}
@@ -892,27 +931,27 @@ func apiPoll(poll domain.MessagePoll, users map[int64]domain.User) map[string]an
 		out["close_date"] = poll.CloseDate
 	}
 	if poll.AttachedMedia != nil {
-		if projected := apiPollMedia(poll.AttachedMedia); len(projected) > 0 {
+		if projected := apiPollMedia(botID, poll.AttachedMedia); len(projected) > 0 {
 			out["media"] = projected
 		}
 	}
 	return out
 }
 
-func apiPollMedia(media *domain.MessageMedia) map[string]any {
+func apiPollMedia(botID int64, media *domain.MessageMedia) map[string]any {
 	if media.IsZero() {
 		return nil
 	}
 	switch media.Kind {
 	case domain.MessageMediaKindPhoto:
 		if media.Photo != nil {
-			if sizes := apiPhotoSizes(*media.Photo); len(sizes) > 0 {
+			if sizes := apiPhotoSizes(botID, *media.Photo); len(sizes) > 0 {
 				return map[string]any{"photo": sizes}
 			}
 		}
 	case domain.MessageMediaKindDocument:
 		if media.Document != nil {
-			return map[string]any{"document": apiDocument(*media.Document)}
+			return map[string]any{"document": apiDocument(botID, *media.Document)}
 		}
 	case domain.MessageMediaKindGeo:
 		if media.Geo != nil {
@@ -926,7 +965,7 @@ func apiPollMedia(media *domain.MessageMedia) map[string]any {
 	return nil
 }
 
-func apiRequestedPeer(action *domain.MessageRequestedPeerAction, _ map[int64]domain.User, _ map[int64]domain.Channel) map[string]any {
+func apiRequestedPeer(botID int64, action *domain.MessageRequestedPeerAction, _ map[int64]domain.User, _ map[int64]domain.Channel) map[string]any {
 	if action == nil || action.ButtonID == 0 || len(action.Peers) == 0 {
 		return nil
 	}
@@ -958,7 +997,7 @@ func apiRequestedPeer(action *domain.MessageRequestedPeerAction, _ map[int64]dom
 				item["username"] = detail.Username
 			}
 			if action.PhotoRequested && detail.Photo != nil {
-				if photo := apiPhotoSizes(*detail.Photo); len(photo) > 0 {
+				if photo := apiPhotoSizes(botID, *detail.Photo); len(photo) > 0 {
 					item["photo"] = photo
 				}
 			}
@@ -979,24 +1018,24 @@ func apiRequestedPeer(action *domain.MessageRequestedPeerAction, _ map[int64]dom
 		shared["username"] = detail.Username
 	}
 	if action.PhotoRequested && detail.Photo != nil {
-		if photo := apiPhotoSizes(*detail.Photo); len(photo) > 0 {
+		if photo := apiPhotoSizes(botID, *detail.Photo); len(photo) > 0 {
 			shared["photo"] = photo
 		}
 	}
 	return map[string]any{"chat_shared": shared}
 }
 
-func apiPhotoSizes(photo domain.Photo) []map[string]any {
-	return apiPhotoSizesWithPrefix(photo.Sizes, "photo:"+strconv.FormatInt(photo.ID, 10)+":")
+func apiPhotoSizes(botID int64, photo domain.Photo) []map[string]any {
+	return apiPhotoSizesWithPrefix(botID, photo.Sizes, "photo:"+strconv.FormatInt(photo.ID, 10)+":")
 }
 
-func apiPhotoSizesWithPrefix(sizes []domain.PhotoSize, locationPrefix string) []map[string]any {
+func apiPhotoSizesWithPrefix(botID int64, sizes []domain.PhotoSize, locationPrefix string) []map[string]any {
 	out := make([]map[string]any, 0, len(sizes))
 	for _, size := range sizes {
 		if !size.Downloadable() || size.Type == "" {
 			continue
 		}
-		fileID := encodeBotAPIFileID(locationPrefix + size.Type)
+		fileID := encodeBotAPIFileID(botID, locationPrefix+size.Type)
 		item := map[string]any{
 			"file_id":        fileID,
 			"file_unique_id": fileID,
@@ -1014,8 +1053,8 @@ func apiPhotoSizesWithPrefix(sizes []domain.PhotoSize, locationPrefix string) []
 // apiSticker projects a document snapshot as a Bot API Sticker. The sticker
 // loop marks the concrete document as a regular sticker and upgrades is_animated
 // / is_video from the document attributes.
-func apiSticker(document domain.Document) map[string]any {
-	base := apiDocument(document)
+func apiSticker(botID int64, document domain.Document) map[string]any {
+	base := apiDocument(botID, document)
 	for _, attribute := range document.Attributes {
 		if attribute.Kind != domain.DocAttrSticker {
 			continue
@@ -1032,8 +1071,8 @@ func apiSticker(document domain.Document) map[string]any {
 	return base
 }
 
-func apiDocument(doc domain.Document) map[string]any {
-	fileID := encodeBotAPIFileID("doc:" + strconv.FormatInt(doc.ID, 10))
+func apiDocument(botID int64, doc domain.Document) map[string]any {
+	fileID := encodeBotAPIFileID(botID, "doc:"+strconv.FormatInt(doc.ID, 10))
 	out := map[string]any{
 		"file_id":        fileID,
 		"file_unique_id": fileID,
@@ -1050,26 +1089,52 @@ func apiDocument(doc domain.Document) map[string]any {
 			break
 		}
 	}
-	if thumbs := apiPhotoSizesWithPrefix(doc.Thumbs, "doc:"+strconv.FormatInt(doc.ID, 10)+":"); len(thumbs) > 0 {
+	if thumbs := apiPhotoSizesWithPrefix(botID, doc.Thumbs, "doc:"+strconv.FormatInt(doc.ID, 10)+":"); len(thumbs) > 0 {
 		out["thumbnail"] = thumbs[len(thumbs)-1]
 	}
 	return out
 }
 
-func encodeBotAPIFileID(locationKey string) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(locationKey))
+// encodeBotAPIFileID creates an opaque file_id bound to the issuing bot and
+// authenticated with an HMAC. A bot can only use file IDs it received or
+// created itself; the location key is not forgeable from a raw media id.
+func encodeBotAPIFileID(botID int64, locationKey string) string {
+	if botID <= 0 || locationKey == "" {
+		return ""
+	}
+	payload := make([]byte, 1+8+len(locationKey))
+	payload[0] = botAPIFileIDVersion
+	binary.BigEndian.PutUint64(payload[1:9], uint64(botID))
+	copy(payload[9:], locationKey)
+	mac := hmac.New(sha256.New, currentFileIDSecret())
+	mac.Write(payload)
+	tag := mac.Sum(nil)[:16]
+	token := make([]byte, 0, len(payload)+len(tag))
+	token = append(token, payload...)
+	token = append(token, tag...)
+	return base64.RawURLEncoding.EncodeToString(token)
 }
 
-func decodeBotAPIFileID(fileID string) (string, bool) {
+func decodeBotAPIFileID(fileID string, botID int64) (string, bool) {
 	fileID = strings.TrimSpace(fileID)
-	if fileID == "" {
+	if fileID == "" || botID <= 0 {
 		return "", false
 	}
 	data, err := base64.RawURLEncoding.DecodeString(fileID)
-	if err != nil {
+	if err != nil || len(data) < 1+8+16+4 || data[0] != botAPIFileIDVersion {
 		return "", false
 	}
-	locationKey := string(data)
+	payload := data[:len(data)-16]
+	tag := data[len(data)-16:]
+	if int64(binary.BigEndian.Uint64(payload[1:9])) != botID {
+		return "", false
+	}
+	mac := hmac.New(sha256.New, currentFileIDSecret())
+	mac.Write(payload)
+	if !hmac.Equal(tag, mac.Sum(nil)[:16]) {
+		return "", false
+	}
+	locationKey := string(payload[9:])
 	if strings.HasPrefix(locationKey, "doc:") || strings.HasPrefix(locationKey, "photo:") {
 		return locationKey, true
 	}

@@ -455,6 +455,26 @@ func TestSafeArchivePathRejectsTraversal(t *testing.T) {
 	}
 }
 
+func TestExtractArchiveRejectsSymlinkEscape(t *testing.T) {
+	for _, linkTarget := range []string{"/tmp/outside-dir", "../../outside"} {
+		var buf bytes.Buffer
+		items := []archiveItem{
+			{name: "data", symlink: linkTarget},
+			{name: "data/pwn", generated: []byte("owned")},
+		}
+		if err := writeArchive(items, &buf, 1); err != nil {
+			t.Fatalf("writeArchive: %v", err)
+		}
+		dest := t.TempDir()
+		if _, err := extractArchive(bytes.NewReader(buf.Bytes()), dest, true); err == nil {
+			t.Fatalf("extractArchive accepted escaping symlink target %q", linkTarget)
+		}
+		if _, err := os.Stat(filepath.Join(dest, "data", "pwn")); err == nil {
+			t.Fatalf("escaping archive wrote a file through symlink %q", linkTarget)
+		}
+	}
+}
+
 func TestSanitizeModeDropsPrivilegeBits(t *testing.T) {
 	// setuid on a regular file, setgid on a directory, and the sticky bit.
 	if got := sanitizeMode(0o4644); got != 0o644 {

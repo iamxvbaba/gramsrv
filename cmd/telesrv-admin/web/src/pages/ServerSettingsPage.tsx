@@ -19,6 +19,7 @@ export function ServerSettingsPage({ search }: { search?: URLSearchParams }) {
   const [section, setSection] = useState<SettingsSection>("status");
   const [groups, setGroups] = useState<EnvGroup[]>([]);
   const [values, setValues] = useState<Record<string, string>>({});
+  const [initialValues, setInitialValues] = useState<Record<string, string>>({});
   const [envError, setEnvError] = useState("");
   const [needle, setNeedle] = useState("");
 
@@ -34,6 +35,7 @@ export function ServerSettingsPage({ search }: { search?: URLSearchParams }) {
       }
       setGroups(Array.isArray(list) ? list : []);
       setValues(next);
+      setInitialValues(next);
     } catch (err) {
       setEnvError(errorMessage(err));
     }
@@ -128,7 +130,7 @@ export function ServerSettingsPage({ search }: { search?: URLSearchParams }) {
               <p className="about-text">{`${t("serverSettings.noMatch")} "${needle.trim()}".`}</p>
             ) : (
               matches.map((group) => (
-                <EnvGroupPanel key={group.title} group={group} values={values} setValues={setValues} onSaved={() => undefined} />
+                <EnvGroupPanel key={group.title} group={group} values={values} initialValues={initialValues} setValues={setValues} onSaved={() => undefined} />
               ))
             )
           ) : section === "status" ? (
@@ -144,7 +146,7 @@ export function ServerSettingsPage({ search }: { search?: URLSearchParams }) {
           ) : section === "history" ? (
             <ConfigHistory />
           ) : activeGroup ? (
-            <EnvGroupPanel group={activeGroup} values={values} setValues={setValues} onSaved={() => undefined} />
+            <EnvGroupPanel group={activeGroup} values={values} initialValues={initialValues} setValues={setValues} onSaved={() => undefined} />
           ) : (
             <LoadingSurface label={t("common.loading")} />
           )}
@@ -548,11 +550,13 @@ export function ServerIconModal({ hasIcon, onClose, onDone }: { hasIcon: boolean
 function EnvGroupPanel({
   group,
   values,
+  initialValues,
   setValues,
   onSaved
 }: {
   group: EnvGroup;
   values: Record<string, string>;
+  initialValues: Record<string, string>;
   setValues: Dispatch<SetStateAction<Record<string, string>>>;
   onSaved: () => void;
 }) {
@@ -570,7 +574,10 @@ function EnvGroupPanel({
             payload={() => {
               const changed: Record<string, string> = {};
               for (const field of group.fields) {
-                changed[field.key] = values[field.key] ?? "";
+                const next = values[field.key] ?? "";
+                if (next !== (initialValues[field.key] ?? "")) {
+                  changed[field.key] = next;
+                }
               }
               return { values: changed };
             }}

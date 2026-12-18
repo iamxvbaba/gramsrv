@@ -257,6 +257,9 @@ func extractArchive(src io.Reader, dest string, overwrite bool) ([]string, error
 		}
 		switch header.Typeflag {
 		case tar.TypeDir:
+			if err := ensureNoSymlinkComponents(dest, clean, true); err != nil {
+				return written, err
+			}
 			// MkdirAll applies the process umask and leaves an existing
 			// directory alone, so the recorded mode is set explicitly. This is
 			// what keeps a 0700 key directory private after a restore.
@@ -268,13 +271,24 @@ func extractArchive(src io.Reader, dest string, overwrite bool) ([]string, error
 				return written, fmt.Errorf("chmod %s: %w", clean, err)
 			}
 		case tar.TypeSymlink:
+			if err := validateArchiveLink(header.Name, header.Linkname); err != nil {
+				return written, err
+			}
+			if err := ensureNoSymlinkComponents(dest, clean, false); err != nil {
+				return written, err
+			}
 			if err := replaceForWrite(clean, overwrite); err != nil {
 				return written, err
 			}
-			if err := os.Symlink(header.Linkname, clean); err != nil {
+			if err := os.Symlink(filepath.FromSlash(header.Linkname), clean); err != nil {
 				return written, fmt.Errorf("symlink %s: %w", clean, err)
 			}
+		case tar.TypeLink:
+			return written, fmt.Errorf("archive entry %q: hard links are not allowed", header.Name)
 		case tar.TypeReg:
+			if err := ensureNoSymlinkComponents(dest, clean, false); err != nil {
+				return written, err
+			}
 			if err := os.MkdirAll(filepath.Dir(clean), 0o755); err != nil {
 				return written, err
 			}
@@ -303,7 +317,7 @@ func extractArchive(src io.Reader, dest string, overwrite bool) ([]string, error
 			}
 			written = append(written, clean)
 		default:
-			// Hard links and other exotic types are not produced by this tool.
+			// Other exotic types (devices, fifos, ...) are not produced by this tool.
 			continue
 		}
 	}
@@ -322,6 +336,60 @@ func safeArchivePath(dest, name string) (string, error) {
 		return "", fmt.Errorf("archive entry %q escapes the destination", name)
 	}
 	return target, nil
+}
+
+// validateArchiveLink rejects symlink targets that are absolute or escape the
+// archive root relative to the symlink's own directory. The linkname is stored
+// as the original slash-separated tar value.
+func validateArchiveLink(entryName, linkname string) error {
+	if strings.TrimSpace(linkname) == "" {
+		return fmt.Errorf("archive symlink %q has an empty target", entryName)
+	}
+	linkPath := filepath.FromSlash(linkname)
+	if filepath.IsAbs(linkPath) || filepath.VolumeName(linkPath) != "" {
+		return fmt.Errorf("archive symlink %q has an absolute target %q", entryName, linkname)
+	}
+	entryDir := filepath.Dir(filepath.Clean(filepath.FromSlash(entryName)))
+	resolved := filepath.Clean(filepath.Join(entryDir, linkPath))
+	if resolved == ".." || strings.HasPrefix(resolved, ".."+string(filepath.Separator)) || filepath.IsAbs(resolved) {
+		return fmt.Errorf("archive symlink %q target %q escapes the destination", entryName, linkname)
+	}
+	return nil
+}
+
+// ensureNoSymlinkComponents walks from dest to target (components that exist)
+// and refuses any existing symlink in the path. This prevents an archive from
+// first extracting a symlink and then writing a later entry through it.
+func ensureNoSymlinkComponents(dest, target string, includeFinal bool) error {
+	rel, err := filepath.Rel(dest, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("archive entry %q escapes the destination", target)
+	}
+	if rel == "." {
+		return nil
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	cur := dest
+	for i, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		if i == len(parts)-1 && !includeFinal {
+			break
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to extract through symlink %s", cur)
+		}
+	}
+	return nil
 }
 
 // sanitizeMode drops setuid, setgid and sticky bits: a restored bundle is data,

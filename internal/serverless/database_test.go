@@ -131,6 +131,28 @@ func TestDatabaseDeniesAttachAcrossApps(t *testing.T) {
 	}
 }
 
+func TestDatabaseRejectsVacuumInto(t *testing.T) {
+	db := NewDatabase(t.TempDir())
+	defer db.Close()
+	ctx := context.Background()
+	app := App{ID: "app1"}
+	dbExec(t, db, app, "run", "CREATE TABLE secret (v TEXT)")
+
+	for _, statement := range []string{
+		"VACUUM INTO '" + filepath.Join(t.TempDir(), "escape.sqlite") + "'",
+		"-- comment\nVACUUM INTO '/tmp/escape.sqlite'",
+		"ATTACH DATABASE '/tmp/escape.sqlite' AS other",
+	} {
+		payload, err := json.Marshal(dbRequest{Mode: "run", SQL: statement})
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if _, err := db.Execute(ctx, app, payload); err == nil {
+			t.Fatalf("forbidden statement %q was accepted", statement)
+		}
+	}
+}
+
 func TestDatabaseNormalizesBoolParams(t *testing.T) {
 	db := NewDatabase("")
 	defer db.Close()

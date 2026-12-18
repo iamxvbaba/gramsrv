@@ -178,6 +178,10 @@ func TestServiceVerifyOwnership(t *testing.T) {
 	if err := service.VerifyOwnership(ctx, 42, [8]byte{1}, int(timestamp), sig); err != nil {
 		t.Fatalf("valid proof rejected: %v", err)
 	}
+	// The same proof challenge must not be replayable.
+	if err := service.VerifyOwnership(ctx, 42, [8]byte{1}, int(timestamp), sig); !errors.Is(err, domain.ErrWalletProofInvalid) {
+		t.Fatalf("replayed proof err = %v, want ErrWalletProofInvalid", err)
+	}
 	// A signature from another key must not verify.
 	_, other, _ := ed25519.GenerateKey(nil)
 	if err := service.VerifyOwnership(ctx, 42, [8]byte{1}, int(timestamp), ed25519.Sign(other, hash[:])); !errors.Is(err, domain.ErrWalletProofInvalid) {

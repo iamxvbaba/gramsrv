@@ -272,6 +272,10 @@ const (
 	botAPILongPollFallback        = 5 * time.Second
 )
 
+// botAPIMultipartSem bounds concurrent multipart parsing/copying so bursts of
+// 25 MiB uploads cannot multiply memory usage without limit.
+var botAPIMultipartSem = make(chan struct{}, 8)
+
 type uploadedFile struct {
 	Name     string
 	MimeType string
@@ -494,7 +498,7 @@ func (h *handler) handle(w http.ResponseWriter, r *http.Request) {
 	case "createinvoicelink":
 		h.createInvoiceLink(w, r, botID)
 	case "getavailablegifts":
-		h.getAvailableGifts(w, r)
+		h.getAvailableGifts(w, r, botID)
 	case "sendgift":
 		h.sendGift(w, r, botID)
 	case "giftpremiumsubscription":
@@ -1076,7 +1080,7 @@ func (h *handler) sendMessage(w http.ResponseWriter, r *http.Request, botID int6
 	if self, err := h.gateway.BotAPISelf(r.Context(), botID); err == nil && self.ID != 0 {
 		users = append(users, self)
 	}
-	writeAPIOK(w, apiMessage(msg, users))
+	writeAPIOK(w, apiMessage(botID, msg, users))
 }
 
 func (h *handler) sendRichMessage(w http.ResponseWriter, r *http.Request, botID int64) {
@@ -1141,7 +1145,7 @@ func (h *handler) sendRichMessage(w http.ResponseWriter, r *http.Request, botID 
 	if self, err := h.gateway.BotAPISelf(r.Context(), botID); err == nil && self.ID != 0 {
 		users = append(users, self)
 	}
-	writeAPIOK(w, apiMessage(msg, users))
+	writeAPIOK(w, apiMessage(botID, msg, users))
 }
 
 func (h *handler) sendMedia(w http.ResponseWriter, r *http.Request, botID int64, kind string) {
@@ -1175,12 +1179,12 @@ func (h *handler) sendMedia(w http.ResponseWriter, r *http.Request, botID int64,
 	var file, secondary domain.BotAPIFileInput
 	var ok bool
 	if kind == "live_photo" {
-		file, ok = botAPIFileInput(values["photo"], files, "photo", values)
+		file, ok = botAPIFileInput(botID, values["photo"], files, "photo", values)
 		if ok {
-			secondary, ok = botAPIFileInput(values["live_photo"], files, "live_photo", values)
+			secondary, ok = botAPIFileInput(botID, values["live_photo"], files, "live_photo", values)
 		}
 	} else {
-		file, ok = botAPIFileInput(values[kind], files, kind, values)
+		file, ok = botAPIFileInput(botID, values[kind], files, kind, values)
 	}
 	if !ok {
 		writeAPIError(w, http.StatusBadRequest, "FILE_ID_INVALID")
@@ -1231,7 +1235,7 @@ func (h *handler) sendMedia(w http.ResponseWriter, r *http.Request, botID int64,
 	if self, err := h.gateway.BotAPISelf(r.Context(), botID); err == nil && self.ID != 0 {
 		users = append(users, self)
 	}
-	writeAPIOK(w, apiMessage(msg, users))
+	writeAPIOK(w, apiMessage(botID, msg, users))
 }
 
 func (h *handler) editMessageText(w http.ResponseWriter, r *http.Request, botID int64) {
@@ -1328,7 +1332,7 @@ func (h *handler) editMessageText(w http.ResponseWriter, r *http.Request, botID 
 	if self, err := h.gateway.BotAPISelf(r.Context(), botID); err == nil && self.ID != 0 {
 		users = append(users, self)
 	}
-	writeAPIOK(w, apiMessage(msg, users))
+	writeAPIOK(w, apiMessage(botID, msg, users))
 }
 
 func (h *handler) deleteMessage(w http.ResponseWriter, r *http.Request, botID int64) {
@@ -1419,7 +1423,7 @@ func (h *handler) getFile(w http.ResponseWriter, r *http.Request, botID int64) {
 		return
 	}
 	fileID := strings.TrimSpace(values["file_id"])
-	locationKey, ok := decodeBotAPIFileID(fileID)
+	locationKey, ok := decodeBotAPIFileID(fileID, botID)
 	if !ok {
 		writeAPIError(w, http.StatusBadRequest, "FILE_ID_INVALID")
 		return
@@ -1456,7 +1460,15 @@ func (h *handler) downloadFile(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusUnauthorized, "ACCESS_TOKEN_INVALID")
 		return
 	}
-	locationKey, ok := decodeBotAPIFileID(fileID)
+	if banned, err := h.botBanned(r.Context(), botID); err != nil {
+		h.logger.Error("bot api freeze lookup failed", zap.Int64("bot_id", botID), zap.Error(err))
+		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR")
+		return
+	} else if banned {
+		writeAPIError(w, http.StatusUnauthorized, "BOT_BANNED")
+		return
+	}
+	locationKey, ok := decodeBotAPIFileID(fileID, botID)
 	if !ok {
 		writeAPIError(w, http.StatusBadRequest, "FILE_ID_INVALID")
 		return
@@ -1825,11 +1837,20 @@ func requestValuesWithFiles(r *http.Request) (map[string]string, map[string]uplo
 		return out, nil, nil
 	}
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+		select {
+		case botAPIMultipartSem <- struct{}{}:
+			defer func() { <-botAPIMultipartSem }()
+		case <-r.Context().Done():
+			return nil, nil, r.Context().Err()
+		}
 		if err := r.ParseMultipartForm(maxBotAPIUploadBytes); err != nil {
 			if strings.Contains(strings.ToLower(err.Error()), "request body too large") {
 				return nil, nil, errors.New("FILE_TOO_BIG")
 			}
 			return nil, nil, errors.New("FILE_ID_INVALID")
+		}
+		if r.MultipartForm != nil {
+			defer r.MultipartForm.RemoveAll()
 		}
 		for k, v := range r.MultipartForm.Value {
 			if len(v) > 0 {
@@ -1876,7 +1897,7 @@ func requestValuesWithFiles(r *http.Request) (map[string]string, map[string]uplo
 	return out, nil, nil
 }
 
-func mediaInput(raw string, files map[string]uploadedFile, defaultField string) (locationKey, remoteURL, fileName, mimeType string, fileBytes []byte, ok bool) {
+func mediaInput(botID int64, raw string, files map[string]uploadedFile, defaultField string) (locationKey, remoteURL, fileName, mimeType string, fileBytes []byte, ok bool) {
 	raw = strings.TrimSpace(raw)
 	if strings.HasPrefix(raw, "attach://") {
 		field := strings.TrimPrefix(raw, "attach://")
@@ -1891,7 +1912,7 @@ func mediaInput(raw string, files map[string]uploadedFile, defaultField string) 
 	if strings.HasPrefix(strings.ToLower(raw), "http://") || strings.HasPrefix(strings.ToLower(raw), "https://") {
 		return "", raw, "", "", nil, true
 	}
-	if key, decoded := decodeBotAPIFileID(raw); decoded {
+	if key, decoded := decodeBotAPIFileID(raw, botID); decoded {
 		return key, "", "", "", nil, true
 	}
 	return "", "", "", "", nil, false

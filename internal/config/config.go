@@ -411,6 +411,11 @@ type Config struct {
 
 	// DevAuthCode is the fixed development verification code; production SMS/anti-fraud is out of current scope.
 	DevAuthCode string
+	// AllowInsecureDevelopmentAuth explicitly opts into the fixed development
+	// verification code (PhoneCodeDeliveryProvider=development). Without it the
+	// server refuses to start in that mode, and production configuration mode
+	// always refuses it.
+	AllowInsecureDevelopmentAuth bool
 	// AuthCodeTTL is the validity period of the login/register/email verification code.
 	AuthCodeTTL time.Duration
 	// PhoneCodeLength is the length of the SMS verification code generated when an external provider is used. The
@@ -870,8 +875,9 @@ type Config struct {
 	// domain hosting assetlinks.json (see docs). Any stable value works for local/software-authenticator
 	// verification.
 	PasskeyRPID string
-	// PasskeyAllowedOrigins is the allowed WebAuthn origin allowlist; empty means origins are not strictly checked
-	// (the server usually does not know the Android apk-key-hash origin in advance).
+	// PasskeyAllowedOrigins is the allowed WebAuthn origin allowlist; empty allows only the
+	// configured RPID origin (https://<rpID>, or localhost http for development). Platform
+	// origins such as android:apk-key-hash must be listed explicitly.
 	PasskeyAllowedOrigins []string
 	// StarsStartingGrant is the starting balance of the local Stars ledger (granted lazily on first read, the
 	// granted boolean is idempotent, covering new and old accounts with no backfill migration); 0 disables the automatic grant.
@@ -1437,6 +1443,7 @@ func Load() (Config, error) {
 		RedisDB:          envIntOr("TELESRV_REDIS_DB", 0),
 
 		DevAuthCode:                       envOr("TELESRV_DEV_AUTH_CODE", "12345"),
+		AllowInsecureDevelopmentAuth:      envBoolOr("TELESRV_ALLOW_INSECURE_DEVELOPMENT_AUTH", false),
 		AuthCodeTTL:                       envDurationOr("TELESRV_AUTH_CODE_TTL", 5*time.Minute),
 		PhoneCodeLength:                   envIntOr("TELESRV_PHONE_CODE_LENGTH", 5),
 		AuthCodeMaxAttempts:               envIntOr("TELESRV_AUTH_CODE_MAX_ATTEMPTS", 5),

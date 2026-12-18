@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"path"
 	"strconv"
@@ -51,6 +52,8 @@ type server struct {
 	vaultErr   string
 	// secretLimit rate-limits secret writes per operator (CFG-036).
 	secretLimit *fixedWindowLimiter
+	// loginLimit rate-limits panel login attempts per remote address.
+	loginLimit *fixedWindowLimiter
 }
 
 func newServer(cfg uiConfig, read *readStore, hostStats *hoststats.Poller) (*server, error) {
@@ -67,6 +70,7 @@ func newServer(cfg uiConfig, read *readStore, hostStats *hoststats.Poller) (*ser
 		identity:    identity.NewStore(cfg.IdentityDir),
 		envCtl:      procctl.NewManager(cfg.RepoRoot),
 		secretLimit: newFixedWindowLimiter(10, time.Minute),
+		loginLimit:  newFixedWindowLimiter(10, time.Minute),
 	}, nil
 }
 
@@ -287,8 +291,10 @@ func (s *server) routes() http.Handler {
 	mux.Handle("POST /api/actions/set-login-code-message-template", s.serverManage(s.handleSetLoginCodeMessageTemplateAPI))
 	mux.Handle("POST /api/actions/upload-server-icon", s.serverManage(s.handleUploadServerIconAPI))
 	mux.Handle("POST /api/actions/remove-server-icon", s.serverManage(s.handleRemoveServerIconAPI))
-	mux.Handle("GET /api/server/env", s.serverManage(s.handleServerEnvAPI))
-	mux.Handle("POST /api/actions/update-server-env", s.serverManage(s.handleUpdateServerEnvAPI))
+	// The .env editor reads and writes credential-bearing configuration, so both
+	// directions require the dedicated secrets right in addition to server.manage.
+	mux.Handle("GET /api/server/env", s.serverSecretsWrite(s.handleServerEnvAPI))
+	mux.Handle("POST /api/actions/update-server-env", s.serverSecretsWrite(s.handleUpdateServerEnvAPI))
 	mux.Handle("GET /api/server/status", s.serverManage(s.handleServerStatusAPI))
 
 	// Configuration Center (see docs/configuration-center.md). Reads accept
@@ -488,6 +494,15 @@ func (s *server) handleAPILogin(w http.ResponseWriter, r *http.Request) {
 	// carries the operator credential, which a forging page does not have.
 	if !sameOriginRequest(r) {
 		writeAPIError(w, http.StatusForbidden, "origin is not allowed")
+		return
+	}
+	loginHost := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(loginHost); err == nil {
+		loginHost = host
+	}
+	if s.loginLimit != nil && !s.loginLimit.allow(loginHost) {
+		w.Header().Set("Retry-After", "60")
+		writeAPIError(w, http.StatusTooManyRequests, "too many login attempts, retry later")
 		return
 	}
 	var req loginRequest

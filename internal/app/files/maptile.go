@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"time"
 
 	"go.uber.org/zap"
 )
@@ -23,7 +24,28 @@ const (
 	mapTileMinZoom  = 13
 	mapTileMaxZoom  = 20
 	mapTileMaxScale = 3
+
+	// Placeholder rendering allocates an RGBA image of (w*scale)*(h*scale)
+	// pixels and PNG-encodes it. Bound the pixel count, the number of concurrent
+	// renders, and the small result cache so authenticated callers cannot force
+	// unbounded memory/CPU with repeated large tile requests.
+	mapTileMaxPixels     = 4 << 20
+	mapTileRenderSlots   = 2
+	mapTileRenderWait    = 5 * time.Second
+	mapTileCacheMaxBytes = 16 << 20
+	mapTileCacheTTL      = 10 * time.Minute
 )
+
+type mapTileCacheKey struct {
+	lat, long  float64
+	w, h, zoom int
+	scale      int
+}
+
+type mapTileCacheEntry struct {
+	data []byte
+	at   time.Time
+}
 
 // GeoMapTile returns a static map and mime of w×h (logical pixels, output scaled by scale).
 // Out-of-range inputs are clamped to the protocol constraints (w/h 16-1024, zoom 13-20, scale 1-3)
@@ -42,6 +64,24 @@ func (s *Service) GeoMapTile(lat, long float64, w, h, zoom, scale int) ([]byte, 
 			s.log.Warn("map tile proxy failed, fallback to placeholder",
 				zap.Error(err), zap.Float64("lat", lat), zap.Float64("long", long), zap.Int("zoom", zoom))
 		}
+	}
+	key := mapTileCacheKey{lat: lat, long: long, w: w, h: h, zoom: zoom, scale: scale}
+	if data, ok := s.cachedMapTile(key); ok {
+		return data, "image/png"
+	}
+	if s != nil && s.mapTileSlots != nil {
+		select {
+		case s.mapTileSlots <- struct{}{}:
+			defer func() { <-s.mapTileSlots }()
+		case <-time.After(mapTileRenderWait):
+			return nil, ""
+		}
+		if data, ok := s.cachedMapTile(key); ok {
+			return data, "image/png"
+		}
+	}
+	for scale > 1 && w*scale*h*scale > mapTileMaxPixels {
+		scale--
 	}
 	pw, ph := w*scale, h*scale
 
@@ -81,7 +121,47 @@ func (s *Service) GeoMapTile(lat, long float64, w, h, zoom, scale int) ([]byte, 
 
 	var buf bytes.Buffer
 	_ = png.Encode(&buf, img)
-	return buf.Bytes(), "image/png"
+	data := buf.Bytes()
+	s.storeMapTile(key, data)
+	return data, "image/png"
+}
+
+func (s *Service) cachedMapTile(key mapTileCacheKey) ([]byte, bool) {
+	if s == nil || s.mapTileCache == nil {
+		return nil, false
+	}
+	s.mapTileCacheMu.Lock()
+	defer s.mapTileCacheMu.Unlock()
+	entry, ok := s.mapTileCache[key]
+	if !ok {
+		return nil, false
+	}
+	if time.Since(entry.at) > mapTileCacheTTL {
+		s.mapTileCacheBytes -= len(entry.data)
+		delete(s.mapTileCache, key)
+		return nil, false
+	}
+	return entry.data, true
+}
+
+func (s *Service) storeMapTile(key mapTileCacheKey, data []byte) {
+	if s == nil || s.mapTileCache == nil || len(data) == 0 || len(data) > mapTileCacheMaxBytes {
+		return
+	}
+	s.mapTileCacheMu.Lock()
+	defer s.mapTileCacheMu.Unlock()
+	if old, ok := s.mapTileCache[key]; ok {
+		s.mapTileCacheBytes -= len(old.data)
+		delete(s.mapTileCache, key)
+	}
+	if s.mapTileCacheBytes+len(data) > mapTileCacheMaxBytes {
+		// The cache exists only to absorb repeated chunk reads; resetting it is
+		// simpler and safer than keeping an unbounded working set.
+		s.mapTileCache = make(map[mapTileCacheKey]mapTileCacheEntry)
+		s.mapTileCacheBytes = 0
+	}
+	s.mapTileCache[key] = mapTileCacheEntry{data: data, at: time.Now()}
+	s.mapTileCacheBytes += len(data)
 }
 
 // mapTileRNG is a deterministic xorshift64 seeded from the quantized coordinates and zoom.

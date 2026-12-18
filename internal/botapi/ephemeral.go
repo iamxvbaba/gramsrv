@@ -64,8 +64,8 @@ func parseEphemeralSendTarget(values map[string]string) (ephemeralSendTarget, bo
 	return result, true, nil
 }
 
-func botAPIFileInput(raw string, files map[string]uploadedFile, field string, values map[string]string) (domain.BotAPIFileInput, bool) {
-	locationKey, remoteURL, fileName, mimeType, fileBytes, ok := mediaInput(raw, files, field)
+func botAPIFileInput(botID int64, raw string, files map[string]uploadedFile, field string, values map[string]string) (domain.BotAPIFileInput, bool) {
+	locationKey, remoteURL, fileName, mimeType, fileBytes, ok := mediaInput(botID, raw, files, field)
 	if !ok {
 		return domain.BotAPIFileInput{}, false
 	}
@@ -81,7 +81,7 @@ func (h *handler) writeEphemeralMessage(w http.ResponseWriter, r *http.Request, 
 	if self, err := h.gateway.BotAPISelf(r.Context(), botID); err == nil && self.ID != 0 {
 		users = append(users, self)
 	}
-	projected, ok := apiEphemeralMessage(message, users, nil)
+	projected, ok := apiEphemeralMessage(botID, message, users, nil)
 	if !ok {
 		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR")
 		return
@@ -234,7 +234,7 @@ func (h *handler) editEphemeralMessage(w http.ResponseWriter, r *http.Request, b
 	case "reply_markup":
 		input.Fields.SetReplyMarkup = true
 	case "media":
-		if err := parseEphemeralEditMedia(values["media"], &input); err != nil {
+		if err := parseEphemeralEditMedia(botID, values["media"], &input); err != nil {
 			writeAPIError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -255,7 +255,7 @@ func (h *handler) editEphemeralMessage(w http.ResponseWriter, r *http.Request, b
 	writeAPIOK(w, result)
 }
 
-func parseEphemeralEditMedia(raw string, input *domain.BotAPIEphemeralEditInput) error {
+func parseEphemeralEditMedia(botID int64, raw string, input *domain.BotAPIEphemeralEditInput) error {
 	var media struct {
 		Type            string          `json:"type"`
 		Media           string          `json:"media"`
@@ -280,7 +280,7 @@ func parseEphemeralEditMedia(raw string, input *domain.BotAPIEphemeralEditInput)
 	if media.Type == "live_photo" {
 		primaryRaw = media.Photo
 	}
-	primary, ok := botAPIFileInput(primaryRaw, nil, "", map[string]string{
+	primary, ok := botAPIFileInput(botID, primaryRaw, nil, "", map[string]string{
 		"width": strconv.Itoa(media.Width), "height": strconv.Itoa(media.Height), "duration": strconv.Itoa(media.Duration),
 		"title": media.Title, "performer": media.Performer,
 	})
@@ -289,7 +289,7 @@ func parseEphemeralEditMedia(raw string, input *domain.BotAPIEphemeralEditInput)
 	}
 	input.MediaKind, input.File = media.Type, primary
 	if media.Type == "live_photo" {
-		secondary, ok := botAPIFileInput(media.Media, nil, "", map[string]string{"duration": strconv.Itoa(media.Duration)})
+		secondary, ok := botAPIFileInput(botID, media.Media, nil, "", map[string]string{"duration": strconv.Itoa(media.Duration)})
 		if !ok || len(secondary.Bytes) != 0 {
 			return errors.New("FILE_ID_INVALID")
 		}

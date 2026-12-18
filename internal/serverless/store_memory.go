@@ -14,7 +14,12 @@ import (
 
 // prepareTTL bounds how long a static bundle stays uploadable after
 // /static/prepare, mirroring the CLI's "the upload window expired" guidance.
-const prepareTTL = 15 * time.Minute
+const (
+	prepareTTL = 15 * time.Minute
+
+	memoryStaticMaxBlobs = 1024
+	memoryStaticMaxBytes = int64(64 << 20)
+)
 
 // MemoryStore is an in-process Store. State is lost on restart, which is
 // acceptable while the feature is opt-in and bootstrapped from config; a
@@ -238,6 +243,15 @@ func (s *MemoryStore) PutBlob(_ context.Context, appID, hash, bundle string, dat
 	}
 	if state.blobs == nil {
 		state.blobs = make(map[string][]byte)
+	}
+	if _, exists := state.blobs[hash]; !exists {
+		var total int64
+		for _, blob := range state.blobs {
+			total += int64(len(blob))
+		}
+		if len(state.blobs) >= memoryStaticMaxBlobs || total+int64(len(data)) > memoryStaticMaxBytes {
+			return fmt.Errorf("serverless: static storage limit exceeded")
+		}
 	}
 	stored := make([]byte, len(data))
 	copy(stored, data)

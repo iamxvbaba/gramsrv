@@ -295,7 +295,7 @@ func (h *handler) setChatPhoto(w http.ResponseWriter, r *http.Request, botID int
 		writeAPIError(w, http.StatusBadRequest, "CHAT_ID_INVALID")
 		return
 	}
-	file, ok := botAPIFileInput(values["photo"], files, "photo", values)
+	file, ok := botAPIFileInput(botID, values["photo"], files, "photo", values)
 	if !ok {
 		writeAPIError(w, http.StatusBadRequest, "FILE_ID_INVALID")
 		return

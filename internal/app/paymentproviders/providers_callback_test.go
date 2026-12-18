@@ -83,6 +83,10 @@ func TestCloudPaymentsCallback(t *testing.T) {
 	if err != nil || !cb.Paid || cb.ProviderPaymentID != "cp-1" {
 		t.Fatalf("verify: cb=%+v err=%v", cb, err)
 	}
+	// A callback with no signature header must be rejected, never skipped.
+	if _, err := provider.VerifyCallback(http.Header{}, body); err == nil {
+		t.Fatal("missing CloudPayments signature was accepted")
+	}
 }
 
 func TestKassaAICallback(t *testing.T) {

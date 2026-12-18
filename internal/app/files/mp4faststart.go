@@ -92,37 +92,41 @@ func inspectMP4Layout(size int64, readAt func(off, n int64) ([]byte, error)) (mp
 		if err != nil || int64(len(hdr)) < 8 {
 			return mp4Layout{}, false
 		}
-		boxSize := int64(binary.BigEndian.Uint32(hdr[0:4]))
+		rawSize := uint64(binary.BigEndian.Uint32(hdr[0:4]))
 		typ := string(hdr[4:8])
-		switch {
-		case boxSize == 1:
+		boxSize := rawSize
+		headerSize := uint64(8)
+		switch rawSize {
+		case 1:
 			if len(hdr) < 16 {
 				return mp4Layout{}, false
 			}
-			boxSize = int64(binary.BigEndian.Uint64(hdr[8:16]))
-		case boxSize == 0:
-			boxSize = size - p
+			boxSize = binary.BigEndian.Uint64(hdr[8:16])
+			headerSize = 16
+		case 0:
+			boxSize = uint64(size - p)
 		}
-		if boxSize < 8 || p+boxSize > size {
+		if boxSize < headerSize || boxSize > uint64(size-p) {
 			return mp4Layout{}, false
 		}
+		end := p + int64(boxSize)
 		switch typ {
 		case "ftyp":
 			if p != 0 {
 				return mp4Layout{}, false // ftyp must come first
 			}
 			ftypSeen = true
-			l.ftypStart, l.ftypEnd = p, p+boxSize
+			l.ftypStart, l.ftypEnd = p, end
 		case "moov":
 			if l.moovStart < 0 {
-				l.moovStart, l.moovEnd = p, p+boxSize
+				l.moovStart, l.moovEnd = p, end
 			}
 		case "mdat":
 			if mdatStart < 0 {
 				mdatStart = p
 			}
 		}
-		p += boxSize
+		p = end
 	}
 	if p != size || !ftypSeen || l.moovStart < 0 || mdatStart < 0 {
 		return mp4Layout{}, false
@@ -142,23 +146,25 @@ func parseTopLevelBoxes(data []byte) ([]boxRef, bool) {
 	var boxes []boxRef
 	p := 0
 	for p+8 <= len(data) {
-		size := int(binary.BigEndian.Uint32(data[p : p+4]))
+		rawSize := uint64(binary.BigEndian.Uint32(data[p : p+4]))
 		typ := string(data[p+4 : p+8])
-		switch {
-		case size == 1:
+		size := rawSize
+		header := uint64(8)
+		switch rawSize {
+		case 1:
 			if p+16 > len(data) {
 				return nil, false
 			}
-			size64 := binary.BigEndian.Uint64(data[p+8 : p+16])
-			size = int(size64)
-		case size == 0:
-			size = len(data) - p
+			size = binary.BigEndian.Uint64(data[p+8 : p+16])
+			header = 16
+		case 0:
+			size = uint64(len(data) - p)
 		}
-		if size < 8 || p+size > len(data) {
+		if size < header || size > uint64(len(data)-p) {
 			return nil, false
 		}
-		boxes = append(boxes, boxRef{typ: typ, start: p, end: p + size})
-		p += size
+		boxes = append(boxes, boxRef{typ: typ, start: p, end: p + int(size)})
+		p += int(size)
 	}
 	if p != len(data) {
 		return nil, false
@@ -173,23 +179,24 @@ func patchChunkOffsets(box []byte, delta int64) bool {
 	}
 	p := 8 // skip its own box header (moov uses a 32-bit size, rarely 64-bit; a 64-bit size would make the walk below starting at 8 wrong -> guaranteed by the caller's moov header being conserved)
 	for p+8 <= len(box) {
-		size := int(binary.BigEndian.Uint32(box[p : p+4]))
+		rawSize := uint64(binary.BigEndian.Uint32(box[p : p+4]))
 		typ := string(box[p+4 : p+8])
-		hdr := 8
-		switch {
-		case size == 1:
+		size := rawSize
+		hdr := uint64(8)
+		switch rawSize {
+		case 1:
 			if p+16 > len(box) {
 				return false
 			}
-			size = int(binary.BigEndian.Uint64(box[p+8 : p+16]))
+			size = binary.BigEndian.Uint64(box[p+8 : p+16])
 			hdr = 16
-		case size == 0:
-			size = len(box) - p
+		case 0:
+			size = uint64(len(box) - p)
 		}
-		if size < hdr || p+size > len(box) {
+		if size < hdr || size > uint64(len(box)-p) {
 			return false
 		}
-		child := box[p : p+size]
+		child := box[p : p+int(size)]
 		switch typ {
 		case "stco":
 			if !patchStco(child, delta) {
@@ -204,7 +211,7 @@ func patchChunkOffsets(box []byte, delta int64) bool {
 				return false
 			}
 		}
-		p += size
+		p += int(size)
 	}
 	return true
 }
