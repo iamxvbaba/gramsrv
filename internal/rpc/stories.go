@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"math"
 	"sort"
 	"strconv"
@@ -789,10 +790,57 @@ func (r *Router) onStoriesGetAlbums(ctx context.Context, req *tg.StoriesGetAlbum
 	if err != nil {
 		return nil, internalErr()
 	}
-	if _, err := r.checkedDomainPeerFromInputPeer(ctx, userID, req.Peer); err != nil {
+	peer, err := r.checkedDomainPeerFromInputPeer(ctx, userID, req.Peer)
+	if err != nil {
 		return nil, err
 	}
-	return tdesktop.StoryAlbums(), nil
+	if r.deps.Stories == nil || userID == 0 {
+		return tdesktop.StoryAlbums(), nil
+	}
+	var albums []domain.StoryAlbum
+	if timed, ok := r.deps.Stories.(interface {
+		ListStoryAlbumsAt(context.Context, int64, domain.Peer, int) ([]domain.StoryAlbum, error)
+	}); ok {
+		albums, err = timed.ListStoryAlbumsAt(ctx, userID, peer, int(r.clock.Now().Unix()))
+	} else {
+		albums, err = r.deps.Stories.ListStoryAlbums(ctx, userID, peer)
+	}
+	if err != nil {
+		return nil, storyErr(err)
+	}
+	hash := storyAlbumsHash(albums)
+	if req.Hash != 0 && req.Hash == hash {
+		return &tg.StoriesAlbumsNotModified{}, nil
+	}
+	out := &tg.StoriesAlbums{
+		Hash:   hash,
+		Albums: make([]tg.StoryAlbum, 0, len(albums)),
+	}
+	for _, album := range albums {
+		out.Albums = append(out.Albums, tgStoryAlbum(album))
+	}
+	return out, nil
+}
+
+func storyAlbumsHash(albums []domain.StoryAlbum) int64 {
+	if len(albums) == 0 {
+		return 0
+	}
+	h := fnv.New64a()
+	for _, album := range albums {
+		// Hash only the fields exposed by storyAlbum TL. StoryIDs membership is
+		// deliberately excluded so hidden/private story membership cannot be
+		// inferred from the not-modified hash.
+		fmt.Fprintf(h, "a=%d:%d:%s:", album.ID, album.SortOrder, album.Title)
+		if album.IconPhoto != nil {
+			fmt.Fprintf(h, "p=%d;", album.IconPhoto.ID)
+		}
+		if album.IconVideo != nil {
+			fmt.Fprintf(h, "v=%d;", album.IconVideo.ID)
+		}
+		fmt.Fprint(h, "|")
+	}
+	return int64(h.Sum64())
 }
 
 func validateStoriesGetAlbumsRequest(req *tg.StoriesGetAlbumsRequest) error {
@@ -810,10 +858,21 @@ func (r *Router) onStoriesGetAlbumStories(ctx context.Context, req *tg.StoriesGe
 	if err != nil {
 		return nil, internalErr()
 	}
-	if _, err := r.checkedDomainPeerFromInputPeer(ctx, userID, req.Peer); err != nil {
+	peer, err := r.checkedDomainPeerFromInputPeer(ctx, userID, req.Peer)
+	if err != nil {
 		return nil, err
 	}
-	return r.tgStoriesStories(ctx, userID, domain.StoryList{}), nil
+	if r.deps.Stories == nil || userID == 0 {
+		return &tg.StoriesStories{}, nil
+	}
+	list, err := r.deps.Stories.GetAlbumStories(ctx, userID, peer, req.AlbumID, req.Offset, req.Limit, int(r.clock.Now().Unix()))
+	if err != nil {
+		if errors.Is(err, domain.ErrStoryAlbumNotFound) {
+			return nil, storyIDInvalidErr()
+		}
+		return nil, storyErr(err)
+	}
+	return r.tgStoriesStories(ctx, userID, list), nil
 }
 
 func validateStoriesGetAlbumStoriesRequest(req *tg.StoriesGetAlbumStoriesRequest) error {
@@ -836,6 +895,11 @@ func (r *Router) onStoriesToggleAllStoriesHidden(ctx context.Context, hidden boo
 	userID, _, err := r.currentUserID(ctx)
 	if err != nil {
 		return false, internalErr()
+	}
+	if r.deps.Stories != nil && userID != 0 {
+		if err := r.deps.Stories.ToggleAllStoriesHidden(ctx, userID, hidden, int(r.clock.Now().Unix())); err != nil {
+			return false, storyErr(err)
+		}
 	}
 	r.invalidateStoryProjectionCacheForViewer(userID)
 	return true, nil
@@ -906,20 +970,62 @@ func (r *Router) onStoriesCreateAlbum(ctx context.Context, req *tg.StoriesCreate
 	if err := validateStoriesCreateAlbumRequest(req); err != nil {
 		return nil, err
 	}
-	if _, _, err := r.storyAlbumWriteScope(ctx, req.Peer); err != nil {
+	userID, peer, err := r.storyAlbumWriteScope(ctx, req.Peer)
+	if err != nil {
 		return nil, err
 	}
-	return nil, methodInvalidErr()
+	if r.deps.Stories == nil || userID == 0 {
+		return nil, methodInvalidErr()
+	}
+	album, err := r.deps.Stories.CreateStoryAlbum(ctx, userID, domain.StoryAlbumCreateRequest{
+		Owner:   peer,
+		Title:   req.Title,
+		Stories: append([]int(nil), req.Stories...),
+		Now:     int(r.clock.Now().Unix()),
+	})
+	if err != nil {
+		return nil, storyErr(err)
+	}
+	out := tgStoryAlbum(album)
+	return &out, nil
 }
 
 func (r *Router) onStoriesUpdateAlbum(ctx context.Context, req *tg.StoriesUpdateAlbumRequest) (*tg.StoryAlbum, error) {
 	if err := validateStoriesUpdateAlbumRequest(req); err != nil {
 		return nil, err
 	}
-	if _, _, err := r.storyAlbumWriteScope(ctx, req.Peer); err != nil {
+	userID, peer, err := r.storyAlbumWriteScope(ctx, req.Peer)
+	if err != nil {
 		return nil, err
 	}
-	return nil, methodInvalidErr()
+	if r.deps.Stories == nil || userID == 0 {
+		return nil, methodInvalidErr()
+	}
+	update := domain.StoryAlbumUpdateRequest{
+		Owner: peer,
+		ID:    req.AlbumID,
+		Now:   int(r.clock.Now().Unix()),
+	}
+	if title, ok := req.GetTitle(); ok {
+		update.UpdateTitle = true
+		update.Title = title
+	}
+	if ids, ok := req.GetDeleteStories(); ok {
+		update.DeleteStories = append([]int(nil), ids...)
+	}
+	if ids, ok := req.GetAddStories(); ok {
+		update.AddStories = append([]int(nil), ids...)
+	}
+	if ids, ok := req.GetOrder(); ok {
+		update.UpdateOrder = true
+		update.Order = append([]int(nil), ids...)
+	}
+	album, err := r.deps.Stories.UpdateStoryAlbum(ctx, userID, update)
+	if err != nil {
+		return nil, storyErr(err)
+	}
+	out := tgStoryAlbum(album)
+	return &out, nil
 }
 
 func validateStoriesCreateAlbumRequest(req *tg.StoriesCreateAlbumRequest) error {
@@ -991,8 +1097,15 @@ func (r *Router) onStoriesReorderAlbums(ctx context.Context, req *tg.StoriesReor
 	if err := validateStoriesReorderAlbumsRequest(req); err != nil {
 		return false, err
 	}
-	if _, _, err := r.storyAlbumWriteScope(ctx, req.Peer); err != nil {
+	userID, peer, err := r.storyAlbumWriteScope(ctx, req.Peer)
+	if err != nil {
 		return false, err
+	}
+	if r.deps.Stories == nil || userID == 0 {
+		return true, nil
+	}
+	if err := r.deps.Stories.ReorderStoryAlbums(ctx, userID, peer, append([]int(nil), req.Order...)); err != nil {
+		return false, storyErr(err)
 	}
 	return true, nil
 }
@@ -1011,8 +1124,15 @@ func (r *Router) onStoriesDeleteAlbum(ctx context.Context, req *tg.StoriesDelete
 	if err := validateStoriesDeleteAlbumRequest(req); err != nil {
 		return false, err
 	}
-	if _, _, err := r.storyAlbumWriteScope(ctx, req.Peer); err != nil {
+	userID, peer, err := r.storyAlbumWriteScope(ctx, req.Peer)
+	if err != nil {
 		return false, err
+	}
+	if r.deps.Stories == nil || userID == 0 {
+		return true, nil
+	}
+	if err := r.deps.Stories.DeleteStoryAlbum(ctx, userID, peer, req.AlbumID); err != nil {
+		return false, storyErr(err)
 	}
 	return true, nil
 }
@@ -1248,6 +1368,14 @@ func (r *Router) onStoriesSendStory(ctx context.Context, req *tg.StoriesSendStor
 	if err != nil {
 		return nil, err
 	}
+	var music *domain.Document
+	if input, ok := req.GetMusic(); ok {
+		music, err = r.resolveStoryMusicInput(ctx, input)
+		if err != nil {
+			return nil, err
+		}
+	}
+	albums, _ := req.GetAlbums()
 	res, err := r.deps.Stories.CreateStory(ctx, userID, domain.StoryCreateRequest{
 		Owner:            peer,
 		RandomID:         req.RandomID,
@@ -1267,6 +1395,8 @@ func (r *Router) onStoriesSendStory(ctx context.Context, req *tg.StoriesSendStor
 		Media:            media,
 		MediaAreas:       mediaAreas,
 		Forward:          forward,
+		Albums:           append([]int(nil), albums...),
+		Music:            music,
 	})
 	if err != nil {
 		return nil, storyErr(err)
@@ -1409,6 +1539,15 @@ func (r *Router) onStoriesEditStory(ctx context.Context, req *tg.StoriesEditStor
 	if err != nil {
 		return nil, err
 	}
+	var music *domain.Document
+	updateMusic := false
+	if input, ok := req.GetMusic(); ok {
+		updateMusic = true
+		music, err = r.resolveStoryMusicInput(ctx, input)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if r.deps.Stories == nil || userID == 0 {
 		return nil, peerIDInvalidErr()
 	}
@@ -1431,6 +1570,8 @@ func (r *Router) onStoriesEditStory(ctx context.Context, req *tg.StoriesEditStor
 		UpdatePrivacy:    updatePrivacy,
 		MediaAreas:       mediaAreas,
 		UpdateMediaAreas: updateMediaAreas,
+		Music:            music,
+		UpdateMusic:      updateMusic,
 	})
 	if err != nil {
 		if musicOnlyNoop && errors.Is(err, domain.ErrStoryNotModified) {
@@ -1606,10 +1747,14 @@ func storyCaptionEntitySupported(entity tg.MessageEntityClass) bool {
 
 func validateStorySendUnsupportedOptions(req *tg.StoriesSendStoryRequest) error {
 	if albums, ok := req.GetAlbums(); ok && len(albums) > 0 {
-		return mediaInvalidErr()
+		if err := validateStoryAlbumIDSlice(albums); err != nil {
+			return err
+		}
 	}
-	if music, ok := req.GetMusic(); ok && !storyInputDocumentIsEmpty(music) {
-		return documentInvalidErr()
+	if music, ok := req.GetMusic(); ok {
+		if err := validateStoryMusicInputShape(music); err != nil {
+			return err
+		}
 	}
 	return validateStorySendForwardFlags(req)
 }
@@ -1640,10 +1785,50 @@ func validateStorySendForwardPayload(sourceInput tg.InputPeerClass, sourceStoryI
 }
 
 func validateStoryEditUnsupportedOptions(req *tg.StoriesEditStoryRequest) error {
-	if music, ok := req.GetMusic(); ok && !storyInputDocumentIsEmpty(music) {
+	if music, ok := req.GetMusic(); ok {
+		return validateStoryMusicInputShape(music)
+	}
+	return nil
+}
+
+func validateStoryMusicInputShape(input tg.InputDocumentClass) error {
+	if storyInputDocumentIsNil(input) {
+		return documentInvalidErr()
+	}
+	if storyInputDocumentIsEmpty(input) {
+		return nil
+	}
+	if _, ok := input.(*tg.InputDocument); !ok {
 		return documentInvalidErr()
 	}
 	return nil
+}
+
+func (r *Router) resolveStoryMusicInput(ctx context.Context, input tg.InputDocumentClass) (*domain.Document, error) {
+	if storyInputDocumentIsNil(input) {
+		return nil, documentInvalidErr()
+	}
+	if storyInputDocumentIsEmpty(input) {
+		return nil, nil
+	}
+	doc, err := r.musicDocumentFromInput(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	return &doc, nil
+}
+
+func storyInputDocumentIsNil(input tg.InputDocumentClass) bool {
+	switch typed := input.(type) {
+	case nil:
+		return true
+	case *tg.InputDocument:
+		return typed == nil
+	case *tg.InputDocumentEmpty:
+		return typed == nil
+	default:
+		return false
+	}
 }
 
 func storyInputDocumentIsEmpty(input tg.InputDocumentClass) bool {
@@ -3376,8 +3561,9 @@ func storyInteractionLess(a, b domain.StoryView, reactionsFirst, forwardsFirst b
 	if ga != gb {
 		return ga < gb
 	}
-	if a.Date != b.Date {
-		return a.Date > b.Date
+	ad, bd := a.InteractionDate(reactionsFirst), b.InteractionDate(reactionsFirst)
+	if ad != bd {
+		return ad > bd
 	}
 	ak, aid := storyInteractionCursorKey(a)
 	bk, bid := storyInteractionCursorKey(b)
@@ -3416,7 +3602,7 @@ func storyInteractionCursorKey(view domain.StoryView) (int64, int) {
 func formatStoryInteractionOffset(view domain.StoryView, reactionsFirst, forwardsFirst bool) string {
 	group := storyInteractionGroup(view, reactionsFirst, forwardsFirst)
 	key, messageID := storyInteractionCursorKey(view)
-	out := strconv.Itoa(group) + ":" + strconv.Itoa(view.Date) + ":" + strconv.FormatInt(key, 10)
+	out := strconv.Itoa(group) + ":" + strconv.Itoa(view.InteractionDate(reactionsFirst)) + ":" + strconv.FormatInt(key, 10)
 	if messageID > 0 {
 		out += ":" + strconv.Itoa(messageID)
 	}
@@ -3439,6 +3625,8 @@ func storyErr(err error) error {
 		return offsetInvalidErr()
 	case errors.Is(err, domain.ErrStoryPeriodInvalid):
 		return storyPeriodInvalidErr()
+	case errors.Is(err, domain.ErrStoryAlbumNotFound):
+		return storyIDInvalidErr()
 	case errors.Is(err, domain.ErrChannelInvalid),
 		errors.Is(err, domain.ErrChannelPrivate),
 		errors.Is(err, domain.ErrChannelUserBanned),

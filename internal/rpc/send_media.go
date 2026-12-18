@@ -737,6 +737,9 @@ func (r *Router) resolveInputMedia(ctx context.Context, userID int64, input tg.I
 		if err := r.checkUploadPartsLimit(ctx, userID, ref); err != nil {
 			return nil, err
 		}
+		if err := validateDocumentAttributeMaskCoords(in.Attributes); err != nil {
+			return nil, err
+		}
 		spec := domain.DocumentSpec{
 			MimeType:     in.MimeType,
 			Attributes:   domainDocumentAttributes(in.Attributes),
@@ -1163,6 +1166,19 @@ func inputDocumentCandidateIDs(input tg.InputDocumentClass) ([]int64, bool) {
 	return nil, false
 }
 
+func validateDocumentAttributeMaskCoords(attrs []tg.DocumentAttributeClass) error {
+	for _, attribute := range attrs {
+		sticker, ok := attribute.(*tg.DocumentAttributeSticker)
+		if !ok || sticker == nil {
+			continue
+		}
+		if coords, has := sticker.GetMaskCoords(); has && !domainStickerMaskCoords(coords).Valid() {
+			return mediaInvalidErr()
+		}
+	}
+	return nil
+}
+
 // domainDocumentAttributes converts tg.DocumentAttribute back to domain (for
 // InputMediaUploadedDocument).
 func domainDocumentAttributes(attrs []tg.DocumentAttributeClass) []domain.DocumentAttribute {
@@ -1178,6 +1194,13 @@ func domainDocumentAttributes(attrs []tg.DocumentAttributeClass) []domain.Docume
 			if id, hash, ok := inputStickerSetIDs(v.Stickerset); ok {
 				attr.StickerSetID = id
 				attr.StickerSetAccessHash = hash
+			}
+			if coords, has := v.GetMaskCoords(); has {
+				value := domainStickerMaskCoords(coords)
+				if value.Valid() {
+					attr.MaskCoords = &value
+					attr.Mask = true
+				}
 			}
 			out = append(out, attr)
 		case *tg.DocumentAttributeVideo:

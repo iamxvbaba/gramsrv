@@ -88,7 +88,7 @@ func TestOfflinePushBridgeDeliversOnlyFCMAndDeletesInvalid(t *testing.T) {
 
 	bridge.deliver(ctx, offlinePushJob{userID: 1, notif: push.Notification{LocKey: "MESSAGE_TEXT"}})
 	if capture.calls != 1 {
-		t.Fatalf("sent %d pushes, want 1 (FCM only; APNs is unsupported)", capture.calls)
+		t.Fatalf("sent %d pushes, want 1 (FCM only; APNs sender is not configured)", capture.calls)
 	}
 
 	capture.err = push.ErrTokenUnregistered

@@ -249,15 +249,33 @@ WITH inserted AS (
     INSERT INTO donation_deposits
         (user_id, chain_key, token_symbol, tx_hash, log_index, block_number, amount_raw, status, confirmations, detected_at)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
-    ON CONFLICT (chain_key, tx_hash, log_index) DO NOTHING
-    RETURNING *
+    ON CONFLICT (chain_key, tx_hash, token_symbol, log_index) DO NOTHING
+    RETURNING *, true AS created
+),
+revived AS (
+    UPDATE donation_deposits
+    SET status = 'pending',
+        confirmations = 0,
+        block_number = $6,
+        amount_raw = $7,
+        detected_at = now()
+    WHERE chain_key = $2 AND tx_hash = $4 AND token_symbol = $3 AND log_index = $5
+      AND status = 'orphaned'
+      AND NOT EXISTS (SELECT 1 FROM inserted)
+    RETURNING *, false AS created
 )
 SELECT `+donationDepositColumns+`, true AS created
 FROM inserted
 UNION ALL
 SELECT `+donationDepositColumns+`, false AS created
-FROM donation_deposits WHERE chain_key = $2 AND tx_hash = $4 AND log_index = $5
-AND NOT EXISTS (SELECT 1 FROM inserted)
+FROM revived
+UNION ALL
+SELECT `+donationDepositColumns+`, false AS created
+FROM donation_deposits
+WHERE chain_key = $2 AND tx_hash = $4 AND token_symbol = $3 AND log_index = $5
+  AND status <> 'orphaned'
+  AND NOT EXISTS (SELECT 1 FROM inserted)
+  AND NOT EXISTS (SELECT 1 FROM revived)
 LIMIT 1`,
 		deposit.UserID, deposit.ChainKey, deposit.TokenSymbol, deposit.TxHash, deposit.LogIndex,
 		deposit.BlockNumber, deposit.AmountRaw, string(deposit.Status), deposit.Confirmations)
@@ -276,15 +294,36 @@ LIMIT 1`,
 	return d, created, nil
 }
 
-func (s *DonationStore) UpdateDonationDepositConfirmations(ctx context.Context, chainKey, txHash string, logIndex int, confirmations int) (domain.DonationDeposit, error) {
+// UpdateDonationDepositBlockNumber rewrites a pending/confirmed deposit's
+// canonical block height after a shallow reorg re-includes the same tx at a
+// different height. Credited and orphaned rows are never modified.
+func (s *DonationStore) UpdateDonationDepositBlockNumber(ctx context.Context, depositID, blockNumber int64) (domain.DonationDeposit, error) {
+	if depositID <= 0 || blockNumber < 0 {
+		return domain.DonationDeposit{}, domain.ErrDonationDepositInvalid
+	}
+	row := s.db.QueryRow(ctx, `
+UPDATE donation_deposits SET block_number = $2
+WHERE id = $1 AND status IN ('pending', 'confirmed')
+RETURNING `+donationDepositColumns, depositID, blockNumber)
+	out, err := scanDonationDeposit(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.DonationDeposit{}, nil
+	}
+	if err != nil {
+		return domain.DonationDeposit{}, fmt.Errorf("update donation deposit block number: %w", err)
+	}
+	return out, nil
+}
+
+func (s *DonationStore) UpdateDonationDepositConfirmations(ctx context.Context, chainKey, txHash, tokenSymbol string, logIndex int, confirmations int) (domain.DonationDeposit, error) {
 	row := s.db.QueryRow(ctx, `
 UPDATE donation_deposits SET
-    confirmations = $4,
-    status = CASE WHEN status = 'pending' AND $4 >= (
+    confirmations = $5,
+    status = CASE WHEN status = 'pending' AND $5 >= (
         SELECT confirmations_required FROM donation_chains WHERE chain_key = donation_deposits.chain_key
     ) THEN 'confirmed' ELSE status END
-WHERE chain_key = $1 AND tx_hash = $2 AND log_index = $3 AND status = 'pending'
-RETURNING `+donationDepositColumns, chainKey, txHash, logIndex, confirmations)
+WHERE chain_key = $1 AND tx_hash = $2 AND token_symbol = $3 AND log_index = $4 AND status = 'pending'
+RETURNING `+donationDepositColumns, chainKey, txHash, tokenSymbol, logIndex, confirmations)
 	out, err := scanDonationDeposit(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.DonationDeposit{}, nil // already past pending, or never existed; not an error
@@ -306,16 +345,55 @@ FROM donation_deposits WHERE chain_key = $1 AND status = 'pending' ORDER BY id`,
 }
 
 func (s *DonationStore) ConfirmedUncreditedDeposits(ctx context.Context, chainKey string, limit int) ([]domain.DonationDeposit, error) {
+	return s.ConfirmedUncreditedDepositsAfter(ctx, chainKey, 0, limit)
+}
+
+// ConfirmedUncreditedDepositsAfter pages confirmed/uncredited deposits by id so
+// deferred rows that cannot be credited yet cannot permanently starve newer
+// confirmed deposits out of a fixed LIMIT window.
+func (s *DonationStore) ConfirmedUncreditedDepositsAfter(ctx context.Context, chainKey string, afterID int64, limit int) ([]domain.DonationDeposit, error) {
 	if limit <= 0 {
 		limit = 50
 	}
 	rows, err := s.db.Query(ctx, `SELECT `+donationDepositColumns+`
-FROM donation_deposits WHERE chain_key = $1 AND status = 'confirmed' ORDER BY id LIMIT $2`, chainKey, limit)
+FROM donation_deposits WHERE chain_key = $1 AND status = 'confirmed' AND id > $2 ORDER BY id LIMIT $3`, chainKey, afterID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list confirmed donation deposits: %w", err)
 	}
 	defer rows.Close()
 	return scanDonationDeposits(rows)
+}
+
+// OrphanDonationDeposit makes the reorg transition terminal without ever
+// touching a credited row, so Stars can never be credited for a reorged-out
+// transaction or double-credited after the transition.
+func (s *DonationStore) OrphanDonationDeposit(ctx context.Context, depositID int64) (bool, error) {
+	if depositID <= 0 {
+		return false, domain.ErrDonationDepositInvalid
+	}
+	result, err := s.db.Exec(ctx, `
+UPDATE donation_deposits SET status = 'orphaned'
+WHERE id = $1 AND status IN ('pending', 'confirmed')`, depositID)
+	if err != nil {
+		return false, fmt.Errorf("orphan donation deposit: %w", err)
+	}
+	return result.RowsAffected() > 0, nil
+}
+
+// IgnoreDonationDeposit marks a confirmed deposit that can never be priced or
+// credited as ignored. The WHERE guard keeps credited/orphaned rows immutable
+// and makes the transition idempotent.
+func (s *DonationStore) IgnoreDonationDeposit(ctx context.Context, depositID int64) (bool, error) {
+	if depositID <= 0 {
+		return false, domain.ErrDonationDepositInvalid
+	}
+	result, err := s.db.Exec(ctx, `
+UPDATE donation_deposits SET status = 'ignored'
+WHERE id = $1 AND status = 'confirmed'`, depositID)
+	if err != nil {
+		return false, fmt.Errorf("ignore donation deposit: %w", err)
+	}
+	return result.RowsAffected() > 0, nil
 }
 
 // CreditDonationDeposit is the only place a deposit's stars_credited is ever
@@ -331,9 +409,16 @@ func (s *DonationStore) CreditDonationDeposit(ctx context.Context, depositID int
 		var userID int64
 		var chainKey, tokenSymbol string
 		err := tx.QueryRow(ctx, `
-UPDATE donation_deposits SET status = 'credited', usd_value_micros = $2, stars_credited = $3, credited_at = now()
-WHERE id = $1 AND status = 'confirmed'
-RETURNING user_id, chain_key, token_symbol`, depositID, usdValueMicros, stars).Scan(&userID, &chainKey, &tokenSymbol)
+UPDATE donation_deposits d SET status = 'credited', usd_value_micros = $2, stars_credited = $3, credited_at = now()
+WHERE d.id = $1 AND d.status = 'confirmed'
+  AND NOT EXISTS (
+    SELECT 1 FROM donation_deposits other
+    WHERE other.id <> d.id AND other.status = 'credited'
+      AND other.chain_key = d.chain_key AND other.tx_hash = d.tx_hash
+      AND other.token_symbol = d.token_symbol AND other.log_index = d.log_index
+      AND other.user_id = d.user_id AND other.amount_raw = d.amount_raw
+  )
+RETURNING d.user_id, d.chain_key, d.token_symbol`, depositID, usdValueMicros, stars).Scan(&userID, &chainKey, &tokenSymbol)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil // not confirmed (already credited, or never got there) -- not an error, just nothing to do.
 		}

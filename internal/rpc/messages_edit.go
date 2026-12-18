@@ -71,6 +71,9 @@ func (r *Router) onMessagesEditMessage(ctx context.Context, req *tg.MessagesEdit
 		return nil, err
 	}
 	if hasScheduleDate {
+		if req.ReplyMarkup != nil {
+			return nil, messageEditForbiddenErr()
+		}
 		if media, ok := req.GetMedia(); ok && !editMessageMediaCanDegradeToText(media) {
 			return nil, mediaInvalidErr()
 		}
@@ -92,10 +95,11 @@ func (r *Router) onMessagesEditMessage(ctx context.Context, req *tg.MessagesEdit
 		}
 	}
 	_, hasMediaForContent := req.GetMedia()
-	if !hasMessage && !hasRichMessage && !hasMediaForContent {
+	markupOnlyCandidate := req.ReplyMarkup != nil && !hasMessage && !hasRichMessage && !hasMediaForContent
+	if !hasMessage && !hasRichMessage && !hasMediaForContent && !markupOnlyCandidate {
 		return nil, messageEmptyErr()
 	}
-	if message == "" && richMessage == nil {
+	if message == "" && richMessage == nil && !markupOnlyCandidate {
 		// When editing a media message, message="" is a valid caption clear; the
 		// current text-only edit model validates the target message in the store
 		// layer (clearing a media-less plain-text message still yields
@@ -122,10 +126,22 @@ func (r *Router) onMessagesEditMessage(ctx context.Context, req *tg.MessagesEdit
 			setReplyMarkup = true
 		}
 	}
+	if markupOnlyCandidate && !setReplyMarkup {
+		return nil, messageEmptyErr()
+	}
 	if setReplyMarkup {
 		if err := r.validateReplyMarkupForPeer(ctx, userID, peer, replyMarkup); err != nil {
 			return nil, err
 		}
+	}
+	if markupOnlyCandidate {
+		// Stores write Message/Entities unconditionally; preserve the existing
+		// body/caption so a markup-only edit replaces only the keyboard.
+		existingMessage, existingEntities, contentErr := r.existingEditMessageContent(ctx, userID, peer, req.ID)
+		if contentErr != nil {
+			return nil, contentErr
+		}
+		message, entities = existingMessage, tgMessageEntities(existingEntities)
 	}
 	if peer.Type == domain.PeerTypeChannel {
 		if r.deps.Channels == nil {
@@ -195,6 +211,41 @@ func (r *Router) onMessagesEditMessage(ctx context.Context, req *tg.MessagesEdit
 	users := r.usersForMessageUpdate(ctx, userID, self.Message)
 	chats := r.chatsForMessageUpdate(ctx, userID, self.Message)
 	return tgEditMessageUpdates(self.Event, self.Message, users, chats), nil
+}
+
+func (r *Router) existingEditMessageContent(ctx context.Context, userID int64, peer domain.Peer, messageID int) (string, []domain.MessageEntity, error) {
+	switch peer.Type {
+	case domain.PeerTypeChannel:
+		if r.deps.Channels == nil {
+			return "", nil, channelInvalidErr(domain.ErrChannelInvalid)
+		}
+		history, err := r.deps.Channels.GetMessages(ctx, userID, peer.ID, []int{messageID})
+		if err != nil {
+			return "", nil, channelInvalidErr(err)
+		}
+		for _, message := range history.Messages {
+			if message.ID == messageID {
+				return message.Body, append([]domain.MessageEntity(nil), message.Entities...), nil
+			}
+		}
+		return "", nil, messageIDInvalidErr()
+	case domain.PeerTypeUser:
+		if r.deps.Messages == nil {
+			return "", nil, messageIDInvalidErr()
+		}
+		list, err := r.deps.Messages.GetMessages(ctx, userID, []int{messageID})
+		if err != nil {
+			return "", nil, internalErr()
+		}
+		for _, message := range list.Messages {
+			if message.ID == messageID && message.Peer == peer {
+				return message.Body, append([]domain.MessageEntity(nil), message.Entities...), nil
+			}
+		}
+		return "", nil, messageIDInvalidErr()
+	default:
+		return "", nil, messageIDInvalidErr()
+	}
 }
 
 func editMessageMediaCanDegradeToText(media tg.InputMediaClass) bool {

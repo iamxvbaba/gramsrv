@@ -18,6 +18,7 @@ var (
 	ErrStickerSetInvalid           = errors.New("sticker set invalid")
 	ErrStickerSetNotOwned          = errors.New("sticker set not owned")
 	ErrStickerSetPositionInvalid   = errors.New("sticker set position invalid")
+	ErrStickerSetMaskCoordsInvalid = errors.New("sticker set mask coords invalid")
 )
 
 // StickerCollectionKind distinguishes the several kinds of personal sticker collection a user has.

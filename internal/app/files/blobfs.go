@@ -123,6 +123,8 @@ func (l *LocalFS) PutReader(ctx context.Context, r io.Reader) (string, int64, []
 	if _, err := os.Stat(path); err == nil {
 		committed = true
 		_ = os.Remove(tmpPath)
+		now := time.Now()
+		_ = os.Chtimes(path, now, now)
 		return key, size, append([]byte(nil), sum...), nil
 	} else if err != nil && !os.IsNotExist(err) {
 		return "", 0, nil, fmt.Errorf("stat blob: %w", err)
@@ -134,6 +136,8 @@ func (l *LocalFS) PutReader(ctx context.Context, r io.Reader) (string, int64, []
 		if _, statErr := os.Stat(path); statErr == nil {
 			committed = true
 			_ = os.Remove(tmpPath)
+			now := time.Now()
+			_ = os.Chtimes(path, now, now)
 			return key, size, append([]byte(nil), sum...), nil
 		}
 		return "", 0, nil, fmt.Errorf("commit blob: %w", err)

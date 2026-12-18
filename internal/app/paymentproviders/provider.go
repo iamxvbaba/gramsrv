@@ -38,6 +38,20 @@ type Provider interface {
 	VerifyCallback(header http.Header, body []byte) (Callback, error)
 }
 
+// BatchCallbackProvider is implemented by providers whose webhook envelope can
+// carry several signed notifications in one HTTP request (Adyen batches). The
+// Service processes every verified callback in order; a provider without this
+// interface continues through VerifyCallback.
+type BatchCallbackProvider interface {
+	VerifyCallbacks(header http.Header, body []byte) ([]Callback, error)
+}
+
+// CallbackAckProvider exposes the exact response body a gateway expects for an
+// accepted webhook. Providers without it accept the default "ok" body.
+type CallbackAckProvider interface {
+	CallbackAckBody() string
+}
+
 // ChargeRequest is the provider-agnostic invoice request. Amount and Currency
 // are already in the provider's own currency and decimal-string form.
 type ChargeRequest struct {

@@ -102,6 +102,18 @@ func WithReadModelVersions(v store.ReadModelVersionStore) Option {
 	return func(s *Service) { s.versions = v }
 }
 
+// AttachStarsLedger connects an optional in-memory message store to the shared
+// Stars ledger used for paid-message revenue queries. PostgreSQL stores charge
+// inside the private-send transaction directly.
+func (s *Service) AttachStarsLedger(ledger store.StarsStore) {
+	if s == nil || ledger == nil {
+		return
+	}
+	if attacher, ok := s.messages.(interface{ AttachStarsLedger(store.StarsStore) }); ok {
+		attacher.AttachStarsLedger(ledger)
+	}
+}
+
 // NewService creates the messages service.
 func NewService(messages store.MessageStore, dialogs store.DialogStore, opts ...Option) *Service {
 	s := &Service{
@@ -416,6 +428,38 @@ func (s *Service) GetMessageByUID(ctx context.Context, userID, uid int64) (domai
 	return list.Messages[0], true, nil
 }
 
+// ListUnreadPollVotes returns private poll messages with unread poll votes
+// directly from the store when the backend implements the optional capability.
+// supported=false asks the RPC layer to use its bounded fallback scan.
+func (s *Service) ListUnreadPollVotes(ctx context.Context, userID int64, filter domain.UnreadPollVotesFilter) (domain.MessageList, bool, error) {
+	if s == nil || s.messages == nil || userID == 0 || filter.Peer.Type != domain.PeerTypeUser || filter.Peer.ID == 0 {
+		return domain.MessageList{}, false, nil
+	}
+	provider, ok := s.messages.(store.MessageUnreadPollVoteStore)
+	if !ok {
+		return domain.MessageList{}, false, nil
+	}
+	if readiness, ok := s.messages.(store.UnreadPollVotesReadiness); ok && !readiness.UnreadPollVotesReady() {
+		return domain.MessageList{}, false, nil
+	}
+	filter.AddOffset = domain.ClampMessageHistoryAddOffset(filter.AddOffset)
+	if filter.Limit <= 0 || filter.Limit > domain.MaxGetMessageIDs {
+		filter.Limit = domain.MaxGetMessageIDs
+	}
+	list, err := provider.ListUnreadPollVoteMessages(ctx, userID, filter)
+	if err != nil {
+		return domain.MessageList{}, true, err
+	}
+	if len(list.Messages) == 0 {
+		return list, true, nil
+	}
+	projected, err := s.projectMessageUsers(ctx, userID, list)
+	if err != nil {
+		return domain.MessageList{}, true, err
+	}
+	return projected, true, nil
+}
+
 // GetHistory returns the history messages of a peer for the current account.
 func (s *Service) GetHistory(ctx context.Context, userID int64, filter domain.MessageFilter) (domain.MessageList, error) {
 	return s.list(ctx, userID, filter)
@@ -520,6 +564,23 @@ func (s *Service) VoteMessagePoll(ctx context.Context, userID int64, req domain.
 		return domain.PrivateMessagePollResult{}, domain.ErrMessageIDInvalid
 	}
 	return s.messages.VoteMessagePoll(ctx, req)
+}
+
+type privatePollSidesStore interface {
+	GetMessagePollSides(ctx context.Context, userID int64, peer domain.Peer, messageID, now int) (domain.PrivateMessagePollResult, error)
+}
+
+// GetMessagePollSides returns both owners' copies of a private poll message.
+// It is an optional capability used by open-answer mutation fan-out.
+func (s *Service) GetMessagePollSides(ctx context.Context, userID int64, peer domain.Peer, messageID, now int) (domain.PrivateMessagePollResult, error) {
+	if s == nil || s.messages == nil || userID == 0 || peer.Type != domain.PeerTypeUser || peer.ID == 0 || messageID <= 0 || messageID > domain.MaxMessageBoxID {
+		return domain.PrivateMessagePollResult{}, domain.ErrMessageIDInvalid
+	}
+	reader, ok := s.messages.(privatePollSidesStore)
+	if !ok {
+		return domain.PrivateMessagePollResult{}, domain.ErrMessageIDInvalid
+	}
+	return reader.GetMessagePollSides(ctx, userID, peer, messageID, now)
 }
 
 // CloseMessagePoll closes a poll attached to a private message (only the poll creator).

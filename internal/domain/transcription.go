@@ -21,6 +21,7 @@ type MessageTranscription struct {
 	Peer            Peer
 	MsgID           int
 	Failure         string
+	FeedbackGood    *bool
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }

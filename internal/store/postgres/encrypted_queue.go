@@ -239,6 +239,47 @@ ORDER BY e.id ASC LIMIT $3`, targetUserID, deviceAuthKeyID, limit)
 	return out, nil
 }
 
+// ListUndeliveredStateEventsSkippingDisabledInvitations lists undelivered
+// state events while omitting account-level invitations whose secret chat is
+// still in the requested state. The omitted events stay undelivered so a later
+// settings change can still surface them.
+func (s *EncryptedQueueStore) ListUndeliveredStateEventsSkippingDisabledInvitations(ctx context.Context, targetUserID, deviceAuthKeyID int64, limit int) ([]domain.EncryptedStateEvent, error) {
+	if limit <= 0 || limit > 1001 {
+		limit = 1000
+	}
+	rows, err := s.db.Query(ctx, `
+SELECT e.id, e.target_user_id, e.target_auth_key_id, e.chat_id, e.event_type, e.max_date, e.date
+FROM encrypted_state_events e
+LEFT JOIN secret_chats sc ON sc.chat_id = e.chat_id
+WHERE e.target_user_id = $1
+  AND (e.target_auth_key_id = 0 OR e.target_auth_key_id = $2)
+  AND NOT EXISTS (SELECT 1 FROM encrypted_state_event_delivery d WHERE d.event_id = e.id AND d.auth_key_id = $2)
+  AND NOT (
+      e.target_auth_key_id = 0
+      AND e.event_type = $4
+      AND COALESCE(sc.state, '') = 'requested'
+  )
+ORDER BY e.id ASC LIMIT $3`, targetUserID, deviceAuthKeyID, limit, int16(domain.EncryptedStateEventEncryption))
+	if err != nil {
+		return nil, fmt.Errorf("list filtered state events: %w", err)
+	}
+	defer rows.Close()
+	var out []domain.EncryptedStateEvent
+	for rows.Next() {
+		var ev domain.EncryptedStateEvent
+		var typ int16
+		if err := rows.Scan(&ev.ID, &ev.TargetUserID, &ev.TargetAuthKeyID, &ev.ChatID, &typ, &ev.MaxDate, &ev.Date); err != nil {
+			return nil, err
+		}
+		ev.Type = domain.EncryptedStateEventType(typ)
+		out = append(out, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (s *EncryptedQueueStore) MarkStateEventsDelivered(ctx context.Context, deviceAuthKeyID int64, eventIDs []int64) error {
 	if len(eventIDs) == 0 {
 		return nil

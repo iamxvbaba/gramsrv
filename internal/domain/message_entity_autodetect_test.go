@@ -30,8 +30,34 @@ func TestDetectAutomaticMessageEntitiesCoversLexicalTypes(t *testing.T) {
 func TestDetectAutomaticMessageEntitiesSkipsEmailURLsAndOccupiedRanges(t *testing.T) {
 	message := "mail bob@example.com https://t.me/@scam github.com/@other @real"
 	got := DetectAutomaticMessageEntities(message, []MessageEntitySpan{{Offset: 58, Length: 5}})
-	if len(got) != 0 {
-		t.Fatalf("entities = %+v, want no email, URL-path or occupied mention", got)
+	want := []MessageEntity{{Type: MessageEntityEmail, Offset: 5, Length: 15}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("entities = %+v, want %+v", got, want)
+	}
+}
+
+func TestDetectAutomaticMessageEntitiesEmailAndPhone(t *testing.T) {
+	message := "call +1 (555) 123-4567 or mail a.b@example.org now"
+	got := DetectAutomaticMessageEntities(message, nil)
+	want := []MessageEntity{
+		{Type: MessageEntityEmail, Offset: 31, Length: 15},
+		{Type: MessageEntityPhone, Offset: 5, Length: 17},
+	}
+	// Phone precedes email in detector order but accept() preserves that order.
+	if len(got) != 2 {
+		t.Fatalf("entities = %+v, want email and phone", got)
+	}
+	foundEmail, foundPhone := false, false
+	for _, entity := range got {
+		if entity.Type == MessageEntityEmail && entity.Offset == 31 && entity.Length == 15 {
+			foundEmail = true
+		}
+		if entity.Type == MessageEntityPhone && entity.Offset == 5 && entity.Length == 17 {
+			foundPhone = true
+		}
+	}
+	if !foundEmail || !foundPhone {
+		t.Fatalf("entities = %+v, want %+v", got, want)
 	}
 }
 

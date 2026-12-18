@@ -102,6 +102,14 @@ type Service struct {
 	contentInspectSet      bool
 	contentOpaquePolicy    string
 	contentEncryptedPolicy string
+
+	// documentHashFallback indexes documents materialized by this service for
+	// backends whose MediaStore has no native GetDocumentByHash capability
+	// (memory/dev stand-ins). Production PostgreSQL uses its indexed query.
+	// Each key keeps every candidate document ID because a discarded or
+	// non-sticker document must not hide a later valid candidate.
+	documentHashMu    sync.RWMutex
+	documentHashIndex map[documentHashKey][]int64
 }
 
 // Option configures the optional capabilities of the files service.

@@ -86,6 +86,38 @@ type ModerationRetentionStore interface {
 	DeleteExpiredModerationAppealLinks(ctx context.Context, olderThan time.Time, limit int) (int, error)
 }
 
+// StatsGraphCacheRetentionStore reclaims expired async stats graph cache rows.
+type StatsGraphCacheRetentionStore interface {
+	DeleteExpiredStatsGraphCache(ctx context.Context, now int, limit int) (int, error)
+}
+
+// StatsRollupRetentionStore reclaims stats-only rollup snapshots older than
+// the stats horizon and expired distributed rollup leases.
+type StatsRollupRetentionStore interface {
+	DeleteExpiredChannelStatsRollups(ctx context.Context, beforeDay int, limit int) (int, error)
+	DeleteExpiredChannelStatsRollupLeases(ctx context.Context, now int, limit int) (int, error)
+}
+
+// PollVoteEventRetentionStore reclaims durable poll vote-history rows older
+// than the stats horizon; current poll_votes snapshots are left untouched.
+type PollVoteEventRetentionStore interface {
+	DeleteExpiredPollVoteEvents(ctx context.Context, before int, limit int) (int, error)
+}
+
+// ChannelMemberEventRetentionStore compacts stats-only membership history
+// before the stats horizon while preserving the newest pre-cutoff event per
+// channel/user (the baseline needed by membership replay).
+type ChannelMemberEventRetentionStore interface {
+	CompactExpiredChannelMemberEvents(ctx context.Context, before int, limit int) (int, error)
+}
+
+// NotifySettingEventRetentionStore compacts stats-only notification history
+// before the stats horizon while preserving the newest pre-cutoff event for
+// each owner/scope (the baseline needed by mute-state replay).
+type NotifySettingEventRetentionStore interface {
+	CompactExpiredNotifySettingEvents(ctx context.Context, before int, limit int) (int, error)
+}
+
 // botAPIConfirmedGrace is the deletion grace for confirmed Bot API update rows: rows below
 // the confirmation watermark are no longer read by getUpdates (fromID is always > confirmed);
 // the grace only defends against offset rollback debugging, and the reclamation goal is to
@@ -105,6 +137,9 @@ const (
 	// pushes are compensated by the normal difference path.
 	defaultOutboxPoisonRetention = time.Minute
 	defaultOutboxPoisonInterval  = 15 * time.Second
+	// defaultStatsRetention matches the configuration default and is well past
+	// the maximum current+previous channel stats query window (2*31 days).
+	defaultStatsRetention = 90 * 24 * time.Hour
 )
 
 // RetentionWorker periodically reclaims dead data from storage.
@@ -128,6 +163,12 @@ type RetentionWorker struct {
 	clientTelemetry             ClientTelemetryRetentionStore
 	authDeliveryReports         AuthDeliveryReportRetentionStore
 	moderation                  ModerationRetentionStore
+	statsGraphCache             StatsGraphCacheRetentionStore
+	statsRollups                StatsRollupRetentionStore
+	pollVoteEvents              PollVoteEventRetentionStore
+	statsMemberEvents           ChannelMemberEventRetentionStore
+	statsNotifyEvents           NotifySettingEventRetentionStore
+	statsRetention              time.Duration
 	orphanAuthKeys              OrphanAuthKeyRetentionStore
 	activeAuthKeys              ActiveRawAuthKeyProvider
 	activeAuthKeyHeartbeat      ActiveAuthKeyHeartbeatStore
@@ -245,6 +286,39 @@ func (w *RetentionWorker) WithAuthDeliveryReportRetention(store AuthDeliveryRepo
 
 func (w *RetentionWorker) WithModerationRetention(store ModerationRetentionStore) *RetentionWorker {
 	w.moderation = store
+	return w
+}
+
+// WithStatsGraphCacheRetention reclaims expired async stats graph cache entries.
+func (w *RetentionWorker) WithStatsGraphCacheRetention(store StatsGraphCacheRetentionStore) *RetentionWorker {
+	w.statsGraphCache = store
+	return w
+}
+
+// WithStatsRetention reclaims stats-only history beyond retention: old daily
+// rollups, expired rollup leases (always using now), and poll vote events.
+// Product source tables remain under their owning feature retention rules.
+func (w *RetentionWorker) WithStatsRetention(rollups StatsRollupRetentionStore, polls PollVoteEventRetentionStore, retention time.Duration) *RetentionWorker {
+	if retention <= 0 {
+		retention = defaultStatsRetention
+	}
+	w.statsRollups = rollups
+	w.pollVoteEvents = polls
+	w.statsRetention = retention
+	return w
+}
+
+// WithStatsEventLedgerRetention compacts the stats-only membership and
+// notification event ledgers using the same retention horizon configured by
+// WithStatsRetention. The newest pre-cutoff row per channel/user or
+// owner/scope is preserved so historical replay within the supported horizon
+// remains exact.
+func (w *RetentionWorker) WithStatsEventLedgerRetention(memberEvents ChannelMemberEventRetentionStore, notifyEvents NotifySettingEventRetentionStore) *RetentionWorker {
+	w.statsMemberEvents = memberEvents
+	w.statsNotifyEvents = notifyEvents
+	if w.statsRetention <= 0 {
+		w.statsRetention = defaultStatsRetention
+	}
 	return w
 }
 
@@ -370,6 +444,61 @@ func (w *RetentionWorker) runRetentionOnce(ctx context.Context) {
 			w.logger.Warn("failed to reclaim expired moderation appeal links", zap.Error(err))
 		} else if links > 0 {
 			w.logger.Info("reclaimed expired moderation appeal links", zap.Int("deleted", links))
+		}
+	}
+	if w.statsGraphCache != nil {
+		deleted, err := w.statsGraphCache.DeleteExpiredStatsGraphCache(ctx, int(time.Now().Unix()), w.batch)
+		if err != nil {
+			w.logger.Warn("failed to reclaim expired stats graph cache", zap.Error(err))
+		} else if deleted > 0 {
+			w.logger.Info("reclaimed expired stats graph cache", zap.Int("deleted", deleted))
+		}
+	}
+	if w.statsRollups != nil || w.pollVoteEvents != nil || w.statsMemberEvents != nil || w.statsNotifyEvents != nil {
+		now := time.Now()
+		cutoff := int(now.Add(-w.statsRetention).Unix())
+		// Floor every stats-retention cutoff to a UTC day. Event ledgers and
+		// daily rollups must expire on the same boundary so a surviving rollup
+		// day is never left without its source events.
+		cutoff -= cutoff % 86400
+		rollupCutoff := cutoff
+		if w.statsMemberEvents != nil {
+			deleted, err := w.statsMemberEvents.CompactExpiredChannelMemberEvents(ctx, cutoff, w.batch)
+			if err != nil {
+				w.logger.Warn("failed to compact expired channel member events", zap.Error(err))
+			} else if deleted > 0 {
+				w.logger.Info("compacted expired channel member events", zap.Int("deleted", deleted))
+			}
+		}
+		if w.statsNotifyEvents != nil {
+			deleted, err := w.statsNotifyEvents.CompactExpiredNotifySettingEvents(ctx, cutoff, w.batch)
+			if err != nil {
+				w.logger.Warn("failed to compact expired notify setting events", zap.Error(err))
+			} else if deleted > 0 {
+				w.logger.Info("compacted expired notify setting events", zap.Int("deleted", deleted))
+			}
+		}
+		if w.statsRollups != nil {
+			deleted, err := w.statsRollups.DeleteExpiredChannelStatsRollups(ctx, rollupCutoff, w.batch)
+			if err != nil {
+				w.logger.Warn("failed to reclaim expired channel stats rollups", zap.Error(err))
+			} else if deleted > 0 {
+				w.logger.Info("reclaimed expired channel stats rollups", zap.Int("deleted", deleted))
+			}
+			leases, err := w.statsRollups.DeleteExpiredChannelStatsRollupLeases(ctx, int(now.Unix()), w.batch)
+			if err != nil {
+				w.logger.Warn("failed to reclaim expired channel stats rollup leases", zap.Error(err))
+			} else if leases > 0 {
+				w.logger.Info("reclaimed expired channel stats rollup leases", zap.Int("deleted", leases))
+			}
+		}
+		if w.pollVoteEvents != nil {
+			deleted, err := w.pollVoteEvents.DeleteExpiredPollVoteEvents(ctx, cutoff, w.batch)
+			if err != nil {
+				w.logger.Warn("failed to reclaim expired poll vote events", zap.Error(err))
+			} else if deleted > 0 {
+				w.logger.Info("reclaimed expired poll vote events", zap.Int("deleted", deleted))
+			}
 		}
 	}
 	if w.tempKeys != nil {

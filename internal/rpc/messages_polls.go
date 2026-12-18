@@ -241,10 +241,117 @@ func (r *Router) onMessagesAddPollAnswer(ctx context.Context, req *tg.MessagesAd
 	if err := validatePollAnswer(req.Answer); err != nil {
 		return nil, err
 	}
-	if _, _, err := r.reactionPeer(ctx, req.Peer, nil); err != nil {
+	userID, peer, err := r.reactionPeer(ctx, req.Peer, nil)
+	if err != nil {
 		return nil, err
 	}
-	return nil, messageIDInvalidErr()
+	if _, err := r.requireActiveChannelPollMembership(ctx, userID, peer); err != nil {
+		return nil, err
+	}
+	poll, _, found := r.loadMessagePoll(ctx, userID, peer, req.MsgID)
+	if !found || poll == nil {
+		return nil, messageIDInvalidErr()
+	}
+	if !poll.OpenAnswers {
+		return nil, tgerr400("POLL_OPEN_ANSWERS_NOT_ALLOWED")
+	}
+	service, ok := r.deps.Polls.(PollOpenAnswersService)
+	if !ok || r.deps.Polls == nil {
+		return nil, tgerr400("POLL_OPEN_ANSWERS_NOT_ALLOWED")
+	}
+	text := req.Answer.GetText()
+	var option []byte
+	switch answer := req.Answer.(type) {
+	case *tg.PollAnswer:
+		option = append([]byte(nil), answer.Option...)
+	case *tg.InputPollAnswer:
+		// Option allocation happens inside the poll store transaction so two
+		// concurrent additions cannot claim the same key.
+	}
+	now := int(r.clock.Now().Unix())
+	answer := domain.MessagePollAnswer{
+		Text:          text.Text,
+		Entities:      domainMessageEntities(text.Entities),
+		Option:        option,
+		AddedByUserID: userID,
+		Date:          now,
+	}
+	if _, err := service.AddPollOption(ctx, poll.ID, answer, now); err != nil {
+		return nil, pollMutationErr(err)
+	}
+	return r.pollOpenAnswerUpdates(ctx, userID, peer, req.MsgID, now), nil
+}
+
+// pollOpenAnswerUpdates rebuilds the fresh authoritative poll state after an
+// open-answer mutation and fans it out to every viewer (and, for private chats,
+// records durable poll events for both owners).
+func (r *Router) pollOpenAnswerUpdates(ctx context.Context, userID int64, peer domain.Peer, msgID, now int) tg.UpdatesClass {
+	switch peer.Type {
+	case domain.PeerTypeChannel:
+		if r.deps.Channels == nil {
+			return tgEmptyUpdates(now)
+		}
+		history, err := r.deps.Channels.GetMessages(ctx, userID, peer.ID, []int{msgID})
+		if err != nil {
+			return tgEmptyUpdates(now)
+		}
+		view, err := r.deps.Channels.GetChannel(ctx, userID, peer.ID)
+		if err != nil {
+			return tgEmptyUpdates(now)
+		}
+		for _, msg := range history.Messages {
+			if msg.ID != msgID || msg.Media == nil || msg.Media.Poll == nil {
+				continue
+			}
+			res := domain.ChannelMessagePollResult{
+				PollID:     msg.Media.Poll.ID,
+				Channel:    view.Channel,
+				Message:    msg,
+				Recipients: []int64{userID, msg.SenderUserID},
+			}
+			return r.channelPollUpdates(ctx, userID, peer, msgID, res, true)
+		}
+		return tgEmptyUpdates(now)
+	case domain.PeerTypeUser:
+		if sides, ok := r.deps.Messages.(privatePollSidesService); ok {
+			res, err := sides.GetMessagePollSides(ctx, userID, peer, msgID, now)
+			if err == nil {
+				return r.privatePollUpdates(ctx, userID, res)
+			}
+		}
+		poll, _, found := r.loadMessagePoll(ctx, userID, peer, msgID)
+		if !found || poll == nil {
+			return tgEmptyUpdates(now)
+		}
+		update := tgUpdateMessagePoll(peer, msgID, poll)
+		if update == nil {
+			return tgEmptyUpdates(now)
+		}
+		users, chats := r.pollUpdateRefs(ctx, userID, peer, poll, domain.Channel{})
+		return &tg.Updates{
+			Updates: []tg.UpdateClass{update},
+			Users:   users,
+			Chats:   chats,
+			Date:    now,
+		}
+	default:
+		return tgEmptyUpdates(now)
+	}
+}
+
+type privatePollSidesService interface {
+	GetMessagePollSides(ctx context.Context, userID int64, peer domain.Peer, messageID, now int) (domain.PrivateMessagePollResult, error)
+}
+
+// channelUnreadPollVotesService and messageUnreadPollVotesService are optional
+// production services that answer messages.getUnreadPollVotes directly from
+// storage instead of the bounded history scan fallback.
+type channelUnreadPollVotesService interface {
+	ListUnreadPollVotes(ctx context.Context, userID int64, filter domain.UnreadPollVotesFilter) (domain.ChannelHistory, bool, error)
+}
+
+type messageUnreadPollVotesService interface {
+	ListUnreadPollVotes(ctx context.Context, userID int64, filter domain.UnreadPollVotesFilter) (domain.MessageList, bool, error)
 }
 
 func (r *Router) onMessagesDeletePollAnswer(ctx context.Context, req *tg.MessagesDeletePollAnswerRequest) (tg.UpdatesClass, error) {
@@ -254,31 +361,324 @@ func (r *Router) onMessagesDeletePollAnswer(ctx context.Context, req *tg.Message
 	if err := validatePollOption(req.Option); err != nil {
 		return nil, err
 	}
-	if _, _, err := r.reactionPeer(ctx, req.Peer, nil); err != nil {
+	userID, peer, err := r.reactionPeer(ctx, req.Peer, nil)
+	if err != nil {
 		return nil, err
 	}
-	return nil, messageIDInvalidErr()
+	channelView, err := r.requireActiveChannelPollMembership(ctx, userID, peer)
+	if err != nil {
+		return nil, err
+	}
+	poll, _, found := r.loadMessagePoll(ctx, userID, peer, req.MsgID)
+	if !found || poll == nil {
+		return nil, messageIDInvalidErr()
+	}
+	if !poll.OpenAnswers {
+		return nil, tgerr400("POLL_OPEN_ANSWERS_NOT_ALLOWED")
+	}
+	service, ok := r.deps.Polls.(PollOpenAnswersService)
+	if !ok || r.deps.Polls == nil {
+		return nil, tgerr400("POLL_OPEN_ANSWERS_NOT_ALLOWED")
+	}
+	def, found, err := r.deps.Polls.GetPollDefinition(ctx, poll.ID)
+	if err != nil {
+		return nil, pollMutationErr(err)
+	}
+	if !found {
+		return nil, messageIDInvalidErr()
+	}
+	if !r.canDeletePollAnswer(ctx, userID, peer, poll, def, req.Option, channelView) {
+		return nil, tgerr.New(403, "MESSAGE_AUTHOR_REQUIRED")
+	}
+	now := int(r.clock.Now().Unix())
+	if _, err := service.RemovePollOption(ctx, poll.ID, req.Option, now); err != nil {
+		return nil, pollMutationErr(err)
+	}
+	return r.pollOpenAnswerUpdates(ctx, userID, peer, req.MsgID, now), nil
+}
+
+// requireActiveChannelPollMembership rejects channel poll mutations from
+// public-channel preview viewers (left/kicked/banned/guest projections). It is a
+// no-op for private peers and returns the caller's channel view for role checks.
+func (r *Router) requireActiveChannelPollMembership(ctx context.Context, userID int64, peer domain.Peer) (domain.ChannelView, error) {
+	if peer.Type != domain.PeerTypeChannel {
+		return domain.ChannelView{}, nil
+	}
+	if r.deps.Channels == nil {
+		return domain.ChannelView{}, channelInvalidErr(domain.ErrChannelInvalid)
+	}
+	view, err := r.deps.Channels.GetChannel(ctx, userID, peer.ID)
+	if err != nil {
+		return domain.ChannelView{}, channelInvalidErr(err)
+	}
+	if view.Channel.ID == 0 || view.Self.Status != domain.ChannelMemberActive || view.Self.Guest {
+		return domain.ChannelView{}, channelInvalidErr(domain.ErrChannelPrivate)
+	}
+	return view, nil
+}
+
+// canDeletePollAnswer authorizes deleting an open poll answer: the poll creator,
+// the user who added that answer, or a channel administrator holding the
+// DeleteMessages moderation right.
+func (r *Router) canDeletePollAnswer(ctx context.Context, userID int64, peer domain.Peer, poll *domain.MessagePoll, def domain.PollDefinition, option []byte, channelView domain.ChannelView) bool {
+	if def.CreatorUserID == userID {
+		return true
+	}
+	for _, answer := range def.Answers {
+		if string(answer.Option) == string(option) && answer.AddedByUserID == userID {
+			return true
+		}
+	}
+	if poll != nil {
+		for _, answer := range poll.Answers {
+			if string(answer.Option) == string(option) && answer.AddedByUserID == userID {
+				return true
+			}
+		}
+	}
+	if peer.Type != domain.PeerTypeChannel {
+		return false
+	}
+	if channelView.Self.Role == domain.ChannelRoleCreator {
+		return true
+	}
+	return channelView.Self.Role == domain.ChannelRoleAdmin && channelView.Self.AdminRights.DeleteMessages
 }
 
 func (r *Router) onMessagesGetUnreadPollVotes(ctx context.Context, req *tg.MessagesGetUnreadPollVotesRequest) (tg.MessagesMessagesClass, error) {
 	if err := validateHistoryBounds(req.OffsetID, req.AddOffset, req.Limit, req.MaxID, req.MinID); err != nil {
 		return nil, err
 	}
-	userID, _, err := r.reactionPeer(ctx, req.Peer, nil)
+	userID, peer, err := r.reactionPeer(ctx, req.Peer, nil)
 	if err != nil {
 		return nil, err
 	}
-	if topMsgID, ok := req.GetTopMsgID(); ok && (topMsgID < 0 || topMsgID > domain.MaxMessageBoxID) {
+	topMsgID, hasTopMsgID := req.GetTopMsgID()
+	if hasTopMsgID && (topMsgID < 0 || topMsgID > domain.MaxMessageBoxID) {
 		return nil, messageIDInvalidErr()
 	}
-	result := &tg.MessagesMessages{
-		Messages: []tg.MessageClass{},
-		Topics:   []tg.ForumTopicClass{},
-		Chats:    r.chatsForInputPeer(ctx, userID, req.Peer),
-		Users:    []tg.UserClass{},
+	unread, hasUnread := r.deps.Polls.(PollUnreadVotesService)
+	if !hasUnread || r.deps.Polls == nil {
+		result := &tg.MessagesMessages{
+			Messages: []tg.MessageClass{},
+			Topics:   []tg.ForumTopicClass{},
+			Chats:    r.chatsForInputPeer(ctx, userID, req.Peer),
+			Users:    []tg.UserClass{},
+		}
+		r.applyPeerReadModelsToMessages(ctx, userID, result)
+		return result, nil
 	}
-	r.applyPeerReadModelsToMessages(ctx, userID, result)
-	return result, nil
+	readDate, err := unread.GetPollVotesReadDate(ctx, userID, peer, topMsgID)
+	if err != nil {
+		return nil, internalErr()
+	}
+	limit := req.Limit
+	if limit <= 0 || limit > maxSearchResultsLimit {
+		limit = 50
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	pollFilter := domain.UnreadPollVotesFilter{
+		Peer:      peer,
+		TopMsgID:  topMsgID,
+		ReadDate:  readDate,
+		OffsetID:  req.OffsetID,
+		AddOffset: domain.ClampMessageHistoryAddOffset(req.AddOffset),
+		Limit:     limit,
+		MaxID:     req.MaxID,
+		MinID:     req.MinID,
+	}
+	if peer.Type == domain.PeerTypeChannel && r.deps.Channels != nil {
+		if provider, ok := r.deps.Channels.(channelUnreadPollVotesService); ok {
+			history, supported, err := provider.ListUnreadPollVotes(ctx, userID, pollFilter)
+			if err != nil {
+				return nil, channelInvalidErr(err)
+			}
+			if supported {
+				history = r.enrichChannelHistory(ctx, userID, history)
+				return r.tgChannelHistoryMessages(ctx, userID, history), nil
+			}
+		}
+	}
+	if peer.Type == domain.PeerTypeUser && r.deps.Messages != nil {
+		if provider, ok := r.deps.Messages.(messageUnreadPollVotesService); ok {
+			list, supported, err := provider.ListUnreadPollVotes(ctx, userID, pollFilter)
+			if err != nil {
+				return nil, internalErr()
+			}
+			if supported {
+				list = r.enrichMessageList(ctx, userID, list)
+				return r.tgMessagesMessages(ctx, userID, list), nil
+			}
+		}
+	}
+	filterPollMessages := func(ids []int64) (map[int64]bool, error) {
+		if len(ids) == 0 {
+			return map[int64]bool{}, nil
+		}
+		polls := make([]int64, 0, len(ids))
+		for _, pollID := range ids {
+			def, found, err := r.deps.Polls.GetPollDefinition(ctx, pollID)
+			if err != nil {
+				return nil, err
+			}
+			if !found || def.CreatorUserID != userID {
+				continue
+			}
+			polls = append(polls, pollID)
+		}
+		counts, err := unread.PollVoteCountAfter(ctx, polls, readDate)
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[int64]bool, len(counts))
+		for pollID, count := range counts {
+			if count > 0 {
+				out[pollID] = true
+			}
+		}
+		return out, nil
+	}
+	const (
+		unreadPollVotesScanPageSize = 100
+		unreadPollVotesMaxScanPages = 20
+	)
+	switch peer.Type {
+	case domain.PeerTypeChannel:
+		if r.deps.Channels == nil {
+			return &tg.MessagesMessages{Chats: r.chatsForInputPeer(ctx, userID, req.Peer)}, nil
+		}
+		offsetID := req.OffsetID
+		addOffset := domain.ClampMessageHistoryAddOffset(req.AddOffset)
+		var filtered domain.ChannelHistory
+		seenMessageIDs := make(map[int]struct{}, limit)
+		totalMatched := 0
+		for page := 0; page < unreadPollVotesMaxScanPages; page++ {
+			history, err := r.deps.Channels.GetHistory(ctx, userID, domain.ChannelHistoryFilter{
+				ChannelID:                 peer.ID,
+				TopMsgID:                  topMsgID,
+				OffsetID:                  offsetID,
+				AddOffset:                 addOffset,
+				Limit:                     unreadPollVotesScanPageSize,
+				MaxID:                     req.MaxID,
+				MinID:                     req.MinID,
+				IncludeHistoryClearAnchor: true,
+			})
+			if err != nil {
+				return nil, channelInvalidErr(err)
+			}
+			if len(history.Messages) == 0 {
+				break
+			}
+			if filtered.Channel.ID == 0 {
+				filtered = history
+				filtered.Messages = nil
+				filtered.Count = 0
+			}
+			ids := make([]int64, 0, len(history.Messages))
+			for _, msg := range history.Messages {
+				if msg.Media != nil && msg.Media.Kind == domain.MessageMediaKindPoll && msg.Media.Poll != nil {
+					ids = append(ids, msg.Media.Poll.ID)
+				}
+			}
+			matched, err := filterPollMessages(ids)
+			if err != nil {
+				return nil, internalErr()
+			}
+			oldestID := 0
+			for _, msg := range history.Messages {
+				if msg.ID > 0 && (oldestID == 0 || msg.ID < oldestID) {
+					oldestID = msg.ID
+				}
+				if msg.Media == nil || msg.Media.Kind != domain.MessageMediaKindPoll || msg.Media.Poll == nil || !matched[msg.Media.Poll.ID] {
+					continue
+				}
+				if _, dup := seenMessageIDs[msg.ID]; dup {
+					continue
+				}
+				seenMessageIDs[msg.ID] = struct{}{}
+				totalMatched++
+				if len(filtered.Messages) < limit {
+					filtered.Messages = append(filtered.Messages, msg)
+				}
+			}
+			if oldestID == 0 || (offsetID > 0 && oldestID >= offsetID) || len(history.Messages) < unreadPollVotesScanPageSize {
+				break
+			}
+			offsetID = oldestID
+			addOffset = 0
+		}
+		filtered = r.enrichChannelHistory(ctx, userID, filtered)
+		filtered.Count = totalMatched
+		return r.tgChannelHistoryMessages(ctx, userID, filtered), nil
+	case domain.PeerTypeUser:
+		if r.deps.Messages == nil {
+			return &tg.MessagesMessages{Chats: r.chatsForInputPeer(ctx, userID, req.Peer)}, nil
+		}
+		offsetID := req.OffsetID
+		addOffset := domain.ClampMessageHistoryAddOffset(req.AddOffset)
+		var filtered domain.MessageList
+		seenMessageIDs := make(map[int]struct{}, limit)
+		totalMatched := 0
+		for page := 0; page < unreadPollVotesMaxScanPages; page++ {
+			list, err := r.deps.Messages.GetHistory(ctx, userID, domain.MessageFilter{
+				HasPeer:   true,
+				Peer:      peer,
+				OffsetID:  offsetID,
+				AddOffset: addOffset,
+				Limit:     unreadPollVotesScanPageSize,
+				MaxID:     req.MaxID,
+				MinID:     req.MinID,
+			})
+			if err != nil {
+				return nil, internalErr()
+			}
+			if len(list.Messages) == 0 {
+				break
+			}
+			if filtered.Users == nil && len(list.Users) > 0 {
+				filtered.Users = list.Users
+			}
+			ids := make([]int64, 0, len(list.Messages))
+			for _, msg := range list.Messages {
+				if msg.Media != nil && msg.Media.Kind == domain.MessageMediaKindPoll && msg.Media.Poll != nil {
+					ids = append(ids, msg.Media.Poll.ID)
+				}
+			}
+			matched, err := filterPollMessages(ids)
+			if err != nil {
+				return nil, internalErr()
+			}
+			oldestID := 0
+			for _, msg := range list.Messages {
+				if msg.ID > 0 && (oldestID == 0 || msg.ID < oldestID) {
+					oldestID = msg.ID
+				}
+				if msg.Media == nil || msg.Media.Kind != domain.MessageMediaKindPoll || msg.Media.Poll == nil || !matched[msg.Media.Poll.ID] {
+					continue
+				}
+				if _, dup := seenMessageIDs[msg.ID]; dup {
+					continue
+				}
+				seenMessageIDs[msg.ID] = struct{}{}
+				totalMatched++
+				if len(filtered.Messages) < limit {
+					filtered.Messages = append(filtered.Messages, msg)
+				}
+			}
+			if oldestID == 0 || (offsetID > 0 && oldestID >= offsetID) || len(list.Messages) < unreadPollVotesScanPageSize {
+				break
+			}
+			offsetID = oldestID
+			addOffset = 0
+		}
+		filtered = r.enrichMessageList(ctx, userID, filtered)
+		filtered.Count = totalMatched
+		return r.tgMessagesMessages(ctx, userID, filtered), nil
+	default:
+		return nil, peerIDInvalidErr()
+	}
 }
 
 func (r *Router) onMessagesReadPollVotes(ctx context.Context, req *tg.MessagesReadPollVotesRequest) (*tg.MessagesAffectedHistory, error) {
@@ -287,11 +687,18 @@ func (r *Router) onMessagesReadPollVotes(ctx context.Context, req *tg.MessagesRe
 	if err != nil {
 		return nil, internalErr()
 	}
-	if _, err := r.checkedDomainPeerFromInputPeer(ctx, userID, req.Peer); err != nil {
+	peer, err := r.checkedDomainPeerFromInputPeer(ctx, userID, req.Peer)
+	if err != nil {
 		return nil, err
 	}
-	if topMsgID, ok := req.GetTopMsgID(); ok && (topMsgID < 0 || topMsgID > domain.MaxMessageBoxID) {
+	topMsgID, hasTopMsgID := req.GetTopMsgID()
+	if hasTopMsgID && (topMsgID < 0 || topMsgID > domain.MaxMessageBoxID) {
 		return nil, messageIDInvalidErr()
+	}
+	if unread, ok := r.deps.Polls.(PollUnreadVotesService); ok && r.deps.Polls != nil {
+		if err := unread.SetPollVotesReadDate(ctx, userID, peer, topMsgID, int(r.clock.Now().Unix())); err != nil {
+			return nil, internalErr()
+		}
 	}
 	return r.affectedHistory(ctx, authKeyID, userID, 0)
 }
@@ -326,7 +733,7 @@ func validatePollAnswer(answer tg.PollAnswerClass) error {
 		return pollAnswerInvalidErr()
 	}
 	text := answer.GetText()
-	if strings.TrimSpace(text.Text) == "" || utf8.RuneCountInString(text.Text) > maxTodoTitleLength {
+	if strings.TrimSpace(text.Text) == "" || utf8.RuneCountInString(text.Text) > domain.MaxPollAnswerTextLength {
 		return pollAnswerInvalidErr()
 	}
 	if len(text.Entities) > maxMessageEntityCount {

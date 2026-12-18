@@ -52,6 +52,15 @@ func NewService(st store.StarsStore, opts ...Option) *Service {
 	return s
 }
 
+// LedgerStore returns the backing ledger so the router can attach in-memory
+// send stores to the same ledger the revenue queries read.
+func (s *Service) LedgerStore() store.StarsStore {
+	if s == nil {
+		return nil
+	}
+	return s.store
+}
+
 // ensureGranted lazily applies the starting grant once (idempotent) and returns the latest balance.
 func (s *Service) ensureGranted(ctx context.Context, userID int64) (domain.StarsBalance, error) {
 	if s.grantAmount > 0 {
@@ -121,6 +130,36 @@ func (s *Service) ListTransactions(ctx context.Context, userID int64, query doma
 		return domain.StarsTransactionPage{}, err
 	}
 	return s.store.ListTransactions(ctx, userID, query)
+}
+
+// TransactionsByIDs resolves exact ledger ids for getStarsTransactionsByID,
+// lazily applying the starting grant just like ListTransactions.
+func (s *Service) TransactionsByIDs(ctx context.Context, userID int64, ids []int64) ([]domain.StarsTransaction, error) {
+	if s == nil || s.store == nil || userID <= 0 || len(ids) == 0 {
+		return nil, nil
+	}
+	if _, err := s.ensureGranted(ctx, userID); err != nil {
+		return nil, err
+	}
+	return s.store.TransactionsByIDs(ctx, userID, ids)
+}
+
+// PaidMessagesRevenue returns the paid-message Stars already credited to
+// ownerUserID from payerUserID.
+func (s *Service) PaidMessagesRevenue(ctx context.Context, ownerUserID, payerUserID int64) (int64, error) {
+	if s == nil || s.store == nil || ownerUserID <= 0 || payerUserID <= 0 {
+		return 0, nil
+	}
+	return s.store.PaidMessagesRevenue(ctx, ownerUserID, payerUserID)
+}
+
+// PaidMessagesChannelRevenue returns the creator share actually credited to
+// channelID for paid channel direct messages sent by payerUserID.
+func (s *Service) PaidMessagesChannelRevenue(ctx context.Context, payerUserID, channelID int64) (int64, error) {
+	if s == nil || s.store == nil || payerUserID <= 0 || channelID <= 0 {
+		return 0, nil
+	}
+	return s.store.PaidMessagesChannelRevenue(ctx, payerUserID, channelID)
 }
 
 // IssuePurchaseForm persists a short-lived, exact checkout intent.

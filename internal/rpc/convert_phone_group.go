@@ -69,6 +69,12 @@ func tgGroupCall(call domain.GroupCall, viewerUserID int64, canManage bool, publ
 	if call.Title != "" {
 		out.SetTitle(call.Title)
 	}
+	if call.RecordVideoActive {
+		out.SetRecordVideoActive(true)
+	}
+	if call.RecordStartDate > 0 {
+		out.SetRecordStartDate(call.RecordStartDate)
+	}
 	if call.Conference() {
 		baseURL := ""
 		if len(publicBaseURL) > 0 {

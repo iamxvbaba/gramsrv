@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -152,6 +153,7 @@ UPDATE users SET
   color_set = false, color = 0, color_background_emoji_id = 0,
   profile_color_set = false, profile_color = 0, profile_color_background_emoji_id = 0,
   birthday_day = 0, birthday_month = 0, birthday_year = 0, personal_channel_id = 0,
+  color_collectible = '{}'::jsonb,
   deleted_at = $2, deletion_source = 'manual', deletion_reason = 'admin bot deletion',
   account_delete_at = NULL, updated_at = $2
 WHERE id = $1 AND deleted_at IS NULL`, botUserID, now); err != nil {
@@ -307,6 +309,12 @@ func (s *BotStore) withBumpTx(ctx context.Context, botUserID int64, fn func(q *s
 		return 0, fmt.Errorf("bot update: begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// Serialize per-bot updates so bounded child tables (command scopes, menu
+	// overrides) cannot exceed their row caps under concurrent writers.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+		"bot-update:"+strconv.FormatInt(botUserID, 10)); err != nil {
+		return 0, fmt.Errorf("bot update: lock: %w", err)
+	}
 	q := s.q.WithTx(tx)
 	if err := fn(q); err != nil {
 		return 0, err
@@ -341,6 +349,211 @@ func (s *BotStore) UpdateBotCommands(ctx context.Context, botUserID int64, comma
 		}
 		return nil
 	})
+}
+
+func (s *BotStore) UpdateBotScopedCommands(ctx context.Context, botUserID int64, scope domain.BotCommandScope, commands []domain.BotCommand) (int, error) {
+	normalized, ok := domain.NormalizeBotCommandScope(scope)
+	if !ok {
+		return 0, domain.ErrBotCommandInvalid
+	}
+	if normalized.IsDefault() {
+		return s.UpdateBotCommands(ctx, botUserID, commands)
+	}
+	params := sqlcgen.UpsertBotCommandScopeRowParams{
+		BotUserID:    botUserID,
+		ScopeType:    string(normalized.Kind),
+		PeerType:     string(normalized.Peer.Type),
+		PeerID:       normalized.Peer.ID,
+		ViewerUserID: normalized.UserID,
+		LangCode:     normalized.LangCode,
+	}
+	deleteParams := sqlcgen.DeleteBotCommandScopeRowParams{
+		BotUserID:    botUserID,
+		ScopeType:    string(normalized.Kind),
+		PeerType:     string(normalized.Peer.Type),
+		PeerID:       normalized.Peer.ID,
+		ViewerUserID: normalized.UserID,
+		LangCode:     normalized.LangCode,
+	}
+	if len(commands) > 0 {
+		payload, err := json.Marshal(commands)
+		if err != nil {
+			return 0, fmt.Errorf("update bot scoped commands: encode: %w", err)
+		}
+		params.Commands = payload
+	}
+	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries) error {
+		if len(commands) == 0 {
+			if _, err := q.DeleteBotCommandScopeRow(ctx, deleteParams); err != nil {
+				return fmt.Errorf("delete bot scoped commands: %w", err)
+			}
+			return nil
+		}
+		if _, err := q.GetBotCommandScopeRow(ctx, sqlcgen.GetBotCommandScopeRowParams{
+			BotUserID:    botUserID,
+			ScopeType:    params.ScopeType,
+			PeerType:     params.PeerType,
+			PeerID:       params.PeerID,
+			ViewerUserID: params.ViewerUserID,
+			LangCode:     params.LangCode,
+		}); err != nil {
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("check bot command scope: %w", err)
+			}
+			count, countErr := q.CountBotCommandScopes(ctx, botUserID)
+			if countErr != nil {
+				return fmt.Errorf("count bot command scopes: %w", countErr)
+			}
+			if int(count) >= domain.MaxBotCommandScopesPerBot {
+				return domain.ErrBotCommandInvalid
+			}
+		}
+		if _, err := q.UpsertBotCommandScopeRow(ctx, params); err != nil {
+			return fmt.Errorf("upsert bot scoped commands: %w", err)
+		}
+		return nil
+	})
+}
+
+func (s *BotStore) GetBotScopedCommands(ctx context.Context, botUserID int64, scope domain.BotCommandScope) ([]domain.BotCommand, error) {
+	normalized, ok := domain.NormalizeBotCommandScope(scope)
+	if !ok {
+		return nil, domain.ErrBotCommandInvalid
+	}
+	if normalized.IsDefault() {
+		profile, found, err := s.GetBot(ctx, botUserID)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, domain.ErrBotNotFound
+		}
+		return profile.Commands, nil
+	}
+	raw, err := s.q.GetBotCommandScopeRow(ctx, sqlcgen.GetBotCommandScopeRowParams{
+		BotUserID:    botUserID,
+		ScopeType:    string(normalized.Kind),
+		PeerType:     string(normalized.Peer.Type),
+		PeerID:       normalized.Peer.ID,
+		ViewerUserID: normalized.UserID,
+		LangCode:     normalized.LangCode,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return []domain.BotCommand{}, nil
+		}
+		return nil, fmt.Errorf("get bot scoped commands: %w", err)
+	}
+	var commands []domain.BotCommand
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &commands); err != nil {
+			return []domain.BotCommand{}, nil
+		}
+	}
+	return commands, nil
+}
+
+// ListBotScopedCommands returns every persisted non-default/scoped command row
+// for one bot in one query so callers can resolve scopes in memory.
+func (s *BotStore) ListBotScopedCommands(ctx context.Context, botUserID int64) ([]domain.BotScopedCommand, error) {
+	if botUserID <= 0 {
+		return nil, domain.ErrBotNotFound
+	}
+	rows, err := s.db.Query(ctx, `
+SELECT scope_type, peer_type, peer_id, viewer_user_id, lang_code, commands
+FROM bot_command_scopes
+WHERE bot_user_id = $1
+ORDER BY scope_type, peer_type, peer_id, viewer_user_id, lang_code`, botUserID)
+	if err != nil {
+		return nil, fmt.Errorf("list bot scoped commands: %w", err)
+	}
+	defer rows.Close()
+	out := make([]domain.BotScopedCommand, 0)
+	for rows.Next() {
+		var scope domain.BotCommandScope
+		var scopeType, peerType, langCode string
+		var peerID, viewerUserID int64
+		var raw []byte
+		if err := rows.Scan(&scopeType, &peerType, &peerID, &viewerUserID, &langCode, &raw); err != nil {
+			return nil, fmt.Errorf("scan bot scoped command: %w", err)
+		}
+		scope.Kind = domain.BotCommandScopeKind(scopeType)
+		scope.Peer = domain.Peer{Type: domain.PeerType(peerType), ID: peerID}
+		scope.UserID = viewerUserID
+		scope.LangCode = langCode
+		normalized, ok := domain.NormalizeBotCommandScope(scope)
+		if !ok {
+			continue
+		}
+		var commands []domain.BotCommand
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &commands); err != nil {
+				commands = nil
+			}
+		}
+		if len(commands) == 0 {
+			continue
+		}
+		out = append(out, domain.BotScopedCommand{Scope: normalized, Commands: commands})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate bot scoped commands: %w", err)
+	}
+	return out, nil
+}
+
+func (s *BotStore) UpdateBotMenuButtonForUser(ctx context.Context, botUserID, userID int64, button domain.BotMenuButton) (int, error) {
+	if userID <= 0 {
+		return 0, domain.ErrBotMenuButtonInvalid
+	}
+	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries) error {
+		if _, err := q.GetBotMenuButtonOverrideRow(ctx, sqlcgen.GetBotMenuButtonOverrideRowParams{
+			BotUserID: botUserID,
+			UserID:    userID,
+		}); err != nil {
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("check bot menu button override: %w", err)
+			}
+			count, countErr := q.CountBotMenuButtonOverrides(ctx, botUserID)
+			if countErr != nil {
+				return fmt.Errorf("count bot menu button overrides: %w", countErr)
+			}
+			if count >= domain.MaxBotMenuButtonOverridesPerBot {
+				return domain.ErrBotMenuButtonInvalid
+			}
+		}
+		if _, err := q.UpsertBotMenuButtonOverrideRow(ctx, sqlcgen.UpsertBotMenuButtonOverrideRowParams{
+			BotUserID:      botUserID,
+			UserID:         userID,
+			MenuButtonType: int16(button.Type),
+			MenuButtonText: button.Text,
+			MenuButtonUrl:  button.URL,
+		}); err != nil {
+			return fmt.Errorf("upsert bot menu button override: %w", err)
+		}
+		return nil
+	})
+}
+
+func (s *BotStore) GetBotMenuButtonForUser(ctx context.Context, botUserID, userID int64) (domain.BotMenuButton, bool, error) {
+	if botUserID <= 0 || userID <= 0 {
+		return domain.BotMenuButton{}, false, nil
+	}
+	row, err := s.q.GetBotMenuButtonOverrideRow(ctx, sqlcgen.GetBotMenuButtonOverrideRowParams{
+		BotUserID: botUserID,
+		UserID:    userID,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.BotMenuButton{}, false, nil
+		}
+		return domain.BotMenuButton{}, false, fmt.Errorf("get bot menu button override: %w", err)
+	}
+	return domain.BotMenuButton{
+		Type: domain.BotMenuButtonType(row.MenuButtonType),
+		Text: row.MenuButtonText,
+		URL:  row.MenuButtonUrl,
+	}, true, nil
 }
 
 func (s *BotStore) UpdateBotInfo(ctx context.Context, botUserID int64, upd domain.BotInfoUpdate) (int, error) {

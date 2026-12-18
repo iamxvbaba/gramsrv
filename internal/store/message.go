@@ -39,3 +39,10 @@ type MessageStore interface {
 	ReorderPinnedSavedDialogs(ctx context.Context, userID int64, order []domain.Peer, force bool) error
 	DeleteSavedHistory(ctx context.Context, req domain.DeleteSavedHistoryRequest) (domain.DeleteSavedHistoryResult, error)
 }
+
+// MessageUnreadPollVoteStore is an optional MessageStore capability that
+// directly queries private poll messages with unread votes after the viewer's
+// poll-vote read boundary (messages.getUnreadPollVotes).
+type MessageUnreadPollVoteStore interface {
+	ListUnreadPollVoteMessages(ctx context.Context, userID int64, filter domain.UnreadPollVotesFilter) (domain.MessageList, error)
+}

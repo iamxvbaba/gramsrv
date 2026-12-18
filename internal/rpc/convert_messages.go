@@ -143,6 +143,17 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
 	switch m.ServiceAction.Kind {
 	case domain.MessageServiceActionHistoryClear:
 		return &tg.MessageActionHistoryClear{}
+	case domain.MessageServiceActionScreenshotTaken:
+		return &tg.MessageActionScreenshotTaken{}
+	case domain.MessageServiceActionSuggestBirthday:
+		if m.ServiceAction.Birthday == nil || !m.ServiceAction.Birthday.IsSet() {
+			return &tg.MessageActionEmpty{}
+		}
+		birthday := tg.Birthday{Day: m.ServiceAction.Birthday.Day, Month: m.ServiceAction.Birthday.Month}
+		if m.ServiceAction.Birthday.Year != 0 {
+			birthday.SetYear(m.ServiceAction.Birthday.Year)
+		}
+		return &tg.MessageActionSuggestBirthday{Birthday: birthday}
 	case domain.MessageServiceActionSuggestProfilePhoto:
 		if m.ServiceAction.Photo == nil || m.ServiceAction.Photo.ID == 0 {
 			return &tg.MessageActionEmpty{}

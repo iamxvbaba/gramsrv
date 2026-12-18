@@ -312,11 +312,8 @@ func (r *Router) onMessagesGetChatInviteImporters(ctx context.Context, req *tg.M
 	if err != nil {
 		return nil, err
 	}
-	link, hasLink := req.GetLink()
-	query, hasQuery := req.GetQ()
-	if hasLink && hasQuery && strings.TrimSpace(link) != "" && strings.TrimSpace(query) != "" {
-		return nil, tgerr400("SEARCH_WITH_LINK_NOT_SUPPORTED")
-	}
+	link, _ := req.GetLink()
+	query, _ := req.GetQ()
 	if req.Limit < 0 || req.Limit > maxChatInviteListLimit || len(link) > maxChatInviteLinkLength || len(query) > maxChatInviteSearchLength {
 		return nil, limitInvalidErr()
 	}

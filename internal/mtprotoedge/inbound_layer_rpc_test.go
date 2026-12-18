@@ -2163,6 +2163,33 @@ func TestLayerRPCTimeoutMessageDistinguishesDependencyWait(t *testing.T) {
 	}
 }
 
+func TestLayerRPCAdmissionExplicitSelectorInsideTransparentWrappers(t *testing.T) {
+	inner := &tg.InvokeWithLayerRequest{Layer: 225, Query: &tg.HelpGetConfigRequest{}}
+	cases := []struct {
+		name string
+		body []byte
+	}{
+		{
+			name: "invokeWithMessagesRange",
+			body: exactLayerRPCBody(t, &tg.InvokeWithMessagesRangeRequest{
+				Range: tg.MessageRange{MinID: 1, MaxID: 2},
+				Query: inner,
+			}),
+		},
+		{
+			name: "invokeWithApnsSecret",
+			body: exactLayerRPCBody(t, &tg.InvokeWithApnsSecretRequest{
+				Nonce: "nonce", Secret: "secret", Query: inner,
+			}),
+		},
+	}
+	for _, tc := range cases {
+		if !layerRPCAdmissionHasExplicitSelector(tc.body, errors.New("synthetic admission failure")) {
+			t.Fatalf("%s with explicit inner invokeWithLayer was not recognized as an explicit selector", tc.name)
+		}
+	}
+}
+
 func TestLayerRPCAdmissionErrorUsesTypedUnknownClassification(t *testing.T) {
 	err := &tlprofile.LayerCodecError{
 		Operation: "admit RPC request",

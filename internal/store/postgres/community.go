@@ -876,6 +876,9 @@ func (s *CommunityStore) banCommunityParticipantFromChannelTx(ctx context.Contex
 	if err := upsertChannelMemberTx(ctx, tx, channel, member); err != nil {
 		return domain.EditChannelBannedResult{}, false, err
 	}
+	if err := insertChannelMemberExitEventTx(ctx, tx, channelID, participantUserID, date, domain.ChannelMemberEventKick); err != nil {
+		return domain.EditChannelBannedResult{}, false, err
+	}
 	if err := channelStore.insertChannelAdminLogTx(ctx, tx, domain.ChannelAdminLogEvent{
 		ChannelID: channelID, UserID: actorUserID, Date: date, Type: domain.ChannelAdminLogParticipantKick,
 		PrevParticipant: &previous, NewParticipant: &member,

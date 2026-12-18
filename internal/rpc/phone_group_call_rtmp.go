@@ -48,7 +48,13 @@ func (r *Router) joinRtmpGroupCall(ctx context.Context, scope *groupCallScope, r
 			return nil, groupCallForbiddenErr()
 		}
 	}
-	joinAsChannelID, err := r.groupCallJoinAsChannelID(scope, req.JoinAs)
+	joinAs := req.JoinAs
+	if joinAs == nil {
+		if saved, ok := r.groupCallDefaultJoinAs(ctx, scope.userID, scope.channel.ID); ok {
+			joinAs = tgPeerClassFromSavedJoinAs(saved)
+		}
+	}
+	joinAsChannelID, err := r.groupCallJoinAsChannelID(scope, joinAs)
 	if err != nil {
 		return nil, err
 	}

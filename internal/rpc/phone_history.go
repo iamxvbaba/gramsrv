@@ -3,10 +3,86 @@ package rpc
 import (
 	"context"
 
+	"github.com/iamxvbaba/td/tg"
 	"go.uber.org/zap"
 
 	"telesrv/internal/domain"
 )
+
+const maxPhoneCallHistoryDeleteBatch = 500
+
+// onMessagesDeletePhoneCallHistory removes the caller's stored phone-call
+// service messages in bounded batches. With revoke=true the peer's copy of the
+// same call messages is removed as well. When more calls remain than one batch,
+// Offset is non-zero so official clients repeat the request.
+func (r *Router) onMessagesDeletePhoneCallHistory(ctx context.Context, req *tg.MessagesDeletePhoneCallHistoryRequest) (*tg.MessagesAffectedFoundMessages, error) {
+	authKeyID, _ := AuthKeyIDFrom(ctx)
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return nil, internalErr()
+	}
+	revoke := false
+	if req != nil {
+		revoke = req.GetRevoke()
+	}
+	if r.deps.Messages == nil {
+		affected, err := r.affectedMessages(ctx, authKeyID, userID)
+		if err != nil {
+			return nil, err
+		}
+		return &tg.MessagesAffectedFoundMessages{Pts: affected.Pts, Messages: []int{}}, nil
+	}
+	list, err := r.deps.Messages.Search(ctx, userID, domain.MessageFilter{
+		PhoneCallsOnly: true,
+		Limit:          maxPhoneCallHistoryDeleteBatch,
+		NeedTotalCount: true,
+	})
+	if err != nil {
+		return nil, internalErr()
+	}
+	if len(list.Messages) == 0 {
+		affected, err := r.affectedMessages(ctx, authKeyID, userID)
+		if err != nil {
+			return nil, err
+		}
+		return &tg.MessagesAffectedFoundMessages{Pts: affected.Pts, Messages: []int{}}, nil
+	}
+	ids := make([]int, 0, len(list.Messages))
+	for _, msg := range list.Messages {
+		ids = append(ids, msg.ID)
+	}
+	sessionID, _ := SessionIDFrom(ctx)
+	res, err := r.deps.Messages.DeleteMessages(ctx, userID, domain.DeleteMessagesRequest{
+		OwnerUserID:     userID,
+		IDs:             ids,
+		Revoke:          revoke,
+		Date:            int(r.clock.Now().Unix()),
+		OriginAuthKeyID: rawAuthKeyIDForOrigin(ctx),
+		OriginSessionID: sessionID,
+	})
+	if err != nil {
+		return nil, internalErr()
+	}
+	self := res.Self()
+	pts, ptsCount := self.AffectedPts()
+	offset := 0
+	if list.Count > len(ids) {
+		offset = list.Count - len(ids)
+	}
+	if pts == 0 {
+		affected, err := r.affectedMessages(ctx, authKeyID, userID)
+		if err != nil {
+			return nil, err
+		}
+		pts = affected.Pts
+	}
+	return &tg.MessagesAffectedFoundMessages{
+		Pts:      pts,
+		PtsCount: ptsCount,
+		Offset:   offset,
+		Messages: self.MessageIDs,
+	}, nil
+}
 
 // sendPhoneCallServiceMessage records a terminated call as messageActionPhoneCall history (a full
 // replica of the pin service-message pattern, messages_pin.go). Key points:

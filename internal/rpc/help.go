@@ -2,10 +2,12 @@ package rpc
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
 	"github.com/iamxvbaba/td/tg"
+	"go.uber.org/zap"
 
 	"github.com/iamxvbaba/td/tlprofile"
 	"telesrv/internal/branding"
@@ -102,6 +104,119 @@ func (r *Router) registerHelp(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.HelpGetPremiumPromoRequest](d, tlprofile.SemanticMethodHelpGetPremiumPromo, func(ctx context.Context, layerRequest *tg.HelpGetPremiumPromoRequest) (any, error) {
 		return r.onHelpGetPremiumPromo(ctx)
 	})
+	registerRPC[*tg.HelpSetBotUpdatesStatusRequest](d, tlprofile.SemanticMethodHelpSetBotUpdatesStatus, func(ctx context.Context, req *tg.HelpSetBotUpdatesStatusRequest) (any, error) {
+		return r.onHelpSetBotUpdatesStatus(ctx, req)
+	})
+	registerRPC[*tg.HelpGetCDNConfigRequest](d, tlprofile.SemanticMethodHelpGetCDNConfig, func(ctx context.Context, _ *tg.HelpGetCDNConfigRequest) (any, error) {
+		return r.onHelpGetCDNConfig(ctx)
+	})
+	registerRPC[*tg.HelpGetRecentMeURLsRequest](d, tlprofile.SemanticMethodHelpGetRecentMeURLs, func(ctx context.Context, req *tg.HelpGetRecentMeURLsRequest) (any, error) {
+		return r.onHelpGetRecentMeURLs(ctx, req)
+	})
+	registerRPC[*tg.HelpGetPassportConfigRequest](d, tlprofile.SemanticMethodHelpGetPassportConfig, func(ctx context.Context, req *tg.HelpGetPassportConfigRequest) (any, error) {
+		return r.onHelpGetPassportConfig(ctx, req)
+	})
+	registerRPC[*tg.HelpAcceptTermsOfServiceRequest](d, tlprofile.SemanticMethodHelpAcceptTermsOfService, func(ctx context.Context, req *tg.HelpAcceptTermsOfServiceRequest) (any, error) {
+		return r.onHelpAcceptTermsOfService(ctx, req)
+	})
+	registerRPC[*tg.HelpHidePromoDataRequest](d, tlprofile.SemanticMethodHelpHidePromoData, func(ctx context.Context, req *tg.HelpHidePromoDataRequest) (any, error) {
+		return r.onHelpHidePromoData(ctx, req)
+	})
+}
+
+// onHelpGetCDNConfig answers the CDN key query with an empty key list: this
+// deployment serves files directly and has no CDN DC topology.
+func (r *Router) onHelpGetCDNConfig(_ context.Context) (*tg.CDNConfig, error) {
+	return &tg.CDNConfig{PublicKeys: []tg.CDNPublicKey{}}, nil
+}
+
+// onHelpGetRecentMeURLs returns an empty referral list because telesrv does not
+// track recently opened t.me links across app installs.
+func (r *Router) onHelpGetRecentMeURLs(ctx context.Context, req *tg.HelpGetRecentMeURLsRequest) (*tg.HelpRecentMeURLs, error) {
+	if req == nil {
+		return nil, inputRequestInvalidErr()
+	}
+	if _, _, err := r.currentUserID(ctx); err != nil {
+		return nil, internalErr()
+	}
+	return &tg.HelpRecentMeURLs{
+		URLs:  []tg.RecentMeURLClass{},
+		Chats: []tg.ChatClass{},
+		Users: []tg.UserClass{},
+	}, nil
+}
+
+// onHelpGetPassportConfig returns the empty localization map for Passport:
+// secure values and Passport flows are not offered by this server.
+func (r *Router) onHelpGetPassportConfig(_ context.Context, req *tg.HelpGetPassportConfigRequest) (*tg.HelpPassportConfig, error) {
+	if req == nil {
+		return nil, inputRequestInvalidErr()
+	}
+	return &tg.HelpPassportConfig{
+		Hash:           0,
+		CountriesLangs: tg.DataJSON{Data: "{}"},
+	}, nil
+}
+
+// onHelpAcceptTermsOfService accepts the client's Terms of Service identifier.
+// The server never publishes a TOS update (help.getTermsOfServiceUpdate always
+// answers termsOfServiceUpdateEmpty), so there is no versioned acceptance state
+// to persist; validating the JSON payload and acknowledging it is the complete
+// boundary.
+func (r *Router) onHelpAcceptTermsOfService(ctx context.Context, req *tg.HelpAcceptTermsOfServiceRequest) (bool, error) {
+	if req == nil {
+		return false, inputRequestInvalidErr()
+	}
+	if _, _, err := r.currentUserID(ctx); err != nil {
+		return false, internalErr()
+	}
+	data := strings.TrimSpace(req.ID.Data)
+	if data == "" || !json.Valid([]byte(data)) {
+		return false, tgerr400("DATA_JSON_INVALID")
+	}
+	return true, nil
+}
+
+// onHelpHidePromoData acknowledges hiding public-service announcements for a
+// peer. help.getPromoData always returns promoDataEmpty, so no persisted hide
+// state is needed; the peer is still validated before acknowledging.
+func (r *Router) onHelpHidePromoData(ctx context.Context, req *tg.HelpHidePromoDataRequest) (bool, error) {
+	if req == nil || req.Peer == nil {
+		return false, inputRequestInvalidErr()
+	}
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return false, internalErr()
+	}
+	if _, err := r.checkedDomainPeerFromInputPeer(ctx, userID, req.Peer); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// onHelpSetBotUpdatesStatus accepts a bot's pending-update status report and
+// logs it for operators. The status is diagnostic telemetry, not account state.
+func (r *Router) onHelpSetBotUpdatesStatus(ctx context.Context, req *tg.HelpSetBotUpdatesStatusRequest) (bool, error) {
+	if req == nil {
+		return false, inputRequestInvalidErr()
+	}
+	userID, authorized, err := r.currentUserID(ctx)
+	if err != nil {
+		return false, internalErr()
+	}
+	if !authorized || userID == 0 || !r.userIsBot(ctx, userID) {
+		return false, userBotRequiredErr()
+	}
+	if req.PendingUpdatesCount < 0 || req.PendingUpdatesCount > 1_000_000 || len(req.Message) > 4096 {
+		return false, limitInvalidErr()
+	}
+	if r.log != nil {
+		r.log.Info("bot pending updates status",
+			zap.Int64("bot_id", userID),
+			zap.Int("pending_updates", req.PendingUpdatesCount),
+			zap.String("message", req.Message))
+	}
+	return true, nil
 }
 
 // onHelpSaveAppLog provides a bounded compatibility response for the official

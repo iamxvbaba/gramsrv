@@ -193,6 +193,12 @@ type ActiveSessionLayerEvidenceProvider interface {
 	ExplicitLayerEvidenceForAuthKey(rawAuthKeyID [8]byte, sessionID int64) (layer int, msgID int64, ok bool)
 }
 
+// ActiveBusinessAuthorizationProvider exposes the active connections' business
+// auth_key/user bindings for the periodic authorization TTL sweep.
+type ActiveBusinessAuthorizationProvider interface {
+	ActiveBusinessAuthorizations() map[[8]byte]int64
+}
+
 // SessionTerminator exposes the ability to forcibly disconnect active connections by
 // business auth_key (optional). Authorization revocation (a kicked device) must
 // disconnect: outbound pushes encrypt with the key the connection holds and do not
@@ -423,6 +429,14 @@ type BotsService interface {
 	PutWebViewCustomMethodQuery(ctx context.Context, botUserID, userID int64, method, paramsJSON string) (domain.BotWebViewCustomMethodQuery, error)
 }
 
+// BotDefaultAdminRightsService is the optional extension capability of
+// BotsService backing bots.setBot{Broadcast,Group}DefaultAdminRights (the same
+// stored defaults as Bot API setMyDefaultAdministratorRights/getMy...).
+type BotDefaultAdminRightsService interface {
+	SetBotDefaultAdminRights(ctx context.Context, botUserID int64, forChannels bool, rights domain.ChannelAdminRights) error
+	GetBotDefaultAdminRights(ctx context.Context, botUserID int64, forChannels bool) (domain.ChannelAdminRights, bool, error)
+}
+
 // ServiceBotCallbacks answers inline-button clicks for the built-in bots that run
 // inside this process (@verifybot and friends); app/bots implements it.
 //
@@ -523,6 +537,22 @@ type AccountService interface {
 	ListSavedMusicIDs(ctx context.Context, userID int64, limit int) ([]int64, error)
 	ListSavedMusic(ctx context.Context, userID int64, offset, limit int) (domain.SavedMusicList, error)
 	GetSavedMusicByIDs(ctx context.Context, userID int64, ids []int64) (domain.SavedMusicList, error)
+}
+
+// AccountAppearanceService is an optional AccountService extension for saved
+// notification sounds, saved/installed wallpapers and custom wallpaper uploads.
+type AccountAppearanceService interface {
+	SaveRingtone(ctx context.Context, userID, documentID int64, unsave bool) error
+	ListRingtoneIDs(ctx context.Context, userID int64, limit int) ([]int64, error)
+	SaveWallPaper(ctx context.Context, userID int64, ref domain.AccountWallPaperRef, settings domain.AccountWallPaperSettings, unsave bool) error
+	RemoveSavedWallPaper(ctx context.Context, userID int64, ref domain.AccountWallPaperRef) error
+	InstallWallPaper(ctx context.Context, userID int64, ref domain.AccountWallPaperRef, settings domain.AccountWallPaperSettings) error
+	ResetWallPapers(ctx context.Context, userID int64) error
+	ListSavedWallPapers(ctx context.Context, userID int64) ([]domain.SavedWallPaper, error)
+	CreateCustomWallPaper(ctx context.Context, wallpaper domain.CustomWallPaper) error
+	GetCustomWallPaper(ctx context.Context, id, accessHash int64) (domain.CustomWallPaper, bool, error)
+	GetCustomWallPaperBySlug(ctx context.Context, slug string) (domain.CustomWallPaper, bool, error)
+	ListCustomWallPapersByCreator(ctx context.Context, userID int64) ([]domain.CustomWallPaper, error)
 }
 
 // AccountBusinessAutomationService is an optional extension for account business
@@ -798,6 +828,13 @@ type StoriesService interface {
 	TogglePinned(ctx context.Context, userID int64, peer domain.Peer, ids []int, pinned bool, date int) (domain.StoryMutationResult, error)
 	TogglePinnedToTop(ctx context.Context, userID int64, peer domain.Peer, ids []int) error
 	TogglePeerStoriesHidden(ctx context.Context, viewerUserID int64, peer domain.Peer, hidden bool) error
+	ToggleAllStoriesHidden(ctx context.Context, viewerUserID int64, hidden bool, now int) error
+	ListStoryAlbums(ctx context.Context, viewerUserID int64, owner domain.Peer) ([]domain.StoryAlbum, error)
+	GetAlbumStories(ctx context.Context, viewerUserID int64, owner domain.Peer, albumID, offset, limit, now int) (domain.StoryList, error)
+	CreateStoryAlbum(ctx context.Context, userID int64, req domain.StoryAlbumCreateRequest) (domain.StoryAlbum, error)
+	UpdateStoryAlbum(ctx context.Context, userID int64, req domain.StoryAlbumUpdateRequest) (domain.StoryAlbum, error)
+	ReorderStoryAlbums(ctx context.Context, userID int64, owner domain.Peer, order []int) error
+	DeleteStoryAlbum(ctx context.Context, userID int64, owner domain.Peer, albumID int) error
 	CanSendStory(ctx context.Context, viewerUserID int64, peer domain.Peer) (int, error)
 }
 
@@ -1014,6 +1051,9 @@ type FilesService interface {
 	AddStickerToSet(ctx context.Context, actorUserID int64, ref domain.StickerSetRef, item domain.StickerSetItemInput) (domain.StickerSet, []domain.Document, error)
 	RemoveStickerFromSet(ctx context.Context, actorUserID int64, documentID int64, accessHash int64) (domain.StickerSet, []domain.Document, error)
 	ChangeStickerPosition(ctx context.Context, actorUserID int64, documentID int64, accessHash int64, position int) (domain.StickerSet, []domain.Document, error)
+	ChangeSticker(ctx context.Context, actorUserID int64, documentID int64, accessHash int64, change domain.StickerChange) (domain.StickerSet, []domain.Document, error)
+	ReplaceSticker(ctx context.Context, actorUserID int64, documentID int64, accessHash int64, item domain.StickerSetItemInput) (domain.StickerSet, []domain.Document, error)
+	SetStickerSetThumb(ctx context.Context, actorUserID int64, ref domain.StickerSetRef, update domain.StickerSetThumbUpdate) (domain.StickerSet, []domain.Document, error)
 	RenameStickerSet(ctx context.Context, actorUserID int64, ref domain.StickerSetRef, title string) (domain.StickerSet, []domain.Document, error)
 	DeleteStickerSet(ctx context.Context, actorUserID int64, ref domain.StickerSetRef) (domain.StickerSetKind, error)
 	// Avatar (profile photo) and message media assembly.
@@ -1293,6 +1333,10 @@ type Deps struct {
 	// and per-post feedback. When nil the feed methods answer the empty/lenient
 	// default for the read paths and reject the stateful ones.
 	Feed store.FeedStore
+	// FeaturedStickers persists the per-account read featured sticker/emoji set
+	// IDs (messages.getFeaturedStickers unread / readFeaturedStickers), shared
+	// across replicas and restarts. When nil read state stays unset.
+	FeaturedStickers store.FeaturedStickerReadStore
 	// NewsFeed is the deployment's News feed availability published as the app
 	// config news_feed key and enforced on feed.* and the for_news join. It is
 	// wired from Config.NewsFeed via config.Load; the zero value fails closed
@@ -1303,6 +1347,9 @@ type Deps struct {
 	// dialog.spam and peerSettings.spam (Layer 235). When nil the marking is
 	// skipped: reportSpam/reportNotSpam still succeed and the flags stay false.
 	PeerSpam store.PeerSpamStore
+	// StatsGraphCache is the shared short-lived async graph cache used by
+	// stats.loadAsyncGraph. When nil each load recomputes from the source store.
+	StatsGraphCache store.StatsGraphCacheStore
 	// SIMBind owns the Layer 237 account SIM-bind state machine. When nil the
 	// account.*simBind* methods fail closed with SIM_BIND_UNAVAILABLE rather
 	// than reaching the unhandled-RPC trace.
@@ -1553,6 +1600,13 @@ type SecretChatService interface {
 	GetEncryptedFile(ctx context.Context, id, accessHash int64) (domain.EncryptedFileRef, bool, error)
 }
 
+// secretChatStateEventSettingsService is an optional SecretChatService
+// capability that lists difference state events with pending invitations
+// omitted while encrypted requests are disabled.
+type secretChatStateEventSettingsService interface {
+	ListStateEventsForSettings(ctx context.Context, userID, deviceAuthKeyID int64, encryptedDisabled bool, limit int) ([]domain.EncryptedStateEvent, error)
+}
+
 // PhoneService abstracts the private 1:1 call signaling state machine (app/phone).
 // All return values are state snapshots; the error set is app/phone's Err* (the rpc
 // layer maps them to CALL_* RPC_ERROR via phoneCallErr).
@@ -1628,6 +1682,21 @@ type PollsService interface {
 	CreatePoll(ctx context.Context, def domain.PollDefinition) error
 	GetPollDefinition(ctx context.Context, pollID int64) (domain.PollDefinition, bool, error)
 	ListPollVotes(ctx context.Context, req domain.PollVotesListRequest) (domain.PollVotesList, error)
+}
+
+// PollOpenAnswersService is the optional PollsService capability for
+// addPollAnswer/deletePollAnswer on polls created with open_answers.
+type PollOpenAnswersService interface {
+	AddPollOption(ctx context.Context, pollID int64, answer domain.MessagePollAnswer, date int) (domain.PollDefinition, error)
+	RemovePollOption(ctx context.Context, pollID int64, option []byte, date int) (domain.PollDefinition, error)
+}
+
+// PollUnreadVotesService is the optional PollsService capability for
+// messages.getUnreadPollVotes / messages.readPollVotes.
+type PollUnreadVotesService interface {
+	GetPollVotesReadDate(ctx context.Context, userID int64, peer domain.Peer, topMsgID int) (int, error)
+	SetPollVotesReadDate(ctx context.Context, userID int64, peer domain.Peer, topMsgID, date int) error
+	PollVoteCountAfter(ctx context.Context, pollIDs []int64, after int) (map[int64]int, error)
 }
 
 type LocalWalletCardStore interface {

@@ -22,14 +22,16 @@ func (r *Router) registerPhoneStubs(d *tlprofile.Dispatcher) {
 			Peer)
 	})
 	registerRPC[*tg.PhoneSaveDefaultGroupCallJoinAsRequest](d, tlprofile.SemanticMethodPhoneSaveDefaultGroupCallJoinAs, func(ctx context.Context, req *tg.PhoneSaveDefaultGroupCallJoinAsRequest) (any, error) {
-		return true, nil
+		return r.onPhoneSaveDefaultGroupCallJoinAs(ctx, req)
 	})
-	registerRPC[
-
-	// Out of recording scope: the client only reads record_start_date (never sent), so acknowledging
-	// is enough.
-	*tg.PhoneToggleGroupCallRecordRequest](d, tlprofile.SemanticMethodPhoneToggleGroupCallRecord, func(ctx context.Context, req *tg.PhoneToggleGroupCallRecordRequest) (any, error) {
-		return tgEmptyUpdates(int(r.clock.Now().Unix())), nil
+	registerRPC[*tg.PhoneToggleGroupCallRecordRequest](d, tlprofile.SemanticMethodPhoneToggleGroupCallRecord, func(ctx context.Context, req *tg.PhoneToggleGroupCallRecordRequest) (any, error) {
+		return r.onPhoneToggleGroupCallRecord(ctx, req)
+	})
+	registerRPC[*tg.PhoneSaveDefaultSendAsRequest](d, tlprofile.SemanticMethodPhoneSaveDefaultSendAs, func(ctx context.Context, req *tg.PhoneSaveDefaultSendAsRequest) (any, error) {
+		return r.onPhoneSaveDefaultSendAs(ctx, req)
+	})
+	registerRPC[*tg.PhoneGetGroupCallStarsRequest](d, tlprofile.SemanticMethodPhoneGetGroupCallStars, func(ctx context.Context, req *tg.PhoneGetGroupCallStarsRequest) (any, error) {
+		return r.onPhoneGetGroupCallStars(ctx, req)
 	})
 	registerRPC[
 

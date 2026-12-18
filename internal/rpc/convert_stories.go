@@ -116,6 +116,38 @@ func tgStoryItem(story domain.Story) tg.StoryItemClass {
 	if story.SentReaction != nil {
 		out.SetSentReaction(tgMessageReaction(*story.SentReaction))
 	}
+	if len(story.Albums) > 0 {
+		out.SetAlbums(append([]int(nil), story.Albums...))
+	}
+	if story.Music != nil {
+		if doc := tgDocument(*story.Music); doc != nil {
+			if _, empty := doc.(*tg.DocumentEmpty); !empty {
+				out.SetMusic(doc)
+			}
+		}
+	}
+	return out
+}
+
+func tgStoryAlbum(album domain.StoryAlbum) tg.StoryAlbum {
+	out := tg.StoryAlbum{
+		AlbumID: album.ID,
+		Title:   album.Title,
+	}
+	if album.IconPhoto != nil {
+		if photo := tgPhoto(*album.IconPhoto); photo != nil {
+			if _, empty := photo.(*tg.PhotoEmpty); !empty {
+				out.SetIconPhoto(photo)
+			}
+		}
+	}
+	if album.IconVideo != nil {
+		if doc := tgDocument(*album.IconVideo); doc != nil {
+			if _, empty := doc.(*tg.DocumentEmpty); !empty {
+				out.SetIconVideo(doc)
+			}
+		}
+	}
 	return out
 }
 

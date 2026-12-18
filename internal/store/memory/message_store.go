@@ -2,7 +2,9 @@ package memory
 
 import (
 	"sync"
+
 	"telesrv/internal/domain"
+	"telesrv/internal/store"
 )
 
 // MessageStore is the in-memory implementation of store.MessageStore.
@@ -31,6 +33,7 @@ type MessageStore struct {
 	// one-shot response fact.
 	privateNoForwards         map[privateNoForwardsPair]domain.PrivateNoForwardsState
 	privateNoForwardsRequests map[int64]memoryNoForwardsRequest
+	starsLedger               store.PaidMessageChargeStore
 }
 
 // AttachPollStore injects the shared poll authority (the same instance as ChannelStore uses).
@@ -40,6 +43,16 @@ func (s *MessageStore) AttachPollStore(polls *PollStore) {
 
 func (s *MessageStore) AttachUpdateEventStore(events *UpdateEventStore) {
 	s.updateEvents = events
+}
+
+// AttachStarsLedger routes paid private-message charges through the shared
+// Stars ledger so the sender debit and recipient creator credit are visible to
+// account.getPaidMessagesRevenue, matching the PostgreSQL send transaction.
+func (s *MessageStore) AttachStarsLedger(ledger store.StarsStore) {
+	charge, _ := ledger.(store.PaidMessageChargeStore)
+	s.mu.Lock()
+	s.starsLedger = charge
+	s.mu.Unlock()
 }
 
 type readOutboxDateKey struct {

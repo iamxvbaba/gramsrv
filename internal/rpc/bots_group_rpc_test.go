@@ -22,8 +22,8 @@ func TestGroupBotRPCShape(t *testing.T) {
 	botStore := memory.NewBotStore(users)
 	dialogs := memory.NewDialogStore()
 	messages := memory.NewMessageStore(dialogs)
-	bots := botsapp.NewService(users, botStore, messages)
 	channelStore := memory.NewChannelStore()
+	bots := botsapp.NewService(users, botStore, messages, botsapp.WithPublicChannelUsernameResolver(channelStore))
 	baseChannels := appchannels.NewService(channelStore, appchannels.WithBotProfileResolver(bots))
 	channels := &countingBotParticipantsChannelsService{Service: baseChannels}
 
@@ -128,6 +128,50 @@ func TestGroupBotRPCShape(t *testing.T) {
 	}
 	if channels.botParticipantCalls != 1 {
 		t.Fatalf("full channel bot participants calls = %d, want 1", channels.botParticipantCalls)
+	}
+
+	channelPeer := domain.Peer{Type: domain.PeerTypeChannel, ID: channel.ID}
+	if _, err := bots.SetBotCommandsForScope(ctx, bot.ID, domain.BotCommandScope{
+		Kind: domain.BotCommandScopeKindPeer, Peer: channelPeer, LangCode: "en",
+	}, []domain.BotCommand{{Command: "peer_en", Description: "peer en"}}); err != nil {
+		t.Fatalf("set peer en commands: %v", err)
+	}
+	if _, err := bots.SetBotCommandsForScope(ctx, bot.ID, domain.BotCommandScope{
+		Kind: domain.BotCommandScopeKindPeer, Peer: channelPeer, LangCode: "ru",
+	}, []domain.BotCommand{{Command: "peer_ru", Description: "peer ru"}}); err != nil {
+		t.Fatalf("set peer ru commands: %v", err)
+	}
+	channelInput := &tg.InputChannel{ChannelID: channel.ID, AccessHash: channel.AccessHash}
+	firstCommand := func(commandCtx context.Context) string {
+		full, err := r.onChannelsGetFullChannel(commandCtx, channelInput)
+		if err != nil {
+			t.Fatalf("get full channel for commands: %v", err)
+		}
+		infos := full.FullChat.(*tg.ChannelFull).BotInfo
+		if len(infos) != 1 || len(infos[0].Commands) != 1 {
+			t.Fatalf("channel bot commands = %+v, want one", infos)
+		}
+		return infos[0].Commands[0].Command
+	}
+	ownerEn := WithClientInfo(WithUserID(ctx, owner.ID), ClientInfo{LangCode: "en", SystemLangCode: "en"})
+	ownerRu := WithClientInfo(WithUserID(ctx, owner.ID), ClientInfo{LangCode: "ru", SystemLangCode: "ru"})
+	if got := firstCommand(ownerEn); got != "peer_en" {
+		t.Fatalf("channel owner en command = %q, want peer_en", got)
+	}
+	if got := firstCommand(ownerRu); got != "peer_ru" {
+		t.Fatalf("cached channel owner ru command = %q, want peer_ru", got)
+	}
+	if _, err := bots.SetBotCommandsForScope(ctx, bot.ID, domain.BotCommandScope{
+		Kind: domain.BotCommandScopeKindPeerAdmins, Peer: channelPeer,
+	}, []domain.BotCommand{{Command: "admin", Description: "admin"}}); err != nil {
+		t.Fatalf("set peer admin commands: %v", err)
+	}
+	if got := firstCommand(ownerEn); got != "admin" {
+		t.Fatalf("channel owner admin command = %q, want admin", got)
+	}
+	friendEn := WithClientInfo(WithUserID(ctx, friend.ID), ClientInfo{LangCode: "en", SystemLangCode: "en"})
+	if got := firstCommand(friendEn); got != "peer_en" {
+		t.Fatalf("channel member command = %q, want peer_en", got)
 	}
 }
 

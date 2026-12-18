@@ -213,6 +213,14 @@ type Config struct {
 	// PublicBaseURL is the public root URL of every client-visible telesrv link.
 	// Production defaults to https://telesrv.net; locally it can be http://127.0.0.1:2401.
 	PublicBaseURL string
+	// StatsTokenSecret signs statistics zoom/async graph tokens. Multi-instance
+	// deployments must configure the same value on every node; empty uses a
+	// per-process random key (single-instance use only).
+	StatsTokenSecret string
+	// ContactTokenSecret signs contacts.exportContactToken URLs. Multi-instance
+	// deployments must configure the same value on every node; empty uses a
+	// per-process random key (single-instance use only).
+	ContactTokenSecret string
 	// Branding is the process-level read-only snapshot of every client-visible product name; protocol
 	// identifiers, client-detection tokens and compatibility headers are not part of the branding config.
 	Branding branding.Config
@@ -786,6 +794,16 @@ type Config struct {
 	PushNtfyServer string
 	// PushNtfyToken is an optional bearer token for a protected ntfy server.
 	PushNtfyToken string
+	// PushAPNsKeyFile is the Apple token-auth .p8 private key path. Empty
+	// disables native APNs (Bark/ntfy remain available for iOS).
+	PushAPNsKeyFile string
+	// PushAPNsKeyID/TeamID/Topic are the APNs key id, Apple team id and app
+	// bundle id (apns-topic).
+	PushAPNsKeyID  string
+	PushAPNsTeamID string
+	PushAPNsTopic  string
+	// PushAPNsBaseURL overrides https://api.push.apple.com (tests/proxies).
+	PushAPNsBaseURL string
 	// SendRateLimit is the number of messages allowed per account-level send window; <=0 disables send rate limiting.
 	SendRateLimit int
 	// SendRateWindow is the send rate-limit window.
@@ -831,6 +849,10 @@ type Config struct {
 	RetentionInterval time.Duration
 	// RetentionBatch is the maximum number of rows deleted in one retention pass.
 	RetentionBatch int
+	// StatsRetention bounds stats-only history (daily channel rollups, expired
+	// rollup leases, and poll vote events). It must exceed the maximum
+	// current+previous channel stats query window.
+	StatsRetention time.Duration
 	// UploadPartTTL is the retention period for unassembled upload parts.
 	UploadPartTTL time.Duration
 	// UploadPartGCInterval is the run interval of the upload_parts GC worker.
@@ -1354,6 +1376,8 @@ func Load() (Config, error) {
 		AdminAPIAddr:                          envAllowEmptyOr("TELESRV_ADMIN_API_ADDR", ""),
 		AdminAPIToken:                         envOr("TELESRV_ADMIN_API_TOKEN", ""),
 		PublicBaseURL:                         publicBaseURL,
+		StatsTokenSecret:                      envAllowEmptyOr("TELESRV_STATS_TOKEN_SECRET", ""),
+		ContactTokenSecret:                    envAllowEmptyOr("TELESRV_CONTACT_TOKEN_SECRET", ""),
 		Branding:                              brandConfig,
 		UpdatePublicURL:                       updatePublicURL,
 		UpdateServiceURL:                      updateServiceURL,
@@ -1616,6 +1640,11 @@ func Load() (Config, error) {
 		PushBarkGroup:              envOr("TELESRV_PUSH_BARK_GROUP", ""),
 		PushNtfyServer:             envOr("TELESRV_PUSH_NTFY_SERVER", ""),
 		PushNtfyToken:              envOr("TELESRV_PUSH_NTFY_TOKEN", ""),
+		PushAPNsKeyFile:            envOr("TELESRV_PUSH_APNS_KEY_FILE", ""),
+		PushAPNsKeyID:              envOr("TELESRV_PUSH_APNS_KEY_ID", ""),
+		PushAPNsTeamID:             envOr("TELESRV_PUSH_APNS_TEAM_ID", ""),
+		PushAPNsTopic:              envOr("TELESRV_PUSH_APNS_TOPIC", ""),
+		PushAPNsBaseURL:            envOr("TELESRV_PUSH_APNS_BASE_URL", ""),
 		SendRateLimit:              envIntOr("TELESRV_SEND_RATE_LIMIT", 30),
 		SendRateWindow:             envDurationOr("TELESRV_SEND_RATE_WINDOW", time.Minute),
 		CatchupRateLimit:           envIntOr("TELESRV_CATCHUP_RATE_LIMIT", 0),
@@ -1638,6 +1667,7 @@ func Load() (Config, error) {
 		OrphanAuthKeyRetention: envDurationOr("TELESRV_ORPHAN_AUTH_KEY_RETENTION", 24*time.Hour),
 		RetentionInterval:      envDurationOr("TELESRV_RETENTION_INTERVAL", time.Hour),
 		RetentionBatch:         envIntOr("TELESRV_RETENTION_BATCH", 10000),
+		StatsRetention:         envDurationOr("TELESRV_STATS_RETENTION", 90*24*time.Hour),
 		UploadPartTTL:          envDurationOr("TELESRV_UPLOAD_PART_TTL", 24*time.Hour),
 		UploadPartGCInterval:   envDurationOr("TELESRV_UPLOAD_PART_GC_INTERVAL", 30*time.Minute),
 		UploadPartGCBatch:      envIntOr("TELESRV_UPLOAD_PART_GC_BATCH", 10000),
@@ -1815,6 +1845,9 @@ func Load() (Config, error) {
 	}
 	if err := validateBlobStorageConfig(cfg); err != nil {
 		return Config{}, err
+	}
+	if cfg.StatsRetention < 62*24*time.Hour || cfg.StatsRetention > 365*24*time.Hour {
+		return Config{}, fmt.Errorf("TELESRV_STATS_RETENTION must be 62d..365d")
 	}
 	switch cfg.FrozenAccountPolicy {
 	case "ban", "readonly":
@@ -2299,6 +2332,19 @@ func validateServerlessConfig(cfg Config) error {
 	if basePath == "" || !strings.HasPrefix(basePath, "/") || strings.HasSuffix(basePath, "/") ||
 		strings.ContainsAny(basePath, " \t") || strings.Contains(basePath, "//") {
 		return fmt.Errorf("TELESRV_SERVERLESS_BASE_PATH must be an absolute path without a trailing slash, e.g. /serverless")
+	}
+	siteBasePath := strings.TrimSpace(cfg.ServerlessSiteBasePath)
+	if siteBasePath == "" {
+		siteBasePath = "/app"
+	}
+	if !strings.HasPrefix(siteBasePath, "/") || strings.HasSuffix(siteBasePath, "/") ||
+		strings.ContainsAny(siteBasePath, " \t") || strings.Contains(siteBasePath, "//") {
+		return fmt.Errorf("TELESRV_SERVERLESS_SITE_BASE_PATH must be an absolute path without a trailing slash, e.g. /app")
+	}
+	if siteBasePath == basePath ||
+		strings.HasPrefix(siteBasePath, basePath+"/") ||
+		strings.HasPrefix(basePath, siteBasePath+"/") {
+		return fmt.Errorf("TELESRV_SERVERLESS_SITE_BASE_PATH must not overlap TELESRV_SERVERLESS_BASE_PATH")
 	}
 	if publicBase := strings.TrimSpace(cfg.ServerlessPublicBaseURL); publicBase != "" {
 		u, err := url.Parse(publicBase)

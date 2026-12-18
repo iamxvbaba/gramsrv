@@ -43,6 +43,9 @@ func (r *Router) registerPhone(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.PhoneSaveCallDebugRequest](d, tlprofile.SemanticMethodPhoneSaveCallDebug, func(ctx context.Context, layerRequest *tg.PhoneSaveCallDebugRequest) (any, error) {
 		return r.onPhoneSaveCallDebug(ctx, layerRequest)
 	})
+	registerRPC[*tg.PhoneSaveCallLogRequest](d, tlprofile.SemanticMethodPhoneSaveCallLog, func(ctx context.Context, layerRequest *tg.PhoneSaveCallLogRequest) (any, error) {
+		return r.onPhoneSaveCallLog(ctx, layerRequest)
+	})
 	registerRPC[*tg.PhoneGetCallConfigRequest](d, tlprofile.SemanticMethodPhoneGetCallConfig, func(ctx context.Context, layerRequest *
 	// tgcalls uses defaults for an empty config; fill in key/values only when fine-tuning
 	// (audio_max_bitrate, etc.).

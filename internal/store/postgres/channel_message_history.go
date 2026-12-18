@@ -55,6 +55,14 @@ AND EXISTS (
     AND COALESCE((attr->>'voice')::boolean, false) = false
 )`
 	}
+	if filter.TopMsgID > 0 {
+		baseArgs = append(baseArgs, filter.TopMsgID)
+		topIdx := len(baseArgs)
+		base += " AND " + pgChannelTopicMatch("", fmt.Sprintf("$%d", topIdx))
+	}
+	if filter.ChatPhotosOnly {
+		base += ` AND action->>'Type' IN ('chat_edit_photo', 'chat_delete_photo')`
+	}
 	if filter.Query != "" {
 		baseArgs = append(baseArgs, filter.Query)
 		base += fmt.Sprintf(" AND body ILIKE '%%' || $%d || '%%'", len(baseArgs))
@@ -315,8 +323,10 @@ func (s *ChannelStore) channelHistoryClearAnchor(
 	if !filter.IncludeHistoryClearAnchor ||
 		member.HistoryClearAnchorID <= 0 ||
 		member.HistoryClearAnchorID != member.AvailableMinID ||
+		filter.TopMsgID > 0 ||
 		filter.PinnedOnly ||
 		filter.MusicOnly ||
+		filter.ChatPhotosOnly ||
 		filter.Query != "" {
 		return domain.ChannelMessage{}, false, nil
 	}
@@ -350,12 +360,19 @@ func (s *ChannelStore) channelHistoryClearAnchor(
 
 func (s *ChannelStore) SearchJoinedMessages(ctx context.Context, viewerUserID int64, req domain.ChannelGlobalSearchRequest) (domain.ChannelHistory, error) {
 	query := strings.TrimSpace(req.Query)
-	if viewerUserID == 0 || (query == "" && !req.MusicOnly) {
+	if viewerUserID == 0 || (query == "" && !req.MusicOnly && len(req.MediaCategories) == 0) {
 		return domain.ChannelHistory{}, domain.ErrChannelInvalid
 	}
+	limitCap := domain.MaxChannelGlobalSearchLimit
+	if req.SenderUserID > 0 {
+		limitCap = domain.MaxSearchSentMediaLimit
+	}
 	limit := req.Limit
-	if limit <= 0 || limit > domain.MaxChannelGlobalSearchLimit {
-		limit = domain.MaxChannelGlobalSearchLimit
+	if limit <= 0 {
+		limit = limitCap
+	}
+	if limit > limitCap {
+		limit = limitCap
 	}
 	args := []any{viewerUserID, req.AllowPublicPreview}
 	where := `NOT deleted`
@@ -369,6 +386,10 @@ func (s *ChannelStore) SearchJoinedMessages(ctx context.Context, viewerUserID in
 AND body <> ''
 AND body ILIKE $%d ESCAPE '\'`, len(args))
 	}
+	if req.SenderUserID > 0 {
+		args = append(args, req.SenderUserID)
+		where += fmt.Sprintf("\nAND sender_user_id = $%d", len(args))
+	}
 	if req.MusicOnly {
 		where += `
 AND channel_messages.media->>'kind' = 'document'
@@ -378,6 +399,17 @@ AND EXISTS (
   WHERE attr->>'kind' = 'audio'
     AND COALESCE((attr->>'voice')::boolean, false) = false
 )`
+	}
+	if len(req.MediaCategories) > 0 {
+		args = append(args, mediaCategoriesToInt16(req.MediaCategories))
+		where += fmt.Sprintf(`
+AND EXISTS (
+  SELECT 1
+  FROM channel_message_media media_idx
+  WHERE media_idx.channel_id = channel_messages.channel_id
+    AND media_idx.id = channel_messages.id
+    AND media_idx.category = ANY($%d::smallint[])
+)`, len(args))
 	}
 	where += `
 AND EXISTS (

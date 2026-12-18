@@ -2,7 +2,9 @@ package privacy
 
 import (
 	"context"
+	"errors"
 	"slices"
+	"sync"
 	"time"
 
 	"telesrv/internal/domain"
@@ -24,6 +26,7 @@ type Service struct {
 	viewerFacts     *readmodelcache.Cache[int64, viewerFacts]
 	membershipFacts *readmodelcache.Cache[membershipKey, bool]
 	now             func() time.Time
+	toggleMu        sync.Mutex
 }
 
 func NewService(rules store.PrivacyStore, contacts store.ContactStore) *Service {
@@ -100,24 +103,167 @@ func (s *Service) AddAllowUser(ctx context.Context, ownerUserID int64, key domai
 	if targetUserID == 0 {
 		return domain.PrivacyRules{}, false, domain.ErrPrivacyRuleInvalid
 	}
+	if s != nil && s.rules != nil {
+		if mutator, ok := s.rules.(store.PrivacyRulesMutator); ok {
+			out, changed, err := mutator.MutatePrivacyRules(ctx, ownerUserID, key, func(current domain.PrivacyRules) (domain.PrivacyRules, bool, error) {
+				return applyAddAllowUser(current, ownerUserID, key, targetUserID)
+			})
+			if err == nil || !errors.Is(err, errPrivacyRulesMutatorUnsupported) {
+				return out, changed, err
+			}
+		}
+	}
+	if s != nil {
+		s.toggleMu.Lock()
+		defer s.toggleMu.Unlock()
+	}
+	return s.addAllowUserLocked(ctx, ownerUserID, key, targetUserID)
+}
+
+// addAllowUserLocked performs the read-modify-write while toggleMu is held.
+// Explicit disallow rules beat explicit allow rules in EvaluatePrivacy, so an
+// allow entry also removes the target from disallow_users rules; otherwise a
+// token import or exception toggle would appear successful while still denying
+// the target.
+func (s *Service) addAllowUserLocked(ctx context.Context, ownerUserID int64, key domain.PrivacyKey, targetUserID int64) (domain.PrivacyRules, bool, error) {
 	rules, err := s.GetRules(ctx, ownerUserID, key)
 	if err != nil {
 		return domain.PrivacyRules{}, false, err
 	}
+	next, changed, err := applyAddAllowUser(rules, ownerUserID, key, targetUserID)
+	if err != nil || !changed {
+		return next, changed, err
+	}
+	next, err = s.SetRules(ctx, ownerUserID, key, next.Rules)
+	if err != nil {
+		return domain.PrivacyRules{}, false, err
+	}
+	return next, true, nil
+}
+
+func applyAddAllowUser(rules domain.PrivacyRules, ownerUserID int64, key domain.PrivacyKey, targetUserID int64) (domain.PrivacyRules, bool, error) {
+	rules.OwnerUserID = ownerUserID
+	rules.Key = key
+	if len(rules.Rules) == 0 {
+		rules.Rules = domain.DefaultPrivacyRules(key)
+	}
+	conflictChanged := false
+	kept := rules.Rules[:0]
+	for _, rule := range rules.Rules {
+		if rule.Kind == domain.PrivacyRuleDisallowUsers && slices.Contains(rule.UserIDs, targetUserID) {
+			filtered := rule.UserIDs[:0]
+			for _, userID := range rule.UserIDs {
+				if userID != targetUserID {
+					filtered = append(filtered, userID)
+				}
+			}
+			rule.UserIDs = filtered
+			conflictChanged = true
+			if len(rule.UserIDs) == 0 {
+				continue
+			}
+		}
+		kept = append(kept, rule)
+	}
+	rules.Rules = kept
+	changed := conflictChanged
+	foundAllow := false
 	for i := range rules.Rules {
 		if rules.Rules[i].Kind != domain.PrivacyRuleAllowUsers {
 			continue
 		}
-		if slices.Contains(rules.Rules[i].UserIDs, targetUserID) {
-			return rules, false, nil
+		foundAllow = true
+		if !slices.Contains(rules.Rules[i].UserIDs, targetUserID) {
+			rules.Rules[i].UserIDs = append(rules.Rules[i].UserIDs, targetUserID)
+			changed = true
 		}
-		rules.Rules[i].UserIDs = append(rules.Rules[i].UserIDs, targetUserID)
-		next, err := s.SetRules(ctx, ownerUserID, key, rules.Rules)
-		return next, true, err
 	}
-	rules.Rules = append([]domain.PrivacyRule{{Kind: domain.PrivacyRuleAllowUsers, UserIDs: []int64{targetUserID}}}, rules.Rules...)
-	next, err := s.SetRules(ctx, ownerUserID, key, rules.Rules)
-	return next, true, err
+	if !foundAllow {
+		rules.Rules = append([]domain.PrivacyRule{{Kind: domain.PrivacyRuleAllowUsers, UserIDs: []int64{targetUserID}}}, rules.Rules...)
+		changed = true
+	}
+	normalized, err := normalizedRules(ownerUserID, key, rules.Rules)
+	if err != nil {
+		return domain.PrivacyRules{}, false, err
+	}
+	return normalized, changed, nil
+}
+
+func applyToggleAllowUser(rules domain.PrivacyRules, ownerUserID int64, key domain.PrivacyKey, targetUserID int64) (domain.PrivacyRules, bool, error) {
+	rules.OwnerUserID = ownerUserID
+	rules.Key = key
+	if len(rules.Rules) == 0 {
+		rules.Rules = domain.DefaultPrivacyRules(key)
+	}
+	changed := false
+	filtered := make([]domain.PrivacyRule, 0, len(rules.Rules))
+	for _, rule := range rules.Rules {
+		if rule.Kind != domain.PrivacyRuleAllowUsers {
+			filtered = append(filtered, rule)
+			continue
+		}
+		kept := rule.UserIDs[:0]
+		removed := false
+		for _, userID := range rule.UserIDs {
+			if userID == targetUserID {
+				changed = true
+				removed = true
+				continue
+			}
+			kept = append(kept, userID)
+		}
+		if removed && len(kept) == 0 {
+			continue
+		}
+		rule.UserIDs = kept
+		filtered = append(filtered, rule)
+	}
+	if changed {
+		rules.Rules = filtered
+		normalized, err := normalizedRules(ownerUserID, key, rules.Rules)
+		if err != nil {
+			return domain.PrivacyRules{}, false, err
+		}
+		return normalized, true, nil
+	}
+	return applyAddAllowUser(rules, ownerUserID, key, targetUserID)
+}
+
+// ToggleAllowUser adds targetUserID to the allow-list when absent and removes
+// it when already present. Stores that implement PrivacyRulesMutator serialize
+// the read-modify-write atomically across instances; the local lock remains
+// the fallback for lightweight stores.
+func (s *Service) ToggleAllowUser(ctx context.Context, ownerUserID int64, key domain.PrivacyKey, targetUserID int64) (domain.PrivacyRules, bool, error) {
+	if targetUserID == 0 {
+		return domain.PrivacyRules{}, false, domain.ErrPrivacyRuleInvalid
+	}
+	if s != nil && s.rules != nil {
+		if mutator, ok := s.rules.(store.PrivacyRulesMutator); ok {
+			out, changed, err := mutator.MutatePrivacyRules(ctx, ownerUserID, key, func(current domain.PrivacyRules) (domain.PrivacyRules, bool, error) {
+				return applyToggleAllowUser(current, ownerUserID, key, targetUserID)
+			})
+			if err == nil || !errors.Is(err, errPrivacyRulesMutatorUnsupported) {
+				return out, changed, err
+			}
+		}
+	}
+	if s != nil {
+		s.toggleMu.Lock()
+		defer s.toggleMu.Unlock()
+	}
+	rules, err := s.GetRules(ctx, ownerUserID, key)
+	if err != nil {
+		return domain.PrivacyRules{}, false, err
+	}
+	next, changed, err := applyToggleAllowUser(rules, ownerUserID, key, targetUserID)
+	if err != nil || !changed {
+		return next, changed, err
+	}
+	next, err = s.SetRules(ctx, ownerUserID, key, next.Rules)
+	if err != nil {
+		return domain.PrivacyRules{}, false, err
+	}
+	return next, true, nil
 }
 
 func (s *Service) CanSee(ctx context.Context, ownerUserID, viewerUserID int64, key domain.PrivacyKey) (bool, error) {

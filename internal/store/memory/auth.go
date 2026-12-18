@@ -456,6 +456,53 @@ func (s *AuthorizationStore) MarkPasswordPassed(_ context.Context, id [8]byte, e
 	return nil
 }
 
+func (s *AuthorizationStore) UpdateAuthorizationSettings(_ context.Context, userID, hash int64, update domain.AuthorizationSettingsUpdate) (domain.Authorization, bool, error) {
+	if userID <= 0 || hash == 0 {
+		return domain.Authorization{}, false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, a := range s.m {
+		if a.UserID != userID || a.Hash != hash {
+			continue
+		}
+		if update.Confirmed != nil {
+			a.Unconfirmed = !*update.Confirmed
+		}
+		if update.EncryptedRequestsDisabled != nil {
+			a.EncryptedRequestsDisabled = *update.EncryptedRequestsDisabled
+		}
+		if update.CallRequestsDisabled != nil {
+			a.CallRequestsDisabled = *update.CallRequestsDisabled
+		}
+		if update.SessionTTLDays != nil {
+			ttl := *update.SessionTTLDays
+			if ttl < 0 {
+				ttl = 0
+			}
+			a.SessionTTLDays = ttl
+		}
+		s.m[id] = a
+		return a, true, nil
+	}
+	return domain.Authorization{}, false, nil
+}
+
+func (s *AuthorizationStore) SetAuthorizationTTL(_ context.Context, authKeyID [8]byte, days int) (domain.Authorization, bool, error) {
+	if days < 0 {
+		days = 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.m[authKeyID]
+	if !ok {
+		return domain.Authorization{}, false, nil
+	}
+	a.SessionTTLDays = days
+	s.m[authKeyID] = a
+	return a, true, nil
+}
+
 func (s *AuthorizationStore) ListByUser(_ context.Context, userID int64) ([]domain.Authorization, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

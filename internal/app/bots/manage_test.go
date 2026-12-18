@@ -62,6 +62,70 @@ func TestSetBotCommandsAndBump(t *testing.T) {
 	}
 }
 
+func TestSetBotScopedCommandsAndMenuButtonOverride(t *testing.T) {
+	svc, users, _, _ := newTestService(t)
+	owner := newOwner(t, users, "+2003")
+	target := newOwner(t, users, "+2004")
+	bot := makeBot(t, svc, owner, "Scoped Bot", "scoped_test_bot")
+	ctx := context.Background()
+
+	if _, err := svc.SetBotCommands(ctx, bot.ID, []domain.BotCommand{{Command: "start", Description: "default"}}); err != nil {
+		t.Fatalf("set default commands: %v", err)
+	}
+	chats := domain.BotCommandScope{Kind: domain.BotCommandScopeKindChats}
+	v1, err := svc.SetBotCommandsForScope(ctx, bot.ID, chats, []domain.BotCommand{{Command: "group", Description: "in groups"}})
+	if err != nil || v1 == 0 {
+		t.Fatalf("set scoped commands = %d,%v", v1, err)
+	}
+	// Identical resend does not bump the version.
+	if v, err := svc.SetBotCommandsForScope(ctx, bot.ID, chats, []domain.BotCommand{{Command: "group", Description: "in groups"}}); err != nil || v != 0 {
+		t.Fatalf("same scoped commands = %d,%v, want 0,nil", v, err)
+	}
+	if got, err := svc.GetBotCommandsForScope(ctx, bot.ID, chats); err != nil || len(got) != 1 || got[0].Command != "group" {
+		t.Fatalf("scoped commands = %+v,%v", got, err)
+	}
+	if got, err := svc.GetBotCommands(ctx, bot.ID); err != nil || len(got) != 1 || got[0].Command != "start" {
+		t.Fatalf("default commands = %+v,%v", got, err)
+	}
+	// Invalid scope and invalid command both fail.
+	if _, err := svc.SetBotCommandsForScope(ctx, bot.ID, domain.BotCommandScope{Kind: "bogus"}, nil); err != domain.ErrBotCommandInvalid {
+		t.Fatalf("invalid scope err = %v", err)
+	}
+	if _, err := svc.SetBotCommandsForScope(ctx, bot.ID, chats, []domain.BotCommand{{Command: "bad name", Description: "x"}}); err != domain.ErrBotCommandInvalid {
+		t.Fatalf("invalid command err = %v", err)
+	}
+
+	global := domain.BotMenuButton{Type: domain.BotMenuButtonWebView, Text: "Global", URL: "https://example.com/global"}
+	if _, err := svc.SetBotMenuButton(ctx, bot.ID, global); err != nil {
+		t.Fatalf("set global menu: %v", err)
+	}
+	override := domain.BotMenuButton{Type: domain.BotMenuButtonCommands}
+	if _, err := svc.SetBotMenuButtonForUser(ctx, bot.ID, target.ID, override); err != domain.ErrBotMenuButtonUserInvalid {
+		t.Fatalf("set unrelated user menu err = %v, want ErrBotMenuButtonUserInvalid", err)
+	}
+	if _, err := svc.AllowSendMessage(ctx, target.ID, bot.ID, true); err != nil {
+		t.Fatalf("allow bot send message: %v", err)
+	}
+	if _, err := svc.SetBotMenuButtonForUser(ctx, bot.ID, target.ID, override); err != nil {
+		t.Fatalf("set user menu: %v", err)
+	}
+	if got, err := svc.GetBotMenuButtonForUser(ctx, bot.ID, target.ID); err != nil || got.Type != domain.BotMenuButtonCommands {
+		t.Fatalf("target menu = %+v,%v", got, err)
+	}
+	if got, err := svc.GetBotMenuButtonForUser(ctx, bot.ID, owner.ID); err != nil || got.Type != domain.BotMenuButtonWebView || got.URL != global.URL {
+		t.Fatalf("owner menu fallback = %+v,%v", got, err)
+	}
+	if _, err := svc.SetBotMenuButtonForUser(ctx, bot.ID, 0, override); err != domain.ErrBotMenuButtonInvalid {
+		t.Fatalf("zero user menu err = %v", err)
+	}
+	if _, err := svc.SetBotMenuButtonForUser(ctx, bot.ID, 999999999, override); err != domain.ErrBotMenuButtonUserInvalid {
+		t.Fatalf("unknown user menu set err = %v, want ErrBotMenuButtonUserInvalid", err)
+	}
+	if _, err := svc.GetBotMenuButtonForUser(ctx, bot.ID, 999999999); err != domain.ErrBotMenuButtonUserInvalid {
+		t.Fatalf("unknown user menu get err = %v, want ErrBotMenuButtonUserInvalid", err)
+	}
+}
+
 func TestSetBotInfoFields(t *testing.T) {
 	svc, users, _, _ := newTestService(t)
 	owner := newOwner(t, users, "+2001")
@@ -607,6 +671,9 @@ func (c *captureRevoker) RevokeBotSessions(_ context.Context, botUserID int64) e
 func (c *captureRevoker) PushBotCommandsChanged(_ context.Context, botUserID int64, commands []domain.BotCommand) {
 	c.pushedCommandsTo = botUserID
 	c.pushedCommands = append([]domain.BotCommand(nil), commands...)
+}
+
+func (c *captureRevoker) PushBotScopedCommandsChanged(context.Context, int64, domain.BotCommandScope, []domain.BotCommand) {
 }
 
 func (c *captureRevoker) PushStickerSetsChanged(context.Context, int64, domain.StickerSetKind) {}

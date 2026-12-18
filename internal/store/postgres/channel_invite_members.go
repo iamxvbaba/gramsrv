@@ -102,6 +102,15 @@ func (s *ChannelStore) InviteToChannel(ctx context.Context, channelID, inviterUs
 		if err := insertChannelInviteAdminLogsBatchTx(ctx, tx, channelID, inviterUserID, date, members); err != nil {
 			return domain.CreateChannelResult{}, err
 		}
+		inviterIDs := make([]int64, len(members))
+		memberIDs := make([]int64, len(members))
+		for i, member := range members {
+			inviterIDs[i] = inviterUserID
+			memberIDs[i] = member.UserID
+		}
+		if err := insertChannelMemberJoinEventsBatchTx(ctx, tx, channelID, date, domain.ChannelMemberSourceAdminAdd, inviterIDs, memberIDs); err != nil {
+			return domain.CreateChannelResult{}, err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE channels SET participants_count = participants_count + $2, kicked_count = GREATEST(kicked_count - $3, 0), updated_at = now() WHERE id = $1`, channelID, len(members), restoredKicked); err != nil {
 			return domain.CreateChannelResult{}, fmt.Errorf("update channel participants: %w", err)
 		}

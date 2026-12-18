@@ -79,6 +79,9 @@ func (s *ChannelStore) InviteToChannel(_ context.Context, channelID, inviterUser
 			Participant: ptrChannelMember(member),
 		})
 	}
+	for _, member := range members {
+		s.appendChannelMemberJoinLocked(channelID, member.UserID, date, domain.ChannelMemberSourceAdminAdd, inviterUserID, "")
+	}
 	if restoredKicked > 0 {
 		channel.KickedCount = maxInt(channel.KickedCount-restoredKicked, 0)
 	}
@@ -537,7 +540,7 @@ func (s *ChannelStore) ListAdminsWithInvites(_ context.Context, userID, channelI
 	return out, nil
 }
 
-func (s *ChannelStore) ListInviteImporters(_ context.Context, req domain.ChannelInviteImportersRequest) (domain.ChannelInviteImporterList, error) {
+func (s *ChannelStore) ListInviteImporters(ctx context.Context, req domain.ChannelInviteImportersRequest) (domain.ChannelInviteImporterList, error) {
 	if req.UserID == 0 || req.ChannelID == 0 {
 		return domain.ChannelInviteImporterList{}, domain.ErrChannelInvalid
 	}
@@ -558,7 +561,9 @@ func (s *ChannelStore) ListInviteImporters(_ context.Context, req domain.Channel
 		}
 		inviteID = invite.InviteID
 	}
-	if req.Query != "" {
+	query := strings.ToLower(req.Query)
+	userDirectory := s.userDirectory
+	if query != "" && userDirectory == nil {
 		return domain.ChannelInviteImporterList{}, nil
 	}
 	all := make([]domain.ChannelInviteImporter, 0)
@@ -568,6 +573,19 @@ func (s *ChannelStore) ListInviteImporters(_ context.Context, req domain.Channel
 		}
 		if inviteID != 0 && importer.InviteID != inviteID {
 			continue
+		}
+		if query != "" {
+			user, ok, err := userDirectory.ByID(ctx, importer.UserID)
+			if err != nil {
+				return domain.ChannelInviteImporterList{}, err
+			}
+			if !ok {
+				continue
+			}
+			haystack := strings.ToLower(strings.TrimSpace(user.Username + " " + user.FirstName + " " + user.LastName))
+			if !strings.Contains(haystack, query) {
+				continue
+			}
 		}
 		all = append(all, importer)
 	}
@@ -582,8 +600,8 @@ func (s *ChannelStore) ListInviteImporters(_ context.Context, req domain.Channel
 	if req.OffsetDate > 0 || req.OffsetUserID != 0 {
 		start = len(all)
 		for i, importer := range all {
-			if importer.Date == req.OffsetDate && importer.UserID == req.OffsetUserID {
-				start = i + 1
+			if importer.Date < req.OffsetDate || (importer.Date == req.OffsetDate && importer.UserID < req.OffsetUserID) {
+				start = i
 				break
 			}
 		}
@@ -748,6 +766,11 @@ func (s *ChannelStore) approveInviteImporterLocked(channel domain.Channel, invit
 		s.members[channelID] = make(map[int64]domain.ChannelMember)
 	}
 	s.members[channelID][userID] = member
+	source := domain.ChannelMemberSourceInviteLink
+	if invite.InviteID == 0 {
+		source = domain.ChannelMemberSourceJoinRequest
+	}
+	s.appendChannelMemberJoinLocked(channelID, userID, date, source, inviterID, invite.Hash)
 	s.appendChannelAdminLogLocked(domain.ChannelAdminLogEvent{
 		ChannelID: channelID,
 		UserID:    userID,

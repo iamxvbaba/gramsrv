@@ -9,16 +9,39 @@ import (
 	"telesrv/internal/domain"
 )
 
-func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStatsRequest) (domain.ChannelStats, error) {
-	if req.ViewerUserID == 0 || req.ChannelID == 0 || !req.Period.Valid() {
+func (s *ChannelStore) GetChannelStats(ctx context.Context, req domain.ChannelStatsRequest) (domain.ChannelStats, error) {
+	return s.getChannelStats(ctx, req, true, false)
+}
+
+func (s *ChannelStore) getChannelStats(ctx context.Context, req domain.ChannelStatsRequest, applyRollups bool, fullActorLists bool) (domain.ChannelStats, error) {
+	return s.getChannelStatsWithChannel(ctx, req, nil, applyRollups, fullActorLists)
+}
+
+func (s *ChannelStore) getChannelStatsForRollup(ctx context.Context, req domain.ChannelStatsRequest, channel domain.Channel) (domain.ChannelStats, error) {
+	return s.getChannelStatsWithChannel(ctx, req, &channel, false, true)
+}
+
+func (s *ChannelStore) getChannelStatsWithChannel(ctx context.Context, req domain.ChannelStatsRequest, supplied *domain.Channel, applyRollups bool, fullActorLists bool) (domain.ChannelStats, error) {
+	if (req.ViewerUserID == 0 && supplied == nil) || req.ChannelID == 0 || !req.Period.Valid() {
 		return domain.ChannelStats{}, domain.ErrChannelInvalid
 	}
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	channel, _, err := s.statsAdminChannelLocked(req.ViewerUserID, req.ChannelID)
+	var (
+		channel domain.Channel
+		err     error
+	)
+	if supplied != nil {
+		channel = cloneChannel(*supplied)
+	} else {
+		channel, _, err = s.statsAdminChannelLocked(req.ViewerUserID, req.ChannelID)
+	}
 	if err != nil {
+		s.mu.RUnlock()
 		return domain.ChannelStats{}, err
 	}
+	storyStore := s.storyStore
+	notifyStore := s.notifyStore
+	userStore := s.userStore
 
 	stats := domain.ChannelStats{Channel: cloneChannel(channel), Period: req.Period}
 	days, dayIndex := newMemoryStatsDays(req.Period)
@@ -27,49 +50,57 @@ func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStat
 	var currentViews, previousViews int
 	currentPosters := make(map[int64]struct{})
 	previousPosters := make(map[int64]struct{})
-	currentMessageDay := make(map[int]int)
-	previousMessageIDs := make(map[int]struct{})
 	currentMessageIDs := make(map[int]struct{})
+	previousMessageIDs := make(map[int]struct{})
+	validMessages := make(map[int]struct{})
+	validMessageDates := make(map[int]int)
 	top := make(map[int64]struct{ messages, chars int })
-
-	for _, member := range s.members[req.ChannelID] {
-		if memoryStatsMemberActiveAt(member, req.Period.MaxDate-1) {
-			stats.Members.Current++
-		}
-		if memoryStatsMemberActiveAt(member, req.Period.MinDate-1) {
-			stats.Members.Previous++
-		}
-		if i, ok := dayIndex[memoryStatsDay(member.JoinedAt)]; ok && member.JoinedAt >= req.Period.MinDate && member.JoinedAt < req.Period.MaxDate {
-			days[i].NewMembers++
-		}
-	}
+	messageHours := make([]int, 24)
+	weekdays := make([]int, 7)
+	membership := domain.ReplayChannelMembership(s.memberEvents[req.ChannelID], req.Period, days)
+	stats.Members = domain.StatsValueAndPrev{Current: float64(membership.Current), Previous: float64(membership.Previous)}
+	activeMemberIDs := membership.ActiveUserIDs
 	for i := range days {
-		at := days[i].Date + 86400 - 1
-		if at >= req.Period.MaxDate {
-			at = req.Period.MaxDate - 1
-		}
-		for _, member := range s.members[req.ChannelID] {
-			if memoryStatsMemberActiveAt(member, at) {
-				days[i].Members++
-			}
-		}
+		days[i].Members = membership.DayMembers[i]
+		days[i].NewMembers = membership.DayNew[i]
+		days[i].NewSources = membership.DaySources[i]
 	}
+	dayPosters := make([]map[int64]struct{}, len(days))
 
 	for _, msg := range s.messages[req.ChannelID] {
-		if msg.Deleted || msg.Action != nil {
+		if msg.Deleted {
 			continue
 		}
+		if msg.Action != nil {
+			if msg.Date >= req.Period.MinDate && msg.Date < req.Period.MaxDate {
+				if i, ok := dayIndex[memoryStatsDay(msg.Date)]; ok {
+					addMemoryStatsMessageKind(&days[i], domain.ChannelStatsMessageKind(msg))
+				}
+			}
+			continue
+		}
+		validMessages[msg.ID] = struct{}{}
+		validMessageDates[msg.ID] = msg.Date
 		switch {
 		case msg.Date >= req.Period.MinDate && msg.Date < req.Period.MaxDate:
 			currentMessages++
 			currentViews += msg.ViewsCount
-			currentPosters[msg.SenderUserID] = struct{}{}
+			if msg.SenderUserID != 0 {
+				currentPosters[msg.SenderUserID] = struct{}{}
+			}
 			currentMessageIDs[msg.ID] = struct{}{}
 			if i, ok := dayIndex[memoryStatsDay(msg.Date)]; ok {
-				currentMessageDay[msg.ID] = i
 				days[i].Messages++
-				days[i].Views += msg.ViewsCount
+				addMemoryStatsMessageKind(&days[i], domain.ChannelStatsMessageKind(msg))
+				if msg.SenderUserID != 0 {
+					if dayPosters[i] == nil {
+						dayPosters[i] = make(map[int64]struct{})
+					}
+					dayPosters[i][msg.SenderUserID] = struct{}{}
+				}
 			}
+			messageHours[memoryStatsHour(msg.Date)]++
+			weekdays[memoryStatsWeekday(msg.Date)]++
 			entry := top[msg.SenderUserID]
 			entry.messages++
 			entry.chars += utf8.RuneCountInString(msg.Body)
@@ -77,7 +108,9 @@ func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStat
 		case msg.Date >= prevMin && msg.Date < req.Period.MinDate:
 			previousMessages++
 			previousViews += msg.ViewsCount
-			previousPosters[msg.SenderUserID] = struct{}{}
+			if msg.SenderUserID != 0 {
+				previousPosters[msg.SenderUserID] = struct{}{}
+			}
 			previousMessageIDs[msg.ID] = struct{}{}
 		}
 	}
@@ -85,8 +118,14 @@ func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStat
 	currentViewerIDs := make(map[int64]struct{})
 	previousViewerIDs := make(map[int64]struct{})
 	dayViewerIDs := make(map[int]map[int64]struct{}, len(days))
-	for _, viewers := range s.msgViewers[req.ChannelID] {
-		for userID, viewedAt := range viewers {
+	viewSourcesByDay := make([]map[domain.ChannelMessageViewSource]int, len(days))
+	viewHours := make([]int, 24)
+	for messageID, viewers := range s.msgViewers[req.ChannelID] {
+		if _, ok := validMessages[messageID]; !ok {
+			continue
+		}
+		for userID, view := range viewers {
+			viewedAt := view.Date
 			switch {
 			case viewedAt >= req.Period.MinDate && viewedAt < req.Period.MaxDate:
 				currentViewerIDs[userID] = struct{}{}
@@ -95,7 +134,13 @@ func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStat
 						dayViewerIDs[i] = make(map[int64]struct{})
 					}
 					dayViewerIDs[i][userID] = struct{}{}
+					days[i].Views++
+					if viewSourcesByDay[i] == nil {
+						viewSourcesByDay[i] = make(map[domain.ChannelMessageViewSource]int)
+					}
+					viewSourcesByDay[i][domain.NormalizeChannelMessageViewSource(view.Source)]++
 				}
+				viewHours[memoryStatsHour(viewedAt)]++
 			case viewedAt >= prevMin && viewedAt < req.Period.MinDate:
 				previousViewerIDs[userID] = struct{}{}
 			}
@@ -104,46 +149,69 @@ func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStat
 
 	var currentReactions, previousReactions int
 	for messageID, byUser := range s.reactions[req.ChannelID] {
-		_, current := currentMessageIDs[messageID]
-		_, previous := previousMessageIDs[messageID]
+		if _, ok := validMessages[messageID]; !ok {
+			continue
+		}
 		for _, rows := range byUser {
 			for _, row := range rows {
-				if current {
+				switch {
+				case row.Date >= req.Period.MinDate && row.Date < req.Period.MaxDate:
 					currentReactions++
-					if i, ok := currentMessageDay[messageID]; ok {
+					if i, ok := dayIndex[memoryStatsDay(row.Date)]; ok {
 						days[i].Reactions++
 						addMemoryStatsReaction(&days[i], row.Reaction)
 					}
-				} else if previous {
+				case row.Date >= prevMin && row.Date < req.Period.MinDate:
 					previousReactions++
 				}
 			}
 		}
 	}
 
-	forwardCounts := s.publicForwardCountsLocked(req.ChannelID)
-	currentShares, previousShares := 0, 0
-	for messageID, count := range forwardCounts {
-		if _, ok := currentMessageIDs[messageID]; ok {
-			currentShares += count
-			if i, ok := currentMessageDay[messageID]; ok {
-				days[i].Shares += count
+	shareEvents := make([]memoryStatsShareEvent, 0)
+	messageStoryShares := make([]memoryStatsShareEvent, 0)
+	channelPeer := domain.Peer{Type: domain.PeerTypeChannel, ID: req.ChannelID}
+	for channelID, destination := range s.channels {
+		if !memoryStatsPublicChannel(destination) {
+			continue
+		}
+		for _, msg := range s.messages[channelID] {
+			if msg.Deleted {
+				continue
 			}
-		} else if _, ok := previousMessageIDs[messageID]; ok {
-			previousShares += count
+			if msg.Forward != nil && msg.Forward.From.Type == domain.PeerTypeChannel &&
+				msg.Forward.From.ID == req.ChannelID && msg.Forward.ChannelPost > 0 {
+				if _, ok := validMessages[msg.Forward.ChannelPost]; ok {
+					shareEvents = append(shareEvents, memoryStatsShareEvent{sourceID: msg.Forward.ChannelPost, eventDate: msg.Date})
+				}
+			}
+			if msg.Media != nil && msg.Media.Kind == domain.MessageMediaKindStory && msg.Media.Story != nil &&
+				msg.Media.Story.Peer == channelPeer && msg.Media.Story.ID > 0 {
+				messageStoryShares = append(messageStoryShares, memoryStatsShareEvent{sourceID: msg.Media.Story.ID, eventDate: msg.Date})
+			}
+		}
+	}
+	forwardCounts := make(map[int]int)
+	currentShares, previousShares := 0, 0
+	for _, event := range shareEvents {
+		sourceDate := validMessageDates[event.sourceID]
+		if sourceDate >= req.Period.MinDate && sourceDate < req.Period.MaxDate {
+			currentShares++
+		} else if sourceDate >= prevMin && sourceDate < req.Period.MinDate {
+			previousShares++
+		}
+		forwardCounts[event.sourceID]++
+		if event.eventDate >= req.Period.MinDate && event.eventDate < req.Period.MaxDate {
+			if i, ok := dayIndex[memoryStatsDay(event.eventDate)]; ok {
+				days[i].Shares++
+			}
 		}
 	}
 
 	for i := range days {
 		days[i].Viewers = len(dayViewerIDs[i])
-		posters := make(map[int64]struct{})
-		start, end := days[i].Date, days[i].Date+86400
-		for _, msg := range s.messages[req.ChannelID] {
-			if !msg.Deleted && msg.Action == nil && msg.Date >= start && msg.Date < end {
-				posters[msg.SenderUserID] = struct{}{}
-			}
-		}
-		days[i].Posters = len(posters)
+		days[i].Posters = len(dayPosters[i])
+		days[i].ViewSources = domain.BuildChannelStatsViewSources(viewSourcesByDay[i])
 		sort.Slice(days[i].ByReaction, func(a, b int) bool {
 			return days[i].ByReaction[a].Reaction.Key() < days[i].ByReaction[b].Reaction.Key()
 		})
@@ -151,11 +219,18 @@ func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStat
 
 	stats.Messages = domain.StatsValueAndPrev{Current: float64(currentMessages), Previous: float64(previousMessages)}
 	stats.Viewers = domain.StatsValueAndPrev{Current: float64(len(currentViewerIDs)), Previous: float64(len(previousViewerIDs))}
+
 	stats.Posters = domain.StatsValueAndPrev{Current: float64(len(currentPosters)), Previous: float64(len(previousPosters))}
 	stats.ViewsPerPost = memoryStatsAverage(currentViews, currentMessages, previousViews, previousMessages)
 	stats.SharesPerPost = memoryStatsAverage(currentShares, currentMessages, previousShares, previousMessages)
 	stats.ReactionsPerPost = memoryStatsAverage(currentReactions, currentMessages, previousReactions, previousMessages)
 	stats.Days = days
+	if channel.Broadcast {
+		stats.TopHours = viewHours
+	} else {
+		stats.TopHours = messageHours
+	}
+	stats.Weekdays = weekdays
 
 	for userID, entry := range top {
 		if userID == 0 || entry.messages == 0 {
@@ -175,6 +250,77 @@ func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStat
 		stats.TopPosters = stats.TopPosters[:domain.MaxChannelStatsTopPosters]
 	}
 
+	// Admin-log actions/top admins over the same half-open period; TopInviters
+	// comes from the durable join ledger so invite-link and join-request
+	// creators are attributed consistently with PostgreSQL.
+	adminEvents := append([]domain.ChannelAdminLogEvent(nil), s.adminLogs[req.ChannelID]...)
+	admins := make(map[int64]*domain.ChannelStatsTopAdmin)
+	inviters := make(map[int64]int)
+	for _, event := range s.memberEvents[req.ChannelID] {
+		if event.Type != domain.ChannelMemberEventJoin ||
+			event.Date < req.Period.MinDate || event.Date >= req.Period.MaxDate ||
+			event.InviterUserID == 0 || event.InviterUserID == event.UserID {
+			continue
+		}
+		inviters[event.InviterUserID]++
+	}
+	for _, event := range adminEvents {
+		if event.Date < req.Period.MinDate || event.Date >= req.Period.MaxDate || event.UserID == 0 {
+			continue
+		}
+		day, hasDay := dayIndex[memoryStatsDay(event.Date)]
+		switch event.Type {
+		case domain.ChannelAdminLogDeleteMessage:
+			if hasDay {
+				days[day].ActionsDeleted++
+			}
+			admin := ensureMemoryTopAdmin(admins, event.UserID)
+			admin.Deleted++
+		case domain.ChannelAdminLogEditMessage:
+			if hasDay {
+				days[day].ActionsEdited++
+			}
+		case domain.ChannelAdminLogParticipantBan:
+			if hasDay {
+				days[day].ActionsBlocked++
+			}
+			admin := ensureMemoryTopAdmin(admins, event.UserID)
+			admin.Banned++
+		case domain.ChannelAdminLogParticipantKick:
+			if hasDay {
+				days[day].ActionsBlocked++
+			}
+			admin := ensureMemoryTopAdmin(admins, event.UserID)
+			admin.Kicked++
+		}
+	}
+	for _, admin := range admins {
+		stats.TopAdmins = append(stats.TopAdmins, *admin)
+	}
+	sort.Slice(stats.TopAdmins, func(i, j int) bool {
+		left := stats.TopAdmins[i].Deleted + stats.TopAdmins[i].Kicked + stats.TopAdmins[i].Banned
+		right := stats.TopAdmins[j].Deleted + stats.TopAdmins[j].Kicked + stats.TopAdmins[j].Banned
+		if left != right {
+			return left > right
+		}
+		return stats.TopAdmins[i].UserID < stats.TopAdmins[j].UserID
+	})
+	if !fullActorLists && len(stats.TopAdmins) > domain.MaxChannelStatsTopAdmins {
+		stats.TopAdmins = stats.TopAdmins[:domain.MaxChannelStatsTopAdmins]
+	}
+	for userID, count := range inviters {
+		stats.TopInviters = append(stats.TopInviters, domain.ChannelStatsTopInviter{UserID: userID, Invitations: count})
+	}
+	sort.Slice(stats.TopInviters, func(i, j int) bool {
+		if stats.TopInviters[i].Invitations != stats.TopInviters[j].Invitations {
+			return stats.TopInviters[i].Invitations > stats.TopInviters[j].Invitations
+		}
+		return stats.TopInviters[i].UserID < stats.TopInviters[j].UserID
+	})
+	if !fullActorLists && len(stats.TopInviters) > domain.MaxChannelStatsTopInviters {
+		stats.TopInviters = stats.TopInviters[:domain.MaxChannelStatsTopInviters]
+	}
+
 	messages := append([]domain.ChannelMessage(nil), s.messages[req.ChannelID]...)
 	sort.Slice(messages, func(i, j int) bool {
 		if messages[i].Date != messages[j].Date {
@@ -188,6 +334,7 @@ func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStat
 		}
 		stats.RecentPosts = append(stats.RecentPosts, domain.ChannelStatsRecentPost{
 			MessageID: msg.ID,
+			Date:      msg.Date,
 			Views:     msg.ViewsCount,
 			Forwards:  forwardCounts[msg.ID],
 			Reactions: memoryStatsReactionCount(s.reactions[req.ChannelID][msg.ID]),
@@ -196,7 +343,214 @@ func (s *ChannelStore) GetChannelStats(_ context.Context, req domain.ChannelStat
 			break
 		}
 	}
+	s.mu.RUnlock()
+
+	stats.Languages = memoryStatsLanguages(userStore, activeMemberIDs)
+	if storyStore != nil {
+		s.populateMemoryChannelStoryStats(storyStore, req, channelPeer, days, dayIndex, messageStoryShares, &stats)
+		stats.StoryStatsResolved = true
+	}
+	category := domain.ChannelNotifyScopeKind(channel)
+	stats.MuteHistoryComplete = true
+	if notifyStore != nil {
+		events := notifyStore.notifySettingEventsForStats(membership.ActiveUserUnion(), req.Period.MaxDate)
+		mutedByDay := domain.MutedMembersByDay(membership, days, req.Period, req.ChannelID, category, events)
+		for i := range days {
+			days[i].MutedMembers = mutedByDay[i]
+		}
+		total := len(activeMemberIDs)
+		muted := 0
+		if len(mutedByDay) > 0 {
+			muted = mutedByDay[len(mutedByDay)-1]
+		}
+		if muted < 0 {
+			muted = 0
+		}
+		if muted > total {
+			muted = total
+		}
+		stats.EnabledNotifications = domain.StatsPercentValue{Part: float64(total - muted), Total: float64(total)}
+	} else {
+		total := len(activeMemberIDs)
+		stats.EnabledNotifications = domain.StatsPercentValue{Part: float64(total), Total: float64(total)}
+	}
+	if applyRollups {
+		rollups, err := s.GetChannelStatsRollups(ctx, req.ChannelID, req.Period)
+		if err != nil {
+			return domain.ChannelStats{}, err
+		}
+		domain.ApplyChannelStatsRollups(&stats, rollups)
+		previousPeriod := domain.StatsPeriod{MinDate: req.Period.PreviousMinDate(), MaxDate: req.Period.MinDate}
+		if previousPeriod.Valid() {
+			previousRollups, prevErr := s.GetChannelStatsRollups(ctx, req.ChannelID, previousPeriod)
+			if prevErr != nil {
+				return domain.ChannelStats{}, prevErr
+			}
+			if aggregate, ok := domain.AggregateChannelStatsRollupPeriod(req.Period, rollups, previousRollups); ok {
+				domain.ApplyChannelStatsRollupPeriodAggregate(&stats, aggregate)
+			}
+		}
+	}
 	return stats, nil
+}
+
+type memoryStatsShareEvent struct {
+	sourceID  int
+	eventDate int
+}
+
+func (s *ChannelStore) populateMemoryChannelStoryStats(
+	storyStore *StoryStore,
+	req domain.ChannelStatsRequest,
+	channelPeer domain.Peer,
+	days []domain.ChannelStatsDay,
+	dayIndex map[int]int,
+	messageShares []memoryStatsShareEvent,
+	stats *domain.ChannelStats,
+) {
+	prevMin := req.Period.PreviousMinDate()
+	storyStore.mu.RLock()
+	storiesByID := make(map[int]domain.Story)
+	for key, story := range storyStore.stories {
+		if key.peerType != domain.PeerTypeChannel || key.peerID != req.ChannelID ||
+			story.Owner != channelPeer || story.Deleted {
+			continue
+		}
+		storiesByID[story.ID] = story
+	}
+	currentStoryIDs := make(map[int]struct{})
+	previousStoryIDs := make(map[int]struct{})
+	for id, story := range storiesByID {
+		if story.Date >= req.Period.MinDate && story.Date < req.Period.MaxDate {
+			currentStoryIDs[id] = struct{}{}
+		} else if story.Date >= prevMin && story.Date < req.Period.MinDate {
+			previousStoryIDs[id] = struct{}{}
+		}
+	}
+	currentViewCounts := make(map[int]int)
+	previousViewCounts := make(map[int]int)
+	currentReactionCounts := make(map[int]int)
+	previousReactionCounts := make(map[int]int)
+	recentViews := make(map[int]int)
+	recentReactions := make(map[int]int)
+	for key, view := range storyStore.views {
+		if key.peerType != domain.PeerTypeChannel || key.peerID != req.ChannelID {
+			continue
+		}
+		if _, exists := storiesByID[key.storyID]; !exists {
+			continue
+		}
+		recentViews[key.storyID]++
+		if view.Reaction != nil {
+			recentReactions[key.storyID]++
+		}
+		if _, ok := currentStoryIDs[key.storyID]; ok {
+			currentViewCounts[key.storyID]++
+			if view.Reaction != nil {
+				currentReactionCounts[key.storyID]++
+			}
+		} else if _, ok := previousStoryIDs[key.storyID]; ok {
+			previousViewCounts[key.storyID]++
+			if view.Reaction != nil {
+				previousReactionCounts[key.storyID]++
+			}
+		}
+		if view.Date >= req.Period.MinDate && view.Date < req.Period.MaxDate {
+			if i, ok := dayIndex[memoryStatsDay(view.Date)]; ok {
+				days[i].StoryViews++
+			}
+		}
+		if view.Reaction != nil {
+			reactionDate := view.ReactionEventDate()
+			if reactionDate >= req.Period.MinDate && reactionDate < req.Period.MaxDate {
+				if i, ok := dayIndex[memoryStatsDay(reactionDate)]; ok {
+					days[i].StoryReactions++
+					addMemoryStatsReactionList(&days[i].StoryByReaction, *view.Reaction)
+				}
+			}
+		}
+	}
+	recentForwards := make(map[int]int)
+	currentShares, previousShares := 0, 0
+	for _, repost := range storyStore.stories {
+		if repost.Deleted || !repost.Public || repost.Forward == nil {
+			continue
+		}
+		sourcePeer := storyForwardSourcePeer(repost.Forward)
+		if sourcePeer != channelPeer {
+			continue
+		}
+		if _, exists := storiesByID[repost.Forward.StoryID]; !exists {
+			continue
+		}
+		recentForwards[repost.Forward.StoryID]++
+		if _, ok := currentStoryIDs[repost.Forward.StoryID]; ok {
+			currentShares++
+		} else if _, ok := previousStoryIDs[repost.Forward.StoryID]; ok {
+			previousShares++
+		}
+		if repost.Date >= req.Period.MinDate && repost.Date < req.Period.MaxDate {
+			if i, ok := dayIndex[memoryStatsDay(repost.Date)]; ok {
+				days[i].StoryShares++
+			}
+		}
+	}
+	for _, share := range messageShares {
+		if _, exists := storiesByID[share.sourceID]; !exists {
+			continue
+		}
+		recentForwards[share.sourceID]++
+		if _, ok := currentStoryIDs[share.sourceID]; ok {
+			currentShares++
+		} else if _, ok := previousStoryIDs[share.sourceID]; ok {
+			previousShares++
+		}
+		if share.eventDate >= req.Period.MinDate && share.eventDate < req.Period.MaxDate {
+			if i, ok := dayIndex[memoryStatsDay(share.eventDate)]; ok {
+				days[i].StoryShares++
+			}
+		}
+	}
+	totalMap := func(m map[int]int) int {
+		total := 0
+		for _, value := range m {
+			total += value
+		}
+		return total
+	}
+	currentStoryCount := len(currentStoryIDs)
+	previousStoryCount := len(previousStoryIDs)
+	stats.ViewsPerStory = memoryStatsAverage(totalMap(currentViewCounts), currentStoryCount, totalMap(previousViewCounts), previousStoryCount)
+	stats.ReactionsPerStory = memoryStatsAverage(totalMap(currentReactionCounts), currentStoryCount, totalMap(previousReactionCounts), previousStoryCount)
+	stats.SharesPerStory = memoryStatsAverage(currentShares, currentStoryCount, previousShares, previousStoryCount)
+	recent := make([]domain.Story, 0, len(storiesByID))
+	for _, story := range storiesByID {
+		recent = append(recent, story)
+	}
+	sort.Slice(recent, func(i, j int) bool {
+		if recent[i].Date != recent[j].Date {
+			return recent[i].Date > recent[j].Date
+		}
+		return recent[i].ID > recent[j].ID
+	})
+	for i, story := range recent {
+		if i >= domain.MaxChannelStatsRecentPosts {
+			break
+		}
+		stats.RecentStories = append(stats.RecentStories, domain.ChannelStatsRecentStory{
+			StoryID:   story.ID,
+			Date:      story.Date,
+			Views:     recentViews[story.ID],
+			Forwards:  recentForwards[story.ID],
+			Reactions: recentReactions[story.ID],
+		})
+	}
+	for i := range days {
+		sort.Slice(days[i].StoryByReaction, func(a, b int) bool {
+			return days[i].StoryByReaction[a].Reaction.Key() < days[i].StoryByReaction[b].Reaction.Key()
+		})
+	}
+	storyStore.mu.RUnlock()
 }
 
 func (s *ChannelStore) GetChannelMessageStats(_ context.Context, req domain.ChannelMessageStatsRequest) (domain.ChannelMessageStats, error) {
@@ -215,7 +569,8 @@ func (s *ChannelStore) GetChannelMessageStats(_ context.Context, req domain.Chan
 		return domain.ChannelMessageStats{}, domain.ErrMessageIDInvalid
 	}
 	days, dayIndex := newMemoryStatsDays(req.Period)
-	for _, viewedAt := range s.msgViewers[req.ChannelID][req.MessageID] {
+	for _, view := range s.msgViewers[req.ChannelID][req.MessageID] {
+		viewedAt := view.Date
 		if i, ok := dayIndex[memoryStatsDay(viewedAt)]; ok && viewedAt >= req.Period.MinDate && viewedAt < req.Period.MaxDate {
 			days[i].Views++
 		}
@@ -316,8 +671,41 @@ func memoryStatsDay(date int) int {
 	return date - date%86400
 }
 
-func memoryStatsMemberActiveAt(member domain.ChannelMember, at int) bool {
-	return member.JoinedAt > 0 && member.JoinedAt <= at && (member.LeftAt == 0 || member.LeftAt > at)
+func memoryStatsHour(date int) int {
+	if date <= 0 {
+		return 0
+	}
+	return (date % 86400) / 3600
+}
+
+func memoryStatsWeekday(date int) int {
+	if date <= 0 {
+		return 0
+	}
+	return (date/86400 + 4) % 7
+}
+
+func memoryStatsLanguages(users *UserStore, activeMemberIDs []int64) []domain.ChannelStatsLanguageCount {
+	if len(activeMemberIDs) == 0 {
+		return nil
+	}
+	counts := make(map[string]int, len(activeMemberIDs))
+	if users == nil {
+		counts[domain.UnknownStatsLanguage] = len(activeMemberIDs)
+		return domain.BuildChannelStatsLanguages(counts)
+	}
+	users.mu.RLock()
+	for _, userID := range activeMemberIDs {
+		language := domain.UnknownStatsLanguage
+		if user, ok := users.byID[userID]; ok && !user.Deleted {
+			if normalized := domain.NormalizeUserLanguage(user.LanguageCode); normalized != "" {
+				language = normalized
+			}
+		}
+		counts[language]++
+	}
+	users.mu.RUnlock()
+	return domain.BuildChannelStatsLanguages(counts)
 }
 
 func memoryStatsAverage(current, currentCount, previous, previousCount int) domain.StatsValueAndPrev {
@@ -331,14 +719,38 @@ func memoryStatsAverage(current, currentCount, previous, previousCount int) doma
 	return out
 }
 
+func ensureMemoryTopAdmin(admins map[int64]*domain.ChannelStatsTopAdmin, userID int64) *domain.ChannelStatsTopAdmin {
+	admin, ok := admins[userID]
+	if !ok {
+		admin = &domain.ChannelStatsTopAdmin{UserID: userID}
+		admins[userID] = admin
+	}
+	return admin
+}
+
 func addMemoryStatsReaction(day *domain.ChannelStatsDay, reaction domain.MessageReaction) {
-	for i := range day.ByReaction {
-		if day.ByReaction[i].Reaction.Key() == reaction.Key() {
-			day.ByReaction[i].Count++
+	addMemoryStatsReactionList(&day.ByReaction, reaction)
+}
+
+func addMemoryStatsReactionList(list *[]domain.StatsReactionCount, reaction domain.MessageReaction) {
+	key := reaction.Key()
+	for i := range *list {
+		if (*list)[i].Reaction.Key() == key {
+			(*list)[i].Count++
 			return
 		}
 	}
-	day.ByReaction = append(day.ByReaction, domain.StatsReactionCount{Reaction: reaction, Count: 1})
+	*list = append(*list, domain.StatsReactionCount{Reaction: reaction, Count: 1})
+}
+
+func addMemoryStatsMessageKind(day *domain.ChannelStatsDay, kind string) {
+	for i := range day.MessageKinds {
+		if day.MessageKinds[i].Kind == kind {
+			day.MessageKinds[i].Count++
+			return
+		}
+	}
+	day.MessageKinds = append(day.MessageKinds, domain.StatsMessageKindCount{Kind: kind, Count: 1})
 }
 
 func memoryStatsReactionCount(byUser map[int64][]domain.ChannelMessagePeerReaction) int {

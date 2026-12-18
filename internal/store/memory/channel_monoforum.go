@@ -10,13 +10,13 @@ import (
 	"telesrv/internal/store"
 )
 
-const paidMessageChannelCommissionPermille int64 = 850
+const paidMessageChannelCommissionPermille = domain.PaidMessagesChannelCommissionPermille
 
 // SendMonoforumMessage sends a message to the monoforum (channel DMs) virtual channel,
 // splitting per-subscriber sub-conversations by saved_peer. Matching postgres behaviour: it
 // reuses channel pts/events; a subscriber needs no member record and can only write its own
 // saved_peer, while the parent channel's admin can reply to any subscriber.
-func (s *ChannelStore) SendMonoforumMessage(_ context.Context, req domain.SendMonoforumMessageRequest) (domain.SendChannelMessageResult, error) {
+func (s *ChannelStore) SendMonoforumMessage(ctx context.Context, req domain.SendMonoforumMessageRequest) (domain.SendChannelMessageResult, error) {
 	if req.MonoforumID == 0 || req.SenderUserID == 0 || req.SavedPeer.ID == 0 ||
 		req.SavedPeer.Type != domain.PeerTypeUser || strings.TrimSpace(req.Message) == "" && req.Media == nil {
 		return domain.SendChannelMessageResult{}, domain.ErrChannelInvalid
@@ -74,6 +74,10 @@ func (s *ChannelStore) SendMonoforumMessage(_ context.Context, req domain.SendMo
 			return domain.SendChannelMessageResult{}, domain.ErrReplyMessageIDInvalid
 		}
 	}
+	if req.Date == 0 {
+		req.Date = int(time.Now().Unix())
+	}
+	ledger := s.starsLedger
 	var senderBalance *domain.StarsBalance
 	paidMessageStars := int64(0)
 	balanceAfter := int64(0)
@@ -84,23 +88,22 @@ func (s *ChannelStore) SendMonoforumMessage(_ context.Context, req domain.SendMo
 		if req.AllowPaidStars < channel.SendPaidMessagesStars {
 			return domain.SendChannelMessageResult{}, &domain.StarsPaymentRequiredError{Stars: channel.SendPaidMessagesStars}
 		}
-		current, ok := s.starsBalances[req.SenderUserID]
-		if !ok {
-			current = domain.DefaultStarsStartingGrant
-		}
-		if current < channel.SendPaidMessagesStars {
-			return domain.SendChannelMessageResult{}, domain.ErrStarsInsufficient
-		}
 		paidMessageStars = channel.SendPaidMessagesStars
-		balanceAfter = current - paidMessageStars
-		senderBalance = &domain.StarsBalance{UserID: req.SenderUserID, Balance: balanceAfter, Granted: true}
+		if ledger == nil {
+			current, ok := s.starsBalances[req.SenderUserID]
+			if !ok {
+				current = domain.DefaultStarsStartingGrant
+			}
+			if current < paidMessageStars {
+				return domain.SendChannelMessageResult{}, domain.ErrStarsInsufficient
+			}
+			balanceAfter = current - paidMessageStars
+			senderBalance = &domain.StarsBalance{UserID: req.SenderUserID, Balance: balanceAfter, Granted: true}
+		}
 	}
 	from := domain.Peer{Type: domain.PeerTypeUser, ID: req.SenderUserID}
 	if isAdmin {
 		from = domain.Peer{Type: domain.PeerTypeChannel, ID: parent.ID}
-	}
-	if req.Date == 0 {
-		req.Date = int(time.Now().Unix())
 	}
 	pts := s.nextChannelPtsLocked(req.MonoforumID)
 	msgID := s.nextChannelMessageIDLocked(req.MonoforumID)
@@ -133,6 +136,14 @@ func (s *ChannelStore) SendMonoforumMessage(_ context.Context, req domain.SendMo
 		if snapshotErr != nil {
 			return domain.SendChannelMessageResult{}, snapshotErr
 		}
+	}
+	if paidMessageStars > 0 && ledger != nil {
+		balance, err := ledger.ChargeChannelPaidMessage(ctx, req.SenderUserID, parent.ID, paidMessageStars, req.Date)
+		if err != nil {
+			return domain.SendChannelMessageResult{}, err
+		}
+		balanceAfter = balance.Balance
+		senderBalance = &balance
 	}
 	event := domain.ChannelUpdateEvent{
 		ChannelID:    req.MonoforumID,

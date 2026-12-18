@@ -261,10 +261,31 @@ func (s *Service) ConfirmWebhook(ctx context.Context, providerID string, header 
 	if !ok {
 		return ErrUnknownProvider
 	}
-	cb, err := p.VerifyCallback(header, body)
-	if err != nil {
-		return err
+	var callbacks []Callback
+	if batch, ok := p.(BatchCallbackProvider); ok {
+		verified, err := batch.VerifyCallbacks(header, body)
+		if err != nil {
+			return err
+		}
+		callbacks = verified
+	} else {
+		cb, err := p.VerifyCallback(header, body)
+		if err != nil {
+			return err
+		}
+		callbacks = []Callback{cb}
 	}
+	for _, cb := range callbacks {
+		if err := s.confirmCallback(ctx, providerID, p, cb); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// confirmCallback settles one verified provider notification. Non-paid or
+// unknown invoices are accepted as no-ops.
+func (s *Service) confirmCallback(ctx context.Context, providerID string, p Provider, cb Callback) error {
 	if !cb.Paid || cb.ProviderPaymentID == "" {
 		return nil
 	}
@@ -312,6 +333,22 @@ func (s *Service) ConfirmWebhook(ctx context.Context, providerID string, header 
 	}
 	_, _, err = s.store.MarkPaymentIntentPaid(ctx, providerID, cb.ProviderPaymentID, paidAt)
 	return err
+}
+
+// WebhookAckBody returns the response body the provider requires for an
+// accepted webhook, defaulting to "ok" for providers without an explicit ack.
+func (s *Service) WebhookAckBody(providerID string) string {
+	if s == nil || s.registry == nil {
+		return "ok"
+	}
+	if p, ok := s.registry.ByID(providerID); ok {
+		if ack, ok := p.(CallbackAckProvider); ok {
+			if body := ack.CallbackAckBody(); body != "" {
+				return body
+			}
+		}
+	}
+	return "ok"
 }
 
 // callbackCoversIntent reports whether the gateway-reported amount settles the

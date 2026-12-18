@@ -43,6 +43,8 @@ const (
 	MaxBotInlineFeedback = 1<<31 - 1
 	// MaxBotCallbackModeLen bounds bots.setBotSettings callback_mode.
 	MaxBotCallbackModeLen = 64
+	// MaxBotCommandScopesPerBot bounds persisted non-default command scopes per bot.
+	MaxBotCommandScopesPerBot = 1000
 )
 
 // Bot business errors.
@@ -56,8 +58,12 @@ var (
 	ErrBotCommandInvalid = errors.New("bot command invalid")
 	// ErrBotInfoInvalid means setBotInfo's name/about/description is out of bounds.
 	ErrBotInfoInvalid = errors.New("bot info invalid")
-	// ErrBotMenuButtonInvalid means the menu button text/URL is invalid.
+	// ErrBotMenuButtonInvalid means the menu button text/URL is invalid or the
+	// per-bot override limit was exceeded.
 	ErrBotMenuButtonInvalid = errors.New("bot menu button invalid")
+	// ErrBotMenuButtonUserInvalid means a per-user menu button target is not an
+	// existing, non-deleted user.
+	ErrBotMenuButtonUserInvalid = errors.New("bot menu button target user invalid")
 	// ErrBotInlinePlaceholderInvalid means the inline placeholder text is out of bounds for anything other than empty.
 	ErrBotInlinePlaceholderInvalid = errors.New("bot inline placeholder invalid")
 	// ErrBotInlineFeedbackInvalid means inline_feedback is out of the int32 range.
@@ -98,6 +104,11 @@ const (
 	// MaxBotMenuButtonTextLen / MaxBotMenuButtonURLLen are the menu button text/URL limits.
 	MaxBotMenuButtonTextLen = 64
 	MaxBotMenuButtonURLLen  = 512
+	// MaxBotMenuButtonOverridesPerBot bounds per-user menu button override rows
+	// so a bot cannot grow the table without bound.
+	MaxBotMenuButtonOverridesPerBot = 10000
+	// MaxBotLanguageCodeLen is the BCP-47-style language code length limit for scoped bot metadata.
+	MaxBotLanguageCodeLen = 32
 )
 
 // BotCommand is one command of a bot (a botInfo.commands element).
@@ -105,6 +116,81 @@ type BotCommand struct {
 	Command     string `json:"command"`
 	Description string `json:"description"`
 	Ephemeral   bool   `json:"ephemeral,omitempty"`
+}
+
+// BotCommandScopeKind identifies a bots.setBotCommands / Bot API command scope family.
+type BotCommandScopeKind string
+
+const (
+	BotCommandScopeKindDefault    BotCommandScopeKind = "default"
+	BotCommandScopeKindUsers      BotCommandScopeKind = "users"
+	BotCommandScopeKindChats      BotCommandScopeKind = "chats"
+	BotCommandScopeKindChatAdmins BotCommandScopeKind = "chat_admins"
+	BotCommandScopeKindPeer       BotCommandScopeKind = "peer"
+	BotCommandScopeKindPeerAdmins BotCommandScopeKind = "peer_admins"
+	BotCommandScopeKindPeerUser   BotCommandScopeKind = "peer_user"
+)
+
+// BotCommandScope is the normalized key of a persisted command-list bucket.
+// Default scope with an empty LangCode lives in bots.commands; every other
+// scope (other scopes, localized default commands, or both) is stored in
+// bot_command_scopes.
+type BotCommandScope struct {
+	Kind     BotCommandScopeKind
+	Peer     Peer
+	UserID   int64
+	LangCode string
+}
+
+// BotScopedCommand pairs one persisted non-default command scope with its list.
+type BotScopedCommand struct {
+	Scope    BotCommandScope
+	Commands []BotCommand
+}
+
+// IsDefault reports whether the scope addresses the legacy default+empty-language bucket.
+func (s BotCommandScope) IsDefault() bool {
+	kind := s.Kind
+	if kind == "" {
+		kind = BotCommandScopeKindDefault
+	}
+	return kind == BotCommandScopeKindDefault && s.Peer.ID == 0 && s.UserID == 0 && s.LangCode == ""
+}
+
+// Normalize validates and canonicalizes a command scope key.
+func NormalizeBotCommandScope(s BotCommandScope) (BotCommandScope, bool) {
+	s.LangCode = strings.ToLower(strings.TrimSpace(s.LangCode))
+	if len(s.LangCode) > MaxBotLanguageCodeLen {
+		return BotCommandScope{}, false
+	}
+	for i := 0; i < len(s.LangCode); i++ {
+		c := s.LangCode[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			continue
+		}
+		return BotCommandScope{}, false
+	}
+	if s.Kind == "" {
+		s.Kind = BotCommandScopeKindDefault
+	}
+	switch s.Kind {
+	case BotCommandScopeKindDefault, BotCommandScopeKindUsers, BotCommandScopeKindChats, BotCommandScopeKindChatAdmins:
+		if s.Peer.ID != 0 || s.UserID != 0 {
+			return BotCommandScope{}, false
+		}
+		s.Peer = Peer{}
+	case BotCommandScopeKindPeer, BotCommandScopeKindPeerAdmins:
+		if (s.Peer.Type != PeerTypeUser && s.Peer.Type != PeerTypeChannel) || s.Peer.ID <= 0 || s.UserID != 0 {
+			return BotCommandScope{}, false
+		}
+	case BotCommandScopeKindPeerUser:
+		if (s.Peer.Type != PeerTypeUser && s.Peer.Type != PeerTypeChannel) || s.Peer.ID <= 0 || s.UserID <= 0 {
+			return BotCommandScope{}, false
+		}
+	default:
+		return BotCommandScope{}, false
+	}
+	return s, true
 }
 
 // BotMenuButtonType identifies the menu button type.

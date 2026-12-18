@@ -7,6 +7,7 @@ import (
 	"github.com/iamxvbaba/td/tg"
 
 	"github.com/iamxvbaba/td/tlprofile"
+	"go.uber.org/zap"
 	"telesrv/internal/domain"
 )
 
@@ -462,6 +463,12 @@ func (r *Router) chatlistOperationUpdates(ctx context.Context, userID int64, fil
 		if leaving {
 			r.removeOnlineChannelMemberships(res.Channel.ID, userID)
 			r.recordChannelStateForUser(ctx, userID, res.Channel.ID, true)
+			if r.deps.Feed != nil {
+				if err := r.deps.Feed.RemoveFeedNewsChannel(ctx, userID, res.Channel.ID); err != nil {
+					r.log.Warn("remove news channel after chatlist leave failed",
+						zap.Int64("user_id", userID), zap.Int64("channel_id", res.Channel.ID), zap.Error(err))
+				}
+			}
 		} else {
 			r.addOnlineChannelMemberships(res.Channel.ID, channelMemberUserIDs(res.Members)...)
 		}

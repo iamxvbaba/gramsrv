@@ -37,4 +37,32 @@ type StoryStore interface {
 	TogglePinned(ctx context.Context, peer domain.Peer, ids []int, pinned bool, date int) (domain.StoryMutationResult, error)
 	TogglePinnedToTop(ctx context.Context, peer domain.Peer, ids []int) error
 	SetPeerHidden(ctx context.Context, viewerUserID int64, peer domain.Peer, hidden bool) error
+	SetAllStoriesHidden(ctx context.Context, viewerUserID int64, hidden bool, now int) error
+	ListStoryAlbums(ctx context.Context, viewerUserID int64, owner domain.Peer) ([]domain.StoryAlbum, error)
+	GetStoryAlbumStories(ctx context.Context, viewerUserID int64, owner domain.Peer, albumID, offset, limit, now int) (domain.StoryList, error)
+	CreateStoryAlbum(ctx context.Context, req domain.StoryAlbumCreateRequest) (domain.StoryAlbum, error)
+	UpdateStoryAlbum(ctx context.Context, req domain.StoryAlbumUpdateRequest) (domain.StoryAlbum, error)
+	ReorderStoryAlbums(ctx context.Context, owner domain.Peer, order []int) error
+	DeleteStoryAlbum(ctx context.Context, owner domain.Peer, albumID int) error
+	AttachStoryToAlbums(ctx context.Context, owner domain.Peer, storyID int, albumIDs []int) (domain.Story, error)
+}
+
+// StoryLookupStore is the optional read-only story visibility capability used
+// by callers (such as statistics validation) that must check existence without
+// recording viewer exposures.
+type StoryLookupStore interface {
+	StoryExists(ctx context.Context, viewerUserID int64, peer domain.Peer, storyID int) (bool, error)
+}
+
+// StoryStatsStore is the optional statistics capability implemented by both
+// production StoryStore backends.
+type StoryStatsStore interface {
+	GetStoryStats(ctx context.Context, req domain.StoryStatsRequest) (domain.StoryStats, error)
+}
+
+// ChannelStoryStatsStore is the optional channel-owner story aggregate
+// capability used to enrich broadcast stats when the channel store has no
+// direct story-store attachment.
+type ChannelStoryStatsStore interface {
+	GetChannelStoryStats(ctx context.Context, req domain.ChannelStoryStatsRequest) (domain.ChannelStoryStats, error)
 }

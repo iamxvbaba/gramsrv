@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"hash/fnv"
 
 	"github.com/iamxvbaba/td/tg"
@@ -513,9 +514,15 @@ func (r *Router) featuredStickersForKind(ctx context.Context, hash int64, kind d
 		return nil, err
 	}
 	catalogHash := featuredStickerSetsHash(visible)
-	if hash != 0 && hash == catalogHash {
-		// Critical perf short-circuit: the catalog is unchanged, so return directly
-		// without resolving any cover documents.
+	viewerUserID, _ := UserIDFrom(ctx)
+	unread, err := r.featuredStickerUnreadIDs(ctx, viewerUserID, visible)
+	if err != nil {
+		return nil, internalErr()
+	}
+	responseHash := featuredStickersHashWithUnread(catalogHash, unread)
+	if hash != 0 && hash == responseHash {
+		// Critical perf short-circuit: the catalog and read state are unchanged,
+		// so return directly without resolving any cover documents.
 		return &tg.MessagesFeaturedStickersNotModified{Count: len(visible)}, nil
 	}
 	covers, err := r.resolveFeaturedCovers(ctx, visible)
@@ -527,11 +534,58 @@ func (r *Router) featuredStickersForKind(ctx context.Context, hash int64, kind d
 		covered = append(covered, featuredCoveredSet(s, covers))
 	}
 	return &tg.MessagesFeaturedStickers{
-		Hash:   catalogHash,
+		Hash:   responseHash,
 		Count:  len(visible),
 		Sets:   covered,
-		Unread: []int64{},
+		Unread: unread,
 	}, nil
+}
+
+const maxFeaturedStickerReadIDs = 10000
+
+func (r *Router) featuredStickerUnreadIDs(ctx context.Context, userID int64, sets []domain.StickerSet) ([]int64, error) {
+	unread := make([]int64, 0, len(sets))
+	if userID == 0 {
+		return unread, nil
+	}
+	read := make(map[int64]struct{})
+	if r.deps.FeaturedStickers != nil {
+		ids, err := r.deps.FeaturedStickers.ListFeaturedStickerReadIDs(ctx, userID, maxFeaturedStickerReadIDs)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			read[id] = struct{}{}
+		}
+	}
+	for _, set := range sets {
+		if set.ID == 0 || set.Archived {
+			continue
+		}
+		if _, ok := read[set.ID]; !ok {
+			unread = append(unread, set.ID)
+		}
+	}
+	return unread, nil
+}
+
+func (r *Router) markFeaturedStickersRead(ctx context.Context, userID int64, ids []int64) error {
+	if r == nil || userID == 0 || len(ids) == 0 || r.deps.FeaturedStickers == nil {
+		return nil
+	}
+	return r.deps.FeaturedStickers.MarkFeaturedStickersRead(ctx, userID, ids)
+}
+
+func featuredStickersHashWithUnread(catalogHash int64, unread []int64) int64 {
+	if len(unread) == 0 {
+		return catalogHash
+	}
+	h := fnv.New64a()
+	fmt.Fprintf(h, "catalog=%d:unread=", catalogHash)
+	for _, id := range unread {
+		fmt.Fprintf(h, "%d,", id)
+	}
+	return int64(h.Sum64())
 }
 
 // resolveFeaturedCovers batch-resolves the first few cover documents of every

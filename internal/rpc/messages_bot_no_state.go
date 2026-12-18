@@ -116,6 +116,17 @@ func (r *Router) editPrivateInlineBotMessage(ctx context.Context, botID int64, t
 	if err != nil {
 		return false, err
 	}
+	return r.editPrivateInlineBotMessageResolved(ctx, botID, target, req, newMedia)
+}
+
+// editPrivateInlineBotMessageResolved applies an inline edit whose media has
+// already been resolved by the caller (Bot API gateway uploads and inline
+// live-location updates do not go through InputMedia TL resolution).
+func (r *Router) editPrivateInlineBotMessageResolved(ctx context.Context, botID int64, target domain.Message, req *tg.MessagesEditInlineBotMessageRequest, newMedia *domain.MessageMedia) (bool, error) {
+	if r.deps.Messages == nil {
+		return false, messageIDInvalidErr()
+	}
+	var err error
 	message := target.Body
 	entities := append([]domain.MessageEntity(nil), target.Entities...)
 	richMessage := target.RichMessage
@@ -196,6 +207,14 @@ func (r *Router) editChannelInlineBotMessage(ctx context.Context, botID int64, t
 	if err != nil {
 		return false, err
 	}
+	return r.editChannelInlineBotMessageResolved(ctx, botID, target, req, newMedia)
+}
+
+func (r *Router) editChannelInlineBotMessageResolved(ctx context.Context, botID int64, target domain.ChannelMessage, req *tg.MessagesEditInlineBotMessageRequest, newMedia *domain.MessageMedia) (bool, error) {
+	if r.deps.Channels == nil {
+		return false, messageIDInvalidErr()
+	}
+	var err error
 	message := target.Body
 	entities := append([]domain.MessageEntity(nil), target.Entities...)
 	var mentionUserIDs []int64

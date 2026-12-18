@@ -296,8 +296,13 @@ const (
 	DefaultStarsStartingGrant = 1000
 	// MaxStarsTransactionsLimit is the per-page limit of getStarsTransactions.
 	MaxStarsTransactionsLimit = 100
+	// MaxStarsTransactionsByIDLimit bounds one getStarsTransactionsByID lookup.
+	MaxStarsTransactionsByIDLimit = 100
 	// MaxStarsTransactionsOffsetBytes is the keyset cursor string length limit.
 	MaxStarsTransactionsOffsetBytes = 64
+	// PaidMessagesChannelCommissionPermille is the creator share of a paid
+	// message retained by the recipient user or channel (85%).
+	PaidMessagesChannelCommissionPermille int64 = 850
 )
 
 // Stars ledger sentinel errors (the rpc layer matches via errors.Is and maps to tgerr, mirroring ErrPremiumRequired).

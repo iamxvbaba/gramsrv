@@ -70,6 +70,11 @@ func (s *ChannelStore) EditChannelAdmin(ctx context.Context, req domain.EditChan
 		if err := upsertChannelMemberTx(ctx, tx, channel, member); err != nil {
 			return domain.EditChannelAdminResult{}, err
 		}
+		if membershipActivated {
+			if err := insertChannelMemberJoinEventTx(ctx, tx, req.ChannelID, req.MemberID, req.Date, domain.ChannelMemberSourceAdminAdd, req.UserID, ""); err != nil {
+				return domain.EditChannelAdminResult{}, err
+			}
+		}
 		if err := s.insertChannelAdminLogTx(ctx, tx, domain.ChannelAdminLogEvent{
 			ChannelID:       req.ChannelID,
 			UserID:          req.UserID,
@@ -122,6 +127,9 @@ func (s *ChannelStore) EditChannelAdmin(ctx context.Context, req domain.EditChan
 	// A reactivated member (previously left/kicked) likewise has its prehistory read boundary returned, otherwise they permanently see an empty channel.
 	if membershipActivated {
 		if err := resetPrehistoryBoundaryTx(ctx, tx, channel, member.UserID); err != nil {
+			return domain.EditChannelAdminResult{}, err
+		}
+		if err := insertChannelMemberJoinEventTx(ctx, tx, req.ChannelID, req.MemberID, req.Date, domain.ChannelMemberSourceAdminAdd, req.UserID, ""); err != nil {
 			return domain.EditChannelAdminResult{}, err
 		}
 	}
@@ -410,6 +418,7 @@ func (s *ChannelStore) EditChannelBanned(ctx context.Context, req domain.EditCha
 	if previous.Role == domain.ChannelRoleCreator {
 		return domain.EditChannelBannedResult{}, domain.ErrChannelUserCreator
 	}
+	wasActive := previous.Status == domain.ChannelMemberActive
 	member := previous
 	member.BannedRights = req.BannedRights
 	member.Role = domain.ChannelRoleMember
@@ -438,6 +447,12 @@ func (s *ChannelStore) EditChannelBanned(ctx context.Context, req domain.EditCha
 	}
 	if err := upsertChannelMemberTx(ctx, tx, channel, member); err != nil {
 		return domain.EditChannelBannedResult{}, err
+	}
+	if wasActive && member.Status != domain.ChannelMemberActive {
+		if err := insertChannelMemberExitEventTx(ctx, tx, req.ChannelID, req.Participant.ID, req.Date,
+			domain.ChannelMemberExitEventType(member.Status, member.BannedRights)); err != nil {
+			return domain.EditChannelBannedResult{}, err
+		}
 	}
 	if err := s.insertChannelAdminLogTx(ctx, tx, domain.ChannelAdminLogEvent{
 		ChannelID:       req.ChannelID,

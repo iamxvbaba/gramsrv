@@ -230,20 +230,101 @@ func TestBotCommandsPreserveEphemeralFlag(t *testing.T) {
 	}
 }
 
-func TestBotCommandsRejectUnsupportedScopeAndLanguage(t *testing.T) {
+func TestBotCommandsSupportScopedAndLocalizedBuckets(t *testing.T) {
 	bots := &fakeBotAPIBots{profile: domain.BotProfile{BotUserID: 1001, TokenSecret: "secret"}}
 	h := (&handler{bots: bots}).routes()
 
-	for name, body := range map[string]string{
-		"scope":    `{"scope":{"type":"all_group_chats"},"commands":[]}`,
-		"language": `{"language_code":"en","commands":[]}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			rec := performBotAPIRequest(t, h, bots.profile, "setMyCommands", body)
-			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "BOT_COMMAND_SCOPE_UNSUPPORTED") {
-				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	cases := []struct {
+		name  string
+		body  string
+		query string
+		scope domain.BotCommandScope
+	}{
+		{
+			name: "all_group_chats", scope: domain.BotCommandScope{Kind: domain.BotCommandScopeKindChats},
+			body:  `{"scope":{"type":"all_group_chats"},"commands":[{"command":"group","description":"group only"}]}`,
+			query: `{"scope":{"type":"all_group_chats"}}`,
+		},
+		{
+			name: "localized_default", scope: domain.BotCommandScope{Kind: domain.BotCommandScopeKindDefault, LangCode: "en"},
+			body:  `{"language_code":"en","commands":[{"command":"hello","description":"english"}]}`,
+			query: `{"language_code":"en"}`,
+		},
+		{
+			name: "chat", scope: domain.BotCommandScope{Kind: domain.BotCommandScopeKindPeer, Peer: domain.Peer{Type: domain.PeerTypeChannel, ID: 3001}},
+			body:  `{"scope":{"type":"chat","chat_id":-1000000003001},"commands":[{"command":"chat","description":"chat only"}]}`,
+			query: `{"scope":{"type":"chat","chat_id":-1000000003001}}`,
+		},
+		{
+			name: "chat_member", scope: domain.BotCommandScope{Kind: domain.BotCommandScopeKindPeerUser, Peer: domain.Peer{Type: domain.PeerTypeUser, ID: 2001}, UserID: 2002},
+			body:  `{"scope":{"type":"chat_member","chat_id":2001,"user_id":2002},"commands":[{"command":"member","description":"member only"}]}`,
+			query: `{"scope":{"type":"chat_member","chat_id":2001,"user_id":2002}}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := performBotAPIRequest(t, h, bots.profile, "setMyCommands", tc.body)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("set status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			if got := bots.commandScope[tc.scope]; len(got) != 1 {
+				t.Fatalf("stored scope %s = %+v", tc.name, got)
+			}
+			rec = performBotAPIRequest(t, h, bots.profile, "getMyCommands", tc.query)
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"command":"`) {
+				t.Fatalf("get status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			rec = performBotAPIRequest(t, h, bots.profile, "deleteMyCommands", tc.query)
+			if rec.Code != http.StatusOK || len(bots.commandScope[tc.scope]) != 0 {
+				t.Fatalf("delete status=%d body=%s stored=%+v", rec.Code, rec.Body.String(), bots.commandScope[tc.scope])
 			}
 		})
+	}
+	// Default remains independent of localized/scoped buckets.
+	rec := performBotAPIRequest(t, h, bots.profile, "getMyCommands", `{}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"result":[]`) {
+		t.Fatalf("default get status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// Unknown scope/language shapes still fail closed.
+	for _, body := range []string{
+		`{"scope":{"type":"bogus"},"commands":[]}`,
+		`{"scope":{"type":"chat"},"commands":[]}`,
+		`{"language_code":"` + strings.Repeat("x", domain.MaxBotLanguageCodeLen+1) + `","commands":[]}`,
+	} {
+		rec := performBotAPIRequest(t, h, bots.profile, "setMyCommands", body)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "BOT_COMMAND_SCOPE_UNSUPPORTED") {
+			t.Fatalf("invalid body=%s status=%d response=%s", body, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestChatMenuButtonPerUserOverride(t *testing.T) {
+	bots := &fakeBotAPIBots{profile: domain.BotProfile{BotUserID: 1001, TokenSecret: "secret"}}
+	h := (&handler{bots: bots}).routes()
+
+	rec := performBotAPIRequest(t, h, bots.profile, "setChatMenuButton", `{
+		"chat_id": 2001,
+		"menu_button": {"type":"web_app","text":"Open","web_app":{"url":"https://example.test/app"}}
+	}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = performBotAPIRequest(t, h, bots.profile, "getChatMenuButton", `{"chat_id":2001}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"https://example.test/app"`) {
+		t.Fatalf("override get status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = performBotAPIRequest(t, h, bots.profile, "getChatMenuButton", `{}`)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"https://example.test/app"`) {
+		t.Fatalf("global get status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = performBotAPIRequest(t, h, bots.profile, "getChatMenuButton", `{"chat_id":-1000000003001}`)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "CHAT_ID_INVALID") {
+		t.Fatalf("channel chat_id status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	bots.menuUserErr = 9999
+	rec = performBotAPIRequest(t, h, bots.profile, "getChatMenuButton", `{"chat_id":9999}`)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "CHAT_ID_INVALID") {
+		t.Fatalf("unknown user chat_id status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -1529,12 +1610,16 @@ type apiResponse struct {
 }
 
 type fakeBotAPIBots struct {
-	profile     domain.BotProfile
-	commands    []domain.BotCommand
-	adminRights map[bool]domain.ChannelAdminRights
-	name        string
-	about       string
-	description string
+	profile      domain.BotProfile
+	commands     []domain.BotCommand
+	commandScope map[domain.BotCommandScope][]domain.BotCommand
+	menuButton   domain.BotMenuButton
+	menuOverride map[int64]domain.BotMenuButton
+	adminRights  map[bool]domain.ChannelAdminRights
+	menuUserErr  int64
+	name         string
+	about        string
+	description  string
 }
 
 func (f *fakeBotAPIBots) BotInfo(context.Context, int64) (domain.BotProfile, bool, error) {
@@ -1550,12 +1635,67 @@ func (f *fakeBotAPIBots) GetBotCommands(context.Context, int64) ([]domain.BotCom
 	return append([]domain.BotCommand(nil), f.commands...), nil
 }
 
-func (f *fakeBotAPIBots) SetBotMenuButton(context.Context, int64, domain.BotMenuButton) (int, error) {
-	return 0, nil
+func (f *fakeBotAPIBots) SetBotCommandsForScope(_ context.Context, _ int64, scope domain.BotCommandScope, commands []domain.BotCommand) (int, error) {
+	normalized, ok := domain.NormalizeBotCommandScope(scope)
+	if !ok {
+		return 0, domain.ErrBotCommandInvalid
+	}
+	if normalized.IsDefault() {
+		return f.SetBotCommands(context.Background(), 0, commands)
+	}
+	if f.commandScope == nil {
+		f.commandScope = map[domain.BotCommandScope][]domain.BotCommand{}
+	}
+	if len(commands) == 0 {
+		delete(f.commandScope, normalized)
+	} else {
+		f.commandScope[normalized] = append([]domain.BotCommand(nil), commands...)
+	}
+	return 2, nil
+}
+
+func (f *fakeBotAPIBots) GetBotCommandsForScope(_ context.Context, _ int64, scope domain.BotCommandScope) ([]domain.BotCommand, error) {
+	normalized, ok := domain.NormalizeBotCommandScope(scope)
+	if !ok {
+		return nil, domain.ErrBotCommandInvalid
+	}
+	if normalized.IsDefault() {
+		return append([]domain.BotCommand(nil), f.commands...), nil
+	}
+	return append([]domain.BotCommand(nil), f.commandScope[normalized]...), nil
+}
+
+func (f *fakeBotAPIBots) SetBotMenuButton(_ context.Context, _ int64, button domain.BotMenuButton) (int, error) {
+	f.menuButton = button
+	return 1, nil
 }
 
 func (f *fakeBotAPIBots) GetBotMenuButton(context.Context, int64) (domain.BotMenuButton, error) {
-	return domain.BotMenuButton{Type: domain.BotMenuButtonDefault}, nil
+	if f.menuButton.Type == 0 && f.menuButton.Text == "" && f.menuButton.URL == "" {
+		return domain.BotMenuButton{Type: domain.BotMenuButtonDefault}, nil
+	}
+	return f.menuButton, nil
+}
+
+func (f *fakeBotAPIBots) SetBotMenuButtonForUser(_ context.Context, _ int64, userID int64, button domain.BotMenuButton) (int, error) {
+	if userID <= 0 {
+		return 0, domain.ErrBotMenuButtonInvalid
+	}
+	if f.menuOverride == nil {
+		f.menuOverride = map[int64]domain.BotMenuButton{}
+	}
+	f.menuOverride[userID] = button
+	return 2, nil
+}
+
+func (f *fakeBotAPIBots) GetBotMenuButtonForUser(ctx context.Context, botUserID, userID int64) (domain.BotMenuButton, error) {
+	if f.menuUserErr != 0 && userID == f.menuUserErr {
+		return domain.BotMenuButton{}, domain.ErrBotMenuButtonUserInvalid
+	}
+	if button, ok := f.menuOverride[userID]; ok {
+		return button, nil
+	}
+	return f.GetBotMenuButton(ctx, botUserID)
 }
 
 func (f *fakeBotAPIBots) BotEmojiStatusPermission(context.Context, int64, int64) (bool, error) {
@@ -1692,6 +1832,12 @@ type fakeBotAPIGateway struct {
 	ephemeralEdits           []domain.BotAPIEphemeralEditInput
 	ephemeralDeleteCalled    bool
 	ephemeralDeleteMessageID int
+	profilePhotos            []domain.Photo
+	profilePhotosTotal       int
+	profilePhotosUserID      int64
+	profilePhotosOffset      int
+	profilePhotosLimit       int
+	profilePhotosCalled      bool
 	premiumGiftCalled        bool
 	premiumGiftBotID         int64
 	premiumGiftUserID        int64
@@ -1749,6 +1895,14 @@ func (f *fakeBotAPIGateway) BotAPISendStarGift(_ context.Context, botID, giftID,
 
 func (f *fakeBotAPIGateway) BotAPISelf(context.Context, int64) (domain.User, error) {
 	return f.self, nil
+}
+
+func (f *fakeBotAPIGateway) BotAPIGetUserProfilePhotos(_ context.Context, botID, userID int64, offset, limit int) ([]domain.Photo, int, error) {
+	f.profilePhotosCalled = true
+	f.profilePhotosUserID = userID
+	f.profilePhotosOffset = offset
+	f.profilePhotosLimit = limit
+	return append([]domain.Photo(nil), f.profilePhotos...), f.profilePhotosTotal, nil
 }
 
 func (f *fakeBotAPIGateway) BotAPIUpdates(_ context.Context, botID int64, offset int64) ([]domain.UpdateEvent, error) {

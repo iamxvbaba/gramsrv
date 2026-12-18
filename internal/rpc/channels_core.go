@@ -188,6 +188,7 @@ func (r *Router) onChannelsGetFullChannel(ctx context.Context, input tg.InputCha
 			return nil, channelInvalidErr(domain.ErrChannelPrivate)
 		}
 		full := cached.full
+		r.applyChannelFullBotCommands(ctx, userID, ref.ID, cached.viewerActive, cached.viewerIsAdmin, &full)
 		if err := r.applyWelcomeMessagesToFullChat(ctx, ref.ID, &full); err != nil {
 			return nil, err
 		}
@@ -207,7 +208,9 @@ func (r *Router) onChannelsGetFullChannel(ctx context.Context, input tg.InputCha
 		}
 		chats = r.appendLinkedDiscussionChat(ctx, userID, ref.ID, chats)
 		r.trackChannelInterest(ctx, userID, ref.ID)
-		users := r.tgUsersForIDs(ctx, userID, cached.userIDs)
+		userIDs := append([]int64(nil), cached.userIDs...)
+		r.applyGroupCallDefaultJoinAsToFull(ctx, userID, ref.ID, &full, &chats, &userIDs)
+		users := r.tgUsersForIDs(ctx, userID, userIDs)
 		r.applyPeerReadModels(ctx, userID, users, chats)
 		return &tg.MessagesChatFull{
 			FullChat: &full,
@@ -249,14 +252,19 @@ func (r *Router) onChannelsGetFullChannel(ctx context.Context, input tg.InputCha
 		defaultSendAsChannelID = def.ID
 	}
 	canChangeInfo := channelMemberCanChangeInfo(view.Self)
+	viewerIsAdmin := channelMemberIsAdmin(view.Self)
+	viewerActive := view.Self.Status == domain.ChannelMemberActive
 	r.channelFullProjectionCache.StoreIfEpoch(userID, view.Channel.ID, channelFullProjection{
 		accessHash:             view.Channel.AccessHash,
 		defaultSendAsChannelID: defaultSendAsChannelID,
 		canChangeInfo:          canChangeInfo,
+		viewerIsAdmin:          viewerIsAdmin,
+		viewerActive:           viewerActive,
 		full:                   *full,
 		chats:                  append([]tg.ChatClass(nil), chats...),
 		userIDs:                userIDs,
 	}, loadEpoch)
+	r.applyChannelFullBotCommands(ctx, userID, view.Channel.ID, viewerActive, viewerIsAdmin, full)
 	r.applyForeignDefaultSendAsToFull(ctx, userID, view, full, &chats)
 	if err := r.applyWelcomeMessagesToFullChat(ctx, view.Channel.ID, full); err != nil {
 		return nil, err
@@ -270,6 +278,7 @@ func (r *Router) onChannelsGetFullChannel(ctx context.Context, input tg.InputCha
 	// projection cache so a revoked badge cannot outlive the change by a cache TTL.
 	r.applyBotVerificationToChannelFull(ctx, view.Channel.ID, full)
 	r.applyAndroidChannelReactionEditorCompat(ctx, full, canChangeInfo)
+	r.applyGroupCallDefaultJoinAsToFull(ctx, userID, view.Channel.ID, full, &chats, &userIDs)
 	users := r.tgUsersForIDs(ctx, userID, userIDs)
 	r.applyPeerReadModels(ctx, userID, users, chats)
 	return &tg.MessagesChatFull{
@@ -277,6 +286,36 @@ func (r *Router) onChannelsGetFullChannel(ctx context.Context, input tg.InputCha
 		Chats:    chats,
 		Users:    users,
 	}, nil
+}
+
+// applyGroupCallDefaultJoinAsToFull projects the viewer's saved
+// phone.saveDefaultGroupCallJoinAs choice into channelFull.
+func (r *Router) applyGroupCallDefaultJoinAsToFull(ctx context.Context, userID, channelID int64, full *tg.ChannelFull, chats *[]tg.ChatClass, userIDs *[]int64) {
+	if full == nil {
+		return
+	}
+	peer, ok := r.groupCallDefaultJoinAs(ctx, userID, channelID)
+	if !ok {
+		return
+	}
+	tgPeerClass := tgPeer(peer)
+	if tgPeerClass == nil {
+		return
+	}
+	full.SetGroupcallDefaultJoinAs(tgPeerClass)
+	if peer.Type == domain.PeerTypeUser && userIDs != nil && peer.ID > 0 {
+		found := false
+		for _, id := range *userIDs {
+			if id == peer.ID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			*userIDs = append(*userIDs, peer.ID)
+		}
+	}
+	_ = chats
 }
 
 func (r *Router) applyWelcomeMessagesToFullChat(ctx context.Context, channelID int64, full tg.ChatFullClass) error {

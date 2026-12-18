@@ -16,3 +16,9 @@ type TranscriptionStore interface {
 	MarkTranscriptionDone(ctx context.Context, documentID int64, text string) error
 	MarkTranscriptionFailed(ctx context.Context, documentID int64, failure string) error
 }
+
+// TranscriptionFeedbackStore is an optional TranscriptionStore capability
+// persisting messages.rateTranscribedAudio feedback.
+type TranscriptionFeedbackStore interface {
+	RateTranscription(ctx context.Context, transcriptionID int64, good bool) (bool, error)
+}

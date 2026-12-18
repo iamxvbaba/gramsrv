@@ -248,85 +248,25 @@ func (r *Router) registerAccount(d *tlprofile.Dispatcher) {
 		return r.onAccountGetTheme(ctx, layerRequest)
 	})
 	registerRPC[*tg.AccountGetWallPapersRequest](d, tlprofile.SemanticMethodAccountGetWallPapers, func(ctx context.Context, layerRequest *tg.AccountGetWallPapersRequest) (any, error) {
-		hash := layerRequest.
-			Hash
-		_ = hash
-
-		if _, _, err := r.currentUserID(ctx); err != nil {
-			return nil, internalErr()
-		}
-		return tdesktop.WallPapers(hash), nil
+		return r.onAccountGetWallPapers(ctx, layerRequest.Hash)
 	})
-	registerRPC[*tg.AccountGetWallPaperRequest](d, tlprofile.SemanticMethodAccountGetWallPaper, func(ctx context.Context, layerRequest *tg.AccountGetWallPaperRequest) (any, error) {
-		wallpaper := layerRequest.
-			Wallpaper
-		_ = wallpaper
-
-		if _, _, err := r.currentUserID(ctx); err != nil {
-			return nil, internalErr()
-		}
-		found, ok := tdesktop.LookupWallPaper(wallpaper)
-		if !ok {
-			return nil, tgerr400("WALLPAPER_INVALID")
-		}
-		return found, nil
+	registerRPC[*tg.AccountGetWallPaperRequest](d, tlprofile.SemanticMethodAccountGetWallPaper, func(ctx context.Context, req *tg.AccountGetWallPaperRequest) (any, error) {
+		return r.onAccountGetWallPaper(ctx, req)
 	})
-	registerRPC[*tg.AccountGetMultiWallPapersRequest](d, tlprofile.SemanticMethodAccountGetMultiWallPapers, func(ctx context.Context, layerRequest *tg.AccountGetMultiWallPapersRequest) (any, error) {
-		wallpapers := layerRequest.
-			Wallpapers
-		_ = wallpapers
-
-		if _, _, err := r.currentUserID(ctx); err != nil {
-			return nil, internalErr()
-		}
-		if len(wallpapers) > 100 {
-			return nil, tgerr400("WALLPAPER_INVALID")
-		}
-		// Return the wallpapers that exist and skip unknown ones. Android asks
-		// for every theme-accent pattern slug at once, and one slug from the
-		// official catalog that this server lacks used to fail the whole call,
-		// so none of the patterns loaded.
-		found := make([]tg.WallPaperClass, 0, len(wallpapers))
-		for _, input := range wallpapers {
-			wallpaper, ok := tdesktop.LookupWallPaper(input)
-			if !ok {
-				r.log.Debug("wallpaper reference skipped", wallpaperReferenceLogFields("account.getMultiWallPapers", input)...)
-				continue
-			}
-			found = append(found, wallpaper)
-		}
-		return found, nil
+	registerRPC[*tg.AccountGetMultiWallPapersRequest](d, tlprofile.SemanticMethodAccountGetMultiWallPapers, func(ctx context.Context, req *tg.AccountGetMultiWallPapersRequest) (any, error) {
+		return r.onAccountGetMultiWallPapers(ctx, req)
 	})
 	registerRPC[*tg.AccountSaveWallPaperRequest](d, tlprofile.SemanticMethodAccountSaveWallPaper, func(ctx context.Context, req *tg.AccountSaveWallPaperRequest) (any, error) {
-		if _, _, err := r.currentUserID(ctx); err != nil {
-			return false, internalErr()
-		}
-		if req == nil {
-			return false, tgerr400("WALLPAPER_INVALID")
-		}
-		if _, ok := tdesktop.LookupWallPaper(req.Wallpaper); !ok {
-			r.log.Info("wallpaper reference rejected", wallpaperReferenceLogFields("account.installWallPaper", req.Wallpaper)...)
-			return false, tgerr400("WALLPAPER_INVALID")
-		}
-		return true, nil
+		return r.onAccountSaveWallPaper(ctx, req)
 	})
 	registerRPC[*tg.AccountInstallWallPaperRequest](d, tlprofile.SemanticMethodAccountInstallWallPaper, func(ctx context.Context, req *tg.AccountInstallWallPaperRequest) (any, error) {
-		if _, _, err := r.currentUserID(ctx); err != nil {
-			return false, internalErr()
-		}
-		if req == nil {
-			return false, tgerr400("WALLPAPER_INVALID")
-		}
-		if _, ok := tdesktop.LookupWallPaper(req.Wallpaper); !ok {
-			return false, tgerr400("WALLPAPER_INVALID")
-		}
-		return true, nil
+		return r.onAccountInstallWallPaper(ctx, req)
 	})
 	registerRPC[*tg.AccountResetWallPapersRequest](d, tlprofile.SemanticMethodAccountResetWallPapers, func(ctx context.Context, layerRequest *tg.AccountResetWallPapersRequest) (any, error) {
-		if _, _, err := r.currentUserID(ctx); err != nil {
-			return false, internalErr()
-		}
-		return true, nil
+		return r.onAccountResetWallPapers(ctx)
+	})
+	registerRPC[*tg.AccountUploadWallPaperRequest](d, tlprofile.SemanticMethodAccountUploadWallPaper, func(ctx context.Context, req *tg.AccountUploadWallPaperRequest) (any, error) {
+		return r.onAccountUploadWallPaper(ctx, req)
 	})
 	registerRPC[*tg.AccountGetUniqueGiftChatThemesRequest](d, tlprofile.SemanticMethodAccountGetUniqueGiftChatThemes, func(ctx context.Context, req *tg.AccountGetUniqueGiftChatThemesRequest) (any, error) {
 		if _, _, err := r.currentUserID(ctx); err != nil {
@@ -338,13 +278,17 @@ func (r *Router) registerAccount(d *tlprofile.Dispatcher) {
 		return tdesktop.UniqueGiftChatThemes(req.Hash), nil
 	})
 	registerRPC[*tg.AccountGetRecentEmojiStatusesRequest](d, tlprofile.SemanticMethodAccountGetRecentEmojiStatuses, func(ctx context.Context, layerRequest *tg.AccountGetRecentEmojiStatusesRequest) (any, error) {
-		hash := layerRequest.
-			Hash
-		_ = hash
-
+		if _, _, err := r.currentUserID(ctx); err != nil {
+			return nil, internalErr()
+		}
+		// Recent-status history is not persisted separately; return an honest
+		// empty recent list rather than confusing it with the default catalog.
 		return &tg.AccountEmojiStatuses{Hash: 0, Statuses: []tg.EmojiStatusClass{}}, nil
 	})
 	registerRPC[*tg.AccountClearRecentEmojiStatusesRequest](d, tlprofile.SemanticMethodAccountClearRecentEmojiStatuses, func(ctx context.Context, layerRequest *tg.AccountClearRecentEmojiStatusesRequest) (any, error) {
+		if _, _, err := r.currentUserID(ctx); err != nil {
+			return nil, internalErr()
+		}
 		return true, nil
 	})
 	registerRPC[*tg.AccountUpdateEmojiStatusRequest](d, tlprofile.SemanticMethodAccountUpdateEmojiStatus, func(ctx context.Context, layerRequest *tg.AccountUpdateEmojiStatusRequest) (any, error) {
@@ -363,11 +307,10 @@ func (r *Router) registerAccount(d *tlprofile.Dispatcher) {
 			Hash)
 	})
 	registerRPC[*tg.AccountGetChannelDefaultEmojiStatusesRequest](d, tlprofile.SemanticMethodAccountGetChannelDefaultEmojiStatuses, func(ctx context.Context, layerRequest *tg.AccountGetChannelDefaultEmojiStatusesRequest) (any, error) {
-		hash := layerRequest.
-			Hash
-		_ = hash
-
-		return &tg.AccountEmojiStatuses{Hash: 0, Statuses: []tg.EmojiStatusClass{}}, nil
+		if _, _, err := r.currentUserID(ctx); err != nil {
+			return nil, internalErr()
+		}
+		return r.onAccountGetDefaultEmojiStatuses(ctx, layerRequest.Hash)
 	})
 	registerRPC[*tg.AccountGetChannelRestrictedStatusEmojisRequest](d, tlprofile.SemanticMethodAccountGetChannelRestrictedStatusEmojis, func(ctx context.Context, layerRequest *tg.AccountGetChannelRestrictedStatusEmojisRequest) (any, error) {
 		hash := layerRequest.
@@ -444,10 +387,19 @@ func (r *Router) registerAccount(d *tlprofile.Dispatcher) {
 		return r.onAccountGetNotifyExceptions(ctx, layerRequest)
 	})
 	registerRPC[*tg.AccountGetAutoDownloadSettingsRequest](d, tlprofile.SemanticMethodAccountGetAutoDownloadSettings, func(ctx context.Context, layerRequest *tg.AccountGetAutoDownloadSettingsRequest) (any, error) {
-		return tdesktop.AutoDownloadSettings(), nil
+		return r.onAccountGetAutoDownloadSettings(ctx)
 	})
 	registerRPC[*tg.AccountSaveAutoDownloadSettingsRequest](d, tlprofile.SemanticMethodAccountSaveAutoDownloadSettings, func(ctx context.Context, req *tg.AccountSaveAutoDownloadSettingsRequest) (any, error) {
-		return true, nil
+		return r.onAccountSaveAutoDownloadSettings(ctx, req)
+	})
+	registerRPC[*tg.AccountGetAutoSaveSettingsRequest](d, tlprofile.SemanticMethodAccountGetAutoSaveSettings, func(ctx context.Context, layerRequest *tg.AccountGetAutoSaveSettingsRequest) (any, error) {
+		return r.onAccountGetAutoSaveSettings(ctx)
+	})
+	registerRPC[*tg.AccountSaveAutoSaveSettingsRequest](d, tlprofile.SemanticMethodAccountSaveAutoSaveSettings, func(ctx context.Context, req *tg.AccountSaveAutoSaveSettingsRequest) (any, error) {
+		return r.onAccountSaveAutoSaveSettings(ctx, req)
+	})
+	registerRPC[*tg.AccountDeleteAutoSaveExceptionsRequest](d, tlprofile.SemanticMethodAccountDeleteAutoSaveExceptions, func(ctx context.Context, layerRequest *tg.AccountDeleteAutoSaveExceptionsRequest) (any, error) {
+		return r.onAccountDeleteAutoSaveExceptions(ctx)
 	})
 	registerRPC[*tg.AccountSaveMusicRequest](d, tlprofile.SemanticMethodAccountSaveMusic, func(ctx context.Context, layerRequest *tg.AccountSaveMusicRequest) (any, error) {
 		return r.onAccountSaveMusic(ctx, layerRequest)
@@ -457,14 +409,13 @@ func (r *Router) registerAccount(d *tlprofile.Dispatcher) {
 			Hash)
 	})
 	registerRPC[*tg.AccountGetSavedRingtonesRequest](d, tlprofile.SemanticMethodAccountGetSavedRingtones, func(ctx context.Context, layerRequest *tg.AccountGetSavedRingtonesRequest) (any, error) {
-		hash := layerRequest.
-			Hash
-		_ = hash
-
-		if _, _, err := r.currentUserID(ctx); err != nil {
-			return nil, internalErr()
-		}
-		return &tg.AccountSavedRingtones{Hash: 0, Ringtones: []tg.DocumentClass{}}, nil
+		return r.onAccountGetSavedRingtones(ctx, layerRequest.Hash)
+	})
+	registerRPC[*tg.AccountSaveRingtoneRequest](d, tlprofile.SemanticMethodAccountSaveRingtone, func(ctx context.Context, req *tg.AccountSaveRingtoneRequest) (any, error) {
+		return r.onAccountSaveRingtone(ctx, req)
+	})
+	registerRPC[*tg.AccountUploadRingtoneRequest](d, tlprofile.SemanticMethodAccountUploadRingtone, func(ctx context.Context, req *tg.AccountUploadRingtoneRequest) (any, error) {
+		return r.onAccountUploadRingtone(ctx, req)
 	})
 	registerRPC[*tg.AccountGetAccountTTLRequest](d, tlprofile.SemanticMethodAccountGetAccountTTL, func(ctx context.Context, layerRequest *tg.AccountGetAccountTTLRequest) (any, error) {
 		return r.onAccountGetAccountTTL(ctx)
@@ -474,14 +425,10 @@ func (r *Router) registerAccount(d *tlprofile.Dispatcher) {
 			TTL)
 	})
 	registerRPC[*tg.AccountSetAuthorizationTTLRequest](d, tlprofile.SemanticMethodAccountSetAuthorizationTTL, func(ctx context.Context, layerRequest *tg.AccountSetAuthorizationTTLRequest) (any, error) {
-		authorizationttldays := layerRequest.
-			AuthorizationTTLDays
-		_ = authorizationttldays
-
-		return true, nil
+		return r.onAccountSetAuthorizationTTL(ctx, layerRequest.AuthorizationTTLDays)
 	})
 	registerRPC[*tg.AccountChangeAuthorizationSettingsRequest](d, tlprofile.SemanticMethodAccountChangeAuthorizationSettings, func(ctx context.Context, req *tg.AccountChangeAuthorizationSettingsRequest) (any, error) {
-		return true, nil
+		return r.onAccountChangeAuthorizationSettings(ctx, req)
 	})
 	registerRPC[*tg.AccountResetPasswordRequest](d, tlprofile.SemanticMethodAccountResetPassword, func(ctx context.Context, layerRequest *tg.AccountResetPasswordRequest) (any, error) {
 		return r.onAccountResetPassword(ctx)
@@ -518,6 +465,10 @@ func (r *Router) onAccountRegisterDevice(ctx context.Context, req *tg.AccountReg
 	token := strings.TrimSpace(req.Token)
 	if token == "" {
 		return false, tgerr400("TOKEN_EMPTY")
+	}
+	if (req.TokenType == domain.PushTokenTypeAPNs || req.TokenType == domain.PushTokenTypeAPNsVoIP) &&
+		!domain.ValidAPNsDeviceToken(token) {
+		return false, tgerr400("TOKEN_INVALID")
 	}
 	if err := r.deps.PushTokens.UpsertPushToken(ctx, domain.PushToken{
 		UserID:     userID,
@@ -655,7 +606,7 @@ func (r *Router) onAccountGetSavedMusicIDs(ctx context.Context, hash int64) (tg.
 
 func (r *Router) musicDocumentFromInput(ctx context.Context, input tg.InputDocumentClass) (domain.Document, error) {
 	in, ok := input.(*tg.InputDocument)
-	if !ok || in.ID == 0 || r.deps.Files == nil {
+	if !ok || in == nil || in.ID == 0 || r.deps.Files == nil {
 		return domain.Document{}, documentInvalidErr()
 	}
 	doc, found, err := r.deps.Files.GetDocument(ctx, in.ID)
@@ -683,12 +634,32 @@ func (r *Router) onAccountGetAuthorizations(ctx context.Context) (*tg.AccountAut
 	if r.deps.Auth == nil {
 		return tdesktop.Authorizations(), nil
 	}
-	authKeyID, _ := AuthKeyIDFrom(ctx)
+	authKeyID, hasAuthKeyID := AuthKeyIDFrom(ctx)
 	items, err := r.deps.Auth.ListAuthorizations(ctx, userID)
 	if err != nil {
 		return nil, internalErr()
 	}
-	out := &tg.AccountAuthorizations{Authorizations: make([]tg.Authorization, 0, len(items))}
+	settings, err := r.cachedAccountSettings(ctx, userID)
+	if err != nil {
+		return nil, internalErr()
+	}
+	accountDefaultTTLDays := settings.AuthorizationTTLDays
+	if accountDefaultTTLDays <= 0 {
+		accountDefaultTTLDays = domain.DefaultAccountSettings().AuthorizationTTLDays
+	}
+	authorizationTTLDays := accountDefaultTTLDays
+	if hasAuthKeyID {
+		for _, item := range items {
+			if item.AuthKeyID == authKeyID {
+				authorizationTTLDays = item.EffectiveTTLDays(settings.AuthorizationTTLDays)
+				break
+			}
+		}
+	}
+	out := &tg.AccountAuthorizations{
+		AuthorizationTTLDays: authorizationTTLDays,
+		Authorizations:       make([]tg.Authorization, 0, len(items)),
+	}
 	locations := r.resolveAuthorizationLocations(ctx, items)
 	now := int(r.clock.Now().Unix())
 	simBindAuthKey := r.simBindPrimaryAuthKey(ctx, userID)
@@ -1489,6 +1460,10 @@ type accountSettingsService interface {
 	SetAccountTTL(ctx context.Context, userID int64, days int) (domain.AccountSettings, error)
 	SetSensitiveContent(ctx context.Context, userID int64, enabled bool) (domain.AccountSettings, error)
 	SetContactSignUpSilent(ctx context.Context, userID int64, silent bool) (domain.AccountSettings, error)
+	SaveAutoDownloadSettings(ctx context.Context, userID int64, low, high bool, preset domain.AutoDownloadPreset) (domain.AccountSettings, error)
+	SaveAutoSaveSettings(ctx context.Context, userID int64, users, chats, broadcasts bool, peer *domain.Peer, settings domain.AutoSaveSettings) (domain.AccountSettings, error)
+	DeleteAutoSaveExceptions(ctx context.Context, userID int64) (domain.AccountSettings, error)
+	SetAuthorizationTTL(ctx context.Context, userID int64, days int) (domain.AccountSettings, error)
 }
 
 // accountSettingsSvc returns the account-settings service (nil when not wired).
@@ -2195,21 +2170,24 @@ func (r *Router) tgAuthorization(loc geoip.Location, a domain.Authorization, cur
 		active = created
 	}
 	out := tg.Authorization{
-		Current:         a.AuthKeyID == currentAuthKeyID,
-		OfficialApp:     true,
-		PasswordPending: a.PasswordPending,
-		Hash:            a.Hash,
-		DeviceModel:     branding.UserVisibleText(a.DeviceModel, ""),
-		Platform:        branding.UserVisibleClientPlatform(a.Platform),
-		SystemVersion:   branding.UserVisibleText(a.SystemVersion, ""),
-		APIID:           a.APIID,
-		AppName:         branding.ClientAppName(a.Platform),
-		AppVersion:      branding.UserVisibleText(a.AppVersion, ""),
-		DateCreated:     created,
-		DateActive:      active,
-		IP:              a.IP,
-		Country:         authorizationLocationText(loc.Country),
-		Region:          authorizationLocationText(loc.Region),
+		Current:                   a.AuthKeyID == currentAuthKeyID,
+		OfficialApp:               true,
+		PasswordPending:           a.PasswordPending,
+		EncryptedRequestsDisabled: a.EncryptedRequestsDisabled,
+		CallRequestsDisabled:      a.CallRequestsDisabled,
+		Unconfirmed:               a.Unconfirmed,
+		Hash:                      a.Hash,
+		DeviceModel:               branding.UserVisibleText(a.DeviceModel, ""),
+		Platform:                  branding.UserVisibleClientPlatform(a.Platform),
+		SystemVersion:             branding.UserVisibleText(a.SystemVersion, ""),
+		APIID:                     a.APIID,
+		AppName:                   branding.ClientAppName(a.Platform),
+		AppVersion:                branding.UserVisibleText(a.AppVersion, ""),
+		DateCreated:               created,
+		DateActive:                active,
+		IP:                        a.IP,
+		Country:                   authorizationLocationText(loc.Country),
+		Region:                    authorizationLocationText(loc.Region),
 	}
 	// sim_bind_primary (Layer 237) marks the session that bound the account's
 	// primary SIM. Historical profiles drop the optional flag.

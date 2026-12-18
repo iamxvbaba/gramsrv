@@ -20,9 +20,26 @@ func (m ClientSessionMetadata) PreferredLanguage() string {
 	if value == "" {
 		value = strings.TrimSpace(m.SystemLangCode)
 	}
-	value = strings.ToLower(strings.ReplaceAll(value, "_", "-"))
+	return NormalizeUserLanguage(value)
+}
+
+// NormalizeUserLanguage reduces a client or persisted language tag to a
+// lowercase primary subtag suitable for aggregate statistics. Only ASCII
+// alphabetic primary subtags of 2-8 letters are accepted; undetermined or
+// malformed values return "" so callers report them as unknown rather than
+// inventing a language.
+func NormalizeUserLanguage(value string) string {
+	value = strings.ToLower(strings.TrimSpace(strings.ReplaceAll(value, "_", "-")))
 	if at := strings.IndexByte(value, '-'); at >= 0 {
 		value = value[:at]
+	}
+	if len(value) < 2 || len(value) > 8 || value == "und" || value == "unknown" {
+		return ""
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < 'a' || value[i] > 'z' {
+			return ""
+		}
 	}
 	return value
 }

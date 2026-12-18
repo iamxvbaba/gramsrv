@@ -179,6 +179,21 @@ func (f *fakeMediaStore) GetFileBlobs(_ context.Context, keys []string) (map[str
 	return out, nil
 }
 
+func (f *fakeMediaStore) DeleteDocumentFileBlobs(_ context.Context, docID int64) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	mainKey := fmt.Sprintf("doc:%d", docID)
+	thumbPrefix := mainKey + ":"
+	var keys []string
+	for key := range f.blobs {
+		if key == mainKey || strings.HasPrefix(key, thumbPrefix) {
+			keys = append(keys, key)
+			delete(f.blobs, key)
+		}
+	}
+	return keys, nil
+}
+
 func (f *fakeMediaStore) SeedThumbStates(_ context.Context, documentIDs []int64) ([]store.SeedThumbState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -65,22 +65,30 @@ type DonationStore interface {
 	SetDonationChainCursor(ctx context.Context, chainKey string, block int64) error
 
 	// RecordDonationDeposit inserts a newly observed deposit
-	// (chain_key, tx_hash, log_index) uniquely identifies it, so a watcher
-	// that re-scans a block range it already covered is a no-op: created
-	// is false and the existing row is returned unchanged.
+	// (chain_key, tx_hash, token_symbol, log_index) uniquely identifies it, so
+	// a watcher that re-scans a block range it already covered is a no-op:
+	// created is false and the existing row is returned unchanged.
 	RecordDonationDeposit(ctx context.Context, deposit domain.DonationDeposit) (result domain.DonationDeposit, created bool, err error)
 	// UpdateDonationDepositConfirmations refreshes a pending deposit's
 	// confirmation count as later blocks arrive, advancing it to
 	// DonationDepositConfirmed once it reaches the chain's required depth.
 	// It is a no-op once the deposit has left the pending state (confirmed,
 	// credited or orphaned), so a stale watcher pass can never regress it.
-	UpdateDonationDepositConfirmations(ctx context.Context, chainKey, txHash string, logIndex int, confirmations int) (domain.DonationDeposit, error)
+	UpdateDonationDepositConfirmations(ctx context.Context, chainKey, txHash, tokenSymbol string, logIndex int, confirmations int) (domain.DonationDeposit, error)
 	// PendingDonationDeposits lists deposits still short of the chain's
 	// required confirmation depth, for the watcher to refresh each pass.
 	PendingDonationDeposits(ctx context.Context, chainKey string) ([]domain.DonationDeposit, error)
 	// ConfirmedUncreditedDeposits lists deposits sitting in
 	// DonationDepositConfirmed, ready to be priced and credited.
 	ConfirmedUncreditedDeposits(ctx context.Context, chainKey string, limit int) ([]domain.DonationDeposit, error)
+	// OrphanDonationDeposit marks a pending or confirmed deposit as orphaned
+	// after a reorg removes or replaces its transaction. It returns true when
+	// the state transition happened; credited deposits are never changed.
+	OrphanDonationDeposit(ctx context.Context, depositID int64) (orphaned bool, err error)
+	// IgnoreDonationDeposit marks a confirmed deposit that can never be priced
+	// or credited (for example an unparseable amount or zero Stars) as
+	// ignored, a terminal state, so the watcher stops re-verifying it.
+	IgnoreDonationDeposit(ctx context.Context, depositID int64) (ignored bool, err error)
 	// CreditDonationDeposit atomically credits the deposit's user with
 	// stars (via the Stars ledger, in the same transaction) and marks the
 	// deposit DonationDepositCredited. Idempotent: if the deposit is not in

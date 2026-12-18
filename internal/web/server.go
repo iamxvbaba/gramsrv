@@ -3,6 +3,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -19,6 +20,7 @@ import (
 	"telesrv/internal/branding"
 	"telesrv/internal/domain"
 	"telesrv/internal/links"
+	"telesrv/internal/seed/catalog"
 )
 
 type Config struct {
@@ -43,6 +45,7 @@ type Config struct {
 	UniqueGifts        UniqueStarGiftResolver
 	GiftWithdrawals    StarGiftWithdrawalResolver
 	RevenueWithdrawals ChannelRevenueWithdrawalResolver
+	ContactTokens      ContactTokenResolver
 	CustomFragment     CustomFragmentHandler
 	GiftClaim          http.Handler
 	GiftClaimTest      http.Handler
@@ -119,6 +122,12 @@ type CustomFragmentHandler interface {
 type ChannelRevenueWithdrawalResolver interface {
 	ResolveRevenueWithdrawal(ctx context.Context, token string) (domain.ChannelRevenueWithdrawal, bool, error)
 	CompleteRevenueWithdrawal(ctx context.Context, token string, date int) (domain.ChannelRevenueWithdrawal, error)
+}
+
+// ContactTokenResolver verifies a contacts.exportContactToken URL token and
+// returns the target user ID for a public contact landing page.
+type ContactTokenResolver interface {
+	ResolveContactToken(ctx context.Context, token string) (int64, bool, error)
 }
 
 type ModerationAppealResolver interface {
@@ -220,6 +229,7 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 		appeals:            cfg.ModerationAppeals,
 		publicBaseURL:      cfg.PublicBaseURL,
 		appLinks:           appLinks,
+		contactTokens:      cfg.ContactTokens,
 		webBaseURL:         cfg.WebBaseURL,
 		appName:            cfg.AppName,
 		defaultLanguage:    normalizeLanguage(cfg.DefaultLanguage),
@@ -247,6 +257,9 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 	mux.HandleFunc("GET /addemoji/{shortName}", h.addEmoji)
 	mux.HandleFunc("GET /addlist/{slug}", h.addList)
 	mux.HandleFunc("GET /joinchat/{hash}", h.joinChatLink)
+	mux.HandleFunc("GET /contact/{token}", h.contactToken)
+	mux.HandleFunc("GET /no-paid-messages/{token}", h.noPaidMessagesToken)
+	mux.HandleFunc("GET /emoji/{file}", h.emojiKeywords)
 	mux.HandleFunc("GET /nft/{slug}", h.uniqueGift)
 	mux.HandleFunc("GET /nft/{slug}/{$}", h.uniqueGift)
 	registerBearerCapabilityRoute(mux, "GET", publicRoutePrefix+"/gift-withdrawal/{requestID}", h.starGiftWithdrawal)
@@ -351,7 +364,7 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 	}
 	if cfg.ServerlessStatic != nil {
 		siteBase := strings.TrimRight(strings.TrimSpace(cfg.ServerlessSitePath), "/")
-		if siteBase == "" {
+		if siteBase == "" || !strings.HasPrefix(siteBase, "/") {
 			siteBase = "/app"
 		}
 		handler = serverlessPrefixHandler(siteBase, cfg.ServerlessStatic, handler)
@@ -422,6 +435,7 @@ type handler struct {
 	appeals            ModerationAppealResolver
 	publicBaseURL      string
 	appLinks           links.AppLinkBuilder
+	contactTokens      ContactTokenResolver
 	webBaseURL         string
 	appName            string
 	defaultLanguage    string
@@ -734,6 +748,7 @@ func (h *handler) inviteLink(w http.ResponseWriter, r *http.Request, hash string
 		h.serveUsernameNotFound(w, r, "+"+hash)
 		return
 	}
+
 	app := h.appLinks.BuildInvite(hash)
 	lang := h.translatorFor(r)
 	data := pageData{
@@ -756,6 +771,70 @@ func (h *handler) inviteLink(w http.ResponseWriter, r *http.Request, hash string
 	if err := h.templates.execute(w, "landing", data); err != nil {
 		http.Error(w, "render invite page failed", http.StatusInternalServerError)
 	}
+}
+
+func (h *handler) contactToken(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimSpace(r.PathValue("token"))
+	if h.contactTokens == nil || token == "" || len(token) > 512 {
+		http.NotFound(w, r)
+		return
+	}
+	userID, found, err := h.contactTokens.ResolveContactToken(r.Context(), token)
+	if err != nil {
+		h.logger.Warn("Public contact token resolution failed", zap.Error(err))
+		http.Error(w, "contact link lookup failed", http.StatusInternalServerError)
+		return
+	}
+	if !found || userID <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	appURL := h.appLinks.BuildUser(userID)
+	legacyTg := "tg://user?id=" + strconv.FormatInt(userID, 10)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	appName := template.HTMLEscapeString(h.appName)
+	_, _ = fmt.Fprintf(w, `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s Contact</title></head><body><h1>%s Contact</h1><p><a href="%s">Open contact in %s</a></p><p><a href="%s">Open with tg://</a></p></body></html>`,
+		appName, appName, template.HTMLEscapeString(appURL), appName, template.HTMLEscapeString(legacyTg))
+}
+
+// emojiKeywords serves the seeded emoji keyword dictionary referenced by
+// messages.getEmojiURL (`/emoji/<lang>.json`).
+func (h *handler) emojiKeywords(w http.ResponseWriter, r *http.Request) {
+	file := strings.TrimSpace(r.PathValue("file"))
+	lang, ok := strings.CutSuffix(file, ".json")
+	if !ok || lang == "" || len(lang) > 32 {
+		http.NotFound(w, r)
+		return
+	}
+	set, found := catalog.EmojiKeywords(lang)
+	if !found {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	_ = json.NewEncoder(w).Encode(set)
+}
+
+// noPaidMessagesToken renders a minimal landing page for exported
+// contacts.exportNoPaidMessagesToken URLs so shared links do not 404. The token
+// is displayed for the recipient to paste/import in the app; the page is
+// uncached and never refers the token to third parties.
+func (h *handler) noPaidMessagesToken(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimSpace(r.PathValue("token"))
+	if token == "" || len(token) > domain.MaxNoPaidMessagesTokenLength || !utf8.ValidString(token) {
+		http.NotFound(w, r)
+		return
+	}
+	appName := template.HTMLEscapeString(h.appName)
+	escapedToken := template.HTMLEscapeString(token)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	_, _ = fmt.Fprintf(w, `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s No-Paid-Messages Token</title></head><body><h1>%s No-Paid-Messages Token</h1><p>Open this link in %s or import the token below in the app.</p><p><code>%s</code></p></body></html>`,
+		appName, appName, appName, escapedToken)
 }
 
 func (h *handler) uniqueGift(w http.ResponseWriter, r *http.Request) {
@@ -1390,7 +1469,7 @@ func publicSecurityHeaders(next http.Handler) http.Handler {
 		} else if strings.HasPrefix(r.URL.Path, "/custom-fragment") || strings.HasPrefix(r.URL.Path, "/gift-withdrawal/") || strings.HasPrefix(r.URL.Path, "/claim") {
 			w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self' data: https:; style-src 'unsafe-inline'; script-src 'unsafe-inline' https://unpkg.com https://telegram.org; connect-src 'self' https: wss:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		} else {
-			w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 		}
 		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
 		w.Header().Set("Referrer-Policy", "no-referrer")

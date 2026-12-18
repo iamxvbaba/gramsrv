@@ -13,7 +13,7 @@ import (
 // PinPrivateMessage has the same semantics as the PG implementation: a non-pm_oneside pin
 // sets both sides, unpin always clears both sides, it is an idempotent no-op when the state
 // is unchanged, and service messages cannot be pinned.
-func (s *MessageStore) PinPrivateMessage(_ context.Context, req domain.PinPrivateMessageRequest) (domain.PinPrivateMessageResult, error) {
+func (s *MessageStore) PinPrivateMessage(ctx context.Context, req domain.PinPrivateMessageRequest) (domain.PinPrivateMessageResult, error) {
 	res := domain.PinPrivateMessageResult{OwnerUserID: req.OwnerUserID}
 	if req.OwnerUserID == 0 || req.Peer.Type != domain.PeerTypeUser || req.Peer.ID == 0 {
 		return res, domain.ErrMessageIDInvalid
@@ -87,7 +87,7 @@ func (s *MessageStore) PinPrivateMessage(_ context.Context, req domain.PinPrivat
 		if err != nil {
 			return res, err
 		}
-		sent, err := s.sendPrivateTextLocked(sendReq, fingerprint, &memoryPrivateSendPrefix{events: pinEvents, apply: apply})
+		sent, err := s.sendPrivateTextLocked(ctx, sendReq, fingerprint, &memoryPrivateSendPrefix{events: pinEvents, apply: apply})
 		if errors.Is(err, domain.ErrReplyMessageIDInvalid) {
 			err = domain.ErrMessageIDInvalid
 		}

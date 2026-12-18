@@ -345,11 +345,7 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 		return r.onMessagesGetEmojiKeywordsDifference(ctx, layerRequest)
 	})
 	registerRPC[*tg.MessagesGetEmojiKeywordsLanguagesRequest](d, tlprofile.SemanticMethodMessagesGetEmojiKeywordsLanguages, func(ctx context.Context, layerRequest *tg.MessagesGetEmojiKeywordsLanguagesRequest) (any, error) {
-		langcodes := layerRequest.
-			LangCodes
-		_ = langcodes
-
-		return []tg.EmojiLanguage{}, nil
+		return r.onMessagesGetEmojiKeywordsLanguages(ctx, layerRequest.LangCodes)
 	})
 	registerRPC[*tg.MessagesGetCustomEmojiDocumentsRequest](d, tlprofile.SemanticMethodMessagesGetCustomEmojiDocuments, func(ctx context.Context, layerRequest *tg.MessagesGetCustomEmojiDocumentsRequest) (any, error) {
 		return r.onMessagesGetCustomEmojiDocuments(ctx, layerRequest.
@@ -676,6 +672,12 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.MessagesGetRecentLocationsRequest](d, tlprofile.SemanticMethodMessagesGetRecentLocations, func(ctx context.Context, layerRequest *tg.MessagesGetRecentLocationsRequest) (any, error) {
 		return r.onMessagesGetRecentLocations(ctx, layerRequest)
 	})
+	registerRPC[*tg.MessagesSearchSentMediaRequest](d, tlprofile.SemanticMethodMessagesSearchSentMedia, func(ctx context.Context, layerRequest *tg.MessagesSearchSentMediaRequest) (any, error) {
+		return r.onMessagesSearchSentMedia(ctx, layerRequest)
+	})
+	registerRPC[*tg.MessagesGetPersonalChannelHistoryRequest](d, tlprofile.SemanticMethodMessagesGetPersonalChannelHistory, func(ctx context.Context, layerRequest *tg.MessagesGetPersonalChannelHistoryRequest) (any, error) {
+		return r.onMessagesGetPersonalChannelHistory(ctx, layerRequest)
+	})
 	registerRPC[*tg.MessagesReadHistoryRequest](d, tlprofile.SemanticMethodMessagesReadHistory, func(ctx context.Context, req *tg.MessagesReadHistoryRequest) (any, error) {
 		id, _ := AuthKeyIDFrom(ctx)
 		userID, _, err := r.currentUserID(ctx)
@@ -757,19 +759,28 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 				return &tg.MessagesMessages{}, nil
 			}
 			if messagesSearchFilterChatPhotos(req.Filter) {
-				view, err := r.resolveInputPeerChannelView(ctx, userID, req.Peer, filter.Peer.ID)
+				if err := r.validateInputPeerChannelAccess(ctx, userID, req.Peer, filter.Peer.ID); err != nil {
+					return nil, err
+				}
+				chFilter, ok := r.channelHistoryFilterFromSearchRequest(userID, req, filter.Peer.ID)
+				if !ok {
+					return nil, peerIDInvalidErr()
+				}
+				chFilter.ChatPhotosOnly = true
+				// Return the exact total for every chat-photo page: the old branch
+				// filtered one history page after the query and undercounted whenever
+				// non-photo messages were interleaved.
+				chFilter.NeedTotalCount = true
+				history, err := r.deps.Channels.GetHistory(ctx, userID, chFilter)
 				if err != nil {
 					return nil, channelInvalidErr(err)
 				}
-				out := &tg.MessagesChannelMessages{
-					Pts:      view.Channel.Pts,
-					Count:    0,
-					Messages: []tg.MessageClass{},
-					Chats:    []tg.ChatClass{tgChannelChatForView(userID, view)},
-					Users:    []tg.UserClass{},
+				history = r.enrichChannelHistory(ctx, userID, history)
+				r.trackChannelInterest(ctx, userID, filter.Peer.ID)
+				if chFilter.Hash != 0 && history.Hash == chFilter.Hash {
+					return &tg.MessagesMessagesNotModified{Count: history.Count}, nil
 				}
-				r.applyPeerReadModelsToMessages(ctx, userID, out)
-				return out, nil
+				return r.tgChannelHistoryMessages(ctx, userID, history), nil
 			}
 			if searchFilterNeedsMediaStore(req.Filter) {
 				if mediaSearchCountOnlyRequest(req) {

@@ -154,11 +154,25 @@ func (s *Service) AdminAddStickerToSet(ctx context.Context, setID int64, item do
 	if err != nil {
 		return domain.StickerSet{}, nil, err
 	}
+	sourceDocID := doc.ID
 	doc, err = s.materialDocumentForStickerSet(ctx, doc, set.ID)
 	if err != nil {
 		return domain.StickerSet{}, nil, err
 	}
+	clonedID := int64(0)
+	if doc.ID != sourceDocID {
+		clonedID = doc.ID
+	}
+	committed := false
+	if clonedID != 0 {
+		defer func() {
+			if !committed {
+				s.rollbackClonedStickerDocument(ctx, clonedID)
+			}
+		}()
+	}
 	if containsInt64(set.DocumentIDs, doc.ID) {
+		committed = true
 		return set, docs, nil
 	}
 	emoji := strings.TrimSpace(item.Emoji)
@@ -166,6 +180,10 @@ func (s *Service) AdminAddStickerToSet(ctx context.Context, setID int64, item do
 		return domain.StickerSet{}, nil, err
 	}
 	doc, err = s.prepareStickerSetDocument(ctx, doc, set, emoji)
+	if err != nil {
+		return domain.StickerSet{}, nil, err
+	}
+	doc, err = applyStickerMaskCoords(doc, set, item.MaskCoords)
 	if err != nil {
 		return domain.StickerSet{}, nil, err
 	}
@@ -178,7 +196,12 @@ func (s *Service) AdminAddStickerToSet(ctx context.Context, setID int64, item do
 	}
 	set.Hash = stickerSetHash(set)
 	docs = append(docs, doc)
-	return s.persistStickerSetMutation(ctx, set, docs, []domain.Document{doc})
+	updated, ordered, err := s.persistStickerSetMutation(ctx, set, docs, []domain.Document{doc})
+	if err != nil {
+		return domain.StickerSet{}, nil, err
+	}
+	committed = true
+	return updated, ordered, nil
 }
 
 // AdminRemoveStickerFromSet detaches one document from any pack, with no

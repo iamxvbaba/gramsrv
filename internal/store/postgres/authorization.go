@@ -168,8 +168,9 @@ WHERE auth_key_id = $1
 	}
 
 	if _, err := db.Exec(ctx, `
-INSERT INTO authorizations (auth_key_id, user_id, hash, layer, device_model, platform, system_version, api_id, app_version, ip, password_pending)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+INSERT INTO authorizations (auth_key_id, user_id, hash, layer, device_model, platform, system_version, api_id, app_version, ip, password_pending,
+  encrypted_requests_disabled, call_requests_disabled, unconfirmed, session_ttl_days)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
 ON CONFLICT (auth_key_id) DO UPDATE SET
   user_id = EXCLUDED.user_id,
   hash = EXCLUDED.hash,
@@ -181,9 +182,14 @@ ON CONFLICT (auth_key_id) DO UPDATE SET
   app_version = EXCLUDED.app_version,
   ip = EXCLUDED.ip,
   password_pending = EXCLUDED.password_pending,
+  encrypted_requests_disabled = EXCLUDED.encrypted_requests_disabled,
+  call_requests_disabled = EXCLUDED.call_requests_disabled,
+  unconfirmed = EXCLUDED.unconfirmed,
+  session_ttl_days = EXCLUDED.session_ttl_days,
 	created_at = now(),
   active_at = now()`,
 		keyID, a.UserID, a.Hash, int32(authLayer), a.DeviceModel, a.Platform, a.SystemVersion, int32(a.APIID), a.AppVersion, a.IP, a.PasswordPending,
+		a.EncryptedRequestsDisabled, a.CallRequestsDisabled, a.Unconfirmed, int32(a.SessionTTLDays),
 	); err != nil {
 		return fmt.Errorf("write authorization: %w", err)
 	}
@@ -192,12 +198,14 @@ ON CONFLICT (auth_key_id) DO UPDATE SET
 
 func (s *AuthorizationStore) ByAuthKey(ctx context.Context, id [8]byte) (domain.Authorization, bool, error) {
 	row := s.db.QueryRow(ctx, `
-SELECT user_id, hash, layer, device_model, platform, system_version, api_id, app_version, ip, password_pending, created_at, active_at
+SELECT user_id, hash, layer, device_model, platform, system_version, api_id, app_version, ip, password_pending, created_at, active_at,
+       encrypted_requests_disabled, call_requests_disabled, unconfirmed, session_ttl_days
 FROM authorizations WHERE auth_key_id = $1`, authKeyIDToInt64(id))
 	a := domain.Authorization{AuthKeyID: id}
 	if err := row.Scan(
 		&a.UserID, &a.Hash, &a.Layer, &a.DeviceModel, &a.Platform, &a.SystemVersion,
 		&a.APIID, &a.AppVersion, &a.IP, &a.PasswordPending, &a.CreatedAt, &a.ActiveAt,
+		&a.EncryptedRequestsDisabled, &a.CallRequestsDisabled, &a.Unconfirmed, &a.SessionTTLDays,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Authorization{}, false, nil
@@ -266,12 +274,14 @@ func (s *AuthorizationStore) DeleteByHash(ctx context.Context, userID, hash int6
 	row := s.db.QueryRow(ctx, `
 DELETE FROM authorizations
 WHERE user_id = $1 AND hash = $2
-RETURNING auth_key_id, user_id, hash, layer, device_model, platform, system_version, api_id, app_version, ip, created_at, active_at`, userID, hash)
+RETURNING auth_key_id, user_id, hash, layer, device_model, platform, system_version, api_id, app_version, ip, created_at, active_at,
+          encrypted_requests_disabled, call_requests_disabled, unconfirmed, session_ttl_days`, userID, hash)
 	var a domain.Authorization
 	var authKeyID int64
 	if err := row.Scan(
 		&authKeyID, &a.UserID, &a.Hash, &a.Layer, &a.DeviceModel, &a.Platform, &a.SystemVersion,
 		&a.APIID, &a.AppVersion, &a.IP, &a.CreatedAt, &a.ActiveAt,
+		&a.EncryptedRequestsDisabled, &a.CallRequestsDisabled, &a.Unconfirmed, &a.SessionTTLDays,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Authorization{}, false, nil
@@ -336,7 +346,8 @@ FOR UPDATE`, candidate).Scan(&locked); err != nil {
 
 	a, found, err := scanRevokedAuthorization(tx.QueryRow(ctx, `
 SELECT auth_key_id, user_id, hash, layer, device_model, platform, system_version,
-       api_id, app_version, ip, password_pending, created_at, active_at
+       api_id, app_version, ip, password_pending, created_at, active_at,
+       encrypted_requests_disabled, call_requests_disabled, unconfirmed, session_ttl_days
 FROM authorizations
 WHERE auth_key_id = $1 AND user_id = $2 AND hash = $3
 FOR UPDATE`, candidate, userID, hash))
@@ -356,7 +367,8 @@ func (s *AuthorizationStore) DeleteByUserExcept(ctx context.Context, userID int6
 	rows, err := s.db.Query(ctx, `
 DELETE FROM authorizations
 WHERE user_id = $1 AND auth_key_id <> $2
-RETURNING auth_key_id, user_id, hash, layer, device_model, platform, system_version, api_id, app_version, ip, created_at, active_at`, userID, authKeyIDToInt64(keepAuthKeyID))
+RETURNING auth_key_id, user_id, hash, layer, device_model, platform, system_version, api_id, app_version, ip, created_at, active_at,
+          encrypted_requests_disabled, call_requests_disabled, unconfirmed, session_ttl_days`, userID, authKeyIDToInt64(keepAuthKeyID))
 	if err != nil {
 		return nil, fmt.Errorf("delete authorizations by user: %w", err)
 	}
@@ -368,6 +380,7 @@ RETURNING auth_key_id, user_id, hash, layer, device_model, platform, system_vers
 		if err := rows.Scan(
 			&authKeyID, &a.UserID, &a.Hash, &a.Layer, &a.DeviceModel, &a.Platform, &a.SystemVersion,
 			&a.APIID, &a.AppVersion, &a.IP, &a.CreatedAt, &a.ActiveAt,
+			&a.EncryptedRequestsDisabled, &a.CallRequestsDisabled, &a.Unconfirmed, &a.SessionTTLDays,
 		); err != nil {
 			return nil, fmt.Errorf("scan deleted authorization: %w", err)
 		}
@@ -450,7 +463,8 @@ FOR UPDATE`, candidates)
 	// Keys that changed owner while waiting are omitted and must remain intact.
 	rows, err := tx.Query(ctx, `
 SELECT auth_key_id, user_id, hash, layer, device_model, platform, system_version,
-       api_id, app_version, ip, password_pending, created_at, active_at
+       api_id, app_version, ip, password_pending, created_at, active_at,
+       encrypted_requests_disabled, call_requests_disabled, unconfirmed, session_ttl_days
 FROM authorizations
 WHERE user_id = $1
   AND auth_key_id <> $2
@@ -544,19 +558,23 @@ WHERE auth_key_id = ANY($1::bigint[])`, authKeyIDs)
 
 func authorizationFromRow(row sqlcgen.Authorization) domain.Authorization {
 	return domain.Authorization{
-		AuthKeyID:       authKeyIDFromInt64(row.AuthKeyID),
-		UserID:          row.UserID,
-		Hash:            row.Hash,
-		Layer:           int(row.Layer),
-		DeviceModel:     row.DeviceModel,
-		Platform:        row.Platform,
-		SystemVersion:   row.SystemVersion,
-		APIID:           int(row.ApiID),
-		AppVersion:      row.AppVersion,
-		IP:              row.Ip,
-		PasswordPending: row.PasswordPending,
-		CreatedAt:       row.CreatedAt.Time,
-		ActiveAt:        row.ActiveAt.Time,
+		AuthKeyID:                 authKeyIDFromInt64(row.AuthKeyID),
+		UserID:                    row.UserID,
+		Hash:                      row.Hash,
+		Layer:                     int(row.Layer),
+		DeviceModel:               row.DeviceModel,
+		Platform:                  row.Platform,
+		SystemVersion:             row.SystemVersion,
+		APIID:                     int(row.ApiID),
+		AppVersion:                row.AppVersion,
+		IP:                        row.Ip,
+		PasswordPending:           row.PasswordPending,
+		CreatedAt:                 row.CreatedAt.Time,
+		ActiveAt:                  row.ActiveAt.Time,
+		EncryptedRequestsDisabled: row.EncryptedRequestsDisabled,
+		CallRequestsDisabled:      row.CallRequestsDisabled,
+		Unconfirmed:               row.Unconfirmed,
+		SessionTTLDays:            int(row.SessionTtlDays),
 	}
 }
 
@@ -581,11 +599,85 @@ func scanRevokedAuthorizationRow(row authorizationScanner) (domain.Authorization
 	if err := row.Scan(
 		&authKeyID, &a.UserID, &a.Hash, &a.Layer, &a.DeviceModel, &a.Platform, &a.SystemVersion,
 		&a.APIID, &a.AppVersion, &a.IP, &a.PasswordPending, &a.CreatedAt, &a.ActiveAt,
+		&a.EncryptedRequestsDisabled, &a.CallRequestsDisabled, &a.Unconfirmed, &a.SessionTTLDays,
 	); err != nil {
 		return domain.Authorization{}, err
 	}
 	a.AuthKeyID = authKeyIDFromInt64(authKeyID)
 	return a, nil
+}
+
+func (s *AuthorizationStore) UpdateAuthorizationSettings(ctx context.Context, userID, hash int64, update domain.AuthorizationSettingsUpdate) (domain.Authorization, bool, error) {
+	if userID <= 0 || hash == 0 {
+		return domain.Authorization{}, false, nil
+	}
+	var unconfirmed, encrypted, calls *bool
+	var ttl *int32
+	if update.Confirmed != nil {
+		v := !*update.Confirmed
+		unconfirmed = &v
+	}
+	encrypted = update.EncryptedRequestsDisabled
+	calls = update.CallRequestsDisabled
+	if update.SessionTTLDays != nil {
+		v := int32(*update.SessionTTLDays)
+		if v < 0 {
+			v = 0
+		}
+		ttl = &v
+	}
+	row := s.db.QueryRow(ctx, `
+UPDATE authorizations SET
+  unconfirmed = COALESCE($3, unconfirmed),
+  encrypted_requests_disabled = COALESCE($4, encrypted_requests_disabled),
+  call_requests_disabled = COALESCE($5, call_requests_disabled),
+  session_ttl_days = COALESCE($6, session_ttl_days)
+WHERE user_id = $1 AND hash = $2
+RETURNING auth_key_id, user_id, hash, layer, device_model, platform, system_version, api_id, app_version, ip, password_pending, created_at, active_at,
+          encrypted_requests_disabled, call_requests_disabled, unconfirmed, session_ttl_days`,
+		userID, hash, unconfirmed, encrypted, calls, ttl)
+	a, found, err := scanAuthorizationSettingsRow(row)
+	if err != nil {
+		return domain.Authorization{}, false, fmt.Errorf("update authorization settings: %w", err)
+	}
+	return a, found, nil
+}
+
+func (s *AuthorizationStore) SetAuthorizationTTL(ctx context.Context, authKeyID [8]byte, days int) (domain.Authorization, bool, error) {
+	if authKeyID == ([8]byte{}) {
+		return domain.Authorization{}, false, nil
+	}
+	if days < 0 {
+		days = 0
+	}
+	row := s.db.QueryRow(ctx, `
+UPDATE authorizations SET session_ttl_days = $2
+WHERE auth_key_id = $1
+RETURNING auth_key_id, user_id, hash, layer, device_model, platform, system_version, api_id, app_version, ip, password_pending, created_at, active_at,
+          encrypted_requests_disabled, call_requests_disabled, unconfirmed, session_ttl_days`,
+		authKeyIDToInt64(authKeyID), int32(days))
+	a, found, err := scanAuthorizationSettingsRow(row)
+	if err != nil {
+		return domain.Authorization{}, false, fmt.Errorf("set authorization ttl: %w", err)
+	}
+	return a, found, nil
+}
+
+func scanAuthorizationSettingsRow(row authorizationScanner) (domain.Authorization, bool, error) {
+	var a domain.Authorization
+	var authKeyID int64
+	if err := row.Scan(
+		&authKeyID, &a.UserID, &a.Hash, &a.Layer, &a.DeviceModel, &a.Platform, &a.SystemVersion,
+		&a.APIID, &a.AppVersion, &a.IP, &a.PasswordPending, &a.CreatedAt, &a.ActiveAt,
+		&a.EncryptedRequestsDisabled, &a.CallRequestsDisabled, &a.Unconfirmed, &a.SessionTTLDays,
+	); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.Authorization{}, false, nil
+		}
+		return domain.Authorization{}, false, err
+	}
+	a.AuthKeyID = authKeyIDFromInt64(authKeyID)
+	return a, true, nil
 }
 
 func authorizationHash(authKeyID [8]byte) int64 {

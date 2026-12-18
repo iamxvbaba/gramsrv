@@ -212,11 +212,17 @@ func TestBotsLongtailCommercialAndSettingsStubs(t *testing.T) {
 	userCtx := WithUserID(ctx, f.owner.ID)
 	botCtx := WithUserID(ctx, f.bot.ID)
 
-	if ok, err := f.router.onBotsSetBotBroadcastDefaultAdminRights(botCtx, tg.ChatAdminRights{}); ok || !tgerr.Is(err, "RIGHTS_NOT_MODIFIED") {
-		t.Fatalf("broadcast default rights = %v,%v, want false,RIGHTS_NOT_MODIFIED", ok, err)
+	if ok, err := f.router.onBotsSetBotBroadcastDefaultAdminRights(botCtx, tg.ChatAdminRights{PostMessages: true}); !ok || err != nil {
+		t.Fatalf("broadcast default rights = %v,%v, want true,nil", ok, err)
 	}
-	if ok, err := f.router.onBotsSetBotGroupDefaultAdminRights(botCtx, tg.ChatAdminRights{}); ok || !tgerr.Is(err, "RIGHTS_NOT_MODIFIED") {
-		t.Fatalf("group default rights = %v,%v, want false,RIGHTS_NOT_MODIFIED", ok, err)
+	if rights, found, err := f.bots.GetBotDefaultAdminRights(ctx, f.bot.ID, true); err != nil || !found || !rights.PostMessages {
+		t.Fatalf("stored broadcast rights = %+v found=%v err=%v, want post_messages", rights, found, err)
+	}
+	if ok, err := f.router.onBotsSetBotGroupDefaultAdminRights(botCtx, tg.ChatAdminRights{Other: true, PinMessages: true}); !ok || err != nil {
+		t.Fatalf("group default rights = %v,%v, want true,nil", ok, err)
+	}
+	if rights, found, err := f.bots.GetBotDefaultAdminRights(ctx, f.bot.ID, false); err != nil || !found || !rights.ManageChat || !rights.PinMessages {
+		t.Fatalf("stored group rights = %+v found=%v err=%v, want manage_chat+pin", rights, found, err)
 	}
 	if ok, err := f.router.onBotsReorderUsernames(userCtx, &tg.BotsReorderUsernamesRequest{
 		Bot:   inputUser(f.bot),
@@ -298,8 +304,6 @@ func TestBotsLongtailExplicitStubsAreRegistered(t *testing.T) {
 	}{
 		{name: "sendCustomRequest", req: &tg.BotsSendCustomRequestRequest{CustomMethod: "x", Params: tg.DataJSON{Data: "{}"}}, want: "METHOD_INVALID"},
 		{name: "answerWebhookJSONQuery", req: &tg.BotsAnswerWebhookJSONQueryRequest{QueryID: 1, Data: tg.DataJSON{Data: "{}"}}, want: "QUERY_ID_INVALID"},
-		{name: "setBotBroadcastDefaultAdminRights", req: &tg.BotsSetBotBroadcastDefaultAdminRightsRequest{AdminRights: tg.ChatAdminRights{}}, want: "RIGHTS_NOT_MODIFIED"},
-		{name: "setBotGroupDefaultAdminRights", req: &tg.BotsSetBotGroupDefaultAdminRightsRequest{AdminRights: tg.ChatAdminRights{}}, want: "RIGHTS_NOT_MODIFIED"},
 		{name: "updateUserEmojiStatus", req: &tg.BotsUpdateUserEmojiStatusRequest{UserID: inputUser(f.owner), EmojiStatus: &tg.EmojiStatusEmpty{}}, want: "USER_PERMISSION_DENIED"},
 	}
 	for _, tt := range botRequests {

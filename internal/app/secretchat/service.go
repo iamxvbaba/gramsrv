@@ -24,6 +24,13 @@ type Service struct {
 
 // NewService creates the secret-chat service.
 func NewService(st store.SecretChatStore, queue store.EncryptedQueueStore) *Service {
+	if st != nil {
+		if binder, ok := queue.(interface {
+			BindSecretChatStateSource(store.SecretChatStateSource)
+		}); ok {
+			binder.BindSecretChatStateSource(st)
+		}
+	}
 	return &Service{store: st, queue: queue}
 }
 
@@ -295,6 +302,23 @@ func (s *Service) RecordReadEvent(ctx context.Context, chatID int, targetUserID,
 func (s *Service) ListStateEvents(ctx context.Context, userID, deviceAuthKeyID int64, limit int) ([]domain.EncryptedStateEvent, error) {
 	if userID == 0 || deviceAuthKeyID == 0 {
 		return nil, nil
+	}
+	return s.queue.ListUndeliveredStateEvents(ctx, userID, deviceAuthKeyID, limit)
+}
+
+// ListStateEventsForSettings returns undelivered state events for getDifference.
+// When encrypted requests are disabled, pending account-level invitations are
+// omitted out-of-band (left undelivered) so later encrypted events are not
+// head-of-line blocked and a later re-enable can still surface the invitation.
+func (s *Service) ListStateEventsForSettings(ctx context.Context, userID, deviceAuthKeyID int64, encryptedDisabled bool, limit int) ([]domain.EncryptedStateEvent, error) {
+	if s == nil || s.queue == nil || userID == 0 || deviceAuthKeyID == 0 {
+		return nil, nil
+	}
+	if !encryptedDisabled {
+		return s.queue.ListUndeliveredStateEvents(ctx, userID, deviceAuthKeyID, limit)
+	}
+	if filtered, ok := s.queue.(store.EncryptedStateEventFilterStore); ok {
+		return filtered.ListUndeliveredStateEventsSkippingDisabledInvitations(ctx, userID, deviceAuthKeyID, limit)
 	}
 	return s.queue.ListUndeliveredStateEvents(ctx, userID, deviceAuthKeyID, limit)
 }

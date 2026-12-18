@@ -110,7 +110,7 @@ Markers the gateway can return directly:
 | `WEBPAGE_MEDIA_EMPTY` | 400 | rich HTML referenced remote media the local blob backend cannot materialize |
 | `EFFECT_ID_INVALID`, `VALUE_INVALID` | 400 | bad numeric parameter |
 | `BOT_COMMAND_INVALID` | 400 | malformed or oversized `commands` |
-| `BOT_COMMAND_SCOPE_UNSUPPORTED` | 400 | non-default scope, or any `language_code` |
+| `BOT_COMMAND_SCOPE_UNSUPPORTED` | 400 | malformed/unknown scope shape, or oversized `language_code` |
 | `EPHEMERAL_MESSAGE_ID_INVALID`, `EPHEMERAL_TARGET_REQUIRED`, `EPHEMERAL_ACTION_EXPIRED` | 400 | ephemeral addressing problems |
 | `QUERY_ID_INVALID`, `USER_ID_INVALID`, `RESULT_ID_INVALID`, `RESULT_ID_EMPTY`, `RESULT_TYPE_INVALID` | 400 | query/user/result problems |
 | `OFFSET_INVALID` | 400 | `getUpdates` offset below `-10000` |
@@ -139,7 +139,7 @@ Markers the gateway can return directly:
 
 ## Method summary
 
-Implemented (99 methods + 1 file route):
+Implemented (101 methods + 1 file route):
 
 | Group | Methods |
 |---|---|
@@ -153,7 +153,8 @@ Implemented (99 methods + 1 file route):
 | Location | `sendContact`, `sendLocation`, `sendVenue` |
 | Edit/delete | `editMessageText`, `editMessageMedia`, `editMessageLiveLocation`, `stopMessageLiveLocation`, `editMessageCaption`, `editMessageReplyMarkup`, `deleteMessage` |
 | Chat actions | `sendChatAction` |
-| Chat information | `getChat`, `getChatAdministrators`, `getChatMember`, `getChatMemberCount`, `getUserChatBoosts` |
+| Reactions | `setMessageReaction` |
+| Chat information | `getChat`, `getChatAdministrators`, `getChatMember`, `getChatMemberCount`, `getUserChatBoosts`, `getUserProfilePhotos` |
 | Chat administration | `setChatTitle`, `setChatDescription`, `setChatPhoto`, `deleteChatPhoto`, `pinChatMessage`, `unpinChatMessage`, `unpinAllChatMessages`, `banChatMember`, `unbanChatMember`, `restrictChatMember`, `promoteChatMember`, `setChatPermissions`, `leaveChat` |
 | Forum topics | `getForumTopicIconStickers`, `createForumTopic`, `editForumTopic`, `closeForumTopic`, `reopenForumTopic`, `deleteForumTopic`, `editGeneralForumTopic`, `closeGeneralForumTopic`, `reopenGeneralForumTopic`, `hideGeneralForumTopic`, `unhideGeneralForumTopic` |
 | Ephemeral edit/delete | `editEphemeralMessageText`, `editEphemeralMessageMedia`, `editEphemeralMessageCaption`, `editEphemeralMessageReplyMarkup`, `deleteEphemeralMessage` |
@@ -224,21 +225,27 @@ optional `language_code` must be empty.
 | Parameter | Type | Notes |
 |---|---|---|
 | `commands` | JSON array | up to 100 entries of `{command, description, is_ephemeral}` |
-| `scope` | object | only `{"type":"default"}` is accepted |
-| `language_code` | string | must be empty |
+| `scope` | object | `default`, `all_private_chats`, `all_group_chats`, `all_chat_administrators`, `chat` (`chat_id`), `chat_administrator` (`chat_id`), or `chat_member` (`chat_id` + `user_id`) |
+| `language_code` | string | optional, up to 32 characters, normalized to lowercase; empty means the default-language bucket |
 
 `is_ephemeral=true` marks the command as an ephemeral one: invoking it in a
 group produces a message only the caller can see, and the bot must answer
-inside the ephemeral action window. Returns `true`.
+inside the ephemeral action window. Each scope + language bucket is stored
+independently (default with empty language remains the bot profile's global
+command list); `chat_id` uses the usual Bot API encoding, with positive ids for
+private users and `-1000000000000 - channel_id` for supergroups/channels.
+Returns `true`.
 
 ### `deleteMyCommands`
 
-Same scope rules as `setMyCommands`; clears the list. Returns `true`.
+Supports the same `scope` and `language_code` buckets as `setMyCommands`;
+clears only the addressed bucket. Returns `true`.
 
 ### `getMyCommands`
 
-Same scope rules. Returns the stored array; entries include
-`is_ephemeral: true` only when the flag is set.
+Supports the same `scope` and `language_code` buckets. Returns the stored array
+for exactly that bucket (empty when unset; no implicit fallback); entries
+include `is_ephemeral: true` only when the flag is set.
 
 ## Methods: sending
 
@@ -434,24 +441,26 @@ the updated `Message`. An edit that changes nothing returns
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `chat_id` + `message_id` | | required; `inline_message_id` is not supported yet (`INLINE_MESSAGE_ID_UNSUPPORTED`) |
+| `chat_id` + `message_id` | | one addressing mode |
+| `inline_message_id` | string | the other mode; must not be mixed with the first |
 | `caption` | string | up to 1024 characters; omitted or empty removes the caption |
 | `parse_mode`, `caption_entities` | | as in `sendPhoto` |
 | `reply_markup` | object | inline only; omitted keeps the keyboard, empty clears it |
 
 Only a photo or document message (photo, video, animation, audio, voice,
-file) has a caption; a text message returns `MESSAGE_HAS_NO_CAPTION`. Returns
-the updated `Message`. Works in private chats and in channels/supergroups.
+file) has a caption; a text message returns `MESSAGE_HAS_NO_CAPTION`. For an
+`inline_message_id` the result is a boolean; for a chat message it is the
+updated `Message`. Works in private chats and in channels/supergroups.
 
 ### `editMessageReplyMarkup`
 
-`chat_id` + `message_id` (no `inline_message_id` yet) and an optional inline
+`chat_id` + `message_id` or `inline_message_id`, and an optional inline
 `reply_markup`. Only the keyboard changes; an omitted `reply_markup` removes
-it. Returns the updated `Message`.
+it. For an `inline_message_id` the result is a boolean; for a chat message it
+is the updated `Message`.
 
-There is no `editMessageMedia`, `editMessageLiveLocation`, or
-`stopMessageLiveLocation` — use `editMessageText` (or the ephemeral variants)
-instead.
+`editMessageMedia`, `editMessageLiveLocation`, and `stopMessageLiveLocation`
+are documented under [Methods: media and live-location edits](#methods-media-and-live-location-edits).
 
 ### `sendChatAction`
 
@@ -556,9 +565,11 @@ still running.
 `menu_button` is `{"type": "default"}`, `{"type": "commands"}`, or
 `{"type": "web_app", "text": "...", "web_app": {"url": "..."}}`. A flat body
 that carries `type` at the top level is also accepted, which keeps older
-library serializers working. Setting returns `true`; getting returns the
-current button (never `null` — an unset button reads as `{"type":
-"default"}`).
+library serializers working. Omitting `chat_id` sets/reads the global button;
+passing a positive private-chat `chat_id` sets/reads a per-user override that
+takes precedence for that user's `botInfo`/menu-webview projection. Setting
+returns `true`; getting returns the current button (never `null` — an unset
+button reads as `{"type": "default"}`).
 
 ### `setUserEmojiStatus`
 
@@ -720,6 +731,14 @@ member; insufficient rights return `CHAT_ADMIN_REQUIRED`.
 `expiration_date` and a `premium` source. Requires admin rights
 (`CHAT_ADMIN_REQUIRED` otherwise).
 
+### `getUserProfilePhotos`
+
+`user_id`, optional `offset` (0-based, default 0) and `limit` (1–100, default
+100) return `{"total_count": N, "photos": [[PhotoSize, ...], ...]}` from the
+user's profile photo album. Returned `file_id` values work with `getFile` and
+`/file/bot<TOKEN>/<file_path>`. Invalid input returns `USER_ID_INVALID`,
+`OFFSET_INVALID` or `LIMIT_INVALID`; a deleted account has an empty album.
+
 ### `setChatTitle` / `setChatDescription`
 
 `title` is 1–128 characters, `description` up to 255; both return `true` and
@@ -818,9 +837,21 @@ created and returns the closed `Poll`.
 `editMessageLiveLocation` takes `chat_id` + `message_id`, `latitude`,
 `longitude`, optional `horizontal_accuracy`, `heading`, `proximity_alert_radius`
 and `reply_markup`; `stopMessageLiveLocation` expires the share window.
-`inline_message_id` is not accepted for these three (they are chat-only).
-`editMessageCaption` and `editMessageReplyMarkup` **do** accept
-`inline_message_id` (returning `true`) in addition to chat_id + message_id.
+All three also accept `inline_message_id` instead of `chat_id` + `message_id`
+and return `true` on success. `editMessageCaption` and
+`editMessageReplyMarkup` accept `inline_message_id` as well.
+
+## Methods: reactions
+
+### `setMessageReaction`
+
+Sets or clears the bot's reaction on a message: `chat_id`, `message_id`, and an
+optional `reaction` array of `{"type":"emoji","emoji":"👍"}` or
+`{"type":"custom_emoji","custom_emoji_id":"<document id>"}` objects. An omitted
+or empty `reaction` removes the bot's reaction; `is_big` requests a large
+reaction animation. Returns `true`. Paid reactions are not accepted through
+this method. It uses the same permission, policy and update path as MTProto
+`messages.sendReaction`.
 
 ## Methods: payments
 
@@ -854,10 +885,11 @@ commonly reached ones:
 
 - `sendGame`, and the rest of the games surface (`getGameHighScores`,
   `setGameScore`, …);
-- `getUserProfilePhotos` and the other `getFile`-adjacent helpers;
-- `inline_message_id` for `editMessageMedia`, `editMessageLiveLocation` and
-  `stopMessageLiveLocation`;
-- reactions, and business-account methods.
+- inline media helpers around `getFile`;
+- business-account methods.
+
+`answerShippingQuery` returns `501 METHOD_NOT_FOUND` by design: telesrv settles
+XTR only, so there is no shipping step to answer.
 
 MTProto clients are unaffected: everything implemented for the official
 Android/iOS/Desktop clients is reached over MTProto, not HTTP. See

@@ -144,6 +144,20 @@ func (c *blobMetaCache) put(key string, blob domain.FileBlob) {
 	}
 }
 
+// delete removes one location key, used when a cloned sticker document is
+// rolled back after a failed mutation.
+func (c *blobMetaCache) delete(key string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.m[key]; ok {
+		delete(c.m, key)
+		c.ll.Remove(el)
+	}
+}
+
 // blobBytesCache is the LRU of object_key → full bytes of small blobs. Stickers / reactions /
 // thumbnails are usually only a few KB to tens of KB, so caching the full content avoids local-disk
 // cold-read jitter when opening history; large media is still read in ranges by BlobBackend.GetRange,

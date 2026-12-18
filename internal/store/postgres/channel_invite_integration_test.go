@@ -70,6 +70,73 @@ func TestChannelStoreCreateChannelCreatesPermanentInviteAndHasLink(t *testing.T)
 	}
 }
 
+func TestChannelStoreListInviteImportersLinkAndQuerySearch(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	suffix := randomSuffix(t)
+
+	users := NewUserStore(pool)
+	owner, err := users.Create(ctx, domain.User{AccessHash: 31, Phone: "+1777" + suffix + "31", FirstName: "ImporterOwner"})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	bob, err := users.Create(ctx, domain.User{AccessHash: 32, Phone: "+1777" + suffix + "32", FirstName: "SearchBob", LastName: "Invitee"})
+	if err != nil {
+		t.Fatalf("create bob: %v", err)
+	}
+	alice, err := users.Create(ctx, domain.User{AccessHash: 36, Phone: "+1777" + suffix + "33", FirstName: "SearchAlice"})
+	if err != nil {
+		t.Fatalf("create alice: %v", err)
+	}
+	userIDs := []int64{owner.ID, bob.ID, alice.ID}
+	var channelID int64
+	t.Cleanup(func() {
+		if channelID != 0 {
+			_, _ = pool.Exec(ctx, "DELETE FROM channels WHERE id = $1", channelID)
+		}
+		_, _ = pool.Exec(ctx, "DELETE FROM users WHERE id = ANY($1::bigint[])", userIDs)
+	})
+	channels := NewChannelStore(pool)
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner.ID, Title: "Importer Search " + suffix, Megagroup: true, Date: 1700000400,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channelID = created.Channel.ID
+	invite, err := channels.ExportInvite(ctx, domain.ExportChannelInviteRequest{
+		UserID: owner.ID, ChannelID: channelID, Date: 1700000401,
+	})
+	if err != nil {
+		t.Fatalf("export invite: %v", err)
+	}
+	for i, userID := range []int64{bob.ID, alice.ID} {
+		if _, err := channels.ImportInvite(ctx, domain.ImportChannelInviteRequest{
+			UserID: userID, Hash: invite.Invite.Hash, Date: 1700000410 + i,
+		}); err != nil {
+			t.Fatalf("import invite for %d: %v", userID, err)
+		}
+	}
+	list, err := channels.ListInviteImporters(ctx, domain.ChannelInviteImportersRequest{
+		UserID: owner.ID, ChannelID: channelID, Hash: invite.Invite.Hash, Query: "bob", Limit: 10,
+	})
+	if err != nil {
+		t.Fatalf("list invite importers link+query: %v", err)
+	}
+	if list.Count != 1 || len(list.Importers) != 1 || list.Importers[0].UserID != bob.ID {
+		t.Fatalf("link+query importers = %+v, want bob only", list)
+	}
+	noLink, err := channels.ListInviteImporters(ctx, domain.ChannelInviteImportersRequest{
+		UserID: owner.ID, ChannelID: channelID, Query: "alice", Limit: 10,
+	})
+	if err != nil {
+		t.Fatalf("list invite importers query only: %v", err)
+	}
+	if noLink.Count != 1 || len(noLink.Importers) != 1 || noLink.Importers[0].UserID != alice.ID {
+		t.Fatalf("query-only importers = %+v, want alice only", noLink)
+	}
+}
+
 func TestChannelStoreJoinRejectsKickedMember(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()

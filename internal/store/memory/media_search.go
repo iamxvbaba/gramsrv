@@ -41,7 +41,7 @@ func mediaSearchCommonMatches(id, date int, body string, reply *domain.MessageRe
 	if req.MaxDate > 0 && date >= req.MaxDate {
 		return false
 	}
-	if req.TopMsgID != 0 && id != req.TopMsgID && (reply == nil || reply.TopMessageID != req.TopMsgID) {
+	if !channelMessageMatchesTopic(domain.ChannelMessage{ID: id, ReplyTo: reply}, req.TopMsgID) {
 		return false
 	}
 	return true

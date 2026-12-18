@@ -258,6 +258,25 @@ func (s *UserStore) UpdateBirthday(_ context.Context, userID int64, birthday dom
 	return u, nil
 }
 
+// UpdateUserLanguage persists a normalized primary client language for
+// aggregate channel statistics. Invalid/empty input or missing/deleted users
+// are no-ops matching the PostgreSQL store.
+func (s *UserStore) UpdateUserLanguage(_ context.Context, userID int64, languageCode string) error {
+	language := domain.NormalizeUserLanguage(languageCode)
+	if userID == 0 || language == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.byID[userID]
+	if !ok || u.Deleted {
+		return nil
+	}
+	u.LanguageCode = language
+	s.byID[userID] = u
+	return nil
+}
+
 func (s *UserStore) UpdatePersonalChannel(_ context.Context, userID int64, channelID int64) (domain.User, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

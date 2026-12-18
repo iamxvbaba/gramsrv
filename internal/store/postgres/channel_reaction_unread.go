@@ -94,7 +94,7 @@ WHERE r.sender_user_id = $1
   AND r.reacted_user_id <> $1
   AND cm.id > $4
   AND NOT cm.deleted
-  AND (cm.id = $3 OR COALESCE(NULLIF(cm.reply_to_top_id, 0), NULLIF(cm.reply_to_msg_id, 0), 0) = $3)`, userID, channelID, topMsgID, availableMinID).Scan(&count)
+  AND `+pgChannelTopicMatch("cm", "$3"), userID, channelID, topMsgID, availableMinID).Scan(&count)
 	return count
 }
 
@@ -218,7 +218,7 @@ func channelUnreadReactionBaseWhere(userID int64, filter domain.ChannelUnreadRea
 	}
 	if filter.TopMsgID > 0 {
 		args = append(args, filter.TopMsgID)
-		where += fmt.Sprintf(" AND (cm.id = $%d OR COALESCE(NULLIF(cm.reply_to_top_id, 0), NULLIF(cm.reply_to_msg_id, 0), 0) = $%d)", len(args), len(args))
+		where += " AND " + pgChannelTopicMatch("cm", fmt.Sprintf("$%d", len(args)))
 	}
 	if filter.MaxID > 0 {
 		args = append(args, filter.MaxID)
@@ -269,7 +269,7 @@ target_messages AS (
       AND r.reacted_user_id <> $1
       AND cm.id > ms.available_min_id
       AND NOT cm.deleted
-      AND ($3 = 0 OR cm.id = $3 OR COALESCE(NULLIF(cm.reply_to_top_id, 0), NULLIF(cm.reply_to_msg_id, 0), 0) = $3)
+      AND ($3 = 0 OR `+pgChannelTopicMatch("cm", "$3")+`)
     ORDER BY r.message_id DESC
     LIMIT $4
 ),
@@ -294,7 +294,7 @@ remaining_scoped AS (
       AND r.reacted_user_id <> $1
       AND cm.id > ms.available_min_id
       AND NOT cm.deleted
-      AND ($3 = 0 OR cm.id = $3 OR COALESCE(NULLIF(cm.reply_to_top_id, 0), NULLIF(cm.reply_to_msg_id, 0), 0) = $3)
+      AND ($3 = 0 OR `+pgChannelTopicMatch("cm", "$3")+`)
 ),
 remaining_all AS (
     SELECT COUNT(DISTINCT r.message_id)::int AS count

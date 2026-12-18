@@ -415,28 +415,52 @@ func (s *Service) ResolveAuthKey(ctx context.Context, authKeyID [8]byte) ([8]byt
 
 // UserID returns the user the auth_key is currently bound to. found=false when not logged in or when two-step verification is incomplete.
 func (s *Service) UserID(ctx context.Context, authKeyID [8]byte) (int64, bool, error) {
+	userID, found, _, err := s.UserIDWithExpiry(ctx, authKeyID)
+	return userID, found, err
+}
+
+// UserIDWithExpiry is UserID that also reports the absolute expiry of the
+// business authorization. A zero expiresAt means the session has no configured
+// lifetime. The Router cache uses this deadline to stop trusting cached
+// identities after their TTL elapses.
+func (s *Service) UserIDWithExpiry(ctx context.Context, authKeyID [8]byte) (int64, bool, time.Time, error) {
 	if s == nil || s.auths == nil || s.users == nil {
-		return 0, false, nil
+		return 0, false, time.Time{}, nil
 	}
 	a, found, err := s.auths.ByAuthKey(ctx, authKeyID)
 	if err != nil || !found {
-		return 0, found, err
+		return 0, found, time.Time{}, err
 	}
 	if a.PasswordPending {
 		// Two-step verification incomplete: business authorization is treated as not logged in, and only auth.checkPassword may continue.
-		return 0, false, nil
+		return 0, false, time.Time{}, nil
 	}
+	now := time.Now()
+	defaultDays := s.authorizationDefaultTTLDays(ctx, a.UserID)
+	if a.ExpiredAt(now, defaultDays) {
+		_ = s.auths.Delete(ctx, authKeyID)
+		return 0, false, time.Time{}, nil
+	}
+	expiresAt := authorizationExpiry(a, defaultDays)
 	u, userFound, err := s.users.ByID(ctx, a.UserID)
 	if err != nil {
-		return 0, false, err
+		return 0, false, time.Time{}, err
 	}
 	if !userFound || systemUserLoginForbidden(u) {
 		// A stale row can exist only after an interrupted/legacy path. Fail closed
 		// before it reaches the Router auth cache and retire it opportunistically.
 		_ = s.auths.Delete(ctx, authKeyID)
-		return 0, false, nil
+		return 0, false, time.Time{}, nil
 	}
-	return a.UserID, true, nil
+	return a.UserID, true, expiresAt, nil
+}
+
+func authorizationExpiry(a domain.Authorization, accountDefault int) time.Time {
+	days := a.EffectiveTTLDays(accountDefault)
+	if days <= 0 || a.CreatedAt.IsZero() {
+		return time.Time{}
+	}
+	return a.CreatedAt.Add(time.Duration(days) * 24 * time.Hour)
 }
 
 // PendingPasswordUserID returns the user for an auth_key in the "awaiting two-step verification" state.
@@ -448,6 +472,10 @@ func (s *Service) PendingPasswordUserID(ctx context.Context, authKeyID [8]byte) 
 	a, found, err := s.auths.ByAuthKey(ctx, authKeyID)
 	if err != nil || !found || !a.PasswordPending {
 		return 0, false, err
+	}
+	if s.authorizationExpired(ctx, a) {
+		_ = s.auths.Delete(ctx, authKeyID)
+		return 0, false, nil
 	}
 	u, userFound, err := s.users.ByID(ctx, a.UserID)
 	if err != nil {
@@ -1575,11 +1603,74 @@ func (s *Service) UpdateAuthKeyClientInfo(ctx context.Context, authKeyID [8]byte
 	return nil
 }
 
+// authorizationDefaultTTLDays reads the account's default session TTL from the
+// PasswordStore when the configured store also persists account settings.
+func (s *Service) authorizationDefaultTTLDays(ctx context.Context, userID int64) int {
+	store, ok := s.passwords.(interface {
+		GetAccountSettings(context.Context, int64) (domain.AccountSettings, bool, error)
+	})
+	if !ok {
+		return 180
+	}
+	settings, found, err := store.GetAccountSettings(ctx, userID)
+	if err != nil || !found || settings.AuthorizationTTLDays <= 0 {
+		return 180
+	}
+	return settings.AuthorizationTTLDays
+}
+
+func (s *Service) authorizationExpired(ctx context.Context, a domain.Authorization) bool {
+	return a.ExpiredAt(time.Now(), s.authorizationDefaultTTLDays(ctx, a.UserID))
+}
+
+// ListAuthorizations returns the account's device authorizations.
 func (s *Service) ListAuthorizations(ctx context.Context, userID int64) ([]domain.Authorization, error) {
 	if s == nil || s.auths == nil || userID == 0 {
 		return nil, nil
 	}
-	return s.auths.ListByUser(ctx, userID)
+	items, err := s.auths.ListByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	defaultDays := s.authorizationDefaultTTLDays(ctx, userID)
+	out := make([]domain.Authorization, 0, len(items))
+	for _, a := range items {
+		if a.ExpiredAt(now, defaultDays) {
+			_ = s.auths.Delete(ctx, a.AuthKeyID)
+			continue
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+// UpdateAuthorizationSettings persists account.changeAuthorizationSettings for
+// one of the caller's authorizations.
+func (s *Service) UpdateAuthorizationSettings(ctx context.Context, userID, hash int64, update domain.AuthorizationSettingsUpdate) (domain.Authorization, bool, error) {
+	if s == nil || s.auths == nil || userID == 0 || hash == 0 {
+		return domain.Authorization{}, false, nil
+	}
+	store, ok := s.auths.(store.AuthorizationSettingsStore)
+	if !ok {
+		return domain.Authorization{}, false, nil
+	}
+	return store.UpdateAuthorizationSettings(ctx, userID, hash, update)
+}
+
+// SetAuthorizationTTL persists account.setAuthorizationTTL for the current session.
+func (s *Service) SetAuthorizationTTL(ctx context.Context, authKeyID [8]byte, days int) (domain.Authorization, bool, error) {
+	if s == nil || s.auths == nil || authKeyID == ([8]byte{}) {
+		return domain.Authorization{}, false, nil
+	}
+	store, ok := s.auths.(store.AuthorizationSettingsStore)
+	if !ok {
+		return domain.Authorization{}, false, nil
+	}
+	if days < 0 {
+		days = 0
+	}
+	return store.SetAuthorizationTTL(ctx, authKeyID, days)
 }
 
 func (s *Service) ResetAuthorization(ctx context.Context, userID, hash int64) (domain.Authorization, bool, error) {

@@ -645,6 +645,9 @@ func (h *stickersBotHookRecorder) RevokeBotSessions(context.Context, int64) erro
 func (h *stickersBotHookRecorder) PushBotCommandsChanged(context.Context, int64, []domain.BotCommand) {
 }
 
+func (h *stickersBotHookRecorder) PushBotScopedCommandsChanged(context.Context, int64, domain.BotCommandScope, []domain.BotCommand) {
+}
+
 func (h *stickersBotHookRecorder) PushStickerSetsChanged(_ context.Context, userID int64, kind domain.StickerSetKind) {
 	h.userID = userID
 	h.kind = kind

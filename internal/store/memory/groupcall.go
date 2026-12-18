@@ -486,6 +486,22 @@ func (s *GroupCallStore) SetGroupCallJoinMuted(_ context.Context, callID int64, 
 	return call, true, nil
 }
 
+func (s *GroupCallStore) SetGroupCallRecording(_ context.Context, callID int64, recordStartDate int, videoActive bool) (domain.GroupCall, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	call, ok := s.calls[callID]
+	if !ok {
+		return domain.GroupCall{}, false, domain.ErrGroupCallInvalid
+	}
+	if call.RecordStartDate == recordStartDate && call.RecordVideoActive == videoActive {
+		return call, false, nil
+	}
+	call.RecordStartDate = recordStartDate
+	call.RecordVideoActive = videoActive
+	s.calls[callID] = call
+	return call, true, nil
+}
+
 func (s *GroupCallStore) SetStartedMessageID(_ context.Context, callID int64, msgID int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

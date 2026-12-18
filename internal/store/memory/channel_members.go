@@ -185,6 +185,7 @@ func (s *ChannelStore) JoinChannel(_ context.Context, channelID, userID int64, d
 	}
 	s.members[channelID][userID] = member
 	s.channels[channelID] = channel
+	s.appendChannelMemberJoinLocked(channelID, userID, date, domain.ChannelMemberSourceSearch, 0, "")
 	s.appendChannelAdminLogLocked(domain.ChannelAdminLogEvent{
 		ChannelID: channelID,
 		UserID:    userID,
@@ -224,6 +225,7 @@ func (s *ChannelStore) LeaveChannel(_ context.Context, channelID, userID int64, 
 	if err != nil {
 		return domain.CreateChannelResult{}, err
 	}
+	wasActive := member.Status == domain.ChannelMemberActive
 	members := []domain.ChannelMember{}
 	adminsDelta := 0
 	if isChannelAdmin(member) {
@@ -252,10 +254,14 @@ func (s *ChannelStore) LeaveChannel(_ context.Context, channelID, userID int64, 
 		member.AdminRights = domain.ChannelAdminRights{}
 		member.Rank = ""
 	}
+	previous := member
 	member.Status = domain.ChannelMemberLeft
 	member.LeftAt = date
 	s.members[channelID][userID] = member
 	members = append([]domain.ChannelMember{member}, members...)
+	if wasActive {
+		s.appendChannelMemberExitLocked(channelID, userID, date, domain.ChannelMemberExitEventType(member.Status, previous.BannedRights))
+	}
 	s.clearChannelMentionsForUserLocked(channelID, userID)
 	s.appendChannelAdminLogLocked(domain.ChannelAdminLogEvent{
 		ChannelID: channelID,
@@ -305,6 +311,7 @@ func (s *ChannelStore) EditChannelAdmin(_ context.Context, req domain.EditChanne
 		return domain.EditChannelAdminResult{}, domain.ErrChannelAdminRequired
 	}
 	previous, ok := s.members[req.ChannelID][req.MemberID]
+	activated := !ok || previous.Status != domain.ChannelMemberActive
 	if !ok {
 		previous = domain.ChannelMember{
 			ChannelID:       req.ChannelID,
@@ -330,6 +337,9 @@ func (s *ChannelStore) EditChannelAdmin(_ context.Context, req domain.EditChanne
 			member.Rank = req.Rank
 		}
 		s.members[req.ChannelID][req.MemberID] = member
+		if activated {
+			s.appendChannelMemberJoinLocked(req.ChannelID, req.MemberID, req.Date, domain.ChannelMemberSourceAdminAdd, req.UserID, "")
+		}
 		s.appendChannelAdminLogLocked(domain.ChannelAdminLogEvent{
 			ChannelID:       req.ChannelID,
 			UserID:          req.UserID,
@@ -380,6 +390,9 @@ func (s *ChannelStore) EditChannelAdmin(_ context.Context, req domain.EditChanne
 		member.AvailableMinID = 0
 	}
 	s.members[req.ChannelID][req.MemberID] = member
+	if activated {
+		s.appendChannelMemberJoinLocked(req.ChannelID, req.MemberID, req.Date, domain.ChannelMemberSourceAdminAdd, req.UserID, "")
+	}
 	logType := domain.ChannelAdminLogParticipantPromote
 	if member.Role != domain.ChannelRoleAdmin {
 		logType = domain.ChannelAdminLogParticipantDemote
@@ -557,6 +570,7 @@ func (s *ChannelStore) EditChannelBanned(_ context.Context, req domain.EditChann
 	if previous.Role == domain.ChannelRoleCreator {
 		return domain.EditChannelBannedResult{}, domain.ErrChannelUserCreator
 	}
+	wasActive := previous.Status == domain.ChannelMemberActive
 	member := previous
 	member.Role = domain.ChannelRoleMember
 	member.BannedRights = req.BannedRights
@@ -584,6 +598,9 @@ func (s *ChannelStore) EditChannelBanned(_ context.Context, req domain.EditChann
 		member.JoinedAt = req.Date
 	}
 	s.members[req.ChannelID][req.Participant.ID] = member
+	if wasActive && member.Status != domain.ChannelMemberActive {
+		s.appendChannelMemberExitLocked(req.ChannelID, req.Participant.ID, req.Date, domain.ChannelMemberExitEventType(member.Status, member.BannedRights))
+	}
 	s.appendChannelAdminLogLocked(domain.ChannelAdminLogEvent{
 		ChannelID:       req.ChannelID,
 		UserID:          req.UserID,

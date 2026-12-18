@@ -78,6 +78,14 @@ func TestStarsLedgerPostgres(t *testing.T) {
 	if page.Balance != 750 {
 		t.Fatalf("page balance = %d, want 750", page.Balance)
 	}
+	byIDs, err := st.TransactionsByIDs(ctx, u.ID, []int64{page.Transactions[1].ID, page.Transactions[0].ID, 999999999})
+	if err != nil {
+		t.Fatalf("lookup transactions by ids: %v", err)
+	}
+	if len(byIDs) != 2 || byIDs[0].ID != page.Transactions[1].ID || byIDs[0].Amount != -300 ||
+		byIDs[1].ID != page.Transactions[0].ID || byIDs[1].Amount != 50 {
+		t.Fatalf("by-id transactions = %+v, want debit then credit in request order", byIDs)
+	}
 	page2, err := st.ListTransactions(ctx, u.ID, domain.StarsTransactionQuery{Offset: page.NextOffset, Limit: 2})
 	if err != nil {
 		t.Fatalf("list page2: %v", err)

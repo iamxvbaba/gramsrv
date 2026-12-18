@@ -139,6 +139,232 @@ func (s *Service) GetPhotos(ctx context.Context, ids []int64) ([]domain.Photo, e
 	return out, nil
 }
 
+type documentHashKey struct {
+	digest   [sha256.Size]byte
+	size     int64
+	mimeType string
+}
+
+func makeDocumentHashKey(digest []byte, size int64, mimeType string) (documentHashKey, bool) {
+	if len(digest) != sha256.Size || size <= 0 || strings.TrimSpace(mimeType) == "" {
+		return documentHashKey{}, false
+	}
+	var key documentHashKey
+	copy(key.digest[:], digest)
+	key.size = size
+	key.mimeType = mimeType
+	return key, true
+}
+
+const maxDocumentHashFallbackCandidates = 64
+
+func (s *Service) rememberDocumentHash(digest []byte, size int64, mimeType string, docID int64) {
+	key, ok := makeDocumentHashKey(digest, size, mimeType)
+	if !ok || docID == 0 {
+		return
+	}
+	s.documentHashMu.Lock()
+	if s.documentHashIndex == nil {
+		s.documentHashIndex = make(map[documentHashKey][]int64)
+	}
+	ids := s.documentHashIndex[key]
+	for _, existing := range ids {
+		if existing == docID {
+			s.documentHashMu.Unlock()
+			return
+		}
+	}
+	ids = append(ids, docID)
+	if len(ids) > maxDocumentHashFallbackCandidates {
+		ids = append([]int64(nil), ids[len(ids)-maxDocumentHashFallbackCandidates:]...)
+	}
+	s.documentHashIndex[key] = ids
+	s.documentHashMu.Unlock()
+}
+
+func (s *Service) forgetDocumentHashDocument(docID int64) {
+	if s == nil || docID == 0 {
+		return
+	}
+	s.documentHashMu.Lock()
+	defer s.documentHashMu.Unlock()
+	for key, ids := range s.documentHashIndex {
+		kept := ids[:0]
+		for _, id := range ids {
+			if id != docID {
+				kept = append(kept, id)
+			}
+		}
+		if len(kept) == 0 {
+			delete(s.documentHashIndex, key)
+		} else {
+			s.documentHashIndex[key] = kept
+		}
+	}
+}
+
+func (s *Service) pruneDocumentHashCandidate(key documentHashKey, docID int64) {
+	if s == nil {
+		return
+	}
+	s.documentHashMu.Lock()
+	defer s.documentHashMu.Unlock()
+	ids := s.documentHashIndex[key]
+	kept := ids[:0]
+	for _, id := range ids {
+		if id != docID {
+			kept = append(kept, id)
+		}
+	}
+	if len(kept) == 0 {
+		delete(s.documentHashIndex, key)
+	} else {
+		s.documentHashIndex[key] = kept
+	}
+}
+
+// documentByHashVisibleForStickerLookup limits messages.getDocumentByHash to
+// documents publicly exposed through an existing sticker/custom-emoji set.
+// Private uploaded media must not become downloadable just because its content
+// hash, size and MIME type were guessed.
+func (s *Service) documentByHashVisibleForStickerLookup(ctx context.Context, doc domain.Document) (bool, error) {
+	if !doc.IsStickerLike() {
+		return false, nil
+	}
+	setID, _, ok := doc.StickerSetRef()
+	if !ok || setID == 0 {
+		return false, nil
+	}
+	set, found, err := s.media.GetStickerSetByID(ctx, setID)
+	if err != nil || !found || set.Deleted {
+		return false, err
+	}
+	for _, id := range set.DocumentIDs {
+		if id == doc.ID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// GetDocumentByHash resolves a previously stored document by its content
+// SHA-256, size and MIME type (messages.getDocumentByHash). Production
+// PostgreSQL answers from its indexed blob table; backends without that
+// capability fall back to the documents materialized by this service. Only
+// documents belonging to a non-deleted sticker/custom-emoji set are returned.
+func (s *Service) GetDocumentByHash(ctx context.Context, digest []byte, size int64, mimeType string) (domain.Document, bool, error) {
+	if s == nil || s.media == nil {
+		return domain.Document{}, false, nil
+	}
+	key, valid := makeDocumentHashKey(digest, size, mimeType)
+	if !valid {
+		return domain.Document{}, false, nil
+	}
+	if lookup, ok := s.media.(interface {
+		GetDocumentByHash(context.Context, []byte, int64, string) (domain.Document, bool, error)
+	}); ok {
+		doc, found, err := lookup.GetDocumentByHash(ctx, digest, size, mimeType)
+		if err != nil || !found {
+			return doc, found, err
+		}
+		visible, err := s.documentByHashVisibleForStickerLookup(ctx, doc)
+		if err != nil {
+			return domain.Document{}, false, err
+		}
+		if !visible {
+			return domain.Document{}, false, nil
+		}
+		return doc, true, nil
+	}
+	s.documentHashMu.RLock()
+	candidates := append([]int64(nil), s.documentHashIndex[key]...)
+	s.documentHashMu.RUnlock()
+	for _, docID := range candidates {
+		doc, found, err := s.media.GetDocument(ctx, docID)
+		if err != nil {
+			return domain.Document{}, false, err
+		}
+		if !found {
+			s.pruneDocumentHashCandidate(key, docID)
+			continue
+		}
+		visible, err := s.documentByHashVisibleForStickerLookup(ctx, doc)
+		if err != nil {
+			return domain.Document{}, false, err
+		}
+		if !visible {
+			continue
+		}
+		return doc, true, nil
+	}
+	return domain.Document{}, false, nil
+}
+
+// mediaDocumentDiscarder is the optional MediaStore capability used to remove a
+// document whose owning RPC failed after materialization (for example a custom
+// wallpaper rejected by a concurrent cap/slug race).
+type mediaDocumentDiscarder interface {
+	DeleteUploadedDocument(ctx context.Context, ownerUserID, fileID, docID int64) ([]domain.FileBlob, error)
+}
+
+// DiscardUploadedDocument best-effort removes a freshly materialized uploaded
+// document, its blob index rows, upload receipt, and unreferenced blob objects.
+// Backends without the discard capability keep the old behavior (the periodic
+// storage orphan report/purge reclaims the leftovers).
+func (s *Service) DiscardUploadedDocument(ctx context.Context, file domain.UploadedFileRef, docID int64) error {
+	if s == nil || s.media == nil || docID <= 0 {
+		return nil
+	}
+	discarder, ok := s.media.(mediaDocumentDiscarder)
+	if !ok {
+		return nil
+	}
+	blobs, err := discarder.DeleteUploadedDocument(ctx, file.OwnerUserID, file.FileID, docID)
+	if err != nil {
+		return err
+	}
+	s.forgetDocumentHashDocument(docID)
+	maintenance, ok := s.blobs.(BlobMaintenanceBackend)
+	if !ok || len(blobs) == 0 {
+		return nil
+	}
+	checker, ok := s.media.(blobReferenceChecker)
+	if !ok {
+		return nil
+	}
+	currentBackend := domain.MediaBackend(s.blobs.Name())
+	seen := make(map[string]struct{}, len(blobs))
+	for _, blob := range blobs {
+		if blob.ObjectKey == "" || !validBlobObjectKey(blob.ObjectKey) || blob.Backend != currentBackend {
+			continue
+		}
+		key := string(blob.Backend) + ":" + blob.ObjectKey
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		refs, err := checker.CountFileBlobReferences(ctx, blob.Backend, blob.ObjectKey)
+		if err != nil || refs > 0 {
+			continue
+		}
+		// Match the orphan purge freshness floor: blobs.Put writes bytes before
+		// PutFileBlob inserts the reference, so an in-flight identical upload can
+		// share this content-addressed object and must not have it deleted.
+		_, modTime, statErr := maintenance.StatObject(ctx, blob.ObjectKey)
+		if statErr != nil {
+			continue
+		}
+		if blobObjectFresh(s.blobs, blob.ObjectKey, modTime) {
+			continue
+		}
+		if err := maintenance.DeleteObject(ctx, blob.ObjectKey); err != nil && s.log != nil {
+			s.log.Debug("discard uploaded document blob failed",
+				zap.String("object_key", blob.ObjectKey), zap.Error(err))
+		}
+	}
+	return nil
+}
+
 // GetDocument returns the stored document by id (sticker / file).
 func (s *Service) GetDocument(ctx context.Context, id int64) (domain.Document, bool, error) {
 	return s.media.GetDocument(ctx, id)
@@ -307,26 +533,35 @@ func validateAvatarMarkupSize(size domain.PhotoSize) error {
 
 // CreateDocumentFromUpload assembles the uploaded file into a Document (file/video/audio/gif/sticker message), writing blob + documents.
 func (s *Service) CreateDocumentFromUpload(ctx context.Context, file domain.UploadedFileRef, spec domain.DocumentSpec) (domain.Document, error) {
+	doc, _, err := s.CreateDocumentFromUploadFresh(ctx, file, spec)
+	return doc, err
+}
+
+// CreateDocumentFromUploadFresh is CreateDocumentFromUpload with a freshness
+// signal: fresh is true only when this call materialized the returned document.
+// A replayed upload receipt or a concurrent receipt winner returns the existing
+// document with fresh=false so callers never roll back a shared document.
+func (s *Service) CreateDocumentFromUploadFresh(ctx context.Context, file domain.UploadedFileRef, spec domain.DocumentSpec) (domain.Document, bool, error) {
 	intentHash, err := uploadedMediaIntentHash(domain.UploadedMediaDocument, file, &spec)
 	if err != nil {
-		return domain.Document{}, err
+		return domain.Document{}, false, err
 	}
 	if doc, found, err := s.replayUploadedDocument(ctx, file, intentHash); err != nil || found {
-		return doc, err
+		return doc, false, err
 	}
 	if err := s.enforceUploadPartsPolicy(ctx, file.OwnerUserID, file.FileID, file.Parts, spec.MimeType); err != nil {
-		return domain.Document{}, err
+		return domain.Document{}, false, err
 	}
 	body, err := s.assembleUploadBlob(ctx, file.OwnerUserID, file.FileID, file.Parts)
 	if err != nil {
-		return domain.Document{}, err
+		return domain.Document{}, false, err
 	}
 	if body.Size == 0 {
-		return domain.Document{}, domain.ErrDocumentInvalid
+		return domain.Document{}, false, domain.ErrDocumentInvalid
 	}
 	body, spec, err = s.normalizeUploadedGIF(ctx, body, spec)
 	if err != nil {
-		return domain.Document{}, err
+		return domain.Document{}, false, err
 	}
 	// faststart: if an MP4 video has moov at the end, move it to the file head to support streaming
 	// playback. Ordinary Telegram clients do this before upload; DrKLO sends story videos without
@@ -344,7 +579,7 @@ func (s *Service) CreateDocumentFromUpload(ctx context.Context, file domain.Uplo
 		SHA256:      body.SHA256,
 		MimeType:    spec.MimeType,
 	}); err != nil {
-		return domain.Document{}, err
+		return domain.Document{}, false, err
 	}
 	doc := domain.Document{
 		ID:            docID,
@@ -372,27 +607,34 @@ func (s *Service) CreateDocumentFromUpload(ctx context.Context, file domain.Uplo
 		}
 	}
 	if err := s.media.PutDocument(ctx, doc); err != nil {
-		return domain.Document{}, err
+		return domain.Document{}, false, err
 	}
 	receipt, err := s.commitUploadedMediaReceipt(ctx, file, domain.UploadedMediaDocument, intentHash, doc.ID)
 	if err != nil {
-		return domain.Document{}, err
+		return domain.Document{}, false, err
 	}
+	fresh := true
 	if receipt.MediaID != doc.ID {
 		winner, found, err := s.media.GetDocument(ctx, receipt.MediaID)
 		if err != nil {
-			return domain.Document{}, err
+			return domain.Document{}, false, err
 		}
 		if !found {
-			return domain.Document{}, fmt.Errorf("concurrent upload receipt references missing document %d", receipt.MediaID)
+			return domain.Document{}, false, fmt.Errorf("concurrent upload receipt references missing document %d", receipt.MediaID)
 		}
 		doc = winner
+		fresh = false
+	}
+	if _, nativeLookup := s.media.(interface {
+		GetDocumentByHash(context.Context, []byte, int64, string) (domain.Document, bool, error)
+	}); !nativeLookup {
+		s.rememberDocumentHash(body.SHA256, body.Size, spec.MimeType, doc.ID)
 	}
 	s.cleanupMaterializedUpload(ctx, file, "document materialized")
 	if spec.Thumb != nil && thumbMaterialized {
 		s.cleanupMaterializedUpload(ctx, *spec.Thumb, "document thumbnail materialized")
 	}
-	return doc, nil
+	return doc, fresh, nil
 }
 
 func (s *Service) normalizeUploadedGIF(ctx context.Context, body assembledUploadBlob, spec domain.DocumentSpec) (assembledUploadBlob, domain.DocumentSpec, error) {

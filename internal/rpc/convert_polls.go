@@ -45,11 +45,6 @@ func (r *Router) domainPollFromInputMedia(ctx context.Context, in *tg.InputMedia
 		// subscribers-only / country restriction are new commercial capabilities with no business model here yet.
 		return nil, zero, mediaInvalidErr()
 	}
-	// open_answers (open answers, allowing others to add options) is checked by
-	// default in the TDesktop creation panel (kDefaultPollCreateFlags) and cannot be
-	// rejected; the addPollAnswer/deletePollAnswer it depends on are not wired up, so
-	// it is silently stripped and not echoed back -- the client renders no "add
-	// answer" entry point, which is self-consistent (matrix todo).
 	question := poll.Question.Text
 	if strings.TrimSpace(question) == "" {
 		return nil, zero, mediaEmptyErr()
@@ -73,6 +68,7 @@ func (r *Router) domainPollFromInputMedia(ctx context.Context, in *tg.InputMedia
 		PublicVoters:          poll.PublicVoters,
 		MultipleChoice:        poll.MultipleChoice,
 		Quiz:                  poll.Quiz,
+		OpenAnswers:           poll.OpenAnswers,
 		RevotingDisabled:      poll.RevotingDisabled,
 		ShuffleAnswers:        poll.ShuffleAnswers,
 		HideResultsUntilClose: poll.HideResultsUntilClose,
@@ -83,6 +79,7 @@ func (r *Router) domainPollFromInputMedia(ctx context.Context, in *tg.InputMedia
 		PublicVoters:          poll.PublicVoters,
 		MultipleChoice:        poll.MultipleChoice,
 		Quiz:                  poll.Quiz,
+		OpenAnswers:           poll.OpenAnswers,
 		RevotingDisabled:      poll.RevotingDisabled,
 		HideResultsUntilClose: poll.HideResultsUntilClose,
 	}
@@ -159,8 +156,12 @@ func (r *Router) domainPollFromInputMedia(ctx context.Context, in *tg.InputMedia
 			return nil, zero, pollOptionInvalidErr()
 		}
 	}
-	for _, answer := range snapshot.Answers {
+	for i, answer := range snapshot.Answers {
+		answer.AddedByUserID = creatorUserID
+		answer.Date = now
+		snapshot.Answers[i] = answer
 		def.Options = append(def.Options, answer.Option)
+		def.Answers = append(def.Answers, domain.CloneMessagePollAnswer(answer))
 	}
 	// quiz secrets: correct_answers (an answer index in Layer 224+) must be exactly 1
 	// and point at a valid option; solution is only allowed for quiz.
@@ -193,9 +194,15 @@ func (r *Router) domainPollFromInputMedia(ctx context.Context, in *tg.InputMedia
 	} else if hasCorrect || hasSolution {
 		return nil, zero, mediaInvalidErr()
 	}
-	if _, ok := in.GetSolutionMedia(); ok {
-		// The quiz explanation image depends on extending the polls authoritative table (the secret side) and is not wired up yet (matrix todo).
-		return nil, zero, mediaInvalidErr()
+	if input, ok := in.GetSolutionMedia(); ok && input != nil {
+		if !poll.Quiz {
+			return nil, zero, mediaInvalidErr()
+		}
+		media, err := r.resolvePollAuxMedia(ctx, creatorUserID, input)
+		if err != nil {
+			return nil, zero, err
+		}
+		def.SolutionMedia = media
 	}
 	if input, ok := in.GetAttachedMedia(); ok && input != nil {
 		// Poll question image (messageMediaPoll.attached_media), persisted with the snapshot.
@@ -237,6 +244,7 @@ func tgPoll(p domain.MessagePoll) tg.Poll {
 		PublicVoters:          p.PublicVoters,
 		MultipleChoice:        p.MultipleChoice,
 		Quiz:                  p.Quiz,
+		OpenAnswers:           p.OpenAnswers,
 		RevotingDisabled:      p.RevotingDisabled,
 		ShuffleAnswers:        p.ShuffleAnswers,
 		HideResultsUntilClose: p.HideResultsUntilClose,
@@ -250,6 +258,12 @@ func tgPoll(p domain.MessagePoll) tg.Poll {
 		}
 		if answer.Media != nil {
 			item.SetMedia(tgMessageMedia(answer.Media))
+		}
+		if answer.AddedByUserID > 0 {
+			item.SetAddedBy(&tg.PeerUser{UserID: answer.AddedByUserID})
+		}
+		if answer.Date > 0 {
+			item.SetDate(answer.Date)
 		}
 		out.Answers = append(out.Answers, item)
 	}
@@ -288,6 +302,11 @@ func tgPollResults(p domain.MessagePoll) tg.PollResults {
 	if results.Solution != "" {
 		out.SetSolution(results.Solution)
 		out.SetSolutionEntities(tgMessageEntities(results.SolutionEntities))
+	}
+	if results.SolutionMedia != nil {
+		if media := tgMessageMedia(results.SolutionMedia); media != nil {
+			out.SetSolutionMedia(media)
+		}
 	}
 	return out
 }

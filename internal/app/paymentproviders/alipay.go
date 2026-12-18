@@ -174,6 +174,10 @@ func (p *Alipay) Create(ctx context.Context, req ChargeRequest) (Charge, error) 
 	return Charge{ProviderPaymentID: firstNonEmpty(parsed.OutTradeNo, req.OrderID), QRPayload: parsed.QRCode}, nil
 }
 
+// CallbackAckBody is Alipay's required asynchronous-notification
+// acknowledgement; any other 200 body is treated as undelivered and retried.
+func (p *Alipay) CallbackAckBody() string { return "success" }
+
 func (p *Alipay) VerifyCallback(header http.Header, body []byte) (Callback, error) {
 	_ = header
 	values, err := url.ParseQuery(string(body))

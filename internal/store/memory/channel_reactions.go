@@ -804,7 +804,7 @@ func (s *ChannelStore) ListChannelUnreadReactions(_ context.Context, viewerUserI
 		if !ok || msg.Deleted || msg.ID <= member.AvailableMinID {
 			continue
 		}
-		if filter.TopMsgID > 0 && msg.ID != filter.TopMsgID && channelMentionTopID(msg) != filter.TopMsgID {
+		if !channelMessageMatchesTopic(msg, filter.TopMsgID) {
 			continue
 		}
 		if filter.MaxID > 0 && msg.ID >= filter.MaxID {
@@ -855,7 +855,7 @@ func (s *ChannelStore) ReadChannelReactions(_ context.Context, req domain.ReadCh
 		if !ok || msg.Deleted {
 			continue
 		}
-		if req.TopMsgID > 0 && msg.ID != req.TopMsgID && channelMentionTopID(msg) != req.TopMsgID {
+		if !channelMessageMatchesTopic(msg, req.TopMsgID) {
 			continue
 		}
 		if channelMessageHasUnreadReactionForUser(byUser, req.UserID) {
@@ -906,7 +906,7 @@ func (s *ChannelStore) countChannelUnreadReactionsLocked(userID, channelID int64
 		if !ok || msg.Deleted || msg.ID <= availableMinID {
 			continue
 		}
-		if topMsgID > 0 && msg.ID != topMsgID && channelMentionTopID(msg) != topMsgID {
+		if !channelMessageMatchesTopic(msg, topMsgID) {
 			continue
 		}
 		if channelMessageHasUnreadReactionForUser(byUser, userID) {

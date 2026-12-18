@@ -114,8 +114,14 @@ wired up):
    Sepolia and everything else) it flips to `confirmed`.
 4. Confirmed deposits are priced and credited to Stars in the same pass.
 
-A deposit is uniquely identified by `(chain_key, tx_hash, log_index)`
-(`log_index = -1` for a native transfer, which has no log). Re-scanning a
+A deposit is uniquely identified by
+`(chain_key, tx_hash, token_symbol, log_index)`. For ERC-20 transfers
+`log_index` is the transaction-local ordinal among that token contract's
+`Transfer` logs (stable across a shallow reorg when preceding logs change);
+the same ordinal can occur for two different tokens in one transaction, so
+`token_symbol` is part of the key. Native transfers have `log_index = -1`
+and an empty `token_symbol`. Legacy rows that stored a block-wide log index
+are still recognized by verification as a fallback. Re-scanning a
 block range that was already covered is a safe no-op: `RecordDonationDeposit`
 is `ON CONFLICT DO NOTHING`, and `CreditDonationDeposit` only fires from a
 `WHERE status = 'confirmed'` guard, so nothing can ever be credited twice --
@@ -172,8 +178,19 @@ required), the same pattern as Premium plan edits.
 - **Manual, operator-triggered sweep** of accumulated funds out of
   per-user deposit addresses into a treasury address. `Wallet.PrivateKeyHex`
   exists for this; nothing calls it yet.
-- **Reorg handling.** A deposit currently only moves forward
-  (`pending → confirmed → credited`); there is no `orphaned` transition yet
-  if a block gets reorganized out before reaching depth. Ganache/Sepolia
-  testing at low confirmation counts makes this more likely to matter in
-  practice than it will once mainnet chains (12+ confirmations) are enabled.
+
+Reorg/orphan handling is implemented: pending and confirmed non-canonical
+transfers transition to `orphaned` and are never credited. If the same
+transaction/log is later detected again as canonical, `RecordDonationDeposit`
+revives the orphaned row to `pending` so the normal confirmation/verification
+path can credit it. Verification checks the canonical receipt height rather
+than requiring the original block number, and a shallow reorg that re-includes
+the transaction at a different height updates the stored block number and
+confirmation count instead of orphaning a valid transfer. A transient receipt or
+transaction lookup miss is retried; a deposit whose transaction stays missing
+(`ethereum.NotFound`, e.g. a dropped/replaced transaction) is orphaned after a
+24-hour grace window from `detected_at`. A removed/unconfigured donation token
+row, a changed token contract address for the same symbol (recognized from the
+matching transfer log under another contract), or a missing per-user deposit
+address assignment is treated as operator configuration drift and defers the
+deposit without orphaning it or blocking other deposits on the chain.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,7 +14,10 @@ import (
 	"telesrv/internal/store/postgres/sqlcgen"
 )
 
-var _ store.PrivacyStore = (*PrivacyStore)(nil)
+var (
+	_ store.PrivacyStore             = (*PrivacyStore)(nil)
+	_ store.NoPaidMessagesTokenStore = (*PrivacyStore)(nil)
+)
 
 // PrivacyStore persists account privacy rules in PostgreSQL.
 type PrivacyStore struct {
@@ -67,6 +71,60 @@ ON CONFLICT (owner_user_id, privacy_key) DO UPDATE SET
 	return nil
 }
 
+func (s *PrivacyStore) MutatePrivacyRules(
+	ctx context.Context,
+	ownerUserID int64,
+	key domain.PrivacyKey,
+	mutate func(domain.PrivacyRules) (domain.PrivacyRules, bool, error),
+) (domain.PrivacyRules, bool, error) {
+	var (
+		out     domain.PrivacyRules
+		changed bool
+	)
+	err := withTx(ctx, s.db, "mutate privacy rules", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+			"privacy-rules:"+strconv.FormatInt(ownerUserID, 10)+":"+string(key)); err != nil {
+			return fmt.Errorf("lock privacy rules: %w", err)
+		}
+		current := domain.PrivacyRules{OwnerUserID: ownerUserID, Key: key}
+		row := tx.QueryRow(ctx, `
+SELECT rules::text
+FROM account_privacy_rules
+WHERE owner_user_id = $1
+  AND privacy_key = $2`, ownerUserID, string(key))
+		var raw string
+		if err := row.Scan(&raw); err != nil {
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("load privacy rules for mutation: %w", err)
+			}
+		} else {
+			decoded, err := decodePrivacyRulesJSON(raw)
+			if err != nil {
+				return err
+			}
+			current.Rules = decoded
+		}
+		next, didChange, err := mutate(current)
+		if err != nil {
+			return err
+		}
+		next.OwnerUserID = ownerUserID
+		next.Key = key
+		if didChange {
+			if err := setPrivacyRules(ctx, tx, next); err != nil {
+				return err
+			}
+		}
+		out = next
+		changed = didChange
+		return nil
+	})
+	if err != nil {
+		return domain.PrivacyRules{}, false, err
+	}
+	return out, changed, nil
+}
+
 func (s *PrivacyStore) ListPrivacyRules(ctx context.Context, ownerUserIDs []int64, keys []domain.PrivacyKey) ([]domain.PrivacyRules, error) {
 	if len(ownerUserIDs) == 0 || len(keys) == 0 {
 		return nil, nil
@@ -103,6 +161,81 @@ WHERE owner_user_id = ANY($1::bigint[])
 		return nil, err
 	}
 	return out, nil
+}
+
+func (s *PrivacyStore) SaveNoPaidMessagesToken(ctx context.Context, token domain.NoPaidMessagesToken, revokeExisting bool) error {
+	if token.OwnerUserID == 0 {
+		return domain.ErrNoPaidMessagesTokenInvalid
+	}
+	return withTx(ctx, s.db, "save no paid messages token", func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+			"no-paid-messages-tokens:"+strconv.FormatInt(token.OwnerUserID, 10)); err != nil {
+			return fmt.Errorf("lock no paid messages tokens: %w", err)
+		}
+		if revokeExisting {
+			if _, err := tx.Exec(ctx, `
+UPDATE no_paid_messages_tokens
+SET revoked = true
+WHERE owner_user_id = $1 AND NOT revoked`, token.OwnerUserID); err != nil {
+				return fmt.Errorf("revoke no paid messages tokens: %w", err)
+			}
+		}
+		if _, err := tx.Exec(ctx, `
+INSERT INTO no_paid_messages_tokens (
+    owner_user_id, token_hash, expires, temporary, revoked, created_at
+)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (owner_user_id, token_hash) DO UPDATE SET
+    expires = EXCLUDED.expires,
+    temporary = EXCLUDED.temporary,
+    revoked = EXCLUDED.revoked,
+    created_at = EXCLUDED.created_at`,
+			token.OwnerUserID, token.TokenHash[:], token.Expires, token.Temporary, token.Revoked, token.CreatedAt); err != nil {
+			return fmt.Errorf("save no paid messages token: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+DELETE FROM no_paid_messages_tokens
+WHERE owner_user_id = $1
+  AND token_hash IN (
+    SELECT token_hash FROM no_paid_messages_tokens
+    WHERE owner_user_id = $1
+    ORDER BY created_at DESC, token_hash DESC
+    OFFSET $2
+  )`, token.OwnerUserID, domain.MaxNoPaidMessagesTokensPerOwner); err != nil {
+			return fmt.Errorf("prune no paid messages tokens: %w", err)
+		}
+		return nil
+	})
+}
+
+func (s *PrivacyStore) GetNoPaidMessagesToken(ctx context.Context, ownerUserID int64, tokenHash [32]byte) (domain.NoPaidMessagesToken, bool, error) {
+	row := s.db.QueryRow(ctx, `
+SELECT owner_user_id, token_hash, expires, temporary, revoked, created_at
+FROM no_paid_messages_tokens
+WHERE owner_user_id = $1 AND token_hash = $2`, ownerUserID, tokenHash[:])
+	var token domain.NoPaidMessagesToken
+	var rawHash []byte
+	if err := row.Scan(&token.OwnerUserID, &rawHash, &token.Expires, &token.Temporary, &token.Revoked, &token.CreatedAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.NoPaidMessagesToken{}, false, nil
+		}
+		return domain.NoPaidMessagesToken{}, false, fmt.Errorf("get no paid messages token: %w", err)
+	}
+	if len(rawHash) != len(token.TokenHash) {
+		return domain.NoPaidMessagesToken{}, false, fmt.Errorf("get no paid messages token: invalid hash length %d", len(rawHash))
+	}
+	copy(token.TokenHash[:], rawHash)
+	return token, true, nil
+}
+
+func (s *PrivacyStore) RevokeNoPaidMessagesTokens(ctx context.Context, ownerUserID int64) error {
+	if _, err := s.db.Exec(ctx, `
+UPDATE no_paid_messages_tokens
+SET revoked = true
+WHERE owner_user_id = $1 AND NOT revoked`, ownerUserID); err != nil {
+		return fmt.Errorf("revoke no paid messages tokens: %w", err)
+	}
+	return nil
 }
 
 func privacyKeyStrings(keys []domain.PrivacyKey) []string {

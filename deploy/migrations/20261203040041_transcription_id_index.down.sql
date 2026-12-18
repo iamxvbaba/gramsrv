@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS public.message_transcriptions_done_transcription_id_idx;

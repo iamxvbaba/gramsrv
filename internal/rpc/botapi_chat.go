@@ -144,6 +144,48 @@ func (r *Router) BotAPIGetChatMemberCount(ctx context.Context, botID, chatID int
 	return view.Channel.ParticipantsCount, nil
 }
 
+func (r *Router) BotAPIGetUserProfilePhotos(ctx context.Context, botID, userID int64, offset, limit int) ([]domain.Photo, int, error) {
+	if r == nil || r.deps.Users == nil || r.deps.Files == nil || botID == 0 || userID <= 0 {
+		return nil, 0, errors.New("USER_ID_INVALID")
+	}
+	target, found, err := r.deps.Users.ByID(ctx, botID, userID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !found || target.ID == 0 {
+		return nil, 0, errors.New("USER_ID_INVALID")
+	}
+	if offset < 0 {
+		return nil, 0, errors.New("OFFSET_INVALID")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	if target.Deleted {
+		return []domain.Photo{}, 0, nil
+	}
+	if target.ID != botID {
+		if r.deps.Privacy == nil {
+			// Fail closed when privacy evaluation is not wired, mirroring
+			// photos.getUserPhotos: a bot must not bypass hidden profile photos
+			// because the dependency is missing.
+			return []domain.Photo{}, 0, nil
+		}
+		allowed, err := r.deps.Privacy.CanSee(ctx, target.ID, botID, domain.PrivacyKeyProfilePhoto)
+		if err != nil {
+			return nil, 0, err
+		}
+		if !allowed {
+			return []domain.Photo{}, 0, nil
+		}
+	}
+	photos, total, err := r.deps.Files.GetProfilePhotos(ctx, domain.PeerTypeUser, userID, offset, limit, 0)
+	if err != nil {
+		return nil, 0, err
+	}
+	return photos, total, nil
+}
+
 func (r *Router) BotAPIGetUserChatBoosts(ctx context.Context, botID, chatID, userID int64) (domain.PremiumBoostList, error) {
 	channelID, ok := botAPIRequireChannelPeer(chatID)
 	if r == nil || r.deps.Channels == nil || botID == 0 || !ok || userID <= 0 {

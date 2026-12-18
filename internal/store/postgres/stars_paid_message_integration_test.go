@@ -93,6 +93,10 @@ func TestPaidMessageStarsChargedInSendTx(t *testing.T) {
 	if ledger[sender.ID] != -price || ledger[recipient.ID] != credit {
 		t.Fatalf("ledger sender=%d recipient=%d, want %d/%d", ledger[sender.ID], ledger[recipient.ID], -price, credit)
 	}
+	revenue, err := NewStarsStore(pool).PaidMessagesRevenue(ctx, recipient.ID, sender.ID)
+	if err != nil || revenue != credit {
+		t.Fatalf("paid message revenue = %d err=%v, want %d", revenue, err, credit)
+	}
 	if sent.PaidStars == nil {
 		t.Fatalf("paid send result must carry the charge, got nil")
 	}

@@ -133,6 +133,8 @@ type channelFullProjection struct {
 	defaultSendAsChannelID int64
 	accessHash             int64
 	canChangeInfo          bool
+	viewerIsAdmin          bool
+	viewerActive           bool
 	full                   tg.ChannelFull
 	chats                  []tg.ChatClass
 	userIDs                []int64
@@ -190,6 +192,8 @@ func cloneChannelFullProjection(in channelFullProjection) channelFullProjection 
 		defaultSendAsChannelID: in.defaultSendAsChannelID,
 		accessHash:             in.accessHash,
 		canChangeInfo:          in.canChangeInfo,
+		viewerIsAdmin:          in.viewerIsAdmin,
+		viewerActive:           in.viewerActive,
 		full:                   cloneChannelFull(in.full),
 		chats:                  cloneChatClasses(in.chats),
 		userIDs:                cloneInt64s(in.userIDs),

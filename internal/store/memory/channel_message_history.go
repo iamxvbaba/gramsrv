@@ -8,6 +8,34 @@ import (
 	"telesrv/internal/domain"
 )
 
+func channelMessageIsChatPhoto(msg domain.ChannelMessage) bool {
+	if msg.Action == nil {
+		return false
+	}
+	return msg.Action.Type == domain.ChannelActionChatEditPhoto || msg.Action.Type == domain.ChannelActionChatDeletePhoto
+}
+
+// channelMessageMatchesTopic reports whether msg belongs to the forum topic
+// rooted at topMsgID. Topic 1 is the General topic, whose messages carry no
+// topic placement unless they are replies to another message.
+func channelMessageMatchesTopic(msg domain.ChannelMessage, topMsgID int) bool {
+	if topMsgID <= 0 {
+		return true
+	}
+	if msg.ID == topMsgID {
+		return true
+	}
+	if topMsgID == 1 {
+		// The General topic holds messages without an explicit topic placement.
+		// A non-zero reply_to_msg_id does not move a reply out of General.
+		if msg.ReplyTo == nil || msg.ReplyTo.TopMessageID == 0 || msg.ReplyTo.TopMessageID == 1 {
+			return true
+		}
+		return false
+	}
+	return channelMentionTopID(msg) == topMsgID
+}
+
 func (s *ChannelStore) ListChannelHistory(_ context.Context, viewerUserID int64, filter domain.ChannelHistoryFilter) (domain.ChannelHistory, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -26,7 +54,8 @@ func (s *ChannelStore) ListChannelHistory(_ context.Context, viewerUserID int64,
 	matched := make([]domain.ChannelMessage, 0, len(items))
 	monoforumUserView := channel.Monoforum && !member.CanManageDirectMessages()
 	anchorID := 0
-	if filter.IncludeHistoryClearAnchor &&
+	if filter.TopMsgID <= 0 &&
+		filter.IncludeHistoryClearAnchor &&
 		member.HistoryClearAnchorID > 0 &&
 		member.HistoryClearAnchorID == member.AvailableMinID {
 		anchorID = member.HistoryClearAnchorID
@@ -57,10 +86,16 @@ func (s *ChannelStore) ListChannelHistory(_ context.Context, viewerUserID int64,
 			)
 			anchorSeen = true
 		}
+		if filter.TopMsgID > 0 && !channelMessageMatchesTopic(msg, filter.TopMsgID) {
+			continue
+		}
 		if filter.PinnedOnly && !msg.Pinned {
 			continue
 		}
 		if filter.MusicOnly && !msg.Media.IsMusic() {
+			continue
+		}
+		if filter.ChatPhotosOnly && !channelMessageIsChatPhoto(msg) {
 			continue
 		}
 		if query != "" && !strings.Contains(strings.ToLower(msg.Body), query) {
@@ -96,6 +131,8 @@ func (s *ChannelStore) ListChannelHistory(_ context.Context, viewerUserID int64,
 			(filter.MinID <= 0 || msg.ID > filter.MinID) &&
 			!filter.PinnedOnly &&
 			!filter.MusicOnly &&
+			!filter.ChatPhotosOnly &&
+			filter.TopMsgID == 0 &&
 			query == "" &&
 			filter.SenderUserID == 0 {
 			matched = append(matched, msg)
@@ -226,11 +263,22 @@ func (s *ChannelStore) ListChannelHistory(_ context.Context, viewerUserID int64,
 
 func (s *ChannelStore) SearchJoinedMessages(_ context.Context, viewerUserID int64, req domain.ChannelGlobalSearchRequest) (domain.ChannelHistory, error) {
 	query := strings.ToLower(strings.TrimSpace(req.Query))
-	if viewerUserID == 0 || (query == "" && !req.MusicOnly) {
+	if viewerUserID == 0 || (query == "" && !req.MusicOnly && len(req.MediaCategories) == 0) {
 		return domain.ChannelHistory{}, domain.ErrChannelInvalid
 	}
-	if req.Limit <= 0 || req.Limit > domain.MaxChannelGlobalSearchLimit {
-		req.Limit = domain.MaxChannelGlobalSearchLimit
+	limitCap := domain.MaxChannelGlobalSearchLimit
+	if req.SenderUserID > 0 {
+		limitCap = domain.MaxSearchSentMediaLimit
+	}
+	if req.Limit <= 0 {
+		req.Limit = limitCap
+	}
+	if req.Limit > limitCap {
+		req.Limit = limitCap
+	}
+	var mediaCategories map[domain.MediaCategory]bool
+	if len(req.MediaCategories) > 0 {
+		mediaCategories = mediaCategorySet(req.MediaCategories)
 	}
 	type hit struct {
 		channel domain.Channel
@@ -275,7 +323,10 @@ func (s *ChannelStore) SearchJoinedMessages(_ context.Context, viewerUserID int6
 			if msg.Deleted {
 				continue
 			}
-			if query == "" && !req.MusicOnly || query != "" && strings.TrimSpace(msg.Body) == "" {
+			if req.SenderUserID != 0 && msg.SenderUserID != req.SenderUserID {
+				continue
+			}
+			if query == "" && !req.MusicOnly && len(mediaCategories) == 0 || query != "" && strings.TrimSpace(msg.Body) == "" {
 				continue
 			}
 			if joined && member.AvailableMinID > 0 && msg.ID <= member.AvailableMinID {
@@ -291,6 +342,9 @@ func (s *ChannelStore) SearchJoinedMessages(_ context.Context, viewerUserID int6
 				continue
 			}
 			if req.MusicOnly && !msg.Media.IsMusic() {
+				continue
+			}
+			if len(mediaCategories) > 0 && !mediaCategoryMatches(msg.Media, msg.Entities, mediaCategories) {
 				continue
 			}
 			if query != "" && !strings.Contains(strings.ToLower(msg.Body), query) {

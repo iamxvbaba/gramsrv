@@ -223,6 +223,14 @@ SET personal_channel_id = sqlc.arg(personal_channel_id)::bigint,
 WHERE id = sqlc.arg(id)::bigint AND deleted_at IS NULL
 RETURNING *;
 
+-- name: UpdateUserLanguage :exec
+UPDATE users
+SET language_code = sqlc.arg(language_code)::text,
+    updated_at = now()
+WHERE id = sqlc.arg(id)::bigint
+  AND deleted_at IS NULL
+  AND language_code <> sqlc.arg(language_code)::text;
+
 -- name: UpdateUserColor :one
 UPDATE users
 SET color_set = sqlc.arg(color_set)::boolean,

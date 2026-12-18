@@ -45,6 +45,7 @@ type GroupCallStore interface {
 	// SetGroupCallTitle / SetGroupCallJoinMuted only touch the call row, not the participant version.
 	SetGroupCallTitle(ctx context.Context, callID int64, title string) (domain.GroupCall, bool, error)
 	SetGroupCallJoinMuted(ctx context.Context, callID int64, joinMuted bool) (domain.GroupCall, bool, error)
+	SetGroupCallRecording(ctx context.Context, callID int64, recordStartDate int, videoActive bool) (domain.GroupCall, bool, error)
 	SetStartedMessageID(ctx context.Context, callID int64, msgID int) error
 	// SweepStaleParticipants clears active participants whose keepalive watermark is older
 	// than checkOlderThan (each removed participant increments version). Note the caller must

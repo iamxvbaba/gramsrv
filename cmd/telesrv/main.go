@@ -1070,6 +1070,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 	moderationReportStore := postgres.NewModerationReportStore(pool)
 	authDeliveryReportStore := postgres.NewAuthDeliveryReportStore(pool)
 	clientTelemetryStore := postgres.NewClientTelemetryStore(pool)
+	statsGraphCacheStore := postgres.NewStatsGraphCacheStore(pool)
 	boxIDAllocator := redisstore.NewBoxIDAllocator(rdb, postgres.NewMessageBoxCounterSource(pool))
 	channelIDAllocator := redisstore.NewChannelIDAllocator(rdb, postgres.NewChannelIDCounterSource(pool))
 	channelMessageIDAllocator := postgres.NewChannelMessageIDAllocator(pool)
@@ -1343,13 +1344,29 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 			}
 			ntfySender = sender
 		}
-		if fcmSender != nil || webPushSender != nil || barkSender != nil || ntfySender != nil {
+		var apnsSender *push.APNsSender
+		if strings.TrimSpace(cfg.PushAPNsKeyFile) != "" {
+			keyData, readErr := os.ReadFile(cfg.PushAPNsKeyFile)
+			if readErr != nil {
+				return fmt.Errorf("read APNs key: %w", readErr)
+			}
+			sender, senderErr := push.NewAPNsSender(keyData, cfg.PushAPNsKeyID, cfg.PushAPNsTeamID, cfg.PushAPNsTopic, cfg.PushAPNsBaseURL, cfg.PushSendTimeout)
+			if senderErr != nil {
+				return fmt.Errorf("initialize APNs sender: %w", senderErr)
+			}
+			apnsSender = sender
+		}
+		if fcmSender != nil || apnsSender != nil || webPushSender != nil || barkSender != nil || ntfySender != nil {
+			pushService := push.NewService(fcmSender, webPushSender, logger.Named("push")).
+				WithBark(barkSender).
+				WithNtfy(ntfySender).
+				WithHideText(cfg.PushHideText)
+			if apnsSender != nil {
+				pushService.WithAPNs(apnsSender)
+			}
 			offlinePushBridge = rpc.NewOfflinePushBridge(
 				pushTokenStore,
-				push.NewService(fcmSender, webPushSender, logger.Named("push")).
-					WithBark(barkSender).
-					WithNtfy(ntfySender).
-					WithHideText(cfg.PushHideText),
+				pushService,
 				cfg.PushDebounce,
 				clock.System,
 				logger.Named("push").Named("offline"),
@@ -1385,10 +1402,24 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		WithClientTelemetryRetention(clientTelemetryStore, 30*24*time.Hour).
 		WithAuthDeliveryReportRetention(authDeliveryReportStore, 30*24*time.Hour).
 		WithModerationRetention(moderationReportStore).
+		WithStatsGraphCacheRetention(statsGraphCacheStore).
+		WithStatsRetention(channelStore, pollStore, cfg.StatsRetention).
+		WithStatsEventLedgerRetention(channelStore, passwordStore).
 		WithUserUpdateRetention(updateEventStore).
 		WithChannelUpdateRetention(channelStore).
 		WithOrphanAuthKeyRetention(authKeyStore, activeSessions, cfg.OrphanAuthKeyRetention).
 		Run(ctx)
+	rollupHost, _ := os.Hostname()
+	rollupOwner := fmt.Sprintf("stats-rollup:%s:%d:%d", rollupHost, os.Getpid(), time.Now().UnixNano())
+	go maintenance.NewStatsRollupWorker(
+		channelStore,
+		rollupOwner,
+		logger.Named("maintenance").Named("stats-rollups"),
+		5*time.Minute,
+		14,
+		100,
+		900,
+	).WithStatsRollupMetrics(metricRegistry).Run(ctx)
 	go filesapp.NewUploadPartGCWorker(filesService, logger.Named("files").Named("upload_gc"),
 		cfg.UploadPartTTL,
 		cfg.UploadPartGCInterval,
@@ -1434,6 +1465,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		account.WithStickerCollections(passwordStore),
 		account.WithUserStickerSets(passwordStore),
 		account.WithSavedMusic(passwordStore),
+		account.WithAccountAppearance(passwordStore),
 		account.WithBusinessAutomation(passwordStore),
 		account.WithUsers(userStore),
 		account.WithPhoneChange(phoneChangeStore, authzStore, codeStore, userCache, cfg.DevAuthCode, cfg.AuthCodeTTL, cfg.AuthCodeMaxAttempts),
@@ -2263,7 +2295,11 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 				chainHistory ton.HistoryChain
 			)
 			if cfg.TONOffline {
-				chain = offline.New(cfg.TON.Network)
+				offlineChain := offline.New(cfg.TON.Network)
+				if configurer, ok := interface{}(offlineChain).(interface{ SetGiftMarketABI(ton.ABIVersion) }); ok {
+					configurer.SetGiftMarketABI(cfg.TON.GiftMarketABI)
+				}
+				chain = offlineChain
 				chainHistory = chain.(ton.HistoryChain)
 				logger.Info("ton network offline", zap.String("network", string(cfg.TON.Network)))
 			} else {
@@ -2387,6 +2423,8 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		GroupCallMaxParticipants: cfg.GroupCallMaxParticipants,
 		RtmpIngestURL:            cfg.LiveStreamRtmpURL,
 		PublicBaseURL:            cfg.PublicBaseURL,
+		StatsTokenSecret:         cfg.StatsTokenSecret,
+		ContactTokenSecret:       cfg.ContactTokenSecret,
 		UpdatePublicURL:          cfg.UpdatePublicURL,
 		PublicAppScheme:          cfg.PublicAppScheme,
 		PublicAppLinkBase:        cfg.PublicAppLinkBase,
@@ -2491,8 +2529,10 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		Widgets:                      widgetStore,
 		WidgetQueries:                widgetQueryStore,
 		Feed:                         feedStore,
+		FeaturedStickers:             postgres.NewFeaturedStickerReadStore(pool),
 		NewsFeed:                     cfg.NewsFeed,
 		PeerSpam:                     postgres.NewPeerSpamStore(pool),
+		StatsGraphCache:              statsGraphCacheStore,
 		SIMBind: func() rpc.SIMBindService {
 			// Off unless an operator explicitly opts in (TELESRV_SIM_BIND_ENABLE):
 			// the bind verifies the deployment's fixed development code, which is
@@ -2752,6 +2792,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 	go router.RunBotAPIEnqueue(ctx)
 	go router.RunPresenceLastSeenBatch(ctx)
 	go router.RunPresenceSweeper(ctx, time.Minute)
+	go router.RunAuthorizationExpirySweeper(ctx, time.Minute)
 	go activeSessions.RunPendingSweeper(ctx, time.Minute)
 	go router.RunPremiumSweeper(ctx, cfg.PremiumSweepInterval, cfg.PremiumSweepBatch)
 	go router.RunAccountLifecycle(ctx, time.Minute, 500)
@@ -2947,6 +2988,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		UniqueGifts:        giftsService,
 		GiftWithdrawals:    giftsService,
 		RevenueWithdrawals: giftsService,
+		ContactTokens:      router,
 		CustomFragment:     customFragmentService,
 		GiftClaim:          giftClaimService,
 		GiftClaimTest:      giftClaimTestService,

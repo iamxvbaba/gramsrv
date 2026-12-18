@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"errors"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/iamxvbaba/td/tg"
@@ -185,6 +186,7 @@ func (r *Router) onUsersGetFullUser(ctx context.Context, id tg.InputUserClass) (
 		if err := r.applyTranslationDisabledToUserFull(ctx, currentUserID, u.ID, &full); err != nil {
 			return nil, err
 		}
+		r.applyUserFullBotInfo(ctx, u, &full)
 		r.applyStoriesPinnedAvailableToUserFull(ctx, currentUserID, u.ID, &full)
 		r.applyNotifySettingsToUserFull(ctx, currentUserID, u.ID, &full)
 		r.applyBotVerificationToUserFull(ctx, u.ID, &full)
@@ -215,6 +217,7 @@ func (r *Router) onUsersGetFullUser(ctx context.Context, id tg.InputUserClass) (
 	if err := r.applyTranslationDisabledToUserFull(ctx, currentUserID, u.ID, &full); err != nil {
 		return nil, err
 	}
+	r.applyUserFullBotInfo(ctx, u, &full)
 	r.applyStoriesPinnedAvailableToUserFull(ctx, currentUserID, u.ID, &full)
 	r.applyNotifySettingsToUserFull(ctx, currentUserID, u.ID, &full)
 	// Deliberately after StoreIfEpoch, like applyPersonalChannelToUserFull: the mark
@@ -374,9 +377,10 @@ func (r *Router) buildUserFullProjection(ctx context.Context, currentUserID int6
 		full.VoiceMessagesForbidden = !voiceAllowed
 	}
 	if u.Bot {
-		full.SetBotInfo(r.tgBotInfo(ctx, u))
 		// Layer 235 bot profile widget (botProfileWidget) with the viewer's own
 		// chat_data. Invalidation on edit clears the per-target projection entries.
+		// bot_info itself is applied at the response boundary because its command
+		// list depends on the requesting client's language and chat scope.
 		if widget, ok := r.profileWidgetForViewer(ctx, currentUserID, u.ID); ok {
 			full.SetBotProfileWidget(widget)
 		}
@@ -900,9 +904,31 @@ func (r *Router) fillUserFullPhotos(ctx context.Context, viewerUserID, ownerUser
 // "/" input re-fetches getFullUser; user_id is mandatory and must equal the bot's id,
 // and a mismatch is silently ignored entirely by the client.
 func (r *Router) tgBotInfo(ctx context.Context, u domain.User) tg.BotInfo {
+	info := r.tgBotInfoBase(ctx, u)
+	if !u.Bot {
+		return info
+	}
+	viewerID, _, err := r.currentUserID(ctx)
+	if err != nil || viewerID == 0 {
+		return info
+	}
+	if commands := r.botCommandsForViewer(ctx, u.ID, botPrivateCommandScopes(viewerID)); len(commands) > 0 {
+		info.SetCommands(tgBotCommands(commands))
+	}
+	return info
+}
+
+// tgBotInfoBase builds the viewer-stable part of bot_info (profile description,
+// menu override for the viewer, verifier settings). Scoped commands are resolved
+// separately at the response boundary because they depend on the client language
+// and the chat where the bot is opened.
+func (r *Router) tgBotInfoBase(ctx context.Context, u domain.User) tg.BotInfo {
 	info := tgBotInfoFromProfile(u.ID, domain.BotProfile{}, false)
 	if r.deps.Bots != nil {
 		if profile, found, err := r.deps.Bots.BotInfo(ctx, u.ID); err == nil && found {
+			if viewerID, _, err := r.currentUserID(ctx); err == nil && viewerID != 0 {
+				profile = r.botProfileForViewer(ctx, viewerID, profile)
+			}
 			info = tgBotInfoFromProfile(u.ID, profile, true)
 		}
 	}
@@ -912,10 +938,180 @@ func (r *Router) tgBotInfo(ctx context.Context, u domain.User) tg.BotInfo {
 	return info
 }
 
+// applyUserFullBotInfo overlays the current request's language- and scope-
+// specific bot commands onto a userFull projection. It runs after the per-
+// viewer projection cache so one viewer's multiple clients/locales cannot share
+// a cached command list.
+func (r *Router) applyUserFullBotInfo(ctx context.Context, u domain.User, full *tg.UserFull) {
+	if full == nil || !u.Bot {
+		return
+	}
+	full.SetBotInfo(r.tgBotInfo(ctx, u))
+}
+
+type botScopedCommandsForViewer interface {
+	GetBotCommandsForScope(ctx context.Context, botUserID int64, scope domain.BotCommandScope) ([]domain.BotCommand, error)
+}
+
+// botPrivateCommandScopes returns command scopes from most to least specific
+// for a bot opened in a private chat with viewerUserID.
+func botPrivateCommandScopes(viewerUserID int64) []domain.BotCommandScope {
+	scopes := make([]domain.BotCommandScope, 0, 4)
+	if viewerUserID > 0 {
+		peer := domain.Peer{Type: domain.PeerTypeUser, ID: viewerUserID}
+		scopes = append(scopes,
+			domain.BotCommandScope{Kind: domain.BotCommandScopeKindPeerUser, Peer: peer, UserID: viewerUserID},
+			domain.BotCommandScope{Kind: domain.BotCommandScopeKindPeer, Peer: peer},
+		)
+	}
+	return append(scopes,
+		domain.BotCommandScope{Kind: domain.BotCommandScopeKindUsers},
+		domain.BotCommandScope{Kind: domain.BotCommandScopeKindDefault},
+	)
+}
+
+// botChannelCommandScopes returns command scopes from most to least specific
+// for a bot in channelID viewed by viewerUserID.
+func botChannelCommandScopes(viewerUserID, channelID int64, active, admin bool) []domain.BotCommandScope {
+	scopes := make([]domain.BotCommandScope, 0, 7)
+	peer := domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}
+	inChat := active || admin
+	if inChat && viewerUserID > 0 && channelID > 0 {
+		scopes = append(scopes, domain.BotCommandScope{
+			Kind: domain.BotCommandScopeKindPeerUser, Peer: peer, UserID: viewerUserID,
+		})
+	}
+	if inChat && admin && channelID > 0 {
+		scopes = append(scopes, domain.BotCommandScope{Kind: domain.BotCommandScopeKindPeerAdmins, Peer: peer})
+	}
+	if inChat && channelID > 0 {
+		scopes = append(scopes, domain.BotCommandScope{Kind: domain.BotCommandScopeKindPeer, Peer: peer})
+	}
+	if admin {
+		scopes = append(scopes, domain.BotCommandScope{Kind: domain.BotCommandScopeKindChatAdmins})
+	}
+	return append(scopes,
+		domain.BotCommandScope{Kind: domain.BotCommandScopeKindChats},
+		domain.BotCommandScope{Kind: domain.BotCommandScopeKindDefault},
+	)
+}
+
+// botCommandsForViewer resolves the most specific stored command bucket for the
+// viewer's client language, trying each scope in order and each language variant
+// (exact language pack, system language, base language, then unlocalized) within
+// that scope. If no scope bucket is non-empty the profile's default commands
+// remain on the bot profile.
+type botScopedCommandSnapshot interface {
+	BotCommandScopes(ctx context.Context, botUserID int64) ([]domain.BotScopedCommand, error)
+}
+
+func (r *Router) botCommandsForViewer(ctx context.Context, botUserID int64, scopes []domain.BotCommandScope) []domain.BotCommand {
+	if botUserID == 0 || r.deps.Bots == nil || len(scopes) == 0 {
+		return nil
+	}
+	langs := botClientLanguageCandidates(ctx)
+	if snapshot, ok := r.deps.Bots.(botScopedCommandSnapshot); ok {
+		entries, err := snapshot.BotCommandScopes(ctx, botUserID)
+		if err == nil {
+			byScope := make(map[domain.BotCommandScope][]domain.BotCommand, len(entries))
+			for _, entry := range entries {
+				if len(entry.Commands) == 0 {
+					continue
+				}
+				if normalized, ok := domain.NormalizeBotCommandScope(entry.Scope); ok {
+					byScope[normalized] = entry.Commands
+				}
+			}
+			for _, candidateScope := range scopes {
+				for _, lang := range langs {
+					scope := candidateScope
+					scope.LangCode = lang
+					normalized, ok := domain.NormalizeBotCommandScope(scope)
+					if !ok {
+						continue
+					}
+					if commands := byScope[normalized]; len(commands) > 0 {
+						return commands
+					}
+				}
+			}
+			return nil
+		}
+	}
+	resolver, ok := r.deps.Bots.(botScopedCommandsForViewer)
+	if !ok {
+		return nil
+	}
+	for _, candidateScope := range scopes {
+		for _, lang := range langs {
+			scope := candidateScope
+			scope.LangCode = lang
+			normalized, ok := domain.NormalizeBotCommandScope(scope)
+			if !ok {
+				continue
+			}
+			commands, err := resolver.GetBotCommandsForScope(ctx, botUserID, normalized)
+			if err == nil && len(commands) > 0 {
+				return commands
+			}
+		}
+	}
+	return nil
+}
+
+func botClientLanguageCandidates(ctx context.Context) []string {
+	info, ok := ClientInfoFrom(ctx)
+	if !ok {
+		return []string{""}
+	}
+	raw := []string{info.LangCode, info.SystemLangCode}
+	out := make([]string, 0, 6)
+	seen := make(map[string]struct{}, 6)
+	add := func(value string) {
+		value = strings.ToLower(strings.TrimSpace(value))
+		if value == "" {
+			return
+		}
+		if _, exists := seen[value]; exists {
+			return
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+	}
+	for _, value := range raw {
+		add(value)
+		base := value
+		if i := strings.IndexAny(base, "-_"); i > 0 {
+			add(base[:i])
+		}
+	}
+	out = append(out, "")
+	return out
+}
+
+// botProfileForViewer overlays a per-user menu button override on a bot profile.
+// The profile cache holds the global profile, so the override is resolved per viewer.
+func (r *Router) botProfileForViewer(ctx context.Context, viewerUserID int64, profile domain.BotProfile) domain.BotProfile {
+	if viewerUserID == 0 || profile.BotUserID == 0 || r.deps.Bots == nil {
+		return profile
+	}
+	svc, ok := r.deps.Bots.(botMenuButtonForUserService)
+	if !ok {
+		return profile
+	}
+	if button, err := svc.GetBotMenuButtonForUser(ctx, profile.BotUserID, viewerUserID); err == nil {
+		profile.MenuButton = button
+	}
+	return profile
+}
+
 type botProfileBatchResolver interface {
 	BotInfos(ctx context.Context, botUserIDs []int64) (map[int64]domain.BotProfile, error)
 }
 
+// tgBotInfos builds the viewer-stable bot_info list for channelFull. Scoped
+// commands are applied later per response so the channelFull bot cache is not
+// tied to one client language or administrator status.
 func (r *Router) tgBotInfos(ctx context.Context, userIDs []int64) []tg.BotInfo {
 	if len(userIDs) == 0 {
 		return nil
@@ -939,9 +1135,13 @@ func (r *Router) tgBotInfos(ctx context.Context, userIDs []int64) []tg.BotInfo {
 	// above: channelFull.bot_info must not turn into an N+1 just to carry
 	// verifier_settings:flags.9.
 	verifiers := r.verifierSettingsBatch(ctx, ids)
+	viewerID, _, _ := r.currentUserID(ctx)
 	out := make([]tg.BotInfo, 0, len(userIDs))
 	for _, id := range userIDs {
 		profile, found := profiles[id]
+		if found && viewerID != 0 {
+			profile = r.botProfileForViewer(ctx, viewerID, profile)
+		}
 		info := tgBotInfoFromProfile(id, profile, found)
 		if settings, ok := verifiers[id]; ok {
 			applyVerifierSettingsToBotInfo(&info, id, settings)
@@ -949,6 +1149,24 @@ func (r *Router) tgBotInfos(ctx context.Context, userIDs []int64) []tg.BotInfo {
 		out = append(out, info)
 	}
 	return out
+}
+
+// applyChannelFullBotCommands overlays the current request's language- and
+// scope-specific command list onto each botInfo in channelFull.bot_info.
+func (r *Router) applyChannelFullBotCommands(ctx context.Context, viewerUserID, channelID int64, active, admin bool, full *tg.ChannelFull) {
+	if full == nil || len(full.BotInfo) == 0 || r.deps.Bots == nil {
+		return
+	}
+	scopes := botChannelCommandScopes(viewerUserID, channelID, active, admin)
+	for i := range full.BotInfo {
+		botID := full.BotInfo[i].UserID
+		if botID <= 0 {
+			continue
+		}
+		if commands := r.botCommandsForViewer(ctx, botID, scopes); len(commands) > 0 {
+			full.BotInfo[i].SetCommands(tgBotCommands(commands))
+		}
+	}
 }
 
 func tgBotInfoFromProfile(userID int64, profile domain.BotProfile, found bool) tg.BotInfo {

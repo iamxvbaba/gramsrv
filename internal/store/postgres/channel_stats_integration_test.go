@@ -7,6 +7,74 @@ import (
 	"telesrv/internal/domain"
 )
 
+func TestChannelStatsPostgresLanguagesAggregateActiveMembers(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	suffix := randomSuffix(t)
+	users := NewUserStore(pool)
+	owner, err := users.Create(ctx, domain.User{AccessHash: 99501, Phone: "+1888" + suffix + "51", FirstName: "LangOwner"})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	member, err := users.Create(ctx, domain.User{AccessHash: 99502, Phone: "+1888" + suffix + "52", FirstName: "LangMember"})
+	if err != nil {
+		t.Fatalf("create member: %v", err)
+	}
+	unknown, err := users.Create(ctx, domain.User{AccessHash: 99503, Phone: "+1888" + suffix + "53", FirstName: "LangUnknown"})
+	if err != nil {
+		t.Fatalf("create unknown member: %v", err)
+	}
+	userIDs := []int64{owner.ID, member.ID, unknown.ID}
+	channels := NewChannelStore(pool)
+	channelIDs := make([]int64, 0, 1)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, `DELETE FROM channels WHERE id = ANY($1::bigint[])`, channelIDs)
+		_, _ = pool.Exec(ctx, `DELETE FROM users WHERE id = ANY($1::bigint[])`, userIDs)
+	})
+	if err := users.UpdateUserLanguage(ctx, owner.ID, "EN-us"); err != nil {
+		t.Fatalf("update owner language: %v", err)
+	}
+	if err := users.UpdateUserLanguage(ctx, member.ID, "ru_RU"); err != nil {
+		t.Fatalf("update member language: %v", err)
+	}
+	if err := users.UpdateUserLanguage(ctx, unknown.ID, "invalid language!"); err != nil {
+		t.Fatalf("update invalid language: %v", err)
+	}
+	period := domain.StatsPeriod{MinDate: 1_700_006_400, MaxDate: 1_700_006_400 + 7*86400}
+	created, err := channels.CreateChannel(ctx, domain.CreateChannelRequest{
+		CreatorUserID: owner.ID, Title: "PG language stats " + suffix, Broadcast: true,
+		MemberUserIDs: []int64{member.ID, unknown.ID}, Date: period.MinDate - 100,
+	})
+	if err != nil {
+		t.Fatalf("create channel: %v", err)
+	}
+	channelIDs = append(channelIDs, created.Channel.ID)
+	stats, err := channels.GetChannelStats(ctx, domain.ChannelStatsRequest{
+		ViewerUserID: owner.ID, ChannelID: created.Channel.ID, Period: period,
+	})
+	if err != nil {
+		t.Fatalf("get channel stats: %v", err)
+	}
+	want := []domain.ChannelStatsLanguageCount{
+		{Language: "en", Count: 1},
+		{Language: "ru", Count: 1},
+		{Language: domain.UnknownStatsLanguage, Count: 1},
+	}
+	if len(stats.Languages) != len(want) {
+		t.Fatalf("languages = %+v, want %+v", stats.Languages, want)
+	}
+	for i := range want {
+		if stats.Languages[i] != want[i] {
+			t.Fatalf("languages[%d] = %+v, want %+v (all=%+v)", i, stats.Languages[i], want[i], stats.Languages)
+		}
+	}
+	// A missing user row cannot exist for an active member normally, but the
+	// observer's no-op behavior for unknown/deleted users is verified separately.
+	if err := users.UpdateUserLanguage(ctx, 0, "en"); err != nil {
+		t.Fatalf("zero id update: %v", err)
+	}
+}
+
 func TestChannelStatsPostgresAggregatesAndPagesPublicForwards(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()

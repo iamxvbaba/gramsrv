@@ -56,6 +56,7 @@ func rpcAllowedWithoutAuthorization(id uint32) bool {
 		tg.HelpGetPeerProfileColorsRequestTypeID,
 		tg.HelpGetPromoDataRequestTypeID,
 		tg.HelpGetTermsOfServiceUpdateRequestTypeID,
+		tg.HelpGetCDNConfigRequestTypeID,
 		tg.LangpackGetLanguagesRequestTypeID,
 		tg.LangpackGetLanguageRequestTypeID,
 		tg.LangpackGetLangPackRequestTypeID,

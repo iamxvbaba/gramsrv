@@ -48,10 +48,35 @@ var (
 // MessagePollAnswer is one candidate answer (text + option byte key + optional attached media).
 // Media only allows photo/document snapshots (the rpc layer restricts the input types).
 type MessagePollAnswer struct {
-	Text     string          `json:"text"`
-	Entities []MessageEntity `json:"entities,omitempty"`
-	Option   []byte          `json:"option"`
-	Media    *MessageMedia   `json:"media,omitempty"`
+	Text          string          `json:"text"`
+	Entities      []MessageEntity `json:"entities,omitempty"`
+	Option        []byte          `json:"option"`
+	Media         *MessageMedia   `json:"media,omitempty"`
+	AddedByUserID int64           `json:"added_by_user_id,omitempty"`
+	Date          int             `json:"date,omitempty"`
+}
+
+// NextOpenPollOption returns the smallest unused single-byte option key (or a
+// deterministic fallback when every byte is occupied).
+func NextOpenPollOption(existing [][]byte) []byte {
+	used := make(map[byte]struct{}, len(existing))
+	for _, option := range existing {
+		if len(option) == 1 {
+			used[option[0]] = struct{}{}
+		}
+	}
+	for i := 0; i <= 0xFF; i++ {
+		if _, taken := used[byte(i)]; !taken {
+			return []byte{byte(i)}
+		}
+	}
+	for i := 0; i <= 0xFF; i++ {
+		candidate := byte(len(existing) + i)
+		if _, taken := used[candidate]; !taken {
+			return []byte{candidate}
+		}
+	}
+	return nil
 }
 
 // MessagePoll is the poll definition snapshot on a message's media (render-safe, no secrets).
@@ -65,6 +90,7 @@ type MessagePoll struct {
 	PublicVoters          bool `json:"public_voters,omitempty"`
 	MultipleChoice        bool `json:"multiple_choice,omitempty"`
 	Quiz                  bool `json:"quiz,omitempty"`
+	OpenAnswers           bool `json:"open_answers,omitempty"`
 	RevotingDisabled      bool `json:"revoting_disabled,omitempty"`
 	ShuffleAnswers        bool `json:"shuffle_answers,omitempty"`
 	HideResultsUntilClose bool `json:"hide_results_until_close,omitempty"`
@@ -94,16 +120,19 @@ type MessagePollResults struct {
 	ViewerVoted      bool
 	Solution         string // sent only for a quiz and (viewer voted || closed)
 	SolutionEntities []MessageEntity
+	SolutionMedia    *MessageMedia
 }
 
 // PollDefinition is a polls authoritative table row: mutable state (closed) + server secrets + the option set needed for validation.
 type PollDefinition struct {
 	ID                    int64
 	CreatorUserID         int64
-	Options               [][]byte // valid option set (in answer order)
+	Options               [][]byte            // valid option set (in answer order)
+	Answers               []MessagePollAnswer // authoritative answer metadata, aligned with Options
 	PublicVoters          bool
 	MultipleChoice        bool
 	Quiz                  bool
+	OpenAnswers           bool
 	RevotingDisabled      bool
 	HideResultsUntilClose bool
 	Closed                bool
@@ -112,11 +141,26 @@ type PollDefinition struct {
 	CorrectOptions        [][]byte
 	Solution              string
 	SolutionEntities      []MessageEntity
+	SolutionMedia         *MessageMedia
 }
 
 // ClosedAt returns whether the poll should be considered closed at time now (explicitly closed or close_date passed).
 func (d PollDefinition) ClosedAt(now int) bool {
 	return d.Closed || (d.CloseDate > 0 && now >= d.CloseDate)
+}
+
+// PollOptionsEqual reports whether two normalized poll option lists select the
+// same options in the same order.
+func PollOptionsEqual(a, b [][]byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !bytes.Equal(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // HasOption reports whether option is in the valid option set.
@@ -135,6 +179,24 @@ type PollVote struct {
 	UserID  int64
 	Options [][]byte
 	Date    int
+}
+
+// PollVoteEventType classifies one durable poll vote mutation.
+type PollVoteEventType string
+
+const (
+	PollVoteEventVote    PollVoteEventType = "vote"
+	PollVoteEventRetract PollVoteEventType = "retract"
+)
+
+// PollVoteEvent is one recorded vote mutation. Poll stats count "vote" events
+// per UTC day (including option changes on re-vote); retractions are recorded
+// honestly but are not counted as votes.
+type PollVoteEvent struct {
+	PollID int64
+	UserID int64
+	Type   PollVoteEventType
+	Date   int
 }
 
 // PollAggregates is the raw aggregate produced by the store layer, handed to ResolvePollResults for viewer gating.
@@ -233,8 +295,49 @@ func ResolvePollResults(def PollDefinition, agg PollAggregates, viewerUserID int
 	if reveal {
 		out.Solution = def.Solution
 		out.SolutionEntities = append([]MessageEntity(nil), def.SolutionEntities...)
+		out.SolutionMedia = def.SolutionMedia
 	}
 	return out
+}
+
+// NormalizePollAnswers returns answer metadata aligned one-to-one with the
+// authoritative option list. Missing metadata entries are synthesized from the
+// option keys; an empty option list leaves the metadata empty.
+func NormalizePollAnswers(options [][]byte, answers []MessagePollAnswer) []MessagePollAnswer {
+	if len(options) == 0 {
+		return nil
+	}
+	byOption := make(map[string]MessagePollAnswer, len(answers))
+	for _, answer := range answers {
+		if len(answer.Option) == 0 {
+			continue
+		}
+		byOption[string(answer.Option)] = answer
+	}
+	out := make([]MessagePollAnswer, 0, len(options))
+	for i, option := range options {
+		var answer MessagePollAnswer
+		if meta, ok := byOption[string(option)]; ok {
+			answer = meta
+		} else if i < len(answers) && len(answers[i].Option) == 0 {
+			answer = answers[i]
+		}
+		answer.Option = append([]byte(nil), option...)
+		answer = CloneMessagePollAnswer(answer)
+		out = append(out, answer)
+	}
+	return out
+}
+
+// CloneMessagePollAnswer deep-copies the mutable slices/media pointer of one answer.
+func CloneMessagePollAnswer(answer MessagePollAnswer) MessagePollAnswer {
+	answer.Option = append([]byte(nil), answer.Option...)
+	answer.Entities = append([]MessageEntity(nil), answer.Entities...)
+	if answer.Media != nil {
+		media := *answer.Media
+		answer.Media = &media
+	}
+	return answer
 }
 
 // ApplyPollState writes the authoritative state and the resolved results back to the definition snapshot on the media (the end of read-path enrichment).
@@ -244,6 +347,37 @@ func ApplyPollState(poll *MessagePoll, def PollDefinition, results MessagePollRe
 	}
 	poll.Closed = def.ClosedAt(now)
 	poll.Results = &results
+	if len(def.Options) == 0 {
+		poll.Answers = nil
+		return
+	}
+	oldByOption := make(map[string]MessagePollAnswer, len(poll.Answers))
+	for _, answer := range poll.Answers {
+		if len(answer.Option) > 0 {
+			oldByOption[string(answer.Option)] = answer
+		}
+	}
+	authoritative := NormalizePollAnswers(def.Options, def.Answers)
+	for i := range authoritative {
+		answer := &authoritative[i]
+		if old, ok := oldByOption[string(answer.Option)]; ok {
+			if answer.Text == "" {
+				answer.Text = old.Text
+				answer.Entities = append([]MessageEntity(nil), old.Entities...)
+				if answer.Media == nil && old.Media != nil {
+					media := *old.Media
+					answer.Media = &media
+				}
+			}
+			if answer.AddedByUserID == 0 {
+				answer.AddedByUserID = old.AddedByUserID
+			}
+			if answer.Date == 0 {
+				answer.Date = old.Date
+			}
+		}
+	}
+	poll.Answers = authoritative
 }
 
 // VotePrivateMessagePollRequest is a private-message vote request (msg id is the viewer box id).
@@ -305,6 +439,21 @@ type CloseChannelMessagePollRequest struct {
 	ChannelID int64
 	MessageID int
 	Date      int
+}
+
+// UnreadPollVotesFilter describes messages.getUnreadPollVotes query conditions.
+// Peer is the channel or private user peer; ReadDate is the per-account poll
+// vote read boundary. Only polls created by the viewer with a vote newer than
+// ReadDate are returned.
+type UnreadPollVotesFilter struct {
+	Peer      Peer
+	TopMsgID  int
+	ReadDate  int
+	OffsetID  int
+	AddOffset int
+	Limit     int
+	MaxID     int
+	MinID     int
 }
 
 // PollVotesListRequest is the paginated request of messages.getPollVotes.

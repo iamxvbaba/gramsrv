@@ -58,6 +58,14 @@ func (g *GuardedBlobBackend) StatObject(ctx context.Context, objectKey string) (
 	return maintenance.StatObject(ctx, objectKey)
 }
 
+func (g *GuardedBlobBackend) ObjectPutWithin(objectKey string, maxAge time.Duration) bool {
+	checker, ok := g.backend.(blobRecentPutChecker)
+	if !ok {
+		return false
+	}
+	return checker.ObjectPutWithin(objectKey, maxAge)
+}
+
 func (g *GuardedBlobBackend) DeleteObject(ctx context.Context, objectKey string) error {
 	maintenance, ok := g.backend.(BlobMaintenanceBackend)
 	if !ok {

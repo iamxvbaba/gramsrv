@@ -14,7 +14,8 @@ import (
 	"telesrv/internal/store/postgres/sqlcgen"
 )
 
-// HelpStore implements store.AppConfigStore and store.CountryStore with PostgreSQL.
+// HelpStore implements store.AppConfigStore, store.CountryStore and
+// store.SupportInfoStore with PostgreSQL.
 type HelpStore struct {
 	db sqlcgen.DBTX
 	q  *sqlcgen.Queries
@@ -23,6 +24,52 @@ type HelpStore struct {
 // NewHelpStore creates a HelpStore backed by a pgx pool (or transaction).
 func NewHelpStore(db sqlcgen.DBTX) *HelpStore {
 	return &HelpStore{db: db, q: sqlcgen.New(db)}
+}
+
+func (s *HelpStore) GetSupportInfo(ctx context.Context, userID int64) (domain.HelpSupportInfo, bool, error) {
+	if userID <= 0 {
+		return domain.HelpSupportInfo{}, false, nil
+	}
+	var info domain.HelpSupportInfo
+	var entitiesRaw string
+	err := s.db.QueryRow(ctx, `
+SELECT message, entities::text, author, date
+FROM help_support_info
+WHERE user_id = $1`, userID).Scan(&info.Message, &entitiesRaw, &info.Author, &info.Date)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.HelpSupportInfo{}, false, nil
+		}
+		return domain.HelpSupportInfo{}, false, fmt.Errorf("get help support info: %w", err)
+	}
+	entities, err := decodeMessageEntities(entitiesRaw)
+	if err != nil {
+		return domain.HelpSupportInfo{}, false, fmt.Errorf("decode help support entities: %w", err)
+	}
+	info.Entities = entities
+	return info, true, nil
+}
+
+func (s *HelpStore) SetSupportInfo(ctx context.Context, userID int64, info domain.HelpSupportInfo) error {
+	if userID <= 0 {
+		return domain.ErrHelpSupportInfoInvalid
+	}
+	entities, err := encodeMessageEntities(info.Entities)
+	if err != nil {
+		return fmt.Errorf("encode help support entities: %w", err)
+	}
+	if _, err := s.db.Exec(ctx, `
+INSERT INTO help_support_info (user_id, message, entities, author, date, updated_at)
+VALUES ($1, $2, $3::jsonb, $4, $5, now())
+ON CONFLICT (user_id) DO UPDATE SET
+  message = EXCLUDED.message,
+  entities = EXCLUDED.entities,
+  author = EXCLUDED.author,
+  date = EXCLUDED.date,
+  updated_at = now()`, userID, info.Message, string(entities), info.Author, int32(info.Date)); err != nil {
+		return fmt.Errorf("set help support info: %w", err)
+	}
+	return nil
 }
 
 func (s *HelpStore) GetAppConfig(ctx context.Context, client string) (domain.AppConfig, bool, error) {

@@ -231,7 +231,11 @@ func (r *Router) onPhoneEditGroupCallTitle(ctx context.Context, req *tg.PhoneEdi
 	if !scope.canManage() {
 		return nil, tgerr400("CHAT_ADMIN_REQUIRED")
 	}
-	call, changed, err := r.deps.GroupCalls.SetTitle(ctx, scope.call.ID, req.Title)
+	title, validTitle := normalizeGroupCallTitle(req.Title)
+	if !validTitle || title == "" {
+		return nil, titleInvalidErr()
+	}
+	call, changed, err := r.deps.GroupCalls.SetTitle(ctx, scope.call.ID, title)
 	if err != nil {
 		return nil, groupCallErr(err)
 	}

@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -22,7 +23,7 @@ type MessageEntitySpan struct {
 // not become misleading mention entities even when URL projection is handled
 // by a different boundary.
 func DetectAutomaticMessageEntities(message string, occupied []MessageEntitySpan) []MessageEntity {
-	if message == "" || (!strings.ContainsAny(message, "@#$/") && !MayContainBankCardNumber(message)) {
+	if message == "" || (!strings.ContainsAny(message, "@#$/+.") && !MayContainBankCardNumber(message)) {
 		return nil
 	}
 	type interval struct{ start, end int }
@@ -53,6 +54,12 @@ func DetectAutomaticMessageEntities(message string, occupied []MessageEntitySpan
 		blocked = append(blocked, interval{start: entity.Offset, end: end})
 	}
 
+	for _, entity := range detectEmailMessageEntities(message) {
+		accept(entity)
+	}
+	for _, entity := range detectPhoneMessageEntities(message) {
+		accept(entity)
+	}
 	for _, entity := range detectMentionMessageEntities(message) {
 		accept(entity)
 	}
@@ -67,6 +74,90 @@ func DetectAutomaticMessageEntities(message string, occupied []MessageEntitySpan
 	}
 	for _, entity := range detectBankCardMessageEntities(message) {
 		accept(entity)
+	}
+	return out
+}
+
+var (
+	automaticEmailPattern = regexp.MustCompile(`[A-Za-z0-9.!#$%&'*+/=?^_` + "`" + `{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+`)
+	automaticPhonePattern = regexp.MustCompile(`\+[0-9][0-9 ()\-]{5,}[0-9]`)
+)
+
+func detectEmailMessageEntities(message string) []MessageEntity {
+	if !strings.Contains(message, "@") || !strings.Contains(message, ".") {
+		return nil
+	}
+	var out []MessageEntity
+	for _, loc := range automaticEmailPattern.FindAllStringIndex(message, -1) {
+		start, end := loc[0], loc[1]
+		for start < end && message[start] == '.' {
+			start++
+		}
+		for end > start && (message[end-1] == '.' || message[end-1] == '-') {
+			end--
+		}
+		if end <= start || !strings.Contains(message[start:end], "@") {
+			continue
+		}
+		if r, ok := previousRune(message, start); ok && (automaticEntityWordRune(r) || r == '@' || r == '.') {
+			continue
+		}
+		if next, size := utf8.DecodeRuneInString(message[end:]); size > 0 && automaticEntityWordRune(next) {
+			continue
+		}
+		if automaticEntityInsideURLLikeToken(message, start) {
+			continue
+		}
+		localAt := strings.IndexByte(message[start:end], '@')
+		local := message[start : start+localAt]
+		if local == "" || strings.HasPrefix(local, ".") || strings.HasSuffix(local, ".") || strings.Contains(local, "..") {
+			continue
+		}
+		out = append(out, MessageEntity{
+			Type:   MessageEntityEmail,
+			Offset: automaticEntityUTF16Length(message[:start]),
+			Length: automaticEntityUTF16Length(message[start:end]),
+		})
+	}
+	return out
+}
+
+func detectPhoneMessageEntities(message string) []MessageEntity {
+	if !strings.Contains(message, "+") {
+		return nil
+	}
+	var out []MessageEntity
+	for _, loc := range automaticPhonePattern.FindAllStringIndex(message, -1) {
+		start, end := loc[0], loc[1]
+		for end > start && !(message[end-1] >= '0' && message[end-1] <= '9') {
+			end--
+		}
+		if end <= start {
+			continue
+		}
+		digits := 0
+		for i := start; i < end; i++ {
+			if message[i] >= '0' && message[i] <= '9' {
+				digits++
+			}
+		}
+		if digits < 7 || digits > 15 {
+			continue
+		}
+		if r, ok := previousRune(message, start); ok && (automaticEntityWordRune(r) || r == '+' || r == '.') {
+			continue
+		}
+		if next, size := utf8.DecodeRuneInString(message[end:]); size > 0 && automaticEntityWordRune(next) {
+			continue
+		}
+		if automaticEntityInsideURLLikeToken(message, start) {
+			continue
+		}
+		out = append(out, MessageEntity{
+			Type:   MessageEntityPhone,
+			Offset: automaticEntityUTF16Length(message[:start]),
+			Length: automaticEntityUTF16Length(message[start:end]),
+		})
 	}
 	return out
 }

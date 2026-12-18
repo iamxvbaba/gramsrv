@@ -16,19 +16,7 @@ func (r *Router) onMessagesGetSearchResultsCalendar(ctx context.Context, req *tg
 	if err := r.validateSearchResultsPeer(ctx, req.Peer, req.GetSavedPeerID); err != nil {
 		return nil, err
 	}
-	minDate := req.OffsetDate
-	if minDate == 0 {
-		minDate = int(r.clock.Now().Unix())
-	}
-	return &tg.MessagesSearchResultsCalendar{
-		Count:    0,
-		MinDate:  minDate,
-		MinMsgID: req.OffsetID,
-		Periods:  []tg.SearchResultsCalendarPeriod{},
-		Messages: []tg.MessageClass{},
-		Chats:    []tg.ChatClass{},
-		Users:    []tg.UserClass{},
-	}, nil
+	return r.onMessagesExpandSearchResultsCalendar(ctx, req)
 }
 
 func (r *Router) onMessagesGetSearchResultsPositions(ctx context.Context, req *tg.MessagesGetSearchResultsPositionsRequest) (*tg.MessagesSearchResultsPositions, error) {
@@ -38,10 +26,7 @@ func (r *Router) onMessagesGetSearchResultsPositions(ctx context.Context, req *t
 	if err := r.validateSearchResultsPeer(ctx, req.Peer, req.GetSavedPeerID); err != nil {
 		return nil, err
 	}
-	return &tg.MessagesSearchResultsPositions{
-		Count:     0,
-		Positions: []tg.SearchResultPosition{},
-	}, nil
+	return r.onMessagesSearchResultsPositions(ctx, req)
 }
 
 func (r *Router) validateSearchResultsPeer(ctx context.Context, peer tg.InputPeerClass, savedPeer func() (tg.InputPeerClass, bool)) error {
@@ -88,6 +73,7 @@ func (r *Router) onMessagesGetMessagesViews(ctx context.Context, req *tg.Message
 			IDs:       req.ID,
 			Increment: req.Increment,
 			Date:      int(r.clock.Now().Unix()),
+			Source:    domain.ChannelMessageViewSourceUnknown,
 		})
 		if err != nil {
 			return nil, channelInvalidErr(err)
@@ -467,7 +453,7 @@ func (r *Router) onMessagesGetMessages(ctx context.Context, ids []tg.InputMessag
 // requester's own message box and project; channel-side rich text is left to
 // Phase 2.
 func (r *Router) onMessagesGetRichMessage(ctx context.Context, req *tg.MessagesGetRichMessageRequest) (tg.MessagesMessagesClass, error) {
-	if r.deps.Messages == nil || req.ID <= 0 || req.ID > domain.MaxMessageBoxID {
+	if req.ID <= 0 || req.ID > domain.MaxMessageBoxID {
 		return &tg.MessagesMessages{}, nil
 	}
 	userID, _, err := r.currentUserID(ctx)
@@ -481,9 +467,42 @@ func (r *Router) onMessagesGetRichMessage(ctx context.Context, req *tg.MessagesG
 	if err != nil {
 		return nil, err
 	}
+	if peer.Type != domain.PeerTypeChannel && r.deps.Messages == nil {
+		return &tg.MessagesMessages{}, nil
+	}
 	if peer.Type == domain.PeerTypeChannel {
-		// Channel rich text left to Phase 2 (the channel_message rich-text column
-		// is prepared but not wired).
+		if r.deps.Channels == nil {
+			return &tg.MessagesMessages{}, nil
+		}
+		if err := r.checkFrozenChannelParticipants(ctx, userID, peer.ID); err != nil {
+			return nil, err
+		}
+		history, err := r.deps.Channels.GetMessages(ctx, userID, peer.ID, []int{req.ID})
+		if err != nil {
+			return nil, channelInvalidErr(err)
+		}
+		history = r.enrichChannelHistory(ctx, userID, history)
+		out := make([]tg.MessageClass, 0, 1)
+		found := make([]domain.ChannelMessage, 0, 1)
+		for _, msg := range history.Messages {
+			if msg.ID != req.ID {
+				continue
+			}
+			found = append(found, msg)
+			out = append(out, tgChannelMessage(userID, msg))
+		}
+		if len(out) == 0 {
+			out = append(out, &tg.MessageEmpty{ID: req.ID})
+		}
+		result := &tg.MessagesMessages{
+			Messages: out,
+			Chats:    tgChannels(userID, []domain.Channel{history.Channel}),
+			Users:    r.tgUsersForViewer(userID, history.Users),
+		}
+		r.applyPeerReadModelsToMessages(ctx, userID, result)
+		return result, nil
+	}
+	if r.deps.Messages == nil {
 		return &tg.MessagesMessages{}, nil
 	}
 	list, err := r.deps.Messages.GetMessages(ctx, userID, []int{req.ID})
@@ -517,18 +536,23 @@ func (r *Router) onMessagesSearchGlobal(ctx context.Context, req *tg.MessagesSea
 	}
 	query := normalizeSearchQuery(req.Q)
 	musicOnly := messagesSearchFilterMusic(req.Filter)
+	mediaCategories := mediaCategoriesForFilter(req.Filter)
+	mediaOnly := len(mediaCategories) > 0
 	communityInput, hasCommunity := req.GetCommunity()
 	if !hasCommunity && req.Community != nil {
 		communityInput, hasCommunity = req.Community, true
 	}
-	emptyCommunitySearch := query == "" && !musicOnly && hasCommunity && messagesSearchFilterEmpty(req.Filter)
-	if query == "" && !musicOnly && !emptyCommunitySearch {
+	emptyCommunitySearch := query == "" && !mediaOnly && hasCommunity && messagesSearchFilterEmpty(req.Filter)
+	if messagesSearchFilterChatPhotos(req.Filter) {
+		return &tg.MessagesMessages{}, nil
+	}
+	if query == "" && !mediaOnly && !emptyCommunitySearch {
 		return nil, searchQueryEmptyErr()
 	}
 	if utf8.RuneCountInString(query) > maxMessageSearchQLength {
 		return nil, limitInvalidErr()
 	}
-	if !musicOnly && searchFilterNeedsMediaStore(req.Filter) {
+	if !mediaOnly && searchFilterNeedsMediaStore(req.Filter) {
 		return &tg.MessagesMessages{}, nil
 	}
 	userID, _, err := r.currentUserID(ctx)
@@ -568,11 +592,12 @@ func (r *Router) onMessagesSearchGlobal(ctx context.Context, req *tg.MessagesSea
 	var private domain.MessageList
 	if !req.BroadcastsOnly && !req.GroupsOnly && r.deps.Messages != nil {
 		filter := domain.MessageFilter{
-			Query:      query,
-			OffsetID:   req.OffsetID,
-			OffsetDate: req.OffsetRate,
-			Limit:      limit + 1,
-			MusicOnly:  musicOnly,
+			Query:           query,
+			OffsetID:        req.OffsetID,
+			OffsetDate:      req.OffsetRate,
+			Limit:           limit + 1,
+			MusicOnly:       musicOnly,
+			MediaCategories: mediaCategories,
 		}
 		if communityView != nil {
 			filter.RestrictPeerIDs = true
@@ -601,6 +626,7 @@ func (r *Router) onMessagesSearchGlobal(ctx context.Context, req *tg.MessagesSea
 		BroadcastsOnly:     req.BroadcastsOnly,
 		GroupsOnly:         req.GroupsOnly,
 		MusicOnly:          musicOnly,
+		MediaCategories:    mediaCategories,
 		HasFolderID:        hasFolderID,
 		FolderID:           folderID,
 		OffsetRate:         req.OffsetRate,
@@ -618,6 +644,125 @@ func (r *Router) onMessagesSearchGlobal(ctx context.Context, req *tg.MessagesSea
 		return appendCommunitySearchChat(r.tgGlobalChannelMessages(ctx, userID, limitChannelHistory(channelHistory, limit)), communityView), nil
 	}
 	return appendCommunitySearchChat(r.tgGlobalSearchMessages(ctx, userID, limit, private, channelHistory), communityView), nil
+}
+
+// onMessagesSearchSentMedia returns recently sent media (both private chats and
+// joined channels) authored by the current account. It does not paginate; the
+// official maximum is 100 results.
+func (r *Router) onMessagesSearchSentMedia(ctx context.Context, req *tg.MessagesSearchSentMediaRequest) (tg.MessagesMessagesClass, error) {
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return nil, internalErr()
+	}
+	query := normalizeSearchQuery(req.Q)
+	if utf8.RuneCountInString(query) > maxMessageSearchQLength {
+		return nil, limitInvalidErr()
+	}
+	if req.Limit < 0 {
+		return nil, limitInvalidErr()
+	}
+	musicOnly := messagesSearchFilterMusic(req.Filter)
+	mediaCategories := mediaCategoriesForFilter(req.Filter)
+	if _, empty := req.Filter.(*tg.InputMessagesFilterEmpty); empty || req.Filter == nil {
+		mediaCategories = []domain.MediaCategory{
+			domain.MediaCategoryPhoto, domain.MediaCategoryVideo, domain.MediaCategoryGif,
+			domain.MediaCategoryFile, domain.MediaCategoryMusic, domain.MediaCategoryVoice,
+			domain.MediaCategoryRoundVideo, domain.MediaCategoryURL, domain.MediaCategoryPoll,
+		}
+	} else if len(mediaCategories) == 0 {
+		return nil, filterNotSupportedErr()
+	}
+	limit := req.Limit
+	if limit == 0 {
+		limit = domain.MaxSearchSentMediaLimit
+	}
+	if limit > domain.MaxSearchSentMediaLimit {
+		limit = domain.MaxSearchSentMediaLimit
+	}
+	var private domain.MessageList
+	if r.deps.Messages != nil {
+		filter := domain.MessageFilter{
+			Query:           query,
+			SenderUserID:    userID,
+			Limit:           limit,
+			MusicOnly:       musicOnly,
+			MediaCategories: mediaCategories,
+		}
+		private, err = r.deps.Messages.Search(ctx, userID, filter)
+		if err != nil {
+			return nil, internalErr()
+		}
+		private = r.enrichMessageList(ctx, userID, private)
+	}
+	var channelHistory domain.ChannelHistory
+	if r.deps.Channels != nil {
+		channelHistory, err = r.deps.Channels.SearchJoinedMessages(ctx, userID, domain.ChannelGlobalSearchRequest{
+			Query:           query,
+			SenderUserID:    userID,
+			MusicOnly:       musicOnly,
+			MediaCategories: mediaCategories,
+			Limit:           limit,
+		})
+		if err != nil {
+			return nil, channelInvalidErr(err)
+		}
+		channelHistory = r.enrichChannelHistory(ctx, userID, channelHistory)
+	}
+	result := r.tgGlobalSearchMessages(ctx, userID, limit, private, channelHistory)
+	if slice, ok := result.(*tg.MessagesMessagesSlice); ok {
+		result = &tg.MessagesMessages{Messages: slice.Messages, Chats: slice.Chats, Users: slice.Users}
+	}
+	return result, nil
+}
+
+// onMessagesGetPersonalChannelHistory returns one page of the target user's
+// profile "personal channel" history when that channel is visible to the viewer.
+func (r *Router) onMessagesGetPersonalChannelHistory(ctx context.Context, req *tg.MessagesGetPersonalChannelHistoryRequest) (tg.MessagesMessagesClass, error) {
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return nil, internalErr()
+	}
+	if err := validateHistoryBounds(0, 0, req.Limit, req.MaxID, req.MinID); err != nil {
+		return nil, err
+	}
+	target, found, err := r.userFromInput(ctx, userID, req.UserID)
+	if err != nil {
+		return nil, internalErr()
+	}
+	if !found {
+		return nil, userIDInvalidErr()
+	}
+	if target.PersonalChannelID == 0 || r.deps.Channels == nil {
+		return &tg.MessagesMessages{}, nil
+	}
+	view, err := r.deps.Channels.ResolveChannel(ctx, userID, target.PersonalChannelID)
+	if err != nil || view.Channel.ID == 0 || view.Channel.Deleted {
+		return &tg.MessagesMessages{}, nil
+	}
+	if err := r.checkFrozenChannelParticipants(ctx, userID, view.Channel.ID); err != nil {
+		return nil, err
+	}
+	limit := req.Limit
+	if limit <= 0 || limit > domain.MaxChannelHistoryPageLimit {
+		limit = domain.MaxChannelHistoryPageLimit
+	}
+	history, err := r.deps.Channels.GetHistory(ctx, userID, domain.ChannelHistoryFilter{
+		ChannelID:                 view.Channel.ID,
+		Limit:                     limit,
+		MaxID:                     req.MaxID,
+		MinID:                     req.MinID,
+		Hash:                      req.Hash,
+		IncludeHistoryClearAnchor: true,
+	})
+	if err != nil {
+		return nil, channelInvalidErr(err)
+	}
+	history = r.enrichChannelHistory(ctx, userID, history)
+	r.trackChannelInterest(ctx, userID, view.Channel.ID)
+	if req.Hash != 0 && history.Hash == req.Hash {
+		return &tg.MessagesMessagesNotModified{Count: history.Count}, nil
+	}
+	return r.tgChannelHistoryMessages(ctx, userID, history), nil
 }
 
 func appendCommunitySearchChat(result tg.MessagesMessagesClass, view *domain.CommunityView) tg.MessagesMessagesClass {

@@ -21,6 +21,11 @@ type accountNotifySettingsService interface {
 	ListNotifyExceptions(ctx context.Context, ownerUserID int64) ([]domain.NotifyException, error)
 }
 
+type datedAccountNotifySettingsService interface {
+	SaveNotifySettingsAt(ctx context.Context, ownerUserID int64, scope domain.NotifyScope, settings domain.PeerNotifySettings, date int) error
+	ResetNotifySettingsAt(ctx context.Context, ownerUserID int64, date int) error
+}
+
 func (r *Router) accountNotifySvc() (accountNotifySettingsService, bool) {
 	svc, ok := r.deps.Account.(accountNotifySettingsService)
 	return svc, ok
@@ -91,7 +96,13 @@ func (r *Router) onAccountUpdateNotifySettings(ctx context.Context, req *tg.Acco
 	}
 	settings := domainPeerNotifySettings(req.Settings)
 	if svc, ok := r.accountNotifySvc(); ok {
-		if err := svc.SaveNotifySettings(ctx, userID, scope, settings); err != nil {
+		var saveErr error
+		if dated, supportsHistory := svc.(datedAccountNotifySettingsService); supportsHistory {
+			saveErr = dated.SaveNotifySettingsAt(ctx, userID, scope, settings, int(r.clock.Now().Unix()))
+		} else {
+			saveErr = svc.SaveNotifySettings(ctx, userID, scope, settings)
+		}
+		if saveErr != nil {
 			return false, internalErr()
 		}
 		r.notifySettings.Delete(userID)
@@ -115,7 +126,13 @@ func (r *Router) onAccountResetNotifySettings(ctx context.Context) (bool, error)
 		return false, internalErr()
 	}
 	if svc, ok := r.accountNotifySvc(); ok {
-		if err := svc.ResetNotifySettings(ctx, userID); err != nil {
+		var resetErr error
+		if dated, supportsHistory := svc.(datedAccountNotifySettingsService); supportsHistory {
+			resetErr = dated.ResetNotifySettingsAt(ctx, userID, int(r.clock.Now().Unix()))
+		} else {
+			resetErr = svc.ResetNotifySettings(ctx, userID)
+		}
+		if resetErr != nil {
 			return false, internalErr()
 		}
 		r.notifySettings.Delete(userID)

@@ -65,10 +65,14 @@ const (
 	MaxChannelAdminLogQueryLength = 128
 	// MaxChannelHistoryQueryLength limits channel history/search query strings before LIKE scans.
 	MaxChannelHistoryQueryLength = 256
+	// MaxChannelHistoryPageLimit limits one channel history page.
+	MaxChannelHistoryPageLimit = 100
 	// MaxChannelSearchPostsLimit limits one global public posts search page.
 	MaxChannelSearchPostsLimit = 50
 	// MaxChannelGlobalSearchLimit limits one messages.searchGlobal channel page.
 	MaxChannelGlobalSearchLimit = 50
+	// MaxSearchSentMediaLimit limits one messages.searchSentMedia response (official max 100).
+	MaxSearchSentMediaLimit = 100
 	// MaxPublicChannelSearchLimit limits one contacts.search public peer lookup page.
 	MaxPublicChannelSearchLimit = 50
 	// MaxPublicChannelSearchQueryLength bounds public channel peer search strings.
@@ -1813,6 +1817,70 @@ type SaveChannelDefaultSendAsRequest struct {
 	SendAs    *Peer
 }
 
+// ChannelMessageViewSource classifies how a recorded first-time channel message
+// view originated. Unknown is the honest fallback when the protocol request
+// does not carry a derivable navigation source.
+type ChannelMessageViewSource string
+
+const (
+	ChannelMessageViewSourceUnknown        ChannelMessageViewSource = "unknown"
+	ChannelMessageViewSourceChannelHistory ChannelMessageViewSource = "channel_history"
+	ChannelMessageViewSourceSearch         ChannelMessageViewSource = "search"
+	ChannelMessageViewSourcePublicPreview  ChannelMessageViewSource = "public_preview"
+	ChannelMessageViewSourceForward        ChannelMessageViewSource = "forward"
+	ChannelMessageViewSourceStory          ChannelMessageViewSource = "story"
+	ChannelMessageViewSourceOther          ChannelMessageViewSource = "other"
+)
+
+// ChannelMessageViewSourceOrder is the deterministic stacked-bar series order
+// for ViewsBySourceGraph.
+var ChannelMessageViewSourceOrder = []ChannelMessageViewSource{
+	ChannelMessageViewSourceChannelHistory,
+	ChannelMessageViewSourceSearch,
+	ChannelMessageViewSourcePublicPreview,
+	ChannelMessageViewSourceForward,
+	ChannelMessageViewSourceStory,
+	ChannelMessageViewSourceOther,
+	ChannelMessageViewSourceUnknown,
+}
+
+// NormalizeChannelMessageViewSource folds empty or unrecognized source values
+// into the honest unknown bucket.
+func NormalizeChannelMessageViewSource(source ChannelMessageViewSource) ChannelMessageViewSource {
+	value := ChannelMessageViewSource(strings.ToLower(strings.TrimSpace(string(source))))
+	for _, known := range ChannelMessageViewSourceOrder {
+		if value == known {
+			return known
+		}
+	}
+	return ChannelMessageViewSourceUnknown
+}
+
+// ChannelStatsViewSourceCount is one view-source bucket for a daily stats point.
+type ChannelStatsViewSourceCount struct {
+	Source ChannelMessageViewSource
+	Count  int
+}
+
+// BuildChannelStatsViewSources normalizes raw view-source buckets and returns
+// non-zero counts in ChannelMessageViewSourceOrder.
+func BuildChannelStatsViewSources(counts map[ChannelMessageViewSource]int) []ChannelStatsViewSourceCount {
+	merged := make(map[ChannelMessageViewSource]int, len(counts))
+	for source, count := range counts {
+		if count <= 0 {
+			continue
+		}
+		merged[NormalizeChannelMessageViewSource(source)] += count
+	}
+	out := make([]ChannelStatsViewSourceCount, 0, len(merged))
+	for _, source := range ChannelMessageViewSourceOrder {
+		if count := merged[source]; count > 0 {
+			out = append(out, ChannelStatsViewSourceCount{Source: source, Count: count})
+		}
+	}
+	return out
+}
+
 // ChannelMessageViewsRequest reads and optionally increments channel-scoped message view counters.
 type ChannelMessageViewsRequest struct {
 	UserID    int64
@@ -1820,6 +1888,7 @@ type ChannelMessageViewsRequest struct {
 	IDs       []int
 	Increment bool
 	Date      int
+	Source    ChannelMessageViewSource
 }
 
 // ChannelMessageViewsResult returns current view counters and lightweight reply
@@ -2300,8 +2369,14 @@ type ChannelHistoryFilter struct {
 	ChannelID    int64
 	Query        string
 	SenderUserID int64
-	PinnedOnly   bool
-	MusicOnly    bool
+	// TopMsgID restricts history to a forum/monoforum topic root (and its
+	// replies); 0 leaves the channel unfiltered.
+	TopMsgID   int
+	PinnedOnly bool
+	MusicOnly  bool
+	// ChatPhotosOnly restricts history/search to chat photo-change service messages
+	// (messageActionChatEditPhoto / messageActionChatDeletePhoto).
+	ChatPhotosOnly bool
 	// IncludeHistoryClearAnchor is set only by messages.getHistory. Search,
 	// media and topic projections must not count the owner-local service marker
 	// as shared channel content.
@@ -2338,6 +2413,7 @@ type ChannelSearchPostsRequest struct {
 // over channel/supergroup messages visible to the current account.
 type ChannelGlobalSearchRequest struct {
 	Query              string
+	SenderUserID       int64
 	ChannelIDs         []int64
 	RestrictChannelIDs bool
 	// AllowPublicPreview includes linked public channels that the account can
@@ -2347,14 +2423,17 @@ type ChannelGlobalSearchRequest struct {
 	BroadcastsOnly     bool
 	GroupsOnly         bool
 	MusicOnly          bool
-	HasFolderID        bool
-	FolderID           int
-	OffsetRate         int
-	OffsetChannelID    int64
-	OffsetID           int
-	MinDate            int
-	MaxDate            int
-	Limit              int
+	// MediaCategories restricts global channel search to messages belonging to
+	// any of these shared-media categories. Empty means no media filter.
+	MediaCategories []MediaCategory
+	HasFolderID     bool
+	FolderID        int
+	OffsetRate      int
+	OffsetChannelID int64
+	OffsetID        int
+	MinDate         int
+	MaxDate         int
+	Limit           int
 }
 
 // ChannelRepliesFilter describes messages.getReplies query conditions.

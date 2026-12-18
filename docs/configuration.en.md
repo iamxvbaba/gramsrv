@@ -43,6 +43,8 @@ About privacy hides the entire user About projection, including the warning. A u
 | `TELESRV_CHECK_NUMBER_FORMAT` | bool / `false` | Login identity format policy. Default `false` canonicalizes numbers described by the country numbering plan and also accepts 4-32 digit nonzero-leading identities outside that plan (including short or unassigned ranges and unknown calling codes). `true` additionally requires ordinary numbers to pass assigned-range validation. Both modes reject leading trunk zeroes, retain the independent 7-15 digit virtual `+888` rule, and forbid login as reserved `+42777`. Use the same setting in server and Admin. Changing to strict mode can make previously accepted identities unavailable for phone-based operations; it does not rewrite stored numbers. |
 | `TELESRV_WEBSOCKET_ENABLE` | bool / `true` | Enables MTProto-over-WebSocket demultiplexing on the MTProto listener. The same HTTP side also serves the public `GET /owpengram/server-info` (RSA public key, home DC, Server identity name/description, `has_icon`) and `GET /owpengram/server-icon`, so OwpenGram-family clients can fill in "Add server" from `host:port`; with `false` both answer nothing. |
 | `TELESRV_WEBSOCKET_ALLOWED_ORIGINS` | list / `http://localhost:1234,http://127.0.0.1:1234` | Browser WebSocket origin allow-list. `*` is for temporary debugging only. |
+| `TELESRV_STATS_TOKEN_SECRET` | string / empty | HMAC secret for signed statistics zoom/async graph tokens. Set the same value on every instance so tokens issued by one node validate on another; empty uses a per-process random key (single-instance use only). |
+| `TELESRV_CONTACT_TOKEN_SECRET` | string / empty | HMAC secret for signed `contacts.exportContactToken` landing URLs. Set the same value on every instance so links issued by one node validate on another; empty uses a per-process random key (single-instance use only). |
 | `TELESRV_MTPROTO_MAX_CONNECTIONS` | int / `200000` | Global physical connection admission limit. Negative disables this gate. |
 | `TELESRV_MTPROTO_MAX_CONNECTIONS_PER_IP` | int / `4096` | Per-source-IP physical connection limit. Negative disables this gate. |
 | `TELESRV_MTPROTO_MAX_CONCURRENT_HANDSHAKES` | int / `256` | Concurrent expensive RSA/DH handshakes. Negative disables this gate. |
@@ -656,6 +658,9 @@ The following fallback keys are accepted from the **process environment only**. 
 | `TELESRV_PUSH_BARK_SOUND` / `_GROUP` | string / — | Default Bark sound/group, overridable per token. |
 | `TELESRV_PUSH_NTFY_SERVER` | URL / — | Self-hosted ntfy base URL (Android/iOS via the ntfy app, token_type 15). Empty disables ntfy. |
 | `TELESRV_PUSH_NTFY_TOKEN` | string / — | Optional bearer token for a protected ntfy server. |
+| `TELESRV_PUSH_APNS_KEY_FILE` | path / — | Apple token-auth `.p8` key file (file-backed secret). With key id, team id and topic it enables native APNs (token_type 1). Empty disables APNs. |
+| `TELESRV_PUSH_APNS_KEY_ID` / `_TEAM_ID` / `_TOPIC` | string / — | APNs key id, Apple team id and app bundle id (`apns-topic`). |
+| `TELESRV_PUSH_APNS_BASE_URL` | URL / — | Override `https://api.push.apple.com` (tests/proxies). |
 | `TELESRV_SEND_RATE_LIMIT` | int / `30` | Per-account messages per send window; `<=0` disables send limiting. |
 | `TELESRV_SEND_RATE_WINDOW` | duration / `1m` | Send-rate window. |
 | `TELESRV_CATCHUP_RATE_LIMIT` | int / `0` | Per-user difference/catch-up RPCs per window; `<=0` disables the gate. |
@@ -666,6 +671,7 @@ The following fallback keys are accepted from the **process environment only**. 
 | `TELESRV_ORPHAN_AUTH_KEY_RETENTION` | duration / `24h` | Minimum retention for handshake-created keys with no authorization/temp binding/active connection. |
 | `TELESRV_RETENTION_INTERVAL` | duration / `1h` | General retention worker interval. |
 | `TELESRV_RETENTION_BATCH` | int / `10000` | Maximum rows deleted by one general retention batch. |
+| `TELESRV_STATS_RETENTION` | duration / `2160h` (90d) | Stats-only history horizon (`62d..365d`): prunes old daily channel stats rollups, expired rollup leases, and poll vote events beyond this age, and compacts the stats-only membership/notification event ledgers while preserving the newest pre-cutoff event per channel/user and per owner/scope. Every cutoff is floored to a UTC day so rollups and source event ledgers expire together. Product source tables are not pruned here. |
 
 Moderation report/evidence/case/decision/action/appeal rows are durable audit facts and are not removed by the
 general retention worker. The same worker deletes expired sponsored impressions and appeal links in bounded seek
@@ -879,9 +885,13 @@ an enabled state directory. Empty means no external HTTP provider is contacted;
 when `TELESRV_TON_ENABLE` is set the wallet serves its account reads
 (`getAddressBalance` and the other account endpoints) from the configured chain,
 so `toncenter.performApiRequest` no longer fails for them.
-Balances/history come from this server's local nanoton ledger. Chain sending,
-gasless, wallet backup/export and TON Connect sessions remain unimplemented;
-this setting does not make them available.
+Balances/history come from this server's local nanoton ledger unless the chain
+is enabled. Chain sending (from server-custodied wallets only), wallet
+backup/export and TON Connect sessions are implemented when their configuration
+is present; gasless transfers are sponsored by the custodial wallet, and staking
+requires `TELESRV_TON_STAKING_POOL`. Onramp remains unimplemented; capability
+metadata must not advertise it. See `internal/app/wallet/README.md` and
+`docs/ton-network.md`.
 
 `TELESRV_WALLET_INTERNAL_TRANSFERS=false` is a separate, disabled-by-default
 extension for transfers between users of this deployment's internal Gram ledger.

@@ -117,3 +117,52 @@ ON CONFLICT (bot_user_id, user_id) DO UPDATE SET state = EXCLUDED.state, updated
 
 -- name: DeleteBotChatState :exec
 DELETE FROM bot_chat_states WHERE bot_user_id = $1 AND user_id = $2;
+
+-- name: UpsertBotCommandScopeRow :execrows
+INSERT INTO bot_command_scopes (
+    bot_user_id, scope_type, peer_type, peer_id, viewer_user_id, lang_code, commands, updated_at
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+ON CONFLICT (bot_user_id, scope_type, peer_type, peer_id, viewer_user_id, lang_code)
+DO UPDATE SET commands = EXCLUDED.commands, updated_at = now();
+
+-- name: DeleteBotCommandScopeRow :execrows
+DELETE FROM bot_command_scopes
+WHERE bot_user_id = $1
+  AND scope_type = $2
+  AND peer_type = $3
+  AND peer_id = $4
+  AND viewer_user_id = $5
+  AND lang_code = $6;
+
+-- name: GetBotCommandScopeRow :one
+SELECT commands
+FROM bot_command_scopes
+WHERE bot_user_id = $1
+  AND scope_type = $2
+  AND peer_type = $3
+  AND peer_id = $4
+  AND viewer_user_id = $5
+  AND lang_code = $6;
+
+-- name: CountBotCommandScopes :one
+SELECT count(*)::int FROM bot_command_scopes WHERE bot_user_id = $1;
+
+-- name: UpsertBotMenuButtonOverrideRow :execrows
+INSERT INTO bot_menu_button_overrides (
+    bot_user_id, user_id, menu_button_type, menu_button_text, menu_button_url, updated_at
+)
+VALUES ($1, $2, $3, $4, $5, now())
+ON CONFLICT (bot_user_id, user_id) DO UPDATE SET
+    menu_button_type = EXCLUDED.menu_button_type,
+    menu_button_text = EXCLUDED.menu_button_text,
+    menu_button_url = EXCLUDED.menu_button_url,
+    updated_at = now();
+
+-- name: GetBotMenuButtonOverrideRow :one
+SELECT menu_button_type, menu_button_text, menu_button_url
+FROM bot_menu_button_overrides
+WHERE bot_user_id = $1 AND user_id = $2;
+
+-- name: CountBotMenuButtonOverrides :one
+SELECT count(*)::int FROM bot_menu_button_overrides WHERE bot_user_id = $1;

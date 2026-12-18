@@ -94,6 +94,30 @@ func TestAccountGetAuthorizationsPasswordPending(t *testing.T) {
 	}
 }
 
+func TestAccountGetAuthorizationsReportsCurrentSessionTTL(t *testing.T) {
+	currentKey := [8]byte{1}
+	router := newGeoIPAuthorizationsRouter(t, nil,
+		domain.Authorization{AuthKeyID: currentKey, Hash: 101, SessionTTLDays: 7},
+		domain.Authorization{AuthKeyID: [8]byte{2}, Hash: 102, SessionTTLDays: 3},
+	)
+	ctx := WithAuthKeyID(WithUserID(context.Background(), 42), currentKey)
+	out, err := router.onAccountGetAuthorizations(ctx)
+	if err != nil {
+		t.Fatalf("getAuthorizations: %v", err)
+	}
+	if out.AuthorizationTTLDays != 7 {
+		t.Fatalf("authorizationTTLDays = %d, want current session override 7", out.AuthorizationTTLDays)
+	}
+	// Without a matching current auth key, the account default remains.
+	out, err = router.onAccountGetAuthorizations(WithUserID(context.Background(), 42))
+	if err != nil {
+		t.Fatalf("getAuthorizations without key: %v", err)
+	}
+	if out.AuthorizationTTLDays != domain.DefaultAccountSettings().AuthorizationTTLDays {
+		t.Fatalf("authorizationTTLDays without key = %d, want account default", out.AuthorizationTTLDays)
+	}
+}
+
 // With no geo backend configured the list must be byte-identical to before it was enabled: the
 // placeholder text must not disappear or become an empty string.
 func TestAccountGetAuthorizationsWithoutGeoIPKeepsUnknownPlaceholder(t *testing.T) {

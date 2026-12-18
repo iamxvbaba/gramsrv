@@ -62,6 +62,32 @@ func NewService(channels store.ChannelStore, opts ...Option) *Service {
 	return s
 }
 
+// AttachUserDirectory forwards the shared user store to backends that support
+// viewer-independent user lookups (memory invite-importer query search).
+// PostgreSQL stores already query users table rows directly.
+func (s *Service) AttachUserDirectory(users store.UserStore) {
+	if s == nil || users == nil {
+		return
+	}
+	if attacher, ok := s.channels.(interface {
+		AttachUserDirectory(store.UserStore)
+	}); ok {
+		attacher.AttachUserDirectory(users)
+	}
+}
+
+// AttachStarsLedger connects an optional in-memory channel store to the shared
+// Stars ledger used for paid-message revenue queries. PostgreSQL stores already
+// perform these ledger writes transactionally.
+func (s *Service) AttachStarsLedger(ledger store.StarsStore) {
+	if s == nil || ledger == nil {
+		return
+	}
+	if attacher, ok := s.channels.(interface{ AttachStarsLedger(store.StarsStore) }); ok {
+		attacher.AttachStarsLedger(ledger)
+	}
+}
+
 // WithBotProfileResolver enables group bot membership and privacy policy checks.
 func WithBotProfileResolver(bots BotProfileResolver) Option {
 	return func(s *Service) {
@@ -1018,6 +1044,37 @@ func (s *Service) canManageStory(ctx context.Context, userID, channelID int64, a
 		return nil
 	}
 	return domain.ErrChannelAdminRequired
+}
+
+type channelDefaultJoinAsStore interface {
+	SaveDefaultGroupCallJoinAs(ctx context.Context, userID, channelID int64, peer domain.Peer) error
+	GetDefaultGroupCallJoinAs(ctx context.Context, userID, channelID int64) (domain.Peer, bool, error)
+}
+
+// SaveDefaultGroupCallJoinAs persists the viewer's preferred group-call join_as
+// identity for one channel.
+func (s *Service) SaveDefaultGroupCallJoinAs(ctx context.Context, userID, channelID int64, peer domain.Peer) error {
+	if s == nil || s.channels == nil || userID <= 0 || channelID <= 0 {
+		return domain.ErrChannelInvalid
+	}
+	storeSvc, ok := s.channels.(channelDefaultJoinAsStore)
+	if !ok {
+		return domain.ErrChannelInvalid
+	}
+	return storeSvc.SaveDefaultGroupCallJoinAs(ctx, userID, channelID, peer)
+}
+
+// GetDefaultGroupCallJoinAs returns the viewer's persisted group-call join_as
+// identity for one channel, if set.
+func (s *Service) GetDefaultGroupCallJoinAs(ctx context.Context, userID, channelID int64) (domain.Peer, bool, error) {
+	if s == nil || s.channels == nil || userID <= 0 || channelID <= 0 {
+		return domain.Peer{}, false, nil
+	}
+	storeSvc, ok := s.channels.(channelDefaultJoinAsStore)
+	if !ok {
+		return domain.Peer{}, false, nil
+	}
+	return storeSvc.GetDefaultGroupCallJoinAs(ctx, userID, channelID)
 }
 
 // SaveDefaultSendAs persists the current user's default send-as peer for one channel/supergroup dialog.
@@ -1992,6 +2049,29 @@ func (s *Service) SetDiscussionGroup(ctx context.Context, userID, broadcastID, g
 	return s.channels.SetDiscussionGroup(ctx, userID, broadcastID, groupID)
 }
 
+// ListUnreadPollVotes returns channel poll messages with unread poll votes
+// directly from the store when the backend implements the optional capability.
+// supported=false asks the RPC layer to use its bounded fallback scan.
+func (s *Service) ListUnreadPollVotes(ctx context.Context, userID int64, filter domain.UnreadPollVotesFilter) (domain.ChannelHistory, bool, error) {
+	if s == nil || s.channels == nil || userID == 0 || filter.Peer.Type != domain.PeerTypeChannel || filter.Peer.ID == 0 {
+		return domain.ChannelHistory{}, false, nil
+	}
+	provider, ok := s.channels.(store.ChannelUnreadPollVoteStore)
+	if !ok {
+		return domain.ChannelHistory{}, false, nil
+	}
+	if readiness, ok := s.channels.(store.UnreadPollVotesReadiness); ok && !readiness.UnreadPollVotesReady() {
+		return domain.ChannelHistory{}, false, nil
+	}
+	filter.AddOffset = domain.ClampMessageHistoryAddOffset(filter.AddOffset)
+	filter.Limit = capLimit(filter.Limit, domain.MaxGetMessageIDs)
+	history, err := provider.ListChannelUnreadPollVoteMessages(ctx, userID, filter)
+	if err != nil {
+		return domain.ChannelHistory{}, true, err
+	}
+	return s.filterBotChannelHistory(ctx, userID, history), true, nil
+}
+
 // GetHistory returns a channel/supergroup history page.
 func (s *Service) GetHistory(ctx context.Context, userID int64, filter domain.ChannelHistoryFilter) (domain.ChannelHistory, error) {
 	if s == nil || s.channels == nil || userID == 0 || filter.ChannelID == 0 {
@@ -2048,13 +2128,20 @@ func (s *Service) SearchJoinedMessages(ctx context.Context, userID int64, req do
 		return domain.ChannelHistory{}, nil
 	}
 	req.Query = strings.TrimSpace(req.Query)
-	if req.Query == "" && !req.MusicOnly {
+	if req.Query == "" && !req.MusicOnly && len(req.MediaCategories) == 0 {
 		return domain.ChannelHistory{}, domain.ErrChannelInvalid
 	}
 	if utf8.RuneCountInString(req.Query) > domain.MaxChannelHistoryQueryLength {
 		return domain.ChannelHistory{}, domain.ErrChannelInvalid
 	}
-	req.Limit = capLimit(req.Limit, domain.MaxChannelGlobalSearchLimit)
+	limitCap := domain.MaxChannelGlobalSearchLimit
+	if req.SenderUserID > 0 {
+		limitCap = domain.MaxSearchSentMediaLimit
+	}
+	if req.Limit <= 0 {
+		req.Limit = limitCap
+	}
+	req.Limit = capLimit(req.Limit, limitCap)
 	return s.channels.SearchJoinedMessages(ctx, userID, req)
 }
 

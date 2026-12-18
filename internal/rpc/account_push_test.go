@@ -80,4 +80,11 @@ func TestAccountRegisterDevicePersistsAndReassigns(t *testing.T) {
 	}); ok || !tgerr.Is(err, "TOKEN_EMPTY") {
 		t.Fatalf("empty token = %v, %v; want TOKEN_EMPTY", ok, err)
 	}
+	for _, bad := range []string{"bad/token", "bad?token", "bad#token", "bad token", "bad%2f"} {
+		if ok, err := r.onAccountRegisterDevice(ctx, &tg.AccountRegisterDeviceRequest{
+			TokenType: domain.PushTokenTypeAPNs, Token: bad,
+		}); ok || !tgerr.Is(err, "TOKEN_INVALID") {
+			t.Fatalf("unsafe APNs token %q = %v, %v; want TOKEN_INVALID", bad, ok, err)
+		}
+	}
 }

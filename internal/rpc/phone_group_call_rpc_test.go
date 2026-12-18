@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tgerr"
 	"go.uber.org/zap/zaptest"
 
 	appchannels "telesrv/internal/app/channels"
@@ -465,6 +467,36 @@ func TestGroupCallM0Permissions(t *testing.T) {
 	assertPhoneRPCErr(t, err, "CHAT_ADMIN_REQUIRED")
 	_, err = f.router.onPhoneEditGroupCallTitle(memberCtx, &tg.PhoneEditGroupCallTitleRequest{Call: &inputCall, Title: "x"})
 	assertPhoneRPCErr(t, err, "CHAT_ADMIN_REQUIRED")
+}
+
+func TestGroupCallTitleDefaultsAndValidation(t *testing.T) {
+	f := newGroupCallFixture(t)
+	ownerCtx := f.userCtx(f.owner, 11)
+	peer := &tg.InputPeerChannel{ChannelID: f.channel.ID, AccessHash: f.channel.AccessHash}
+	createRes, err := f.router.onPhoneCreateGroupCall(ownerCtx, &tg.PhoneCreateGroupCallRequest{Peer: peer, RandomID: 9101})
+	if err != nil {
+		t.Fatalf("createGroupCall without title: %v", err)
+	}
+	call := findUpdate[*tg.UpdateGroupCall](t, createRes).Call.(*tg.GroupCall)
+	if title, ok := call.GetTitle(); !ok || title != "voice room" {
+		t.Fatalf("default group call title = %q ok=%v, want channel title %q", title, ok, "voice room")
+	}
+	input := &tg.InputGroupCall{ID: call.ID, AccessHash: call.AccessHash}
+	if _, err := f.router.onPhoneEditGroupCallTitle(ownerCtx, &tg.PhoneEditGroupCallTitleRequest{
+		Call: input, Title: strings.Repeat("x", maxGroupCallTitleLength+1),
+	}); !tgerr.Is(err, "TITLE_INVALID") {
+		t.Fatalf("long group call title err = %v, want TITLE_INVALID", err)
+	}
+	if _, err := f.router.onPhoneEditGroupCallTitle(ownerCtx, &tg.PhoneEditGroupCallTitleRequest{
+		Call: input, Title: "   ",
+	}); !tgerr.Is(err, "TITLE_INVALID") {
+		t.Fatalf("empty group call title err = %v, want TITLE_INVALID", err)
+	}
+	if _, err := f.router.onPhoneCreateGroupCall(ownerCtx, &tg.PhoneCreateGroupCallRequest{
+		Peer: peer, RandomID: 9102, Title: strings.Repeat("x", maxGroupCallTitleLength+1),
+	}); !tgerr.Is(err, "TITLE_INVALID") {
+		t.Fatalf("long create group call title err = %v, want TITLE_INVALID", err)
+	}
 }
 
 func TestGroupCallSweeper(t *testing.T) {

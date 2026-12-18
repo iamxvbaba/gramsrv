@@ -37,6 +37,18 @@ func TestServerlessConfigRequiresPublicLinkListener(t *testing.T) {
 	}
 }
 
+func TestServerlessConfigRejectsInvalidOrOverlappingSiteBasePath(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_SERVERLESS_ENABLE", "true")
+	t.Setenv("TELESRV_PUBLIC_LINK_WEB_ADDR", "127.0.0.1:2401")
+	for _, site := range []string{"app", "/app/", "/serverless", "/serverless/site"} {
+		t.Setenv("TELESRV_SERVERLESS_SITE_BASE_PATH", site)
+		if _, err := Load(); err == nil {
+			t.Fatalf("expected site base path %q to be rejected", site)
+		}
+	}
+}
+
 func TestServerlessConfigValidatesBootstrapToken(t *testing.T) {
 	disableDefaultConfigFile(t)
 	t.Setenv("TELESRV_SERVERLESS_ENABLE", "true")

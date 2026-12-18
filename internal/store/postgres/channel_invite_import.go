@@ -125,6 +125,13 @@ func (s *ChannelStore) approveInviteImporterTx(ctx context.Context, tx pgx.Tx, c
 	if err := upsertChannelMemberTx(ctx, tx, channel, member); err != nil {
 		return domain.CreateChannelResult{}, err
 	}
+	source := domain.ChannelMemberSourceInviteLink
+	if invite.InviteID == 0 {
+		source = domain.ChannelMemberSourceJoinRequest
+	}
+	if err := insertChannelMemberJoinEventTx(ctx, tx, channelID, userID, date, source, inviterID, invite.Hash); err != nil {
+		return domain.CreateChannelResult{}, err
+	}
 	// Rejoining via an invite link also has to return the prehistory read boundary (the upsert is GREATEST and will not lower it).
 	if err := resetPrehistoryBoundaryTx(ctx, tx, channel, userID); err != nil {
 		return domain.CreateChannelResult{}, err

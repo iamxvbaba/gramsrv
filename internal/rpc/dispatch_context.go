@@ -97,6 +97,9 @@ func (r *Router) prepareRPCDispatchContext(
 		}
 		if info.hasClientInfo {
 			ctx = WithClientInfo(ctx, info.clientInfo)
+			if hasUserID {
+				r.observeUserLanguage(ctx, userID, info.clientInfo)
+			}
 		}
 		if LayerFrom(ctx) == 0 && isSupportedLayer(info.layer) {
 			ctx = WithLayer(ctx, info.layer)

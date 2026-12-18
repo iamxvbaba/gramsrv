@@ -24,6 +24,24 @@ type StarsStore interface {
 	Debit(ctx context.Context, userID, amount int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title, desc string) (domain.StarsBalance, error)
 	// ListTransactions paginates by keyset over direction and order, returning one page of the journal + the current balance.
 	ListTransactions(ctx context.Context, userID int64, query domain.StarsTransactionQuery) (domain.StarsTransactionPage, error)
+	// TransactionsByIDs returns the owner's transactions matching the requested
+	// ledger ids. The caller preserves request order and rejects missing ids.
+	TransactionsByIDs(ctx context.Context, userID int64, ids []int64) ([]domain.StarsTransaction, error)
+	// PaidMessagesRevenue sums the recipient's credited paid-message entries
+	// whose payer is payerUserID.
+	PaidMessagesRevenue(ctx context.Context, ownerUserID, payerUserID int64) (int64, error)
+	// PaidMessagesChannelRevenue sums the creator share actually credited to a
+	// parent channel's balance for paid channel direct messages sent by payerUserID.
+	PaidMessagesChannelRevenue(ctx context.Context, payerUserID, channelID int64) (int64, error)
+}
+
+// PaidMessageChargeStore is an optional StarsStore capability used by the
+// memory backend so paid private/channel sends update the same ledger that
+// PaidMessagesRevenue and PaidMessagesChannelRevenue query. PostgreSQL records
+// these rows inside the message send transaction directly.
+type PaidMessageChargeStore interface {
+	ChargePrivatePaidMessage(ctx context.Context, senderUserID, recipientUserID, amount int64, date int) (*domain.PaidStarsCharge, error)
+	ChargeChannelPaidMessage(ctx context.Context, senderUserID, channelID, amount int64, date int) (domain.StarsBalance, error)
 }
 
 // StarsPurchaseStore owns fiat self-topup, friend-gift and giveaway-launch

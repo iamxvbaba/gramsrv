@@ -7028,6 +7028,231 @@ func TestStoriesSendStoryAcceptsEmptyOptionalNoops(t *testing.T) {
 	}
 }
 
+func TestStoriesAlbumsMusicAndHiddenAllPersist(t *testing.T) {
+	ctx := context.Background()
+	userStore := memory.NewUserStore()
+	author, err := userStore.Create(ctx, domain.User{AccessHash: 92301, Phone: "15550092301", FirstName: "Author"})
+	if err != nil {
+		t.Fatalf("create author: %v", err)
+	}
+	viewer, err := userStore.Create(ctx, domain.User{AccessHash: 92302, Phone: "15550092302", FirstName: "Viewer"})
+	if err != nil {
+		t.Fatalf("create viewer: %v", err)
+	}
+	storyStore := memory.NewStoryStore()
+	const musicID = int64(880001)
+	musicAccess := int64(880002)
+	musicDoc := domain.Document{
+		ID:         musicID,
+		AccessHash: musicAccess,
+		MimeType:   "audio/mpeg",
+		Size:       1024,
+		Attributes: []domain.DocumentAttribute{{Kind: domain.DocAttrAudio, Title: "Song", Performer: "Artist"}},
+	}
+	files := &fakeFiles{
+		photos: map[int64]domain.Photo{},
+		docs:   map[int64]domain.Document{musicID: musicDoc},
+	}
+	r := New(Config{}, Deps{
+		Users:   appusers.NewService(userStore),
+		Stories: appstories.NewService(storyStore),
+		Files:   files,
+	}, zaptest.NewLogger(t), fixedClock{now: time.Unix(1700000700, 0)})
+	authorCtx := WithUserID(ctx, author.ID)
+	viewerCtx := WithUserID(ctx, viewer.ID)
+
+	createdAlbum, err := r.onStoriesCreateAlbum(authorCtx, &tg.StoriesCreateAlbumRequest{Peer: &tg.InputPeerSelf{}, Title: "Fav"})
+	if err != nil {
+		t.Fatalf("create album: %v", err)
+	}
+	if createdAlbum.AlbumID != 1 || createdAlbum.Title != "Fav" {
+		t.Fatalf("created album = %+v, want id 1 title Fav", createdAlbum)
+	}
+
+	sendStory := func(randomID int64, fileID int64, withAlbum bool, withMusic bool, caption string) *tg.StoryItem {
+		t.Helper()
+		req := &tg.StoriesSendStoryRequest{
+			Peer:         &tg.InputPeerSelf{},
+			Media:        &tg.InputMediaUploadedPhoto{File: &tg.InputFile{ID: fileID, Parts: 1, Name: caption + ".jpg"}},
+			PrivacyRules: []tg.InputPrivacyRuleClass{&tg.InputPrivacyValueAllowAll{}},
+			RandomID:     randomID,
+			Period:       86400,
+			Caption:      caption,
+		}
+		if withAlbum {
+			req.SetAlbums([]int{1})
+		}
+		if withMusic {
+			req.SetMusic(&tg.InputDocument{ID: musicID, AccessHash: musicAccess})
+		}
+		updates, err := r.onStoriesSendStory(authorCtx, req)
+		if err != nil {
+			t.Fatalf("send story %s: %v", caption, err)
+		}
+		storyUpdate, ok := updates.(*tg.Updates).Updates[1].(*tg.UpdateStory)
+		if !ok {
+			t.Fatalf("story %s update = %T, want updateStory", caption, updates)
+		}
+		item, ok := storyUpdate.Story.(*tg.StoryItem)
+		if !ok {
+			t.Fatalf("story %s item = %T, want storyItem", caption, storyUpdate.Story)
+		}
+		return item
+	}
+
+	first := sendStory(7401, 7401, true, true, "first")
+	if albums, ok := first.GetAlbums(); !ok || !sameIntsFromTL(t, albums, []int{1}) {
+		t.Fatalf("first story albums = %v ok=%v, want [1]", albums, ok)
+	}
+	if music, ok := first.GetMusic(); !ok || music == nil {
+		t.Fatalf("first story music = %T ok=%v, want document", music, ok)
+	} else if doc, ok := music.(*tg.Document); !ok || doc.ID != musicID {
+		t.Fatalf("first story music = %T, want document %d", music, musicID)
+	}
+
+	albums, err := r.onStoriesGetAlbums(authorCtx, &tg.StoriesGetAlbumsRequest{Peer: &tg.InputPeerSelf{}})
+	if err != nil {
+		t.Fatalf("get albums: %v", err)
+	}
+	albumList, ok := albums.(*tg.StoriesAlbums)
+	if !ok || len(albumList.Albums) != 1 || albumList.Hash == 0 {
+		t.Fatalf("albums = %T %+v, want one modified album", albums, albums)
+	}
+	if photo, ok := albumList.Albums[0].GetIconPhoto(); !ok || photo == nil {
+		t.Fatalf("album icon photo = %T ok=%v, want photo", photo, ok)
+	}
+	notModified, err := r.onStoriesGetAlbums(authorCtx, &tg.StoriesGetAlbumsRequest{Peer: &tg.InputPeerSelf{}, Hash: albumList.Hash})
+	if err != nil {
+		t.Fatalf("get albums with hash: %v", err)
+	}
+	if _, ok := notModified.(*tg.StoriesAlbumsNotModified); !ok {
+		t.Fatalf("get albums with hash = %T, want notModified", notModified)
+	}
+
+	albumStories, err := r.onStoriesGetAlbumStories(authorCtx, &tg.StoriesGetAlbumStoriesRequest{Peer: &tg.InputPeerSelf{}, AlbumID: 1, Limit: 20})
+	if err != nil {
+		t.Fatalf("get album stories: %v", err)
+	}
+	if albumStories.Count != 1 || len(albumStories.Stories) != 1 {
+		t.Fatalf("album stories = %+v, want one story", albumStories)
+	}
+
+	second := sendStory(7402, 7402, false, false, "second")
+	updateReq := &tg.StoriesUpdateAlbumRequest{Peer: &tg.InputPeerSelf{}, AlbumID: 1}
+	updateReq.SetTitle("Travel")
+	updateReq.SetAddStories([]int{second.ID})
+	updateReq.SetOrder([]int{second.ID, first.ID})
+	updated, err := r.onStoriesUpdateAlbum(authorCtx, updateReq)
+	if err != nil {
+		t.Fatalf("update album: %v", err)
+	}
+	if updated.Title != "Travel" {
+		t.Fatalf("updated album title = %q, want Travel", updated.Title)
+	}
+	albumStories, err = r.onStoriesGetAlbumStories(authorCtx, &tg.StoriesGetAlbumStoriesRequest{Peer: &tg.InputPeerSelf{}, AlbumID: 1, Limit: 20})
+	if err != nil {
+		t.Fatalf("get album stories after update: %v", err)
+	}
+	if len(albumStories.Stories) != 2 {
+		t.Fatalf("album stories after update = %+v, want two", albumStories)
+	}
+	firstInAlbum, ok := albumStories.Stories[0].(*tg.StoryItem)
+	if !ok || firstInAlbum.ID != second.ID {
+		t.Fatalf("album first story = %T, want second %d", albumStories.Stories[0], second.ID)
+	}
+
+	secondAlbum, err := r.onStoriesCreateAlbum(authorCtx, &tg.StoriesCreateAlbumRequest{Peer: &tg.InputPeerSelf{}, Title: "Other", Stories: []int{first.ID}})
+	if err != nil {
+		t.Fatalf("create second album: %v", err)
+	}
+	if ok, err := r.onStoriesReorderAlbums(authorCtx, &tg.StoriesReorderAlbumsRequest{Peer: &tg.InputPeerSelf{}, Order: []int{secondAlbum.AlbumID, 1}}); err != nil || !ok {
+		t.Fatalf("reorder albums = %v, %v; want true nil", ok, err)
+	}
+	albums, err = r.onStoriesGetAlbums(authorCtx, &tg.StoriesGetAlbumsRequest{Peer: &tg.InputPeerSelf{}})
+	if err != nil {
+		t.Fatalf("get albums after reorder: %v", err)
+	}
+	albumList = albums.(*tg.StoriesAlbums)
+	if len(albumList.Albums) != 2 || albumList.Albums[0].AlbumID != secondAlbum.AlbumID {
+		t.Fatalf("albums after reorder = %+v, want second album first", albumList.Albums)
+	}
+	if ok, err := r.onStoriesDeleteAlbum(authorCtx, &tg.StoriesDeleteAlbumRequest{Peer: &tg.InputPeerSelf{}, AlbumID: secondAlbum.AlbumID}); err != nil || !ok {
+		t.Fatalf("delete album = %v, %v; want true nil", ok, err)
+	}
+
+	clearMusicReq := &tg.StoriesEditStoryRequest{Peer: &tg.InputPeerSelf{}, ID: first.ID}
+	clearMusicReq.SetMusic(&tg.InputDocumentEmpty{})
+	updates, err := r.onStoriesEditStory(authorCtx, clearMusicReq)
+	if err != nil {
+		t.Fatalf("clear story music: %v", err)
+	}
+	cleared := updates.(*tg.Updates).Updates[0].(*tg.UpdateStory).Story.(*tg.StoryItem)
+	if music, ok := cleared.GetMusic(); ok || music != nil {
+		t.Fatalf("cleared story music = %T ok=%v, want absent", music, ok)
+	}
+	setMusicReq := &tg.StoriesEditStoryRequest{Peer: &tg.InputPeerSelf{}, ID: first.ID}
+	setMusicReq.SetMusic(&tg.InputDocument{ID: musicID, AccessHash: musicAccess})
+	updates, err = r.onStoriesEditStory(authorCtx, setMusicReq)
+	if err != nil {
+		t.Fatalf("set story music: %v", err)
+	}
+	restored := updates.(*tg.Updates).Updates[0].(*tg.UpdateStory).Story.(*tg.StoryItem)
+	if music, ok := restored.GetMusic(); !ok || music == nil {
+		t.Fatalf("restored story music = %T ok=%v, want document", music, ok)
+	} else if doc, ok := music.(*tg.Document); !ok || doc.ID != musicID {
+		t.Fatalf("restored story music = %T, want document %d", music, musicID)
+	}
+
+	allStories, err := r.onStoriesGetAllStories(viewerCtx, &tg.StoriesGetAllStoriesRequest{})
+	if err != nil {
+		t.Fatalf("viewer all stories: %v", err)
+	}
+	if got, ok := allStories.(*tg.StoriesAllStories); !ok || got.Count != 1 {
+		t.Fatalf("viewer all stories = %T %+v, want one peer", allStories, allStories)
+	}
+	if ok, err := r.onStoriesToggleAllStoriesHidden(viewerCtx, true); err != nil || !ok {
+		t.Fatalf("hide all stories = %v, %v; want true nil", ok, err)
+	}
+	allStories, err = r.onStoriesGetAllStories(viewerCtx, &tg.StoriesGetAllStoriesRequest{})
+	if err != nil {
+		t.Fatalf("viewer visible stories after hide all: %v", err)
+	}
+	if got, ok := allStories.(*tg.StoriesAllStories); !ok || got.Count != 0 {
+		t.Fatalf("viewer visible stories after hide all = %T %+v, want empty", allStories, allStories)
+	}
+	hiddenReq := &tg.StoriesGetAllStoriesRequest{Hidden: true}
+	allStories, err = r.onStoriesGetAllStories(viewerCtx, hiddenReq)
+	if err != nil {
+		t.Fatalf("viewer hidden stories: %v", err)
+	}
+	if got, ok := allStories.(*tg.StoriesAllStories); !ok || got.Count != 1 {
+		t.Fatalf("viewer hidden stories = %T %+v, want one peer", allStories, allStories)
+	}
+	if ok, err := r.onStoriesToggleAllStoriesHidden(viewerCtx, false); err != nil || !ok {
+		t.Fatalf("unhide all stories = %v, %v; want true nil", ok, err)
+	}
+	allStories, err = r.onStoriesGetAllStories(viewerCtx, &tg.StoriesGetAllStoriesRequest{})
+	if err != nil {
+		t.Fatalf("viewer visible stories after unhide: %v", err)
+	}
+	if got, ok := allStories.(*tg.StoriesAllStories); !ok || got.Count != 1 {
+		t.Fatalf("viewer visible stories after unhide = %T %+v, want one peer", allStories, allStories)
+	}
+}
+
+func sameIntsFromTL(t *testing.T, got []int, want []int) bool {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+	return true
+}
+
 func TestStoriesSendStoryValidatesPeriodBeforeMutation(t *testing.T) {
 	ctx := context.Background()
 	userStore := memory.NewUserStore()
@@ -7386,7 +7611,7 @@ func TestStoriesSendStoryRejectsUnsupportedOptionalFlags(t *testing.T) {
 				req.SetAlbums([]int{1})
 				return req
 			}(),
-			want: "MEDIA_INVALID",
+			want: "STORY_ID_INVALID",
 		},
 		{
 			name: "repost",

@@ -158,13 +158,31 @@ func (s *Service) createStickerSet(ctx context.Context, req domain.CreateSticker
 
 	updatedDocs := make([]domain.Document, 0, len(items))
 	finalBySourceID := make(map[int64]domain.Document, len(items))
+	var clonedIDs []int64
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		for _, id := range clonedIDs {
+			s.rollbackClonedStickerDocument(ctx, id)
+		}
+	}()
 	for _, item := range items {
 		doc := docByID[item.DocumentID]
+		sourceDocID := doc.ID
 		doc, err = s.materialDocumentForStickerSet(ctx, doc, set.ID)
 		if err != nil {
 			return domain.StickerSet{}, nil, err
 		}
+		if doc.ID != sourceDocID {
+			clonedIDs = append(clonedIDs, doc.ID)
+		}
 		doc, err = s.prepareStickerSetDocument(ctx, doc, set, item.Emoji)
+		if err != nil {
+			return domain.StickerSet{}, nil, err
+		}
+		doc, err = applyStickerMaskCoords(doc, set, item.MaskCoords)
 		if err != nil {
 			return domain.StickerSet{}, nil, err
 		}
@@ -197,6 +215,7 @@ func (s *Service) createStickerSet(ctx context.Context, req domain.CreateSticker
 		}
 		return domain.StickerSet{}, nil, err
 	}
+	committed = true
 	ordered := orderDocuments(updatedDocs, set.DocumentIDs)
 	s.cacheStickerSet(set, ordered)
 	return set, ordered, nil
@@ -274,6 +293,9 @@ func attachStickerSetToDocument(doc domain.Document, set domain.StickerSet, emoj
 		attrs[i].StickerSetID = set.ID
 		attrs[i].StickerSetAccessHash = set.AccessHash
 		attrs[i].Mask = set.Kind == domain.StickerSetKindMasks || set.Masks
+		if !attrs[i].Mask {
+			attrs[i].MaskCoords = nil
+		}
 		attrs[i].TextColor = set.TextColor
 		replaced = true
 		break

@@ -33,7 +33,7 @@ func (s *ChannelStore) ListInviteImporters(ctx context.Context, req domain.Chann
 		"i.channel_id = $1",
 		"i.requested = $2",
 		"($3::bigint = 0 OR i.invite_id = $3)",
-		"($4::text = '' OR lower(trim(u.username || ' ' || u.first_name || ' ' || u.last_name)) LIKE '%' || lower($4) || '%')",
+		"($4::text = '' OR strpos(lower(trim(u.username || ' ' || u.first_name || ' ' || u.last_name)), lower($4)) > 0)",
 		"(($5::int = 0 AND $6::bigint = 0) OR (i.date, i.user_id) < ($5, $6))",
 	}
 	whereSQL := strings.Join(where, " AND ")

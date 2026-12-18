@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"go.uber.org/zap"
 
@@ -25,8 +26,12 @@ type BotsService interface {
 	BotInfo(ctx context.Context, botUserID int64) (domain.BotProfile, bool, error)
 	SetBotCommands(ctx context.Context, botUserID int64, commands []domain.BotCommand) (int, error)
 	GetBotCommands(ctx context.Context, botUserID int64) ([]domain.BotCommand, error)
+	SetBotCommandsForScope(ctx context.Context, botUserID int64, scope domain.BotCommandScope, commands []domain.BotCommand) (int, error)
+	GetBotCommandsForScope(ctx context.Context, botUserID int64, scope domain.BotCommandScope) ([]domain.BotCommand, error)
 	SetBotMenuButton(ctx context.Context, botUserID int64, button domain.BotMenuButton) (int, error)
 	GetBotMenuButton(ctx context.Context, botUserID int64) (domain.BotMenuButton, error)
+	SetBotMenuButtonForUser(ctx context.Context, botUserID, userID int64, button domain.BotMenuButton) (int, error)
+	GetBotMenuButtonForUser(ctx context.Context, botUserID, userID int64) (domain.BotMenuButton, error)
 	GetBotInfo(ctx context.Context, botUserID int64) (name, about, description string, err error)
 	SetBotInfo(ctx context.Context, botUserID int64, upd domain.BotInfoUpdate) (int, error)
 	BotEmojiStatusPermission(ctx context.Context, botUserID, userID int64) (bool, error)
@@ -343,6 +348,8 @@ func (h *handler) handle(w http.ResponseWriter, r *http.Request) {
 		h.getChatMember(w, r, botID)
 	case "getuserchatboosts":
 		h.getUserChatBoosts(w, r, botID)
+	case "getuserprofilephotos":
+		h.getUserProfilePhotos(w, r, botID)
 	case "leavechat":
 		h.leaveChat(w, r, botID)
 	case "setchattitle":
@@ -459,6 +466,8 @@ func (h *handler) handle(w http.ResponseWriter, r *http.Request) {
 		h.editMessageReplyMarkup(w, r, botID)
 	case "sendchataction":
 		h.sendChatAction(w, r, botID)
+	case "setmessagereaction":
+		h.setMessageReaction(w, r, botID)
 	case "deletemessage":
 		h.deleteMessage(w, r, botID)
 	case "editephemeralmessagetext":
@@ -1674,7 +1683,21 @@ func (h *handler) setChatMenuButton(w http.ResponseWriter, r *http.Request, botI
 		writeAPIError(w, http.StatusBadRequest, "BUTTON_INVALID")
 		return
 	}
-	if _, err := h.bots.SetBotMenuButton(r.Context(), botID, button); err != nil {
+	chatID, hasChatID, err := botAPICommandMenuChatID(values)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if hasChatID {
+		_, err = h.bots.SetBotMenuButtonForUser(r.Context(), botID, chatID, button)
+	} else {
+		_, err = h.bots.SetBotMenuButton(r.Context(), botID, button)
+	}
+	if err != nil {
+		if errors.Is(err, domain.ErrBotMenuButtonUserInvalid) {
+			writeAPIError(w, http.StatusBadRequest, "CHAT_ID_INVALID")
+			return
+		}
 		writeAPIError(w, http.StatusBadRequest, "BUTTON_INVALID")
 		return
 	}
@@ -1686,9 +1709,31 @@ func (h *handler) getChatMenuButton(w http.ResponseWriter, r *http.Request, botI
 		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR")
 		return
 	}
-	button, err := h.bots.GetBotMenuButton(r.Context(), botID)
+	values, err := requestValues(r)
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR")
+		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
+		return
+	}
+	chatID, hasChatID, err := botAPICommandMenuChatID(values)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var button domain.BotMenuButton
+	if hasChatID {
+		button, err = h.bots.GetBotMenuButtonForUser(r.Context(), botID, chatID)
+	} else {
+		button, err = h.bots.GetBotMenuButton(r.Context(), botID)
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, domain.ErrBotMenuButtonUserInvalid):
+			writeAPIError(w, http.StatusBadRequest, "CHAT_ID_INVALID")
+		case errors.Is(err, domain.ErrBotNotFound):
+			writeAPIError(w, http.StatusBadRequest, "BOT_INVALID")
+		default:
+			writeAPIError(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR")
+		}
 		return
 	}
 	writeAPIOK(w, apiMenuButton(button))
@@ -1938,7 +1983,17 @@ func menuButtonFromAPI(raw string) (domain.BotMenuButton, error) {
 	case "commands":
 		return domain.BotMenuButton{Type: domain.BotMenuButtonCommands}, nil
 	case "web_app":
-		return domain.BotMenuButton{Type: domain.BotMenuButtonWebView, Text: payload.Text, URL: payload.WebApp.URL}, nil
+		text := strings.TrimSpace(payload.Text)
+		rawURL := strings.TrimSpace(payload.WebApp.URL)
+		if text == "" || utf8.RuneCountInString(text) > domain.MaxBotMenuButtonTextLen ||
+			rawURL == "" || len(rawURL) > domain.MaxBotMenuButtonURLLen {
+			return domain.BotMenuButton{}, fmt.Errorf("invalid web app menu button")
+		}
+		u, err := neturl.Parse(rawURL)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return domain.BotMenuButton{}, fmt.Errorf("invalid web app menu button url")
+		}
+		return domain.BotMenuButton{Type: domain.BotMenuButtonWebView, Text: text, URL: rawURL}, nil
 	default:
 		return domain.BotMenuButton{}, fmt.Errorf("unknown menu button type")
 	}
@@ -2015,6 +2070,9 @@ func apiErrorDescription(err error) string {
 		"MESSAGE_THREAD_ID_INVALID",
 		"MESSAGE_HAS_NO_CAPTION",
 		"MESSAGE_AUTHOR_REQUIRED",
+		"REACTIONS_TOO_MANY",
+		"REACTION_INVALID",
+		"PREMIUM_ACCOUNT_REQUIRED",
 		"ACTION_INVALID",
 		"MESSAGE_ID_INVALID",
 		"MESSAGE_NOT_MODIFIED",
@@ -2023,6 +2081,8 @@ func apiErrorDescription(err error) string {
 		"EPHEMERAL_ACTION_EXPIRED",
 		"CHAT_WRITE_FORBIDDEN",
 		"CHAT_ADMIN_REQUIRED",
+		"CHAT_RESTRICTED",
+		"USER_BANNED_IN_CHANNEL",
 		"CHAT_TITLE_INVALID",
 		"CHAT_DESCRIPTION_INVALID",
 		"RIGHTS_INVALID",

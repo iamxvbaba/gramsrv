@@ -219,6 +219,10 @@ func (s *Service) SetJoinMuted(ctx context.Context, callID int64, joinMuted bool
 	return s.store.SetGroupCallJoinMuted(ctx, callID, joinMuted)
 }
 
+func (s *Service) SetRecording(ctx context.Context, callID int64, recordStartDate int, videoActive bool) (domain.GroupCall, bool, error) {
+	return s.store.SetGroupCallRecording(ctx, callID, recordStartDate, videoActive)
+}
+
 func (s *Service) SetStartedMessageID(ctx context.Context, callID int64, msgID int) error {
 	return s.store.SetStartedMessageID(ctx, callID, msgID)
 }

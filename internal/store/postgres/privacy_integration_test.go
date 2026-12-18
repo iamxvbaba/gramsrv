@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"testing"
 
@@ -99,5 +100,59 @@ WHERE user_id = $1`, user.ID).Scan(&got.watermarkRow, &got.watermarkPts); err !=
 	after := readFootprint()
 	if after != before {
 		t.Fatalf("privacy write changed PTS footprint: before=%+v after=%+v", before, after)
+	}
+}
+
+func TestNoPaidMessagesTokenStorePostgres(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	suffix := randomSuffix(t)
+	users := NewUserStore(pool)
+	owner, err := users.Create(ctx, domain.User{
+		AccessHash: 9202,
+		Phone:      "+1666" + suffix + "01",
+		FirstName:  "TokenOwner",
+	})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, "DELETE FROM users WHERE id = $1", owner.ID)
+	})
+	store := NewPrivacyStore(pool)
+	hash := sha256.Sum256([]byte("npm1_postgres_test_token"))
+	token := domain.NoPaidMessagesToken{
+		OwnerUserID: owner.ID,
+		TokenHash:   hash,
+		Expires:     1_700_003_600,
+		Temporary:   true,
+		CreatedAt:   1_700_000_000,
+	}
+	if err := store.SaveNoPaidMessagesToken(ctx, token, false); err != nil {
+		t.Fatalf("save token: %v", err)
+	}
+	got, found, err := store.GetNoPaidMessagesToken(ctx, owner.ID, hash)
+	if err != nil || !found {
+		t.Fatalf("get token found=%v err=%v", found, err)
+	}
+	if got != token {
+		t.Fatalf("token = %+v, want %+v", got, token)
+	}
+	if err := store.SaveNoPaidMessagesToken(ctx, domain.NoPaidMessagesToken{
+		OwnerUserID: owner.ID,
+		TokenHash:   [32]byte{1},
+		CreatedAt:   1_700_000_001,
+	}, false); err != nil {
+		t.Fatalf("save second token: %v", err)
+	}
+	if err := store.RevokeNoPaidMessagesTokens(ctx, owner.ID); err != nil {
+		t.Fatalf("revoke tokens: %v", err)
+	}
+	got, found, err = store.GetNoPaidMessagesToken(ctx, owner.ID, hash)
+	if err != nil || !found || !got.Revoked {
+		t.Fatalf("revoked token found=%v err=%v token=%+v, want revoked", found, err, got)
+	}
+	if _, found, err := store.GetNoPaidMessagesToken(ctx, owner.ID, sha256.Sum256([]byte("missing"))); err != nil || found {
+		t.Fatalf("missing token found=%v err=%v, want false/nil", found, err)
 	}
 }

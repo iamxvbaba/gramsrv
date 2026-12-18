@@ -474,6 +474,36 @@ func (r *Registry) PresenceLastSeenDrainDropped(count int) {
 	r.add("telesrv_presence_last_seen_drain_dropped_total", uint64(max(count, 0)))
 }
 
+// StatsGraphCacheLookup implements rpc stats cache metrics.
+func (r *Registry) StatsGraphCacheLookup(hit bool) {
+	outcome := "miss"
+	if hit {
+		outcome = "hit"
+	}
+	r.inc("telesrv_stats_graph_cache_lookups_total", Label{Name: "outcome", Value: outcome})
+}
+
+// StatsGraphCacheStore implements rpc stats cache metrics.
+func (r *Registry) StatsGraphCacheStore(err error) {
+	r.inc("telesrv_stats_graph_cache_stores_total", Label{Name: "outcome", Value: errorOutcome(err)})
+}
+
+// StatsRollupRefresh implements maintenance.StatsRollupMetrics.
+func (r *Registry) StatsRollupRefresh(outcome string) {
+	r.inc("telesrv_stats_rollup_refresh_total", Label{Name: "outcome", Value: outcome})
+}
+
+// StatsRollupCycle implements maintenance.StatsRollupMetrics.
+func (r *Registry) StatsRollupCycle(listedChannels, writtenChannels, writtenDays int, err error) {
+	r.inc("telesrv_stats_rollup_cycles_total", Label{Name: "outcome", Value: errorOutcome(err)})
+	if err != nil {
+		return
+	}
+	r.add("telesrv_stats_rollup_channels_listed_total", uint64(max(listedChannels, 0)))
+	r.add("telesrv_stats_rollup_channels_written_total", uint64(max(writtenChannels, 0)))
+	r.add("telesrv_stats_rollup_days_written_total", uint64(max(writtenDays, 0)))
+}
+
 // ServeHTTP streams through a request-owned buffer. Nothing is pooled or retained
 // across requests, and provider-owned samples are only read, never sanitized in place.
 func (r *Registry) ServeHTTP(w http.ResponseWriter, _ *http.Request) {

@@ -53,6 +53,12 @@ func (r *Router) registerPayments(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.PaymentsGetPremiumGiftCodeOptionsRequest](d, tlprofile.SemanticMethodPaymentsGetPremiumGiftCodeOptions, func(ctx context.Context, req *tg.PaymentsGetPremiumGiftCodeOptionsRequest) (any, error) {
 		return r.onPaymentsGetPremiumGiftCodeOptions(ctx, req)
 	})
+	registerRPC[*tg.PaymentsGetSavedInfoRequest](d, tlprofile.SemanticMethodPaymentsGetSavedInfo, func(ctx context.Context, layerRequest *tg.PaymentsGetSavedInfoRequest) (any, error) {
+		return r.onPaymentsGetSavedInfo(ctx)
+	})
+	registerRPC[*tg.PaymentsClearSavedInfoRequest](d, tlprofile.SemanticMethodPaymentsClearSavedInfo, func(ctx context.Context, req *tg.PaymentsClearSavedInfoRequest) (any, error) {
+		return r.onPaymentsClearSavedInfo(ctx, req)
+	})
 	registerRPC[*tg.PaymentsGetStarsStatusRequest](d, tlprofile.SemanticMethodPaymentsGetStarsStatus, func(ctx context.Context, layerRequest *tg.PaymentsGetStarsStatusRequest) (any, error) {
 		return r.onPaymentsGetStarsStatus(ctx, layerRequest)
 	})
@@ -835,6 +841,28 @@ func (r *Router) onPaymentsGetStarsStatus(ctx context.Context, req *tg.PaymentsG
 		return nil, starsErr(err)
 	}
 	return emptyStarsStatus(&tg.StarsAmount{Amount: bal.Balance}), nil
+}
+
+// onPaymentsGetSavedInfo answers the saved-payment-info query. telesrv settles
+// XTR only and stores neither card credentials nor server-side order info, so
+// the canonical empty result is returned.
+func (r *Router) onPaymentsGetSavedInfo(ctx context.Context) (*tg.PaymentsSavedInfo, error) {
+	if _, _, err := r.currentUserID(ctx); err != nil {
+		return nil, internalErr()
+	}
+	return &tg.PaymentsSavedInfo{}, nil
+}
+
+// onPaymentsClearSavedInfo clears saved payment data. Nothing is ever stored,
+// so both clear flags are accepted and the operation succeeds.
+func (r *Router) onPaymentsClearSavedInfo(ctx context.Context, req *tg.PaymentsClearSavedInfoRequest) (bool, error) {
+	if _, _, err := r.currentUserID(ctx); err != nil {
+		return false, internalErr()
+	}
+	if req == nil {
+		return false, inputRequestInvalidErr()
+	}
+	return true, nil
 }
 
 // onPaymentsGetStarsSubscriptions returns the authoritative current balance

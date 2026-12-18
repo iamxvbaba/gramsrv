@@ -204,13 +204,7 @@ func (r *Router) onMessagesGetCommonChats(ctx context.Context, req *tg.MessagesG
 }
 
 func (r *Router) onMessagesGetAttachedStickers(ctx context.Context, media tg.InputStickeredMediaClass) ([]tg.StickerSetCoveredClass, error) {
-	if _, _, err := r.currentUserID(ctx); err != nil {
-		return nil, internalErr()
-	}
-	if media == nil {
-		return nil, mediaEmptyErr()
-	}
-	return []tg.StickerSetCoveredClass{}, nil
+	return r.resolveAttachedStickers(ctx, media)
 }
 
 func (r *Router) onMessagesGetCustomEmojiDocuments(ctx context.Context, documentIDs []int64) ([]tg.DocumentClass, error) {

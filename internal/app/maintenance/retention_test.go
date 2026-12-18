@@ -303,6 +303,117 @@ func TestRetentionWorkerReclaimsChannelUpdates(t *testing.T) {
 	}
 }
 
+type fakeStatsGraphCacheRetention struct {
+	calls int
+	now   int
+	limit int
+}
+
+func (f *fakeStatsGraphCacheRetention) DeleteExpiredStatsGraphCache(_ context.Context, now int, limit int) (int, error) {
+	f.calls++
+	f.now = now
+	f.limit = limit
+	return 6, nil
+}
+
+func TestRetentionWorkerReclaimsExpiredStatsGraphCache(t *testing.T) {
+	cache := &fakeStatsGraphCacheRetention{}
+	w := NewRetentionWorker(&fakeOutboxRetention{}, nil, zap.NewNop(), time.Hour, time.Hour, 77).
+		WithStatsGraphCacheRetention(cache)
+	before := int(time.Now().Unix())
+	w.runRetentionOnce(context.Background())
+	after := int(time.Now().Unix())
+	if cache.calls != 1 || cache.limit != 77 {
+		t.Fatalf("stats graph cache retention calls/limit = %d/%d, want 1/77", cache.calls, cache.limit)
+	}
+	if cache.now < before || cache.now > after {
+		t.Fatalf("stats graph cache cleanup boundary = %d, want within [%d,%d]", cache.now, before, after)
+	}
+}
+
+type fakeStatsRollupRetention struct {
+	rollupCalls  int
+	rollupBefore int
+	rollupLimit  int
+	leaseCalls   int
+	leaseNow     int
+	leaseLimit   int
+}
+
+func (f *fakeStatsRollupRetention) DeleteExpiredChannelStatsRollups(_ context.Context, beforeDay int, limit int) (int, error) {
+	f.rollupCalls++
+	f.rollupBefore = beforeDay
+	f.rollupLimit = limit
+	return 4, nil
+}
+
+func (f *fakeStatsRollupRetention) DeleteExpiredChannelStatsRollupLeases(_ context.Context, now int, limit int) (int, error) {
+	f.leaseCalls++
+	f.leaseNow = now
+	f.leaseLimit = limit
+	return 2, nil
+}
+
+type fakePollVoteEventRetention struct {
+	calls  int
+	before int
+	limit  int
+}
+
+func (f *fakePollVoteEventRetention) DeleteExpiredPollVoteEvents(_ context.Context, before int, limit int) (int, error) {
+	f.calls++
+	f.before = before
+	f.limit = limit
+	return 8, nil
+}
+
+func TestRetentionWorkerReclaimsExpiredStatsHistoryAndLeases(t *testing.T) {
+	const (
+		retention = 90 * 24 * time.Hour
+		batch     = 73
+	)
+	rollups := &fakeStatsRollupRetention{}
+	polls := &fakePollVoteEventRetention{}
+	w := NewRetentionWorker(&fakeOutboxRetention{}, nil, zap.NewNop(), time.Hour, time.Hour, batch).
+		WithStatsRetention(rollups, polls, retention)
+	before := time.Now()
+	w.runRetentionOnce(context.Background())
+	after := time.Now()
+	if rollups.rollupCalls != 1 || rollups.rollupLimit != batch ||
+		rollups.leaseCalls != 1 || rollups.leaseLimit != batch ||
+		polls.calls != 1 || polls.limit != batch {
+		t.Fatalf("stats retention calls rollup=%d lease=%d poll=%d limits=%d/%d/%d",
+			rollups.rollupCalls, rollups.leaseCalls, polls.calls,
+			rollups.rollupLimit, rollups.leaseLimit, polls.limit)
+	}
+	earliest := int(before.Add(-retention).Unix()) - 1
+	latest := int(after.Add(-retention).Unix()) + 1
+	if rollups.rollupBefore%86400 != 0 || rollups.rollupBefore < earliest-86400 || rollups.rollupBefore > latest {
+		t.Fatalf("rollup cutoff = %d, want UTC-day-aligned around %d", rollups.rollupBefore, int(after.Add(-retention).Unix()))
+	}
+	if polls.before != rollups.rollupBefore || polls.before%86400 != 0 {
+		t.Fatalf("poll cutoff = %d, want UTC-day-aligned equal to rollup cutoff %d", polls.before, rollups.rollupBefore)
+	}
+	if rollups.leaseNow < int(before.Unix())-1 || rollups.leaseNow > int(after.Unix())+1 {
+		t.Fatalf("lease cleanup now = %d, want within [%d,%d]", rollups.leaseNow, int(before.Unix()), int(after.Unix()))
+	}
+}
+
+func TestRetentionWorkerStatsRetentionDefaultsTo90Days(t *testing.T) {
+	rollups := &fakeStatsRollupRetention{}
+	polls := &fakePollVoteEventRetention{}
+	w := NewRetentionWorker(&fakeOutboxRetention{}, nil, zap.NewNop(), time.Hour, time.Hour, 10).
+		WithStatsRetention(rollups, polls, 0)
+	if w.statsRetention != 90*24*time.Hour {
+		t.Fatalf("default stats retention = %v, want 90d", w.statsRetention)
+	}
+	w.runRetentionOnce(context.Background())
+	if rollups.rollupCalls != 1 || rollups.leaseCalls != 1 || polls.calls != 1 {
+		t.Fatalf("stats retention calls = rollup %d lease %d poll %d, want 1/1/1",
+			rollups.rollupCalls, rollups.leaseCalls, polls.calls)
+	}
+}
+
 type fakeOrphanAuthKeyRetention struct {
 	calls     int
 	olderThan time.Duration

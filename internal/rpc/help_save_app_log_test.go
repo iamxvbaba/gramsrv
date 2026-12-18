@@ -54,6 +54,30 @@ func TestHelpSaveAppLogCompatibilityAckAcrossExactProfiles(t *testing.T) {
 	}
 }
 
+func TestHelpSetBotUpdatesStatus(t *testing.T) {
+	ctx := context.Background()
+	users := memory.NewUserStore()
+	bot, err := users.Create(ctx, domain.User{Phone: "+10000000002", FirstName: "StatusBot", AccessHash: 102, Bot: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := users.Create(ctx, domain.User{Phone: "+10000000003", FirstName: "Human", AccessHash: 103})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := New(Config{}, Deps{Users: appusers.NewService(users)}, zaptest.NewLogger(t), clock.System)
+	req := &tg.HelpSetBotUpdatesStatusRequest{PendingUpdatesCount: 3, Message: "backlog"}
+	if ok, err := r.onHelpSetBotUpdatesStatus(WithUserID(ctx, bot.ID), req); err != nil || !ok {
+		t.Fatalf("setBotUpdatesStatus bot = %v err=%v, want true", ok, err)
+	}
+	if _, err := r.onHelpSetBotUpdatesStatus(WithUserID(ctx, user.ID), req); !tgerr.Is(err, "USER_BOT_REQUIRED") {
+		t.Fatalf("setBotUpdatesStatus user err = %v, want USER_BOT_REQUIRED", err)
+	}
+	if _, err := r.onHelpSetBotUpdatesStatus(WithUserID(ctx, bot.ID), &tg.HelpSetBotUpdatesStatusRequest{PendingUpdatesCount: -1}); err == nil {
+		t.Fatal("negative pending update count must be rejected")
+	}
+}
+
 func TestHelpSaveAppLogRejectsBot(t *testing.T) {
 	ctx := context.Background()
 	users := memory.NewUserStore()

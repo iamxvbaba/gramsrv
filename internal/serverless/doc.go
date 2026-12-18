@@ -8,6 +8,7 @@
 // descriptor. It is mounted on the public-link listener only when explicitly
 // enabled, so a deployment that never opts in is completely unaffected.
 //
-// JavaScript execution is not implemented here yet; Engine exists so the
-// sandboxed V8 runtime can replace the StubEngine without changing this surface.
+// Engine selects the JavaScript runtime. The default "stub" engine executes no
+// JavaScript; TELESRV_SERVERLESS_ENGINE=node uses the NodeEngine (see engine.go).
+// Isolate pooling is not implemented.
 package serverless

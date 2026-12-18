@@ -27,13 +27,14 @@ The two are deliberately kept apart:
 
 - an approval in this flow never writes `bot_verification*`, and never issues
   `botVerifierSettings` to anybody;
-- `bots.setCustomVerification` is routed and argument-checked at the RPC edge and
-  then refused with `403 BOT_VERIFIER_FORBIDDEN`
-  (`internal/rpc/bots_longtail.go`), because no bot on this deployment is a
-  verifier;
-- a client that renders `bot_verification_icon` renders it from data this flow
-  never produces, so a third-party icon can neither stand in for the platform
-  badge nor be shadowed by it.
+- `bots.setCustomVerification` is implemented separately by the third-party
+  verification service (`internal/app/botverification`, see
+  [`bot_verification.md`](bot_verification.md)); the operator appoints verifier
+  bots in the admin panel. When no bot is an appointed verifier (or the service
+  is not wired), the RPC still refuses with `403 BOT_VERIFIER_FORBIDDEN`;
+- a client that renders `bot_verification_icon` renders it from the separate
+  third-party tables, never from the platform-badge flow, so a third-party icon
+  can neither stand in for the platform badge nor be shadowed by it.
 
 ## TL constructors and flags (Layer 228)
 
@@ -245,13 +246,12 @@ Reviewer access:
   application whose subject is an ordinary account is refused
   (`ErrVerificationUserTargetsDisabled`). Turning it on does not add any extra
   identity checks; it only stops refusing the target type.
-- **Third-party bot verification is not part of this mechanism and is not
-  implemented.** `bots.setCustomVerification` never succeeds: it validates its
-  arguments and then refuses with `403 BOT_VERIFIER_FORBIDDEN`. No
-  `botVerifierSettings` are issued, and
-  `user.bot_verification_icon` / `channel.bot_verification_icon` /
-  `channelFull.bot_verification` / `chatInvite.bot_verification` are never
-  populated. A client asking for a custom verifier icon gets nothing.
+- **Third-party bot verification is not part of this mechanism, but it is
+  implemented separately.** See [`bot_verification.md`](bot_verification.md)
+  for the attributed verifier flow (`bots.setCustomVerification`,
+  `botVerifierSettings`, `botVerification`, and the `bot_verification_icon` /
+  `bot_verification` fields). A deployment with no appointed verifier bot keeps
+  answering `403 BOT_VERIFIER_FORBIDDEN`.
 - **The badge has no attributes.** It is a single boolean: no verifier company, no
   custom description, no per-peer icon, no expiry, no verification tier. There is
   nothing in the TL surface to carry them for the platform flag.

@@ -23,6 +23,21 @@ func (r *Router) onMessagesSendReaction(ctx context.Context, req *tg.MessagesSen
 	if err != nil {
 		return nil, err
 	}
+	updates, err := r.sendMessageReactions(ctx, userID, peer, req.MsgID, reactions, req.Big, req.GetAddToRecent(), true)
+	if err != nil {
+		return nil, err
+	}
+	if updates == nil {
+		return tgEmptyUpdates(int(r.clock.Now().Unix())), nil
+	}
+	return updates, nil
+}
+
+// sendMessageReactions applies one user's reaction set to a private or channel
+// message. It is shared by messages.sendReaction and the HTTP Bot API
+// setMessageReaction. A nil updates value with nil error means the peer kind has
+// no reaction store (callers return an empty update container).
+func (r *Router) sendMessageReactions(ctx context.Context, userID int64, peer domain.Peer, msgID int, reactions []domain.MessageReaction, big, addToRecent, suppressTransientClear bool) (tg.UpdatesClass, error) {
 	reactions = r.normalizeDefaultReactionDocuments(ctx, reactions)
 	// Official semantics (reactions_user_max_default/premium): the tail of the
 	// vector is the newest choice, and exceeding the per-user limit drops the old
@@ -40,10 +55,10 @@ func (r *Router) onMessagesSendReaction(ctx context.Context, req *tg.MessagesSen
 		res, err := r.deps.Channels.SetMessageReactions(ctx, userID, domain.SetChannelMessageReactionsRequest{
 			UserID:              userID,
 			ChannelID:           peer.ID,
-			MessageID:           req.MsgID,
+			MessageID:           msgID,
 			Reactions:           reactions,
-			Big:                 req.Big,
-			AddToRecent:         req.GetAddToRecent(),
+			Big:                 big,
+			AddToRecent:         addToRecent,
 			Date:                date,
 			ReactionsPerUserMax: perUserMax,
 		})
@@ -62,27 +77,27 @@ func (r *Router) onMessagesSendReaction(ctx context.Context, req *tg.MessagesSen
 		return updates, nil
 	}
 	if peer.Type == domain.PeerTypeUser && r.deps.Messages != nil {
-		if peer.ID != userID && len(reactions) == 0 && r.shouldSuppressTransientPrivateReactionClear(userID, peer, req.MsgID, date) {
+		if suppressTransientClear && peer.ID != userID && len(reactions) == 0 && r.shouldSuppressTransientPrivateReactionClear(userID, peer, msgID, date) {
 			res, err := r.deps.Messages.GetMessageReactions(ctx, userID, domain.PrivateMessageReactionsRequest{
 				OwnerUserID: userID,
 				Peer:        peer,
-				IDs:         []int{req.MsgID},
+				IDs:         []int{msgID},
 			})
 			if err != nil {
 				return nil, messageReactionErr(err)
 			}
-			return r.privateMessagesReactionsUpdates(ctx, userID, peer, res, []int{req.MsgID}), nil
+			return r.privateMessagesReactionsUpdates(ctx, userID, peer, res, []int{msgID}), nil
 		}
-		if peer.ID != userID && req.Big && len(reactions) > 0 {
-			r.rememberTransientPrivateBigReaction(userID, peer, req.MsgID, date)
+		if peer.ID != userID && big && len(reactions) > 0 {
+			r.rememberTransientPrivateBigReaction(userID, peer, msgID, date)
 		}
 		res, err := r.deps.Messages.SetMessageReactions(ctx, userID, domain.SetPrivateMessageReactionsRequest{
 			UserID:              userID,
 			Peer:                peer,
-			MessageID:           req.MsgID,
+			MessageID:           msgID,
 			Reactions:           reactions,
-			Big:                 req.Big,
-			AddToRecent:         req.GetAddToRecent(),
+			Big:                 big,
+			AddToRecent:         addToRecent,
 			Date:                date,
 			ReactionsPerUserMax: perUserMax,
 		})
@@ -90,11 +105,11 @@ func (r *Router) onMessagesSendReaction(ctx context.Context, req *tg.MessagesSen
 			return nil, messageReactionErr(err)
 		}
 		if len(reactions) == 0 {
-			r.forgetTransientPrivateBigReaction(userID, peer, req.MsgID)
+			r.forgetTransientPrivateBigReaction(userID, peer, msgID)
 		}
 		// Saved Messages reactions are private tags, not ordinary reaction usage.
 		if peer.ID != userID {
-			if err := r.recordMessageReactionUse(ctx, userID, reactions, req.GetAddToRecent(), date); err != nil {
+			if err := r.recordMessageReactionUse(ctx, userID, reactions, addToRecent, date); err != nil {
 				return nil, internalErr()
 			}
 		}
@@ -110,7 +125,7 @@ func (r *Router) onMessagesSendReaction(ctx context.Context, req *tg.MessagesSen
 		}
 		return updates, nil
 	}
-	return tgEmptyUpdates(int(r.clock.Now().Unix())), nil
+	return nil, nil
 }
 
 const (

@@ -27,6 +27,8 @@ const (
 	// MaxStoryPinnedToTop bounds stories.togglePinnedToTop. It matches the
 	// client default stories_pinned_to_top_count_max used by TDesktop/DrKLO.
 	MaxStoryPinnedToTop = 3
+	// MaxStoryAlbums bounds the number of story albums one owner may create.
+	MaxStoryAlbums = MaxStoryIDs
 	// MaxStoryPrivacyFanoutTargets bounds one privacy-change fanout candidate set.
 	MaxStoryPrivacyFanoutTargets = 5000
 	// MaxStorySendAsChannels bounds stories.getChatsToSend channel candidates.
@@ -63,6 +65,7 @@ var (
 	ErrStoryNotModified   = errors.New("story not modified")
 	ErrStoryOffsetInvalid = errors.New("story offset invalid")
 	ErrStoryPeriodInvalid = errors.New("story period invalid")
+	ErrStoryAlbumNotFound = errors.New("story album not found")
 )
 
 // ValidateStoryInteractionOffset validates stories.getStoryViewsList and
@@ -131,6 +134,8 @@ type Story struct {
 	Media            *MessageMedia
 	MediaAreas       []StoryMediaArea
 	Forward          *StoryForward
+	Albums           []int
+	Music            *Document
 	Views            StoryViews
 	SentReaction     *MessageReaction
 }
@@ -223,14 +228,40 @@ type StoryView struct {
 	Owner    Peer
 	StoryID  int
 	ViewerID int64
-	Date     int
-	Reaction *MessageReaction
+	// Date is the original view event time. SetReaction never overwrites it.
+	Date int
+	// ReactionDate is the event time of the current reaction; 0 when the row
+	// has no reaction. Legacy rows with a reaction were backfilled from Date.
+	ReactionDate int
+	Reaction     *MessageReaction
 	// Repost is set for public repost interactions. It is protocol-neutral and
 	// converted by rpc to storyViewPublicRepost.
 	Repost               *Story
 	PublicForward        *StoryPublicForward
 	Blocked              bool
 	BlockedMyStoriesFrom bool
+}
+
+// ReactionEventDate returns the reaction event timestamp, falling back to the
+// legacy shared row date when a reaction exists without a separated date.
+func (v StoryView) ReactionEventDate() int {
+	if v.ReactionDate > 0 {
+		return v.ReactionDate
+	}
+	if v.Reaction != nil {
+		return v.Date
+	}
+	return 0
+}
+
+// InteractionDate returns the date used to order and paginate this row in a
+// views/reactions list. Reactions-first and reaction lists use the reaction
+// event date; ordinary view rows use the original view date.
+func (v StoryView) InteractionDate(reactionsFirst bool) int {
+	if reactionsFirst && v.Reaction != nil {
+		return v.ReactionEventDate()
+	}
+	return v.Date
 }
 
 // StoryPublicForward is a public channel/supergroup message that shared a story
@@ -508,6 +539,8 @@ type StoryCreateRequest struct {
 	Media            *MessageMedia
 	MediaAreas       []StoryMediaArea
 	Forward          *StoryForward
+	Albums           []int
+	Music            *Document
 }
 
 // StoryCreateResult describes a sendStory mutation.
@@ -535,6 +568,44 @@ type StoryEditRequest struct {
 	UpdatePrivacy    bool
 	MediaAreas       []StoryMediaArea
 	UpdateMediaAreas bool
+	Music            *Document
+	UpdateMusic      bool
+}
+
+// StoryAlbum is one owner-scoped story album with ordered story membership.
+type StoryAlbum struct {
+	Owner     Peer
+	ID        int
+	Title     string
+	SortOrder int
+	StoryIDs  []int
+	IconPhoto *Photo
+	IconVideo *Document
+}
+
+// StoryAlbumCreateRequest creates an album for one owned peer.
+type StoryAlbumCreateRequest struct {
+	Owner   Peer
+	Title   string
+	Stories []int
+	// Now is the owner-clock Unix timestamp used to reject expired stories;
+	// zero falls back to the store's wall clock.
+	Now int
+}
+
+// StoryAlbumUpdateRequest applies a partial story album mutation.
+type StoryAlbumUpdateRequest struct {
+	Owner         Peer
+	ID            int
+	Title         string
+	UpdateTitle   bool
+	DeleteStories []int
+	AddStories    []int
+	Order         []int
+	UpdateOrder   bool
+	// Now is the owner-clock Unix timestamp used to reject expired stories;
+	// zero falls back to the store's wall clock.
+	Now int
 }
 
 // StoryEditResult describes a story edit and its previous visible facts.

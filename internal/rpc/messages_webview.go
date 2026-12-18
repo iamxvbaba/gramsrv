@@ -435,7 +435,7 @@ func (r *Router) webViewBotFromInput(ctx context.Context, userID int64, input tg
 	if !found {
 		return domain.User{}, domain.BotProfile{}, botInvalidErr()
 	}
-	return bot, profile, nil
+	return bot, r.botProfileForViewer(ctx, userID, profile), nil
 }
 
 func (r *Router) webViewBotAppFromInput(ctx context.Context, userID int64, input tg.InputBotAppClass) (domain.User, domain.BotProfile, domain.BotApp, *tg.BotApp, string, error) {
@@ -487,7 +487,7 @@ func (r *Router) webViewBotAppFromInput(ctx context.Context, userID int64, input
 		if !found {
 			return domain.User{}, domain.BotProfile{}, domain.BotApp{}, nil, "", botAppInvalidErr()
 		}
-		return bot, profile, domainApp, r.tgBotAppFromDomain(ctx, domainApp), domainApp.URL, nil
+		return bot, r.botProfileForViewer(ctx, userID, profile), domainApp, r.tgBotAppFromDomain(ctx, domainApp), domainApp.URL, nil
 	default:
 		return domain.User{}, domain.BotProfile{}, domain.BotApp{}, nil, "", botAppInvalidErr()
 	}
@@ -533,7 +533,7 @@ func (r *Router) webViewBotAppOwnerFromInput(ctx context.Context, userID int64, 
 	if !found {
 		return domain.User{}, domain.BotProfile{}, botAppBotInvalidErr()
 	}
-	return bot, profile, nil
+	return bot, r.botProfileForViewer(ctx, userID, profile), nil
 }
 
 func (r *Router) webViewPeerFromInput(ctx context.Context, userID int64, input tg.InputPeerClass, fallbackBotID int64) (domain.Peer, error) {
