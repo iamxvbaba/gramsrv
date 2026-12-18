@@ -485,9 +485,11 @@ Returns `true`.
 
 ### `getFile`
 
-`file_id` must be a telesrv-issued id. The result always has
-`file_unique_id == file_id` and `file_path == file_id`, so the download URL is
-`/file/bot<TOKEN>/<file_id>`. Foreign or unknown ids are `FILE_ID_INVALID`.
+`file_id` must be a telesrv-issued id bound to the calling bot and this
+deployment; legacy plain-base64 file ids are no longer accepted. `file_unique_id`
+is derived from the underlying file location, so it is stable across bots and
+restarts, while `file_path == file_id`, so the download URL is
+`/file/bot<TOKEN>/<file_id>`. Foreign, legacy or unknown ids are `FILE_ID_INVALID`.
 
 ### `GET /file/bot<TOKEN>/<file_path>`
 

@@ -28,6 +28,32 @@ var forbiddenPragmas = map[string]bool{
 	"data_store_directory": true,
 }
 
+// readOnlyPragmas is the authorizer's strict allowlist of no-argument
+// introspection/query PRAGMAs. Every PRAGMA outside this list and
+// readOnlyPragmaWithArgs is denied by the connection authorizer, and any
+// argument-bearing form of a name outside readOnlyPragmaWithArgs is denied too.
+var readOnlyPragmas = map[string]bool{
+	"collation_list":    true,
+	"compile_options":   true,
+	"database_list":     true,
+	"foreign_key_check": true,
+	"foreign_keys":      true,
+	"integrity_check":   true,
+	"pragma_list":       true,
+	"quick_check":       true,
+}
+
+func pragmaAllowedByAuthorizer(name, argument string) bool {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if name == "" || forbiddenPragmas[name] {
+		return false
+	}
+	if readOnlyPragmaWithArgs[name] {
+		return true
+	}
+	return argument == "" && readOnlyPragmas[name]
+}
+
 func installAuthorizer() {
 	installAuthorizerOnce.Do(func() {
 		sqlite.RegisterConnectionHook(func(driverConn sqlite.ExecQuerierContext, _ string) error {
@@ -35,12 +61,12 @@ func installAuthorizer() {
 			if !ok {
 				return fmt.Errorf("serverless: driver does not support a connection authorizer")
 			}
-			return registerer.RegisterAuthorizer(func(action sqlite.AuthorizerActionCode, arg1, _, _, _ string) sqlite.AuthorizerReturnCode {
+			return registerer.RegisterAuthorizer(func(action sqlite.AuthorizerActionCode, arg1, arg2, _, _ string) sqlite.AuthorizerReturnCode {
 				switch action {
 				case sqlite.AuthAttach, sqlite.AuthDetach:
 					return sqlite.AuthorizerDeny
 				case sqlite.AuthPragma:
-					if forbiddenPragmas[strings.ToLower(strings.TrimSpace(arg1))] {
+					if !pragmaAllowedByAuthorizer(arg1, arg2) {
 						return sqlite.AuthorizerDeny
 					}
 				case sqlite.AuthFunction:
@@ -103,6 +129,11 @@ func (d *Database) open(appID string) (*sql.DB, error) {
 		}
 		dsn = "file:" + filepath.Join(d.dir, appID+".sqlite")
 	}
+	// Connection setup runs from the DSN before the connection hook installs
+	// the strict authorizer, so the platform's own PRAGMA assignments do not
+	// need to be exempted from the read-only PRAGMA allowlist.
+	//   foreign_keys=0: the platform deliberately runs without them.
+	dsn += "?_busy_timeout=5000&_foreign_keys=0&_journal_mode=WAL"
 	installAuthorizer()
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -111,16 +142,6 @@ func (d *Database) open(appID string) (*sql.DB, error) {
 	// One connection per app keeps changes()/last_insert_rowid() reliable and
 	// serializes access to the single-writer SQLite file.
 	db.SetMaxOpenConns(1)
-	for _, pragma := range []string{
-		"PRAGMA foreign_keys = OFF", // the platform deliberately runs without them
-		"PRAGMA busy_timeout = 5000",
-		"PRAGMA journal_mode = WAL",
-	} {
-		if _, err := db.Exec(pragma); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("serverless: %s: %w", pragma, err)
-		}
-	}
 	d.apps[appID] = db
 	return db, nil
 }
@@ -138,61 +159,141 @@ var readOnlyPragmaWithArgs = map[string]bool{
 	"foreign_key_list": true,
 }
 
+const (
+	sqliteTriggerNone uint8 = iota
+	sqliteTriggerHeader
+	sqliteTriggerBody
+	sqliteTriggerDone
+)
+
+func isSQLiteTriggerBodyStart(word string) bool {
+	switch word {
+	case "SELECT", "VALUES", "INSERT", "REPLACE", "UPDATE", "DELETE", "WITH":
+		return true
+	}
+	return false
+}
+
 // splitSQLStatements splits sqlText on top-level semicolons while respecting
-// SQLite string/identifier quotes, comments, and CREATE TRIGGER bodies (whose
-// BEGIN ... END blocks contain internal semicolons).
+// SQLite string/identifier quotes, comments, and CREATE TRIGGER bodies.
+//
+// Trigger handling deliberately does not count BEGIN/CASE/END keywords:
+// SQLite allows those keywords as unquoted identifiers (for example a column
+// named begin or end), and keyword counting could swallow following statements.
+// Instead it finds the outer BEGIN by requiring its next token to start a
+// trigger step (SELECT/INSERT/UPDATE/DELETE/...), then treats a top-level
+// semicolon as the end of a trigger step and recognizes END only at the start
+// of a trigger step. This mirrors SQLite's trigger grammar without depending
+// on identifier-valued keywords inside expressions.
 func splitSQLStatements(sqlText string) ([]string, error) {
 	var out []string
 	start := 0
 	firstWord, secondWord, thirdWord := "", "", ""
 	words := 0
-	isTrigger := false
-	bodyDepth := 0
+	var triggerState uint8
+	triggerBeginCandidate := false
+	triggerAtStmtStart := false
+	triggerParenDepth := 0
+
 	resetStatement := func() {
 		firstWord, secondWord, thirdWord = "", "", ""
 		words = 0
-		isTrigger = false
-		bodyDepth = 0
+		triggerState = sqliteTriggerNone
+		triggerBeginCandidate = false
+		triggerAtStmtStart = false
+		triggerParenDepth = 0
 	}
-	recordWord := func(word string) {
+	splitAt := func(pos int) {
+		out = append(out, sqlText[start:pos])
+		start = pos + 1
+		resetStatement()
+	}
+	unexpectedAfterTrigger := func() error {
+		return errors.New("serverless: unexpected token after CREATE TRIGGER END")
+	}
+	consumeSignificantToken := func() error {
+		switch triggerState {
+		case sqliteTriggerHeader:
+			triggerBeginCandidate = false
+		case sqliteTriggerBody:
+			triggerAtStmtStart = false
+		case sqliteTriggerDone:
+			return unexpectedAfterTrigger()
+		}
+		return nil
+	}
+	consumePunctuation := func(c byte) error {
+		if err := consumeSignificantToken(); err != nil {
+			return err
+		}
+		if triggerState == sqliteTriggerBody {
+			switch c {
+			case '(':
+				triggerParenDepth++
+			case ')':
+				if triggerParenDepth > 0 {
+					triggerParenDepth--
+				}
+			}
+		}
+		return nil
+	}
+	handleWord := func(word string) error {
 		upper := strings.ToUpper(word)
-		switch words {
-		case 0:
-			firstWord = upper
-		case 1:
-			secondWord = upper
-		case 2:
-			thirdWord = upper
-		}
-		if words < 3 {
-			words++
-		}
-		if !isTrigger && firstWord == "CREATE" && words >= 2 {
-			if secondWord == "TRIGGER" ||
-				((secondWord == "TEMP" || secondWord == "TEMPORARY") && thirdWord == "TRIGGER") {
-				isTrigger = true
+		if triggerState == sqliteTriggerNone {
+			switch words {
+			case 0:
+				firstWord = upper
+			case 1:
+				secondWord = upper
+			case 2:
+				thirdWord = upper
 			}
-		}
-		if isTrigger {
-			switch upper {
-			case "BEGIN":
-				bodyDepth++
-			case "CASE":
-				if bodyDepth > 0 {
-					bodyDepth++
-				}
-			case "END":
-				if bodyDepth > 0 {
-					bodyDepth--
+			if words < 3 {
+				words++
+			}
+			if firstWord == "CREATE" && words >= 2 {
+				if secondWord == "TRIGGER" ||
+					((secondWord == "TEMP" || secondWord == "TEMPORARY") && thirdWord == "TRIGGER") {
+					triggerState = sqliteTriggerHeader
+					triggerBeginCandidate = false
 				}
 			}
+			return nil
 		}
+		switch triggerState {
+		case sqliteTriggerHeader:
+			if triggerBeginCandidate {
+				triggerBeginCandidate = false
+				if isSQLiteTriggerBodyStart(upper) {
+					triggerState = sqliteTriggerBody
+					triggerAtStmtStart = false
+					triggerParenDepth = 0
+					return nil
+				}
+			}
+			if upper == "BEGIN" {
+				triggerBeginCandidate = true
+			}
+		case sqliteTriggerBody:
+			if triggerAtStmtStart && upper == "END" {
+				triggerState = sqliteTriggerDone
+				triggerAtStmtStart = false
+				return nil
+			}
+			triggerAtStmtStart = false
+		case sqliteTriggerDone:
+			return unexpectedAfterTrigger()
+		}
+		return nil
 	}
 	for i := 0; i < len(sqlText); i++ {
 		c := sqlText[i]
 		switch {
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v':
+			continue
 		case c == '-' && i+1 < len(sqlText) && sqlText[i+1] == '-':
-			for i < len(sqlText) && sqlText[i] != '\n' {
+			for i < len(sqlText) && sqlText[i] != '\n' && sqlText[i] != '\r' {
 				i++
 			}
 		case c == '/' && i+1 < len(sqlText) && sqlText[i+1] == '*':
@@ -202,6 +303,9 @@ func splitSQLStatements(sqlText string) ([]string, error) {
 			}
 			i += end + 3
 		case c == '\'' || c == '"' || c == '`':
+			if err := consumeSignificantToken(); err != nil {
+				return nil, err
+			}
 			quote := c
 			i++
 			closed := false
@@ -220,6 +324,9 @@ func splitSQLStatements(sqlText string) ([]string, error) {
 				return nil, errors.New("serverless: unterminated SQL string")
 			}
 		case c == '[':
+			if err := consumeSignificantToken(); err != nil {
+				return nil, err
+			}
 			end := strings.IndexByte(sqlText[i+1:], ']')
 			if end < 0 {
 				return nil, errors.New("serverless: unterminated SQL identifier")
@@ -230,15 +337,25 @@ func splitSQLStatements(sqlText string) ([]string, error) {
 			for j < len(sqlText) && isSQLiteWordByte(sqlText[j]) {
 				j++
 			}
-			recordWord(sqlText[i:j])
+			if err := handleWord(sqlText[i:j]); err != nil {
+				return nil, err
+			}
 			i = j - 1
 		case c == ';':
-			if bodyDepth > 0 {
-				continue
+			switch triggerState {
+			case sqliteTriggerNone, sqliteTriggerDone:
+				splitAt(i)
+			case sqliteTriggerHeader:
+				return nil, errors.New("serverless: malformed CREATE TRIGGER statement")
+			case sqliteTriggerBody:
+				if !triggerAtStmtStart && triggerParenDepth == 0 {
+					triggerAtStmtStart = true
+				}
 			}
-			out = append(out, sqlText[start:i])
-			start = i + 1
-			resetStatement()
+		default:
+			if err := consumePunctuation(c); err != nil {
+				return nil, err
+			}
 		}
 	}
 	out = append(out, sqlText[start:])
@@ -255,25 +372,11 @@ func isSQLiteWordByte(c byte) bool {
 
 // trimSQLPrefix skips leading whitespace and SQL comments.
 func trimSQLPrefix(s string) (string, error) {
-	for {
-		s = strings.TrimLeft(s, " \t\r\n")
-		switch {
-		case strings.HasPrefix(s, "--"):
-			i := strings.IndexByte(s, '\n')
-			if i < 0 {
-				return "", nil
-			}
-			s = s[i+1:]
-		case strings.HasPrefix(s, "/*"):
-			end := strings.Index(s[2:], "*/")
-			if end < 0 {
-				return "", errors.New("serverless: unterminated SQL comment")
-			}
-			s = s[2+end+2:]
-		default:
-			return s, nil
-		}
+	pos, err := skipSQLSpaceAndComments(s, 0)
+	if err != nil {
+		return "", err
 	}
+	return s[pos:], nil
 }
 
 func readSQLIdent(s string, i int) (string, int) {
@@ -282,6 +385,34 @@ func readSQLIdent(s string, i int) (string, int) {
 		i++
 	}
 	return s[start:i], i
+}
+
+// skipSQLSpaceAndComments skips SQLite whitespace and SQL comments. SQLite
+// accepts whitespace and comments between every token of a PRAGMA statement
+// (for example "PRAGMA main . cache_size/*x*/= 17"), so assignment detection
+// must normalize them before inspecting the pragma tail.
+func skipSQLSpaceAndComments(s string, i int) (int, error) {
+	for {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r' || s[i] == '\f' || s[i] == '\v') {
+			i++
+		}
+		if i+1 < len(s) && s[i] == '-' && s[i+1] == '-' {
+			i += 2
+			for i < len(s) && s[i] != '\n' && s[i] != '\r' {
+				i++
+			}
+			continue
+		}
+		if i+1 < len(s) && s[i] == '/' && s[i+1] == '*' {
+			end := strings.Index(s[i+2:], "*/")
+			if end < 0 {
+				return 0, errors.New("serverless: unterminated SQL comment")
+			}
+			i += 2 + end + 2
+			continue
+		}
+		return i, nil
+	}
 }
 
 // rejectForbiddenSQL enforces single-statement requests and denies statements
@@ -316,17 +447,36 @@ func rejectForbiddenSQL(sql string) error {
 	case "VACUUM", "ATTACH", "DETACH":
 		return fmt.Errorf("serverless: %s statements are not allowed", upper)
 	case "PRAGMA":
-		rest := strings.TrimSpace(s[next:])
-		name, after := readSQLIdent(rest, 0)
-		// Accept an optional schema prefix: PRAGMA main.table_info(t).
-		if after < len(rest) && rest[after] == '.' {
-			name, after = readSQLIdent(rest, after+1)
+		rest := s[next:]
+		pos, err := skipSQLSpaceAndComments(rest, 0)
+		if err != nil {
+			return err
 		}
-		lowerName := strings.ToLower(name)
+		name, after := readSQLIdent(rest, pos)
 		if name == "" {
 			return errors.New("serverless: malformed PRAGMA statement")
 		}
-		tail := strings.TrimSpace(rest[after:])
+		pos, err = skipSQLSpaceAndComments(rest, after)
+		if err != nil {
+			return err
+		}
+		// Accept an optional schema prefix: PRAGMA main.table_info(t).
+		if pos < len(rest) && rest[pos] == '.' {
+			pos, err = skipSQLSpaceAndComments(rest, pos+1)
+			if err != nil {
+				return err
+			}
+			name, after = readSQLIdent(rest, pos)
+			if name == "" {
+				return errors.New("serverless: malformed PRAGMA statement")
+			}
+			pos, err = skipSQLSpaceAndComments(rest, after)
+			if err != nil {
+				return err
+			}
+		}
+		lowerName := strings.ToLower(name)
+		tail := rest[pos:]
 		if forbiddenPragmas[lowerName] {
 			return fmt.Errorf("serverless: PRAGMA %s is not allowed", lowerName)
 		}
@@ -337,6 +487,8 @@ func rejectForbiddenSQL(sql string) error {
 			if !readOnlyPragmaWithArgs[lowerName] {
 				return fmt.Errorf("serverless: PRAGMA %s with arguments is not allowed", lowerName)
 			}
+		case tail != "":
+			return fmt.Errorf("serverless: PRAGMA %s with arguments is not allowed", lowerName)
 		}
 	}
 	return nil

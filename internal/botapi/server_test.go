@@ -1223,15 +1223,18 @@ func TestEditDeleteCallbackAndFileEndpoints(t *testing.T) {
 	var fileResp struct {
 		OK     bool `json:"ok"`
 		Result struct {
-			FileID   string `json:"file_id"`
-			FilePath string `json:"file_path"`
-			FileSize int64  `json:"file_size"`
+			FileID       string `json:"file_id"`
+			FileUniqueID string `json:"file_unique_id"`
+			FilePath     string `json:"file_path"`
+			FileSize     int64  `json:"file_size"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(file.Body.Bytes(), &fileResp); err != nil {
 		t.Fatalf("decode getFile: %v", err)
 	}
-	if !fileResp.OK || fileResp.Result.FileID != fileID || fileResp.Result.FilePath != fileID || fileResp.Result.FileSize != int64(len("hello file")) || gateway.fileLocationKey != locationKey {
+	if !fileResp.OK || fileResp.Result.FileID != fileID || fileResp.Result.FileUniqueID != botAPIFileUniqueID(locationKey) ||
+		fileResp.Result.FileUniqueID == fileResp.Result.FileID || fileResp.Result.FilePath != fileID ||
+		fileResp.Result.FileSize != int64(len("hello file")) || gateway.fileLocationKey != locationKey {
 		t.Fatalf("getFile response = %s gateway=%#v", file.Body.String(), gateway)
 	}
 
@@ -1257,6 +1260,28 @@ func TestBotAPIFileIDRejectsForgedAndCrossBotTokens(t *testing.T) {
 	data[len(data)-1] ^= 0x01
 	if _, ok := decodeBotAPIFileID(base64.RawURLEncoding.EncodeToString(data), 1001); ok {
 		t.Fatal("tampered file_id decoded")
+	}
+}
+
+func TestBotAPIFileUniqueIDStableAcrossBots(t *testing.T) {
+	const locationKey = "doc:42"
+	uniqueA := botAPIFileUniqueID(locationKey)
+	fileA := encodeBotAPIFileID(1001, locationKey)
+	fileB := encodeBotAPIFileID(2002, locationKey)
+	if uniqueA == "" || uniqueA == fileA || uniqueA != botAPIFileUniqueID(locationKey) {
+		t.Fatalf("file_unique_id %q is not stable/independent from file_id %q", uniqueA, fileA)
+	}
+	if fileA == fileB {
+		t.Fatal("file_id is not bound to the issuing bot")
+	}
+	doc := domain.Document{ID: 42, MimeType: "text/plain"}
+	projectedA := apiDocument(1001, doc)
+	projectedB := apiDocument(2002, doc)
+	if projectedA["file_id"] == projectedB["file_id"] {
+		t.Fatalf("apiDocument file_id is not bot-bound: %#v", projectedA["file_id"])
+	}
+	if projectedA["file_unique_id"] != uniqueA || projectedB["file_unique_id"] != uniqueA {
+		t.Fatalf("apiDocument file_unique_id = %#v / %#v, want %q", projectedA["file_unique_id"], projectedB["file_unique_id"], uniqueA)
 	}
 }
 

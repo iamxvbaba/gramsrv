@@ -1035,10 +1035,11 @@ func apiPhotoSizesWithPrefix(botID int64, sizes []domain.PhotoSize, locationPref
 		if !size.Downloadable() || size.Type == "" {
 			continue
 		}
-		fileID := encodeBotAPIFileID(botID, locationPrefix+size.Type)
+		locationKey := locationPrefix + size.Type
+		fileID := encodeBotAPIFileID(botID, locationKey)
 		item := map[string]any{
 			"file_id":        fileID,
-			"file_unique_id": fileID,
+			"file_unique_id": botAPIFileUniqueID(locationKey),
 			"width":          size.W,
 			"height":         size.H,
 		}
@@ -1072,10 +1073,11 @@ func apiSticker(botID int64, document domain.Document) map[string]any {
 }
 
 func apiDocument(botID int64, doc domain.Document) map[string]any {
-	fileID := encodeBotAPIFileID(botID, "doc:"+strconv.FormatInt(doc.ID, 10))
+	locationKey := "doc:" + strconv.FormatInt(doc.ID, 10)
+	fileID := encodeBotAPIFileID(botID, locationKey)
 	out := map[string]any{
 		"file_id":        fileID,
-		"file_unique_id": fileID,
+		"file_unique_id": botAPIFileUniqueID(locationKey),
 	}
 	if doc.MimeType != "" {
 		out["mime_type"] = doc.MimeType
@@ -1093,6 +1095,18 @@ func apiDocument(botID int64, doc domain.Document) map[string]any {
 		out["thumbnail"] = thumbs[len(thumbs)-1]
 	}
 	return out
+}
+
+// botAPIFileUniqueID derives the Bot API file_unique_id from the underlying
+// file location alone. It is stable across bots, restarts and file_id secret
+// rotation (the Bot API contract requires the same file_unique_id for the same
+// file across bots), and is never used to decode or authorize a download.
+func botAPIFileUniqueID(locationKey string) string {
+	if locationKey == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("telesrv-botapi-file-unique-id\x00" + locationKey))
+	return base64.RawURLEncoding.EncodeToString(sum[:16])
 }
 
 // encodeBotAPIFileID creates an opaque file_id bound to the issuing bot and

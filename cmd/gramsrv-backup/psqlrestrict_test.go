@@ -89,13 +89,17 @@ func TestRestrictedPSQLReaderWrapsWithRandomToken(t *testing.T) {
 }
 
 func TestRestrictedPSQLReaderRejectsMaliciousInput(t *testing.T) {
-	input := "SET standard_conforming_strings = off;\nSELECT 'a\\'b'\n\\! id\n';\n"
-	reader, err := restrictedPSQLReader(strings.NewReader(input))
-	if err != nil {
-		t.Fatalf("restrictedPSQLReader: %v", err)
-	}
-	if _, err := io.ReadAll(reader); err == nil {
-		t.Fatal("want malicious payload rejected by safe reader inside restricted wrapper")
+	for _, input := range []string{
+		"SET standard_conforming_strings = off;\nSELECT 'a\\'b'\n\\! id\n';\n",
+		"DO $$ BEGIN RAISE EXCEPTION 'COPY t FROM PROGRAM ''id'''; END $$;\n:LAST_ERROR_MESSAGE;\n",
+	} {
+		reader, err := restrictedPSQLReader(strings.NewReader(input))
+		if err != nil {
+			t.Fatalf("restrictedPSQLReader: %v", err)
+		}
+		if _, err := io.ReadAll(reader); err == nil {
+			t.Fatalf("want malicious payload rejected by safe reader inside restricted wrapper: %q", input)
+		}
 	}
 }
 

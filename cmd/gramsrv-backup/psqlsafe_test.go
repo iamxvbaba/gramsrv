@@ -41,6 +41,13 @@ func TestPSQLSafeReaderRejectsMetaCommands(t *testing.T) {
 		"SELECT 'C:\\';\n",
 		// Divergence + mode switch + later lexer desync attempt.
 		"SELECT 'C:\\';\n-- ' /*\nSET standard_conforming_strings = off;\nSELECT 'a\\'b'\n\\! id\n",
+		// psql expands plain :name variables and rescans the value as SQL.
+		// LAST_ERROR_MESSAGE can carry an attacker-chosen RAISE message into
+		// COPY ... FROM PROGRAM even inside \restrict.
+		"DO $$ BEGIN RAISE EXCEPTION 'COPY t FROM PROGRAM ''id'''; END $$;\n:LAST_ERROR_MESSAGE;\n",
+		"SELECT :foo;\n",
+		"SELECT :LAST_ERROR_MESSAGE;\n",
+		"SELECT arr[1:2];\n",
 		// psql only records the first eight identifiers of a statement for
 		// COPY FROM STDIN detection; a longer invalid prefix must not trick the
 		// filter into treating following meta-commands as COPY data.
@@ -72,6 +79,9 @@ func TestPSQLSafeReaderRejectsMetaCommands(t *testing.T) {
 		`SELECT $tag$\!$tag$;` + "\n",
 		"COPY public.t (a) FROM stdin;\n\\! looks like data\n\\.\nSELECT 1;\n",
 		"SET standard_conforming_strings = on;\nSELECT 1;\n",
+		// Type casts and colon text inside quoted literals are not psql
+		// variable references.
+		"SELECT '12:30'::text, $q$:LAST_ERROR_MESSAGE$q$, ':' AS colon;\n",
 		"SELECT B'0101', X'ff', U&'d\\0061t\\+000061', N'abc';\n",
 		"SELECT U&\"d\\0061t\";\n",
 		// psql records STDIN and STDOUT with the same marker for COPY

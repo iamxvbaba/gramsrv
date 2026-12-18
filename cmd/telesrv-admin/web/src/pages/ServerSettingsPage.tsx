@@ -28,6 +28,7 @@ export function ServerSettingsPage({ search }: { search?: URLSearchParams }) {
   const [groups, setGroups] = useState<EnvGroup[]>([]);
   const [values, setValues] = useState<Record<string, string>>({});
   const [initialValues, setInitialValues] = useState<Record<string, string>>({});
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [envError, setEnvError] = useState("");
   const [needle, setNeedle] = useState("");
 
@@ -49,10 +50,16 @@ export function ServerSettingsPage({ search }: { search?: URLSearchParams }) {
       setGroups(Array.isArray(list) ? list : []);
       setValues(next);
       setInitialValues(next);
+      setTouched({});
     } catch (err) {
       setEnvError(errorMessage(err));
     }
   }, [canEditEnv]);
+
+  const markTouched = useCallback((key: string) => {
+    setTouched((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+  }, []);
+  const handleEnvSaved = useCallback(() => { void loadEnv(); }, [loadEnv]);
 
   useEffect(() => { void loadEnv(); }, [loadEnv]);
   useEffect(() => {
@@ -150,7 +157,7 @@ export function ServerSettingsPage({ search }: { search?: URLSearchParams }) {
               <p className="about-text">{`${t("serverSettings.noMatch")} "${needle.trim()}".`}</p>
             ) : (
               matches.map((group) => (
-                <EnvGroupPanel key={group.title} group={group} values={values} initialValues={initialValues} setValues={setValues} onSaved={() => undefined} />
+                <EnvGroupPanel key={group.title} group={group} values={values} initialValues={initialValues} touched={touched} setValues={setValues} markTouched={markTouched} onSaved={handleEnvSaved} />
               ))
             )
           ) : section === "status" ? (
@@ -166,7 +173,7 @@ export function ServerSettingsPage({ search }: { search?: URLSearchParams }) {
           ) : section === "history" ? (
             <ConfigHistory />
           ) : activeGroup ? (
-            <EnvGroupPanel group={activeGroup} values={values} initialValues={initialValues} setValues={setValues} onSaved={() => undefined} />
+            <EnvGroupPanel group={activeGroup} values={values} initialValues={initialValues} touched={touched} setValues={setValues} markTouched={markTouched} onSaved={handleEnvSaved} />
           ) : (
             <LoadingSurface label={t("common.loading")} />
           )}
@@ -571,13 +578,17 @@ function EnvGroupPanel({
   group,
   values,
   initialValues,
+  touched,
   setValues,
+  markTouched,
   onSaved
 }: {
   group: EnvGroup;
   values: Record<string, string>;
   initialValues: Record<string, string>;
+  touched: Record<string, boolean>;
   setValues: Dispatch<SetStateAction<Record<string, string>>>;
+  markTouched: (key: string) => void;
   onSaved: () => void;
 }) {
   const { t } = useI18n();
@@ -595,7 +606,7 @@ function EnvGroupPanel({
               const changed: Record<string, string> = {};
               for (const field of group.fields) {
                 const next = values[field.key] ?? "";
-                if (next !== (initialValues[field.key] ?? "")) {
+                if (next !== (initialValues[field.key] ?? "") || (field.sensitive && touched[field.key] && next === "")) {
                   changed[field.key] = next;
                 }
               }
@@ -606,16 +617,33 @@ function EnvGroupPanel({
         }
       />
       {group.fields.map((field) => (
-        <label key={field.key} className="form-field env-field">
+        <div key={field.key} className="form-field env-field">
           <span className="mono">{field.key}</span>
           {field.description && <span className="env-field-desc">{field.description}</span>}
-          <input
-            type={field.sensitive ? "password" : "text"}
-            value={values[field.key] ?? ""}
-            placeholder={field.default_value}
-            onChange={(event) => setValues((prev) => ({ ...prev, [field.key]: event.target.value }))}
-          />
-        </label>
+          <div className="env-field-row">
+            <input
+              type={field.sensitive ? "password" : "text"}
+              value={values[field.key] ?? ""}
+              placeholder={field.default_value}
+              onChange={(event) => {
+                setValues((prev) => ({ ...prev, [field.key]: event.target.value }));
+                markTouched(field.key);
+              }}
+            />
+            {field.sensitive && (
+              <button
+                type="button"
+                className="btn compact-btn"
+                onClick={() => {
+                  setValues((prev) => ({ ...prev, [field.key]: "" }));
+                  markTouched(field.key);
+                }}
+              >
+                {t("common.clear")}
+              </button>
+            )}
+          </div>
+        </div>
       ))}
     </section>
   );

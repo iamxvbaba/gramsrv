@@ -1439,7 +1439,7 @@ func (h *handler) getFile(w http.ResponseWriter, r *http.Request, botID int64) {
 	}
 	writeAPIOK(w, map[string]any{
 		"file_id":        fileID,
-		"file_unique_id": fileID,
+		"file_unique_id": botAPIFileUniqueID(locationKey),
 		"file_size":      chunk.Total,
 		"file_path":      fileID,
 	})

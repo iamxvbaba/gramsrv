@@ -168,6 +168,16 @@ func TestDatabaseRejectsMultiStatementAndDangerousPragmas(t *testing.T) {
 		"PRAGMA temp_store_directory = '/tmp'",
 		"PRAGMA main.writable_schema = ON",
 		"PRAGMA journal_mode(WAL)",
+		// SQLite accepts whitespace/comments between PRAGMA tokens.
+		"PRAGMA main . cache_size = 17",
+		"PRAGMA cache_size/*x*/= 23",
+		"PRAGMA cache_size -- comment\n = 23",
+		"PRAGMA hard_heap_limit = 1",
+		"PRAGMA soft_heap_limit = 1",
+		"PRAGMA cache_size = ''",
+		"PRAGMA foreign_keys = ON",
+		"PRAGMA main . journal_mode ( WAL )",
+		"PRAGMA table_info = 1",
 	} {
 		payload, err := json.Marshal(dbRequest{Mode: "run", SQL: statement})
 		if err != nil {
@@ -193,8 +203,19 @@ func TestDatabaseRejectsMultiStatementAndDangerousPragmas(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	if _, err := raw.ExecContext(ctx, "PRAGMA writable_schema=ON"); err == nil {
-		t.Fatal("authorizer allowed PRAGMA writable_schema=ON")
+	for _, pragma := range []string{
+		"PRAGMA writable_schema=ON",
+		"PRAGMA cache_size=23",
+		"PRAGMA main . cache_size = 17",
+		"PRAGMA cache_size/*x*/= 23",
+		"PRAGMA cache_size=''",
+		"PRAGMA hard_heap_limit=1",
+		"PRAGMA soft_heap_limit=1",
+		"PRAGMA foreign_keys=ON",
+	} {
+		if _, err := raw.ExecContext(ctx, pragma); err == nil {
+			t.Fatalf("authorizer allowed %s", pragma)
+		}
 	}
 	if _, err := raw.ExecContext(ctx, "SELECT load_extension('x')"); err == nil {
 		t.Fatal("authorizer allowed load_extension")
@@ -232,6 +253,51 @@ END`)
 	payload, _ := json.Marshal(dbRequest{Mode: "run", SQL: "CREATE TRIGGER x AFTER UPDATE ON items BEGIN SELECT 1; END; SELECT 2"})
 	if _, err := db.Execute(context.Background(), app, payload); err == nil {
 		t.Fatal("multiple statements around CREATE TRIGGER were accepted")
+	}
+}
+
+func TestDatabaseTriggerParserDoesNotCountKeywordIdentifiers(t *testing.T) {
+	db := NewDatabase(t.TempDir())
+	defer db.Close()
+	ctx := context.Background()
+	app := App{ID: "app1"}
+	dbExec(t, db, app, "run", "CREATE TABLE t (id INTEGER PRIMARY KEY, begin INTEGER NOT NULL DEFAULT 0, end INTEGER NOT NULL DEFAULT 0)")
+
+	// Keyword-valued column names and CASE ... END inside a trigger body must
+	// not confuse the statement splitter or hide a following statement.
+	rejected := []string{
+		`CREATE TRIGGER tr AFTER UPDATE ON t BEGIN
+  UPDATE t SET begin = new.begin + 1;
+END;
+PRAGMA cache_size = 31;`,
+		`CREATE TRIGGER tr AFTER UPDATE ON t BEGIN
+  UPDATE t SET begin = CASE WHEN new.begin > 0 THEN 1 ELSE 2 END;
+END;
+SELECT 2;`,
+		`CREATE TRIGGER tr AFTER INSERT ON t BEGIN
+  UPDATE t SET end = 1;
+END;
+CREATE TABLE hidden (v TEXT);`,
+	}
+	for _, statement := range rejected {
+		payload, _ := json.Marshal(dbRequest{Mode: "run", SQL: statement})
+		if _, err := db.Execute(ctx, app, payload); err == nil {
+			t.Fatalf("multi-statement trigger payload was accepted: %q", statement)
+		}
+	}
+
+	dbExec(t, db, app, "run", `CREATE TRIGGER tr_ok AFTER UPDATE ON t
+BEGIN
+  UPDATE t SET begin = new.begin + 1, end = CASE WHEN new.begin > 0 THEN 2 ELSE 3 END WHERE id = new.id;
+END`)
+	dbExec(t, db, app, "run", "INSERT INTO t (id, begin) VALUES (1, 0)")
+	dbExec(t, db, app, "run", "UPDATE t SET id = 1 WHERE id = 1")
+	var got map[string]any
+	if err := json.Unmarshal(dbExec(t, db, app, "get", "SELECT begin, end FROM t WHERE id = 1"), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got["begin"] != float64(1) || got["end"] != float64(3) {
+		t.Fatalf("trigger with keyword identifiers result = %#v", got)
 	}
 }
 

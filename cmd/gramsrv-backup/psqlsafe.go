@@ -293,6 +293,22 @@ func (s *psqlScanner) scanLine(line string) error {
 			} else {
 				s.otherToken()
 			}
+		case c == ':':
+			if i+1 < len(line) && line[i+1] == ':' {
+				// SQL type cast; consume the pair so the second colon is not
+				// mistaken for a psql variable reference.
+				i++
+				s.otherToken()
+			} else if i+1 < len(line) && isPSQLVariableChar(line[i+1]) {
+				// psql expands a plain :name outside SQL quotes by pushing the
+				// variable's value back into the SQL scanner. LAST_ERROR_MESSAGE
+				// is attacker-influenced by a failing statement, so type-cast
+				// syntax aside, reject every plain variable reference; quoted
+				// forms (:'name', :"name", :{?name}) do not rescan SQL.
+				return fmt.Errorf("refusing psql variable reference in restore input: %q", strings.TrimSpace(line))
+			} else {
+				s.otherToken()
+			}
 		case c == '\\':
 			return fmt.Errorf("refusing psql meta-command in restore input: %q", strings.TrimSpace(line))
 		case isSQLWordStart(c):
@@ -320,6 +336,11 @@ func (s *psqlScanner) scanLine(line string) error {
 
 func isSQLWordStart(c byte) bool {
 	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0x80
+}
+
+// isPSQLVariableChar matches psqlscan.l's variable_char: [A-Za-z\200-\377_0-9].
+func isPSQLVariableChar(c byte) bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c >= 0x80
 }
 
 // asciiUpper folds only ASCII letters, matching PostgreSQL's identifier
