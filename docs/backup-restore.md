@@ -46,9 +46,13 @@ over a channel you trust, and delete it once the new host is verified.
 absolute targets or targets that resolve outside the bundle root, including
 chained symlinks whose individual targets look in-tree. Replace external
 symlinks in the captured data tree with real files or directories before
-backing up. PostgreSQL restore input is passed through a SQL-aware filter that
-rejects psql meta-commands (`\!`, `\copy`, ...) and `COPY ... FROM/TO PROGRAM`,
-but the restore database role should still be least-privileged.
+backing up. PostgreSQL restore input is wrapped in psql's restricted mode
+(`\restrict` / `\unrestrict` with a random per-restore key) and passed through a
+SQL-aware filter that also rejects psql meta-commands (`\!`, `\copy`, ...),
+unterminated quoting, and `COPY ... FROM/TO PROGRAM`. Restore requires a patched
+psql (17.6+, 16.10+, 15.14+, 14.19+, 13.22+, or 18+) and refuses older clients
+rather than falling back to an unprotected restore. The restore database role
+should still be least-privileged.
 
 Two things are deliberately *not* in a bundle:
 
@@ -230,8 +234,9 @@ The artifacts are tuned for one goal: replaying them on a different host, possib
 on a different PostgreSQL major version, with the least surprise.
 
 - **Plain SQL, not the custom format.** Any `psql` can replay plain SQL, and it
-  does not have to match the `pg_dump` that produced it. The custom format ties a
-  dump to a client version.
+  does not have to match the `pg_dump` that produced it (the restore tool itself
+  still requires a patched `psql` with `\restrict`; see above). The custom format
+  ties a dump to a client version.
 - **`--clean --if-exists`.** The dump can be replayed over a populated database,
   which makes re-restoring a single component possible.
 - **`--no-owner --no-privileges`.** Ownership comes from the role that replays
@@ -241,12 +246,15 @@ on a different PostgreSQL major version, with the least surprise.
 - **Restored with `ON_ERROR_STOP=1 --single-transaction`.** Either the whole
   schema lands or nothing does.
 - **Two constructs are stripped on the way in.** `\restrict` and `\unrestrict`
-  are psql meta-commands added in PostgreSQL 17.5 as a mitigation for
-  CVE-2025-8714; older clients reject them. `SET transaction_timeout` only exists
-  on PostgreSQL 17 and newer. Removing them makes a dump from a newer server
-  replayable on an older one. The cost is that the `\restrict` guard against
-  malicious schema objects during restore is gone, so restore into a host you
-  control.
+  are psql meta-commands added in the 2025-08-14 minor releases
+  (17.6/16.10/15.14/14.19/13.22) as a mitigation for CVE-2025-8714; older clients
+  reject them. `SET transaction_timeout` only exists on PostgreSQL 17 and newer.
+  Removing them makes a dump from a newer server replayable on an older server.
+  Because the dump's own `\restrict` line is not trusted, restore always wraps
+  the filtered stream in its own random-key `\restrict` / `\unrestrict` pair and
+  requires a psql release that supports it. The restore database role should
+  still be least-privileged, since SQL in a dump can still act with the role's
+  server-side privileges.
 - **Passwords are passed through the environment, never on a command line**, so
   they do not appear in `ps` output.
 - **File modes and timestamps are preserved**, including `0600` on the key files

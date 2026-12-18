@@ -201,6 +201,40 @@ func TestDatabaseRejectsMultiStatementAndDangerousPragmas(t *testing.T) {
 	}
 }
 
+func TestDatabaseAllowsSingleCreateTriggerWithInternalSemicolons(t *testing.T) {
+	db := NewDatabase("")
+	defer db.Close()
+	app := App{ID: "app1"}
+	dbExec(t, db, app, "run", "CREATE TABLE items (id INTEGER PRIMARY KEY, touched INTEGER NOT NULL DEFAULT 0)")
+	dbExec(t, db, app, "run", "CREATE TABLE audit (item_id INTEGER NOT NULL)")
+	dbExec(t, db, app, "run", `CREATE TRIGGER items_touch AFTER UPDATE ON items
+BEGIN
+  UPDATE items SET touched = new.touched + 1 WHERE id = new.id;
+  INSERT INTO audit (item_id) VALUES (new.id);
+END`)
+	dbExec(t, db, app, "run", "INSERT INTO items (id) VALUES (1)")
+	dbExec(t, db, app, "run", "UPDATE items SET touched = 1 WHERE id = 1")
+	var got map[string]any
+	if err := json.Unmarshal(dbExec(t, db, app, "get", "SELECT touched FROM items WHERE id = 1"), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got["touched"] != float64(2) {
+		t.Fatalf("touched = %#v, want trigger to increment to 2", got["touched"])
+	}
+	var audit []map[string]any
+	if err := json.Unmarshal(dbExec(t, db, app, "all", "SELECT item_id FROM audit"), &audit); err != nil {
+		t.Fatalf("decode audit: %v", err)
+	}
+	if len(audit) != 1 || audit[0]["item_id"] != float64(1) {
+		t.Fatalf("audit = %#v", audit)
+	}
+	// A second top-level statement after the trigger is still rejected.
+	payload, _ := json.Marshal(dbRequest{Mode: "run", SQL: "CREATE TRIGGER x AFTER UPDATE ON items BEGIN SELECT 1; END; SELECT 2"})
+	if _, err := db.Execute(context.Background(), app, payload); err == nil {
+		t.Fatal("multiple statements around CREATE TRIGGER were accepted")
+	}
+}
+
 func TestDatabaseNormalizesBoolParams(t *testing.T) {
 	db := NewDatabase("")
 	defer db.Close()

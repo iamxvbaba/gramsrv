@@ -1795,6 +1795,9 @@ func Load() (Config, error) {
 	if err := validateAdminRBACConfig(cfg); err != nil {
 		return Config{}, err
 	}
+	if err := validateTrustedProxyConfig(cfg); err != nil {
+		return Config{}, err
+	}
 	if err := validateTelegramLoginConfig(cfg); err != nil {
 		return Config{}, err
 	}
@@ -2331,6 +2334,20 @@ func parseServerlessToken(token string) (appID, secret string, ok bool) {
 	return domain.ParseBotCLIToken(token)
 }
 
+func validateTrustedProxyConfig(cfg Config) error {
+	for _, raw := range cfg.TelegramLoginTrustedProxyCIDRs {
+		if _, err := netip.ParsePrefix(strings.TrimSpace(raw)); err != nil {
+			return fmt.Errorf("TELESRV_TELEGRAM_LOGIN_TRUSTED_PROXY_CIDRS contains invalid CIDR %q: %w", raw, err)
+		}
+	}
+	for _, raw := range cfg.TrustedProxyCIDRs {
+		if _, err := netip.ParsePrefix(strings.TrimSpace(raw)); err != nil {
+			return fmt.Errorf("TELESRV_TRUSTED_PROXY_CIDRS contains invalid CIDR %q: %w", raw, err)
+		}
+	}
+	return nil
+}
+
 func validateTelegramLoginConfig(cfg Config) error {
 	if !cfg.TelegramLoginEnabled {
 		return nil
@@ -2364,16 +2381,6 @@ func validateTelegramLoginConfig(cfg Config) error {
 		cfg.TelegramLoginSweepInterval < 10*time.Second || cfg.TelegramLoginSweepInterval > time.Hour ||
 		cfg.TelegramLoginSweepBatch <= 0 || cfg.TelegramLoginSweepBatch > 1000 {
 		return fmt.Errorf("TELESRV_TELEGRAM_LOGIN retention must be 1h..90d, sweep interval 10s..1h, and sweep batch 1..1000")
-	}
-	for _, raw := range cfg.TelegramLoginTrustedProxyCIDRs {
-		if _, err := netip.ParsePrefix(strings.TrimSpace(raw)); err != nil {
-			return fmt.Errorf("TELESRV_TELEGRAM_LOGIN_TRUSTED_PROXY_CIDRS contains invalid CIDR %q: %w", raw, err)
-		}
-	}
-	for _, raw := range cfg.TrustedProxyCIDRs {
-		if _, err := netip.ParsePrefix(strings.TrimSpace(raw)); err != nil {
-			return fmt.Errorf("TELESRV_TRUSTED_PROXY_CIDRS contains invalid CIDR %q: %w", raw, err)
-		}
 	}
 	return nil
 }

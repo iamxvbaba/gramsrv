@@ -216,9 +216,10 @@ func writeEnvFile(env []string) (string, error) {
 // portabilityFilter removes statements that tie a plain SQL dump to the
 // pg_dump major version that produced it:
 //
-//   - \restrict and \unrestrict are psql meta-commands introduced in PostgreSQL
-//     17.5 as a mitigation for CVE-2025-8714. Older psql builds reject them and
-//     non-psql tools cannot parse them at all.
+//   - \restrict and \unrestrict are psql meta-commands introduced in the
+//     2025-08-14 minor releases (17.6/16.10/15.14/14.19/13.22) as a mitigation
+//     for CVE-2025-8714. Older psql builds reject them and non-psql tools
+//     cannot parse them at all.
 //   - transaction_timeout only exists on PostgreSQL 17 and newer, so restoring
 //     the dump on an older server fails on the SET.
 //
@@ -305,12 +306,31 @@ func (c pgClient) writeGlobals(dst io.Writer, noRolePasswords bool) error {
 	return nil
 }
 
+// safePSQLInput wraps r in a random-key \restrict/\unrestrict envelope with
+// the SQL safety filter inside it, and fails closed unless the psql binary
+// supports \restrict.
+func (c pgClient) safePSQLInput(r io.Reader) (io.Reader, error) {
+	var versionOut, versionErr strings.Builder
+	if err := c.runner.run(nil, &versionOut, &versionErr, c.endpoint.env(), "psql", "--version"); err != nil {
+		return nil, fmt.Errorf("psql --version: %w: %s", err, tail(versionErr.String()))
+	}
+	version, ok := parsePSQLVersion(versionOut.String())
+	if !ok {
+		return nil, fmt.Errorf("cannot parse psql version %q", strings.TrimSpace(versionOut.String()))
+	}
+	return wrapPSQLInput(r, version)
+}
+
 // applyGlobals replays a globals dump. Failures on already existing roles are
 // tolerated because the target host may ship its own superuser.
 func (c pgClient) applyGlobals(r io.Reader) error {
 	var errBuf strings.Builder
 	args := append(c.endpoint.args(), "--dbname="+c.endpoint.maintenanceDatabase(), "--no-psqlrc", "--quiet")
-	err := c.runner.run(newPSQLSafeReader(r), io.Discard, &errBuf, c.endpoint.env(), "psql", args...)
+	input, err := c.safePSQLInput(r)
+	if err != nil {
+		return fmt.Errorf("psql globals: %w", err)
+	}
+	err = c.runner.run(input, io.Discard, &errBuf, psqlRestoreEnv(c.endpoint.env()), "psql", args...)
 	if err != nil {
 		return fmt.Errorf("psql globals: %w: %s", err, tail(errBuf.String()))
 	}
@@ -348,7 +368,11 @@ func (c pgClient) applySchema(r io.Reader, database string) error {
 		"--set=ON_ERROR_STOP=1",
 		"--single-transaction",
 	)
-	err := c.runner.run(newPSQLSafeReader(r), io.Discard, &errBuf, c.endpoint.env(), "psql", args...)
+	input, err := c.safePSQLInput(r)
+	if err != nil {
+		return fmt.Errorf("restore schema into %s: %w", database, err)
+	}
+	err = c.runner.run(input, io.Discard, &errBuf, psqlRestoreEnv(c.endpoint.env()), "psql", args...)
 	if err != nil {
 		return fmt.Errorf("restore schema into %s: %w: %s", database, err, tail(errBuf.String()))
 	}

@@ -139,11 +139,55 @@ var readOnlyPragmaWithArgs = map[string]bool{
 }
 
 // splitSQLStatements splits sqlText on top-level semicolons while respecting
-// SQLite string/identifier quotes and comments. It returns the raw statement
-// chunks between terminators.
+// SQLite string/identifier quotes, comments, and CREATE TRIGGER bodies (whose
+// BEGIN ... END blocks contain internal semicolons).
 func splitSQLStatements(sqlText string) ([]string, error) {
 	var out []string
 	start := 0
+	firstWord, secondWord, thirdWord := "", "", ""
+	words := 0
+	isTrigger := false
+	bodyDepth := 0
+	resetStatement := func() {
+		firstWord, secondWord, thirdWord = "", "", ""
+		words = 0
+		isTrigger = false
+		bodyDepth = 0
+	}
+	recordWord := func(word string) {
+		upper := strings.ToUpper(word)
+		switch words {
+		case 0:
+			firstWord = upper
+		case 1:
+			secondWord = upper
+		case 2:
+			thirdWord = upper
+		}
+		if words < 3 {
+			words++
+		}
+		if !isTrigger && firstWord == "CREATE" && words >= 2 {
+			if secondWord == "TRIGGER" ||
+				((secondWord == "TEMP" || secondWord == "TEMPORARY") && thirdWord == "TRIGGER") {
+				isTrigger = true
+			}
+		}
+		if isTrigger {
+			switch upper {
+			case "BEGIN":
+				bodyDepth++
+			case "CASE":
+				if bodyDepth > 0 {
+					bodyDepth++
+				}
+			case "END":
+				if bodyDepth > 0 {
+					bodyDepth--
+				}
+			}
+		}
+	}
 	for i := 0; i < len(sqlText); i++ {
 		c := sqlText[i]
 		switch {
@@ -181,13 +225,32 @@ func splitSQLStatements(sqlText string) ([]string, error) {
 				return nil, errors.New("serverless: unterminated SQL identifier")
 			}
 			i += end + 1
+		case isSQLiteWordStart(c):
+			j := i + 1
+			for j < len(sqlText) && isSQLiteWordByte(sqlText[j]) {
+				j++
+			}
+			recordWord(sqlText[i:j])
+			i = j - 1
 		case c == ';':
+			if bodyDepth > 0 {
+				continue
+			}
 			out = append(out, sqlText[start:i])
 			start = i + 1
+			resetStatement()
 		}
 	}
 	out = append(out, sqlText[start:])
 	return out, nil
+}
+
+func isSQLiteWordStart(c byte) bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0x80
+}
+
+func isSQLiteWordByte(c byte) bool {
+	return isSQLiteWordStart(c) || (c >= '0' && c <= '9') || c == '$'
 }
 
 // trimSQLPrefix skips leading whitespace and SQL comments.
