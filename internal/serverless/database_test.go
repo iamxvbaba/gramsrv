@@ -96,14 +96,44 @@ func TestDatabaseReturningAndGetMissAndForeignKeyOff(t *testing.T) {
 		t.Fatalf("missing get = %s, want null", got)
 	}
 
-	// The platform runs with foreign keys off.
-	row := dbExec(t, db, app, "get", "PRAGMA foreign_keys")
-	var pragma map[string]any
-	if err := json.Unmarshal(row, &pragma); err != nil {
-		t.Fatalf("decode pragma: %v", err)
+	// The platform runs with foreign keys off: an unsatisfied reference must
+	// be accepted by the connection setup applied from the DSN.
+	dbExec(t, db, app, "run", "CREATE TABLE parent (id INTEGER PRIMARY KEY)")
+	dbExec(t, db, app, "run", "CREATE TABLE child (pid INTEGER REFERENCES parent(id))")
+	dbExec(t, db, app, "run", "INSERT INTO child (pid) VALUES (999)")
+}
+
+func TestDatabaseAllowsQueryFormPragmas(t *testing.T) {
+	db := NewDatabase("")
+	defer db.Close()
+	app := App{ID: "app1"}
+	for _, pragma := range []string{
+		"PRAGMA journal_mode",
+		"PRAGMA busy_timeout",
+		"PRAGMA user_version",
+		"PRAGMA database_list",
+	} {
+		_ = dbExec(t, db, app, "all", pragma)
 	}
-	if pragma["foreign_keys"] != float64(0) {
-		t.Fatalf("foreign_keys = %#v, want 0", pragma["foreign_keys"])
+}
+
+func TestDatabaseLineCommentEndsOnlyAtLF(t *testing.T) {
+	db := NewDatabase(t.TempDir())
+	defer db.Close()
+	app := App{ID: "app1"}
+	ctx := context.Background()
+	payloadSQL := "-- x\rCREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT 1;\n" +
+		"CREATE TABLE z (v TEXT); INSERT INTO z VALUES ('a');"
+	payload, _ := json.Marshal(dbRequest{Mode: "run", SQL: payloadSQL})
+	if _, err := db.Execute(ctx, app, payload); err == nil {
+		t.Fatal("comment-CR trigger desync payload was accepted")
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(dbExec(t, db, app, "all", "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'z'"), &rows); err != nil {
+		t.Fatalf("decode sqlite_master: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("multi-statement payload executed DDL: %#v", rows)
 	}
 }
 
@@ -211,6 +241,7 @@ func TestDatabaseRejectsMultiStatementAndDangerousPragmas(t *testing.T) {
 		"PRAGMA cache_size=''",
 		"PRAGMA hard_heap_limit=1",
 		"PRAGMA soft_heap_limit=1",
+		"PRAGMA foreign_keys",
 		"PRAGMA foreign_keys=ON",
 	} {
 		if _, err := raw.ExecContext(ctx, pragma); err == nil {

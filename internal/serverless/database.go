@@ -28,19 +28,28 @@ var forbiddenPragmas = map[string]bool{
 	"data_store_directory": true,
 }
 
-// readOnlyPragmas is the authorizer's strict allowlist of no-argument
-// introspection/query PRAGMAs. Every PRAGMA outside this list and
-// readOnlyPragmaWithArgs is denied by the connection authorizer, and any
-// argument-bearing form of a name outside readOnlyPragmaWithArgs is denied too.
-var readOnlyPragmas = map[string]bool{
+// readOnlyQueryPragmas is the authorizer's allowlist of query-form PRAGMAs
+// (no arguments). The prefilter rejects every argument/assignment form before
+// it reaches SQLite. The authorizer callback cannot distinguish a NULL
+// argument from an empty string (SQLite collapses both), so these names are
+// limited to connection/app-local state and exclude process-wide limits such
+// as hard_heap_limit, soft_heap_limit, and mmap_size. foreign_keys is
+// deliberately absent because it mutates connection state even without a
+// value in the authorizer callback's view.
+var readOnlyQueryPragmas = map[string]bool{
+	"busy_timeout":      true,
 	"collation_list":    true,
 	"compile_options":   true,
+	"data_version":      true,
 	"database_list":     true,
 	"foreign_key_check": true,
-	"foreign_keys":      true,
+	"freelist_count":    true,
 	"integrity_check":   true,
+	"journal_mode":      true,
+	"page_count":        true,
 	"pragma_list":       true,
 	"quick_check":       true,
+	"user_version":      true,
 }
 
 func pragmaAllowedByAuthorizer(name, argument string) bool {
@@ -51,7 +60,7 @@ func pragmaAllowedByAuthorizer(name, argument string) bool {
 	if readOnlyPragmaWithArgs[name] {
 		return true
 	}
-	return argument == "" && readOnlyPragmas[name]
+	return argument == "" && readOnlyQueryPragmas[name]
 }
 
 func installAuthorizer() {
@@ -293,7 +302,9 @@ func splitSQLStatements(sqlText string) ([]string, error) {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v':
 			continue
 		case c == '-' && i+1 < len(sqlText) && sqlText[i+1] == '-':
-			for i < len(sqlText) && sqlText[i] != '\n' && sqlText[i] != '\r' {
+			// SQLite's -- comment ends only at LF (or EOF); CR is ordinary
+			// comment text and must not desynchronize trigger detection.
+			for i < len(sqlText) && sqlText[i] != '\n' {
 				i++
 			}
 		case c == '/' && i+1 < len(sqlText) && sqlText[i+1] == '*':
@@ -398,7 +409,8 @@ func skipSQLSpaceAndComments(s string, i int) (int, error) {
 		}
 		if i+1 < len(s) && s[i] == '-' && s[i+1] == '-' {
 			i += 2
-			for i < len(s) && s[i] != '\n' && s[i] != '\r' {
+			// SQLite comments run to LF (or EOF), not CR.
+			for i < len(s) && s[i] != '\n' {
 				i++
 			}
 			continue
