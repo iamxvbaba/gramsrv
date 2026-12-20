@@ -218,7 +218,8 @@ func TestHTTPPageAndMetadata(t *testing.T) {
 	service, ledger, _, _ := testService(t, now)
 	page := httptest.NewRecorder()
 	service.ServeWithdrawalPage(page, httptest.NewRequest(http.MethodGet, "/gift-withdrawal/withdraw-token", nil), "withdraw-token")
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "TON Mainnet") || !strings.Contains(page.Body.String(), "Mint gift on TON") {
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "TON Mainnet") || !strings.Contains(page.Body.String(), "Mint gift on TON") ||
+		!strings.Contains(page.Body.String(), `integrity="sha384-66a5455e8c2d89b6562590fe9d65abf6cedc9913da71a2cf446998204bd97bbfaeca7add628326fd88e26de92b459eb5"`) {
 		t.Fatalf("page status=%d body=%q", page.Code, page.Body.String())
 	}
 	if strings.Contains(page.Body.String(), string(service.privateKey)) {

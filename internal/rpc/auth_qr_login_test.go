@@ -185,8 +185,11 @@ func TestLoginTokenRegistryCapacityBounded(t *testing.T) {
 	if !bytes.Equal(again.token, last.token) {
 		t.Fatal("existing target token rotated while registry was full")
 	}
-	if _, err := reg.export(now, loginTokenTarget{rawAuthKeyID: [8]byte{0xfe}, authKeyID: [8]byte{0xfd}, sessionID: 999999}, domain.Authorization{AuthKeyID: [8]byte{0xfd}}, nil); err != nil {
-		t.Fatalf("export over capacity: %v", err)
+	if _, err := reg.export(now, loginTokenTarget{rawAuthKeyID: [8]byte{0xfe}, authKeyID: [8]byte{0xfd}, sessionID: 999999}, domain.Authorization{AuthKeyID: [8]byte{0xfd}}, nil); err == nil {
+		t.Fatal("fresh registry entries were evicted")
+	}
+	if _, err := reg.export(now.Add(loginTokenMinEvictAge), loginTokenTarget{rawAuthKeyID: [8]byte{0xfe}, authKeyID: [8]byte{0xfd}, sessionID: 999999}, domain.Authorization{AuthKeyID: [8]byte{0xfd}}, nil); err != nil {
+		t.Fatalf("export over capacity after min age: %v", err)
 	}
 	reg.mu.Lock()
 	got := len(reg.byToken)

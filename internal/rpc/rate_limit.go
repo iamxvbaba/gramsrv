@@ -18,9 +18,12 @@ import (
 const sendRateLimitKeyPrefix = "messages:send:"
 
 const (
-	authCodePhoneRateLimitKeyPrefix   = "auth:code:phone-sha256:"
-	authCodeAuthKeyRateLimitKeyPrefix = "auth:code:raw-auth-key:"
-	defaultAuthCodeRateWindow         = 10 * time.Minute
+	authCodePhoneRateLimitKeyPrefix    = "auth:code:phone-sha256:"
+	authCodeAuthKeyRateLimitKeyPrefix  = "auth:code:raw-auth-key:"
+	defaultAuthCodeRateWindow          = 10 * time.Minute
+	loginTokenExportRateLimitKeyPrefix = "auth:export-login-token:raw-auth-key:"
+	loginTokenExportRateLimit          = 60
+	loginTokenExportRateWindow         = time.Minute
 )
 
 const (
@@ -122,6 +125,32 @@ func (r *Router) checkAuthCodeRateLimit(ctx context.Context, phone string) error
 		}
 	}
 	return nil
+}
+
+// checkLoginTokenExportRateLimit bounds unauthenticated QR-login token exports
+// per raw auth key so a flood cannot fill the shared registry.
+func (r *Router) checkLoginTokenExportRateLimit(ctx context.Context) error {
+	if r.deps.Limiter == nil {
+		return nil
+	}
+	rawAuthKeyID, ok := RawAuthKeyIDFrom(ctx)
+	if !ok || rawAuthKeyID == ([8]byte{}) {
+		return nil
+	}
+	key := loginTokenExportRateLimitKeyPrefix + hex.EncodeToString(rawAuthKeyID[:])
+	allowed, retryAfter, err := r.deps.Limiter.AllowN(ctx, key, 1, loginTokenExportRateLimit, loginTokenExportRateWindow)
+	if err != nil {
+		return internalErr()
+	}
+	if allowed {
+		return nil
+	}
+	if retryAfter <= 0 {
+		retryAfter = 1
+	}
+	r.log.Debug("login token export rate limited",
+		zap.String("dimension", "raw_auth_key"), zap.Int("retry_after", retryAfter))
+	return floodWaitErr(retryAfter)
 }
 
 func (r *Router) checkAuthCodeRateLimitKey(ctx context.Context, key string, limit int, window time.Duration, dimension string) error {

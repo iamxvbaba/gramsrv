@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -319,6 +320,9 @@ func (p *PayPal) Check(ctx context.Context, providerPaymentID string) (Callback,
 	if err != nil {
 		return Callback{}, err
 	}
+	if order.ID != "" && order.ID != providerPaymentID {
+		return Callback{}, fmt.Errorf("paypal: order id mismatch: got %q want %q", order.ID, providerPaymentID)
+	}
 	if strings.EqualFold(strings.TrimSpace(order.Status), "APPROVED") {
 		order, err = p.captureOrder(ctx, token, providerPaymentID)
 		if err != nil {
@@ -422,14 +426,18 @@ func (p *PayPal) storeCert(certURL string, key *rsa.PublicKey) {
 // endpoint into an SSRF probe.
 func (p *PayPal) downloadCert(ctx context.Context, certURL string) (*rsa.PublicKey, error) {
 	parsed, err := url.Parse(certURL)
-	if err != nil || parsed.Scheme != "https" {
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return nil, fmt.Errorf("paypal: invalid certificate url")
+	}
+	if port := parsed.Port(); port != "" && port != "443" {
+		return nil, fmt.Errorf("paypal: unexpected certificate port %q", port)
 	}
 	host := strings.ToLower(parsed.Hostname())
 	if host != "paypal.com" && !strings.HasSuffix(host, ".paypal.com") {
 		return nil, fmt.Errorf("paypal: untrusted certificate host %q", host)
 	}
-	if !strings.HasPrefix(parsed.Path, "/v1/notifications/certs/") {
+	cleanPath := path.Clean(parsed.Path)
+	if strings.Contains(parsed.Path, "..") || !strings.HasPrefix(cleanPath, "/v1/notifications/certs/") || cleanPath == "/v1/notifications/certs/" {
 		return nil, fmt.Errorf("paypal: unexpected certificate path %q", parsed.Path)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, certURL, nil)

@@ -180,7 +180,10 @@ func (f *fakeProvider) VerifyCallback(_ http.Header, body []byte) (Callback, err
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return Callback{}, err
 	}
-	return Callback{ProviderPaymentID: parsed.ID, Status: "paid", Paid: parsed.ID != ""}, nil
+	return Callback{
+		ProviderPaymentID: parsed.ID, Status: "paid", Paid: parsed.ID != "",
+		Amount: "0.99", Currency: f.currency,
+	}, nil
 }
 
 func TestServiceCheckoutAndWebhookAreIdempotent(t *testing.T) {

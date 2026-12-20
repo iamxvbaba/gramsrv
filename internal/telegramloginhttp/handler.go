@@ -585,7 +585,8 @@ func (h *Handler) authorizeStatusOrigin(w http.ResponseWriter, r *http.Request, 
 }
 
 func (h *Handler) token(w http.ResponseWriter, r *http.Request) {
-	if !h.allow(w, r, "token-ip", h.requestIP(r), 60, time.Minute) {
+	sourceIP := h.requestIP(r)
+	if !h.allow(w, r, "token-ip", sourceIP, 60, time.Minute) {
 		return
 	}
 	form, ok := parseBoundedForm(w, r, maxTokenFormBytes)
@@ -624,7 +625,9 @@ func (h *Handler) token(w http.ResponseWriter, r *http.Request) {
 		h.invalidClient(w)
 		return
 	}
-	if !h.allow(w, r, "token-client", clientID, 60, time.Minute) {
+	// The client id is public, so the pre-auth bucket must include the source
+	// address; otherwise one caller could lock every RP out of its token endpoint.
+	if !h.allow(w, r, "token-client", clientID+"\x00"+sourceIP, 60, time.Minute) {
 		return
 	}
 	formClientID, unique := optionalSingleValue(form, "client_id")

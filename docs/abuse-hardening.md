@@ -44,7 +44,9 @@ Under the default `ban` policy, an admin freeze is enforced end to end:
   a bot that was frozen directly is unaffected.
 
 `readonly` preserves the historical behaviour in which a frozen account can
-still read.
+still read. The Bot API applies the same split: read methods (`getMe`,
+`getUpdates`, `getChat*`, `getFile`, and the other read-only getters) remain
+available, while every write method returns `401 BOT_BANNED`.
 
 ## Upload content inspection
 

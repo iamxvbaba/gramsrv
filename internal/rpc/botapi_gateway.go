@@ -49,6 +49,11 @@ func (r *Router) BotAPIGiftPremiumSubscription(
 	} else if restricted {
 		return false, errors.New("USER_PRIVACY_RESTRICTED")
 	}
+	if blocked, err := r.peerBlocksUser(ctx, botID, recipient.ID); err != nil {
+		return false, err
+	} else if blocked {
+		return false, errors.New("CHAT_FORBIDDEN")
+	}
 	if !message.Valid() {
 		return false, errors.New("ENTITY_BOUNDS_INVALID")
 	}
@@ -283,6 +288,9 @@ func (r *Router) BotAPISendMessage(ctx context.Context, botID, chatID int64, tex
 	if err := r.validateReplyMarkupForPeer(ctx, botID, peer, replyMarkup); err != nil {
 		return domain.Message{}, err
 	}
+	if err := r.botAPIPrecheckSendPeer(ctx, botID, peer); err != nil {
+		return domain.Message{}, err
+	}
 	if text == "" {
 		return domain.Message{}, errors.New("MESSAGE_EMPTY")
 	}
@@ -303,13 +311,6 @@ func (r *Router) BotAPISendMessage(ctx context.Context, botID, chatID int64, tex
 	}
 	if r.deps.Messages == nil {
 		return domain.Message{}, errors.New("BOT_INVALID")
-	}
-	if r.deps.Users != nil && peer.ID != botID {
-		if _, found, err := r.deps.Users.ByID(ctx, botID, peer.ID); err != nil {
-			return domain.Message{}, err
-		} else if !found {
-			return domain.Message{}, errors.New("CHAT_ID_INVALID")
-		}
 	}
 	res, err := r.deps.Messages.SendPrivateText(ctx, botID, domain.SendPrivateTextRequest{
 		SenderUserID:    botID,
@@ -346,6 +347,9 @@ func (r *Router) BotAPISendRichMessage(ctx context.Context, botID, chatID int64,
 	if err := r.validateReplyMarkupForPeer(ctx, botID, peer, replyMarkup); err != nil {
 		return domain.Message{}, err
 	}
+	if err := r.botAPIPrecheckSendPeer(ctx, botID, peer); err != nil {
+		return domain.Message{}, err
+	}
 	if effectID != 0 && (peer.Type != domain.PeerTypeUser || r.messageEffectInvalid(ctx, effectID)) {
 		return domain.Message{}, effectIDInvalidErr()
 	}
@@ -369,13 +373,6 @@ func (r *Router) BotAPISendRichMessage(ctx context.Context, botID, chatID int64,
 	}
 	if r.deps.Messages == nil {
 		return domain.Message{}, errors.New("BOT_INVALID")
-	}
-	if r.deps.Users != nil && peer.ID != botID {
-		if _, found, err := r.deps.Users.ByID(ctx, botID, peer.ID); err != nil {
-			return domain.Message{}, err
-		} else if !found {
-			return domain.Message{}, errors.New("CHAT_ID_INVALID")
-		}
 	}
 	res, err := r.deps.Messages.SendPrivateText(ctx, botID, domain.SendPrivateTextRequest{
 		SenderUserID: botID, RecipientUserID: peer.ID, RandomID: randomNonZeroInt64(),
@@ -430,13 +427,6 @@ func (r *Router) BotAPISendMedia(ctx context.Context, botID, chatID int64, kind,
 	}
 	if r.deps.Messages == nil {
 		return domain.Message{}, errors.New("BOT_INVALID")
-	}
-	if r.deps.Users != nil && peer.ID != botID {
-		if _, found, err := r.deps.Users.ByID(ctx, botID, peer.ID); err != nil {
-			return domain.Message{}, err
-		} else if !found {
-			return domain.Message{}, errors.New("CHAT_ID_INVALID")
-		}
 	}
 	res, err := r.deps.Messages.SendPrivateText(ctx, botID, domain.SendPrivateTextRequest{
 		SenderUserID:    botID,

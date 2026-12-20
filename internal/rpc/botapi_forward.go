@@ -23,6 +23,9 @@ func (r *Router) BotAPIForwardMessages(ctx context.Context, botID, toChatID, fro
 	if !ok {
 		return nil, errors.New("CHAT_ID_INVALID")
 	}
+	if err := r.botAPIPrecheckSendPeer(ctx, botID, toPeer); err != nil {
+		return nil, err
+	}
 	sources, err := r.forwardSources(ctx, botID, fromPeer, messageIDs)
 	if err != nil {
 		return nil, botAPIMessageError(err)
@@ -72,6 +75,9 @@ func (r *Router) BotAPICopyMessages(ctx context.Context, botID, toChatID, fromCh
 		if err := r.validateReplyMarkupForPeer(ctx, botID, toPeer, markup); err != nil {
 			return nil, err
 		}
+	}
+	if err := r.botAPIPrecheckSendPeer(ctx, botID, toPeer); err != nil {
+		return nil, err
 	}
 	sources, err := r.forwardSources(ctx, botID, fromPeer, messageIDs)
 	if err != nil {
@@ -138,13 +144,6 @@ func (r *Router) botAPISendForwarded(ctx context.Context, botID int64, toPeer do
 	}
 	if r.deps.Messages == nil {
 		return domain.Message{}, errors.New("CHAT_ID_INVALID")
-	}
-	if r.deps.Users != nil && toPeer.ID != botID {
-		if _, found, err := r.deps.Users.ByID(ctx, botID, toPeer.ID); err != nil {
-			return domain.Message{}, err
-		} else if !found {
-			return domain.Message{}, errors.New("CHAT_ID_INVALID")
-		}
 	}
 	sent, err := r.deps.Messages.SendPrivateText(ctx, botID, domain.SendPrivateTextRequest{
 		SenderUserID: botID, RecipientUserID: toPeer.ID, RandomID: randomNonZeroInt64(),

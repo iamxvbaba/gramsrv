@@ -22,6 +22,12 @@ The operator guide, including a full migration runbook, lives in
 ## Quick start
 
 ```bash
+# Create the bundle signing key once, outside every backup directory, and keep
+# a copy off the backup host. Backup, verify and restore read this variable.
+umask 077
+openssl rand -hex 32 > /etc/gramsrv-backup.key
+export GRAMSRV_BACKUP_SIGNING_KEY_FILE=/etc/gramsrv-backup.key
+
 # Capture with defaults read from .env.
 ./bin/gramsrv-backup backup --out /srv/backups/20261004
 
@@ -77,6 +83,7 @@ Each component has its own database, and usually its own container, so
 | `-include-redis` | capture an RDB snapshot (default true) |
 | `-no-role-passwords` | strip password hashes from `globals.sql.zst` |
 | `-zstd-level` | 1 fastest to 4 smallest (default 3) |
+| `-signing-key-file` | signing key path (default: `GRAMSRV_BACKUP_SIGNING_KEY_FILE`) |
 
 `-freeze-*` is optional. A `pg_dump` is already consistent without it; freezing
 is what makes `data.tar.zst` byte consistent, because uploads cannot land
@@ -90,11 +97,13 @@ mid-file.
 | `-component` | limit the restore to one component |
 | `-dsn DSN` | target database; defaults to the one in the restored `.env` |
 | `-create-database` | create the target database when missing (default true) |
-| `-restore-globals` | replay roles and passwords (default true) |
+| `-restore-globals` | replay roles and passwords as the DSN role (default false; explicit opt-in) |
 | `-with-data`, `-with-config` | include the media tree and the configuration |
 | `-force` | overwrite existing files; without it the restore refuses to |
 | `-dry-run` | print the plan and change nothing |
-| `-skip-verify` | skip the checksum pass (not recommended) |
+| `-signing-key-file` | signing key path (default: `GRAMSRV_BACKUP_SIGNING_KEY_FILE`) |
+| `-allow-unsigned` | accept an unsigned legacy bundle without `MANIFEST.sig` (not recommended) |
+| `-skip-verify` | skip signature, checksum and archive verification (not recommended) |
 
 The schema restore runs with `ON_ERROR_STOP=1` and `--single-transaction`, so it
 either lands completely or not at all.
@@ -108,6 +117,8 @@ either lands completely or not at all.
 | `-check-digests` | hash every media file and compare with its name |
 | `-dsn`, `-data-dir` | target for the media cross-check; default from `.env` |
 | `-verbose` | list every missing, orphan and corrupt object |
+| `-signing-key-file` | signing key path (default: `GRAMSRV_BACKUP_SIGNING_KEY_FILE`) |
+| `-allow-unsigned` | verify an unsigned legacy bundle without `MANIFEST.sig` (not recommended) |
 
 ## Exit status
 
@@ -119,11 +130,19 @@ after a freeze. The error message names the artifact or the object.
 
 - Every artifact is written with a streaming sha256, so nothing large is buffered
   in memory.
+- `MANIFEST.json` is signed with HMAC-SHA256 using the operator-held key outside
+  the bundle (`MANIFEST.sig`). Verify and restore authenticate the manifest
+  before trusting any path or count, require `SHA256SUMS` to match the signed
+  manifest, and refuse unsigned bundles unless `-allow-unsigned` or
+  `-skip-verify` is passed explicitly.
 - Secrets reach child processes through the environment, never through `argv`.
 - Restores refuse to overwrite existing files without `-force`, and refuse archive
   entries that would escape the destination directory.
-- Restored files lose setuid, setgid and sticky bits.
+- Restored files lose setuid, setgid, sticky and group/other write bits.
 - A dump from PostgreSQL *N* restores into *N* or newer; the target version is
-  checked before the restore starts.
+  checked before globals, database creation or schema replay starts.
+- `globals.sql` is not replayed unless `-restore-globals` is passed explicitly,
+  because it changes roles and passwords as the restore DSN role.
 - Bundles contain production secrets: `.env`, the server RSA key and the Telegram
-  Login signing keys. Keep them out of version control.
+  Login signing keys. Keep them out of version control, and keep the signing key
+  out of the backup directory.

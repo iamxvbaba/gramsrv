@@ -15,7 +15,10 @@ func TestClaimPageUsesHTTPSWalletHandoff(t *testing.T) {
 		t.Fatalf("claim page status = %d", page.Code)
 	}
 	body := page.Body.String()
-	for _, expected := range []string{"tc.connector.connect", "tg.openLink", "parsed.protocol!=='https:'", "{request:{tonProof:challenge.payload}}"} {
+	for _, expected := range []string{
+		"tc.connector.connect", "tg.openLink", "parsed.protocol!=='https:'", "{request:{tonProof:challenge.payload}}",
+		`integrity="sha384-66a5455e8c2d89b6562590fe9d65abf6cedc9913da71a2cf446998204bd97bbfaeca7add628326fd88e26de92b459eb5"`,
+	} {
 		if !strings.Contains(body, expected) {
 			t.Fatalf("claim page does not contain %q", expected)
 		}

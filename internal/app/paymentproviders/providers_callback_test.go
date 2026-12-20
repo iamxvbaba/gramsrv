@@ -341,7 +341,7 @@ func TestCasheraCallback(t *testing.T) {
 
 func TestOverpayCallbackAndCheck(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"status":"charged"}`))
+		_, _ = w.Write([]byte(`{"id":"op-1","status":"charged","amount":"1500.00","currency":"rub"}`))
 	}))
 	defer server.Close()
 	provider := &Overpay{username: "u", password: "p", baseURL: server.URL, client: newHTTPClient()}
@@ -350,8 +350,34 @@ func TestOverpayCallbackAndCheck(t *testing.T) {
 		t.Fatalf("verify: cb=%+v err=%v", cb, err)
 	}
 	checked, err := provider.Check(context.Background(), "op-1")
-	if err != nil || !checked.Paid {
+	if err != nil || !checked.Paid || checked.ProviderPaymentID != "op-1" ||
+		checked.Amount != "1500.00" || checked.Currency != "RUB" {
 		t.Fatalf("check: cb=%+v err=%v", checked, err)
+	}
+}
+
+func TestOverpayCheckMatchesOrderEntryAndIdentity(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/orders/op-1":
+			_, _ = w.Write([]byte(`{"orders":[{"id":"other","status":"charged","amount":"999.00","currency":"RUB"},{"id":"op-1","status":"charged","amount":"1500.00","currency":"RUB"}]}`))
+		case "/orders/mismatch":
+			_, _ = w.Write([]byte(`{"id":"other","status":"charged","amount":"1500.00","currency":"RUB"}`))
+		case "/orders/unlisted":
+			_, _ = w.Write([]byte(`{"orders":[{"id":"other","status":"charged","amount":"1500.00","currency":"RUB"}]}`))
+		}
+	}))
+	defer server.Close()
+	provider := &Overpay{username: "u", password: "p", baseURL: server.URL, client: newHTTPClient()}
+	checked, err := provider.Check(context.Background(), "op-1")
+	if err != nil || !checked.Paid || checked.Amount != "1500.00" || checked.Currency != "RUB" {
+		t.Fatalf("matched order check = %+v err=%v", checked, err)
+	}
+	if _, err := provider.Check(context.Background(), "mismatch"); err == nil {
+		t.Fatal("top-level order id mismatch was accepted")
+	}
+	if _, err := provider.Check(context.Background(), "unlisted"); err == nil {
+		t.Fatal("order list without the requested id was accepted")
 	}
 }
 

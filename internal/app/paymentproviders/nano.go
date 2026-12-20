@@ -454,9 +454,18 @@ func (p *Nano) confirmed(ctx context.Context, hash string) (bool, error) {
 }
 
 func (p *Nano) paid(raw string) Callback {
-	// The amount is reported in raw XNO, not in the invoice currency, so the
-	// service's amount check defers to the exact match made here.
-	return Callback{ProviderPaymentID: raw, Status: "paid", Paid: true, Amount: raw, Currency: "XNO"}
+	cb := Callback{ProviderPaymentID: raw, Status: "paid", Paid: true}
+	// Convert the exact raw amount back into the configured fiat currency so
+	// the service's fail-closed amount/currency check can compare it with the
+	// intent. The raw id itself was already matched exactly by Check.
+	rawValue, ok := new(big.Int).SetString(raw, 10)
+	perXNO, perOK := new(big.Int).SetString(nanoRawPerXNO, 10)
+	if ok && perOK && p.price != nil {
+		fiat := new(big.Rat).Mul(new(big.Rat).SetFrac(rawValue, perXNO), p.price)
+		cb.Amount = fiat.FloatString(8)
+		cb.Currency = p.currency
+	}
+	return cb
 }
 
 // rpc posts one node RPC action and decodes the reply; a node "error" field

@@ -2867,9 +2867,10 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 			}(chain.Key, chainLog)
 		}
 	}
-	botAPIOptions := []botapi.Option{botapi.WithPrivateWebhookNetworks(cfg.BotAPIWebhookAllowPrivateNetworks)}
-	if cfg.FrozenAccountPolicy == "ban" {
-		botAPIOptions = append(botAPIOptions, botapi.WithFreezeChecker(adminService))
+	botAPIOptions := []botapi.Option{
+		botapi.WithPrivateWebhookNetworks(cfg.BotAPIWebhookAllowPrivateNetworks),
+		botapi.WithFreezeChecker(adminService),
+		botapi.WithFrozenAccountPolicy(cfg.FrozenAccountPolicy),
 	}
 	botAPIServer, err := botapi.Start(ctx, cfg.BotAPIAddr, botsService, usersService, router, router, router, logger.Named("botapi"), botAPIOptions...)
 	if err != nil {

@@ -56,7 +56,13 @@ type NodeEngine struct {
 	slots       chan struct{}
 }
 
-const nodeEngineMaxConcurrentRuns = 4
+const (
+	nodeEngineMaxConcurrentRuns = 4
+	// maxWorkerFrameBytes bounds one newline-delimited JSON frame on the
+	// worker<->host channel so a tenant isolate cannot make the host allocate
+	// an unbounded frame.
+	maxWorkerFrameBytes = 4 << 20
+)
 
 func (e *NodeEngine) acquireRunSlot(ctx context.Context) error {
 	if e.slots == nil {
@@ -229,10 +235,14 @@ func (e *NodeEngine) runLoop(ctx context.Context, stdout io.Reader, write func(a
 		return RunResult{}, fmt.Errorf("serverless: write run request: %w", err)
 	}
 
-	decoder := json.NewDecoder(bufio.NewReader(stdout))
+	reader := bufio.NewReaderSize(stdout, 64<<10)
 	for {
+		line, err := readWorkerJSONFrame(reader, maxWorkerFrameBytes)
+		if err != nil {
+			return RunResult{}, err
+		}
 		var msg nodeMessage
-		if err := decoder.Decode(&msg); err != nil {
+		if err := json.Unmarshal(line, &msg); err != nil {
 			return RunResult{}, err
 		}
 		switch msg.Type {
@@ -269,6 +279,39 @@ func (e *NodeEngine) runLoop(ctx context.Context, stdout io.Reader, write func(a
 			}
 			return RunResult{Log: msg.Log, Result: value, Time: msg.Time}, nil
 		}
+	}
+}
+
+// readWorkerJSONFrame reads one newline-delimited JSON value with a hard frame
+// cap, rejecting an oversized line before it can accumulate in host memory.
+func readWorkerJSONFrame(r *bufio.Reader, maxBytes int) ([]byte, error) {
+	if maxBytes <= 0 {
+		return nil, errors.New("invalid worker frame limit")
+	}
+	var line []byte
+	for {
+		part, err := r.ReadSlice('\n')
+		if len(line)+len(part) > maxBytes {
+			return nil, fmt.Errorf("serverless: worker frame exceeds %d bytes", maxBytes)
+		}
+		line = append(line, part...)
+		if err == nil {
+			if len(bytes.TrimSpace(line)) == 0 {
+				line = line[:0]
+				continue
+			}
+			return line, nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			if len(bytes.TrimSpace(line)) == 0 {
+				return nil, io.EOF
+			}
+			return line, nil
+		}
+		return nil, err
 	}
 }
 
@@ -392,13 +435,17 @@ func (e *NodeEngine) Schema(ctx context.Context, _ App, sources map[string]strin
 		return SchemaDescriptor{}, err
 	}
 
-	decoder := json.NewDecoder(bufio.NewReader(stdout))
+	reader := bufio.NewReaderSize(stdout, 64<<10)
 	for {
-		var msg schemaMessage
-		if err := decoder.Decode(&msg); err != nil {
+		line, err := readWorkerJSONFrame(reader, maxWorkerFrameBytes)
+		if err != nil {
 			if errors.Is(err, io.EOF) && timeoutCtx.Err() != nil {
 				return SchemaDescriptor{}, timeoutCtx.Err()
 			}
+			return SchemaDescriptor{}, fmt.Errorf("serverless: schema runtime: %w: %s", err, stderr.String())
+		}
+		var msg schemaMessage
+		if err := json.Unmarshal(line, &msg); err != nil {
 			return SchemaDescriptor{}, fmt.Errorf("serverless: schema runtime: %w: %s", err, stderr.String())
 		}
 		if msg.Type != "" && msg.Type != "schema" {

@@ -136,6 +136,7 @@ func runBackup(args []string) error {
 	freezeContainers := fs.String("freeze-containers", "", "comma separated containers to stop for the capture")
 	noRolePasswords := fs.Bool("no-role-passwords", false, "strip role password hashes from globals.sql")
 	zstdLevel := fs.Int("zstd-level", 3, "compression level: 1 fastest .. 4 smallest")
+	signingKeyFile := fs.String("signing-key-file", "", "path to the bundle signing key (default: "+signingKeyEnv+")")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -144,6 +145,10 @@ func runBackup(args []string) error {
 	}
 	if *zstdLevel < 1 || *zstdLevel > 4 {
 		return errors.New("-zstd-level must be 1..4")
+	}
+	signingKey, err := loadSigningKey(*signingKeyFile)
+	if err != nil {
+		return err
 	}
 
 	runner := cmdRunner{mode: *pgTools, container: *pgContainer, binaryDir: *pgBinDir}
@@ -269,8 +274,7 @@ func runBackup(args []string) error {
 		}
 	}
 
-	manifestPath := filepath.Join(bundle.dir, manifestName)
-	if err := manifest.Write(manifestPath); err != nil {
+	if _, err := WriteSignedManifest(bundle.dir, manifest, signingKey); err != nil {
 		return err
 	}
 	if err := WriteChecksums(bundle.dir, manifest.Artifacts); err != nil {
@@ -295,12 +299,14 @@ func runVerify(args []string) error {
 	checkDigests := fs.Bool("check-digests", false, "also hash every media file (slow on large instances)")
 	checkArchives := fs.Bool("check-archives", true, "decompress every artifact and walk tar members")
 	verbose := fs.Bool("verbose", false, "list every missing, orphan and corrupt object")
+	signingKeyFile := fs.String("signing-key-file", "", "path to the bundle signing key (default: "+signingKeyEnv+")")
+	allowUnsigned := fs.Bool("allow-unsigned", false, "verify an unsigned legacy bundle without MANIFEST.sig (not recommended)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
 	if *from != "" {
-		if err := verifyBundle(*from, *checkArchives); err != nil {
+		if err := verifyBundle(*from, *checkArchives, *signingKeyFile, *allowUnsigned); err != nil {
 			return err
 		}
 	}
@@ -355,11 +361,17 @@ func runVerify(args []string) error {
 	return nil
 }
 
-// verifyBundle re-hashes a bundle and confirms every artifact is readable.
-func verifyBundle(dir string, checkArchives bool) error {
-	manifest, err := ReadManifest(dir)
+// verifyBundle authenticates the manifest, cross-checks SHA256SUMS and re-hashes
+// every artifact.
+func verifyBundle(dir string, checkArchives bool, signingKeyFile string, allowUnsigned bool) error {
+	manifest, manifestData, signed, err := LoadVerifiedManifest(dir, signingKeyFile, allowUnsigned)
 	if err != nil {
 		return err
+	}
+	if signed {
+		fmt.Printf("manifest signature ok (manifest sha256 %s)\n", sha256DataHex(manifestData))
+	} else {
+		fmt.Println("WARNING: unsigned bundle accepted via -allow-unsigned; checksums are integrity-only, not authenticity")
 	}
 	fmt.Printf("bundle %s created %s by %s\n", dir, manifest.CreatedAt.Format("2006-01-02T15:04:05Z"), manifest.Tool)
 	fmt.Printf("source host %s commit %s frozen=%t\n", manifest.Host, manifest.Commit, manifest.Frozen)
@@ -368,13 +380,16 @@ func verifyBundle(dir string, checkArchives bool) error {
 	if err != nil {
 		return err
 	}
-	if err := VerifyFiles(dir, recorded); err != nil {
+	if err := VerifyChecksumsMatchManifest(manifest, recorded); err != nil {
 		return err
 	}
-	fmt.Printf("checksums ok: %d artifacts\n", len(recorded))
+	if err := VerifyFiles(dir, manifest.Artifacts); err != nil {
+		return err
+	}
+	fmt.Printf("checksums ok: %d artifacts\n", len(manifest.Artifacts))
 	if checkArchives {
 		fmt.Println("archive contents:")
-		if err := VerifyArchives(dir, recorded); err != nil {
+		if err := VerifyArchives(dir, manifest.Artifacts); err != nil {
 			return err
 		}
 	}

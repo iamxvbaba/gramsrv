@@ -24,6 +24,7 @@ depends on the host it came from.
 ```
 <bundle>/
   MANIFEST.json          what was captured, from which commit, with which row counts
+  MANIFEST.sig           detached HMAC-SHA256 signature over MANIFEST.json
   SHA256SUMS             sha256sum(1) compatible digests for every artifact
   server/
     schema.sql.zst       plain SQL dump of the main database
@@ -41,6 +42,15 @@ restore to prove the copy is complete.
 **A bundle contains production secrets.** It includes `.env`, the server RSA key
 and the Telegram Login signing keys. Keep it out of version control, transfer it
 over a channel you trust, and delete it once the new host is verified.
+
+`MANIFEST.json` is authenticated with `MANIFEST.sig`, an HMAC-SHA256 signature
+keyed by a secret kept **outside** the bundle (`-signing-key-file` or
+`GRAMSRV_BACKUP_SIGNING_KEY_FILE`, at least 32 bytes). Copy that key to the
+restore host over a separate trusted channel; without it `verify` and `restore`
+fail closed. Unsigned legacy bundles require the explicit `-allow-unsigned`
+opt-in (and `-skip-verify` skips all verification, for emergencies only). The
+signature is checked before any manifest field is trusted, and `SHA256SUMS` must
+match the signed manifest's artifact list exactly.
 
 **Symlinks are restricted.** Capture, `verify` and restore reject symlinks with
 absolute targets or targets that resolve outside the bundle root, including
@@ -60,6 +70,15 @@ Two things are deliberately *not* in a bundle:
 - **Reverse proxy configuration.** TLS and routing live outside gramsrv.
 
 ## Capturing a bundle
+
+Create a signing key once outside the backup tree, keep a copy somewhere safe,
+and export its path for backup, verify and restore:
+
+```bash
+umask 077
+openssl rand -hex 32 > /etc/gramsrv-backup.key
+export GRAMSRV_BACKUP_SIGNING_KEY_FILE=/etc/gramsrv-backup.key
+```
 
 The scripts pick sensible defaults and build the tool if needed:
 
@@ -105,14 +124,18 @@ Notes that save time on a real host:
 
 ## Verifying a bundle
 
-Always verify before you rely on a bundle, and again after transferring it:
+Always verify before you rely on a bundle, and again after transferring it.
+Verification needs the signing key (from `GRAMSRV_BACKUP_SIGNING_KEY_FILE` or
+`-signing-key-file`) and fails for a missing or invalid `MANIFEST.sig`:
 
 ```bash
-./bin/gramsrv-backup verify --from /srv/backups/20261004
+./bin/gramsrv-backup verify --from /srv/backups/20261004 \
+  -signing-key-file /etc/gramsrv-backup.key
 ```
 
-This re-hashes every artifact, confirms each one still decompresses, and prints
-the recorded row counts.
+This authenticates the manifest, cross-checks `SHA256SUMS` against the signed
+artifact list, re-hashes every artifact, confirms each one still decompresses,
+and prints the recorded row counts.
 
 To check the media tree of a *running* instance against its database, which
 catches a truncated copy:
@@ -147,19 +170,24 @@ Docker, start containers, or move DNS. Plan for that part yourself.
    ```
 
 3. **Start the databases.** Bring up Postgres and Redis with your Compose files
-   before restoring, otherwise there is nothing to restore into. Use the same
-   passwords as the source host: they come back with `globals.sql.zst`.
+   before restoring, otherwise there is nothing to restore into. Put the
+   signing key on this host over a trusted channel and point
+   `GRAMSRV_BACKUP_SIGNING_KEY_FILE` (or `-signing-key-file`) at it. Database
+   roles are **not** replayed by default; if the target needs the source roles
+   and passwords from `globals.sql.zst`, pass `-restore-globals` explicitly.
 
 4. **Restore the bundle:**
 
    ```bash
+   export GRAMSRV_BACKUP_SIGNING_KEY_FILE=/etc/gramsrv-backup.key
    ./scripts/restore.sh --from /srv/backups/20261004 --dry-run   # read the plan first
    ./scripts/restore.sh --from /srv/backups/20261004 --force
    ```
 
    `--force` is required to overwrite files that already exist. The schema
    restore runs in a single transaction, so a failure leaves the database as it
-   was rather than half migrated.
+   was rather than half migrated. The PostgreSQL version gate runs before
+   globals, database creation or schema replay.
 
 5. **Adjust the host-specific settings** in the restored `.env`:
    - `TELESRV_ADVERTISE_IP` must be the new address. This is the one setting that
@@ -258,12 +286,13 @@ on a different PostgreSQL major version, with the least surprise.
 - **Passwords are passed through the environment, never on a command line**, so
   they do not appear in `ps` output.
 - **File modes and timestamps are preserved**, including `0600` on the key files
-  and `0700` on the directory holding the login signing keys. Setuid, setgid and
-  sticky bits are dropped on restore.
+  and `0700` on the directory holding the login signing keys. Setuid, setgid,
+  sticky and group/other write bits are dropped on restore.
 
 A dump from PostgreSQL *N* restores into *N* or newer only. The tool checks the
-target version before it starts and refuses to restore into an older server rather
-than leaving a half-applied schema.
+target version before globals, database creation or schema replay, and refuses
+to restore into an older server rather than leaving a half-applied schema or
+replayed roles behind.
 
 ## Troubleshooting
 
@@ -272,8 +301,8 @@ different database, or `--dbname` pointed somewhere else. Check the database nam
 in `MANIFEST.json` against your DSN.
 
 **`role "..." already exists` while restoring globals.** Expected on a host that
-already has the role. Restore with `-restore-globals=false` when the target roles
-are already correct.
+already has the role. Globals replay is opt-in (`-restore-globals`); omit the
+flag when the target roles are already correct.
 
 **Restore fails with `unrecognized configuration parameter`.** The dump came from
 a newer major version than the target. Restore into the same version or newer.
