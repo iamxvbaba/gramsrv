@@ -315,11 +315,9 @@ func (s *Service) confirmCallback(ctx context.Context, providerID string, p Prov
 		if !verified.Paid {
 			return nil
 		}
-		if verified.Amount == "" {
-			verified.Amount = cb.Amount
-		}
-		if verified.Currency == "" {
-			verified.Currency = cb.Currency
+		if verified.ProviderPaymentID == "" || verified.ProviderPaymentID != cb.ProviderPaymentID {
+			return fmt.Errorf("paymentproviders: verify callback payment id mismatch: got %q want %q",
+				verified.ProviderPaymentID, cb.ProviderPaymentID)
 		}
 		cb = verified
 	}
@@ -352,23 +350,22 @@ func (s *Service) WebhookAckBody(providerID string) string {
 }
 
 // callbackCoversIntent reports whether the gateway-reported amount settles the
-// intent. When the gateway does not report an amount, or the currency differs
-// from the invoiced one (so the two are not comparable), the check is skipped
-// because the gateway itself enforced the invoice amount.
+// intent. Verification fails closed: a missing, mismatched-currency or
+// unparsable amount does not settle the intent.
 func callbackCoversIntent(intent domain.PaymentIntent, cb Callback) bool {
 	if strings.TrimSpace(cb.Amount) == "" || strings.TrimSpace(cb.Currency) == "" {
-		return true
+		return false
 	}
 	if normalizeCurrency(cb.Currency) != normalizeCurrency(intent.ChargeCurrency) {
-		return true
+		return false
 	}
 	paidMinor, ok := parseMinor(cb.Amount)
 	if !ok {
-		return true
+		return false
 	}
 	chargedMinor, ok := parseMinor(intent.ChargeAmount)
 	if !ok {
-		return true
+		return false
 	}
 	return paidMinor >= chargedMinor
 }
@@ -560,7 +557,7 @@ func parseMinor(value string) (int64, bool) {
 		return 0, false
 	}
 	f, err := strconv.ParseFloat(value, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > float64(math.MaxInt64)/100 {
 		return 0, false
 	}
 	return int64(math.Round(f * 100)), true

@@ -165,8 +165,12 @@ func (p *Platega) VerifyCallback(header http.Header, body []byte) (Callback, err
 		ID            string `json:"id"`
 		TransactionID string `json:"transactionId"`
 		Status        string `json:"status"`
+		Amount        any    `json:"amount"`
+		Currency      string `json:"currency"`
 	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&parsed); err != nil {
 		return Callback{}, fmt.Errorf("platega: decode callback: %w", err)
 	}
 	status := strings.ToUpper(strings.TrimSpace(parsed.Status))
@@ -174,6 +178,8 @@ func (p *Platega) VerifyCallback(header http.Header, body []byte) (Callback, err
 		ProviderPaymentID: firstNonEmpty(parsed.ID, parsed.TransactionID),
 		Status:            status,
 		Paid:              status == "CONFIRMED",
+		Amount:            anyString(parsed.Amount),
+		Currency:          strings.ToUpper(strings.TrimSpace(parsed.Currency)),
 	}, nil
 }
 

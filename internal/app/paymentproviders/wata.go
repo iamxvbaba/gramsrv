@@ -1,6 +1,7 @@
 package paymentproviders
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rsa"
@@ -82,8 +83,12 @@ func (p *WATA) VerifyCallback(header http.Header, body []byte) (Callback, error)
 		ID                string `json:"id"`
 		TransactionID     string `json:"transactionId"`
 		TransactionStatus string `json:"transactionStatus"`
+		Amount            any    `json:"amount"`
+		Currency          string `json:"currency"`
 	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&parsed); err != nil {
 		return Callback{}, fmt.Errorf("wata: decode callback: %w", err)
 	}
 	status := strings.ToLower(strings.TrimSpace(parsed.TransactionStatus))
@@ -91,6 +96,8 @@ func (p *WATA) VerifyCallback(header http.Header, body []byte) (Callback, error)
 		ProviderPaymentID: firstNonEmpty(parsed.PaymentLinkID, parsed.ID, parsed.TransactionID),
 		Status:            status,
 		Paid:              status == "paid",
+		Amount:            anyString(parsed.Amount),
+		Currency:          strings.ToUpper(strings.TrimSpace(parsed.Currency)),
 	}, nil
 }
 

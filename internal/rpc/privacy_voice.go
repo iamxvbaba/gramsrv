@@ -27,7 +27,7 @@ func (r *Router) ensureVoiceMessagesAllowed(ctx context.Context, senderUserID in
 // misses are loaded in one bounded read-model batch.
 func (r *Router) preflightVoiceOrRound(ctx context.Context, inputs []tg.InputMediaClass) (bool, error) {
 	documentIDs := make([]int64, 0)
-	seen := make(map[int64]struct{})
+	accessHashes := make(map[int64]int64)
 	for _, input := range inputs {
 		switch media := input.(type) {
 		case *tg.InputMediaUploadedDocument:
@@ -35,20 +35,15 @@ func (r *Router) preflightVoiceOrRound(ctx context.Context, inputs []tg.InputMed
 				return true, nil
 			}
 		case *tg.InputMediaDocument:
-			ids, ok := inputDocumentCandidateIDs(media.ID)
-			if !ok {
+			documentInput, ok := media.ID.(*tg.InputDocument)
+			if !ok || documentInput == nil || documentInput.ID == 0 || documentInput.AccessHash == 0 {
 				continue // resolveInputMedia retains MEDIA_INVALID precedence.
 			}
-			for _, id := range ids {
-				if id == 0 {
-					continue
-				}
-				if _, ok := seen[id]; ok {
-					continue
-				}
-				seen[id] = struct{}{}
-				documentIDs = append(documentIDs, id)
+			if _, ok := accessHashes[documentInput.ID]; ok {
+				continue
 			}
+			accessHashes[documentInput.ID] = documentInput.AccessHash
+			documentIDs = append(documentIDs, documentInput.ID)
 		}
 	}
 	if len(documentIDs) == 0 || r.deps.Files == nil {
@@ -59,6 +54,9 @@ func (r *Router) preflightVoiceOrRound(ctx context.Context, inputs []tg.InputMed
 		return false, internalErr()
 	}
 	for _, document := range documents {
+		if document.AccessHash == 0 || accessHashes[document.ID] != document.AccessHash {
+			continue
+		}
 		if documentAttributesVoiceOrRound(document.Attributes) {
 			return true, nil
 		}

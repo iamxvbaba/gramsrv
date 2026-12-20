@@ -17,8 +17,12 @@ type paymentFake struct {
 	paid               bool
 	amount, cbCurrency string
 	verifyID           string
+	checkID            string
 	checkPaid          bool
 	checkCalls         int
+	checkAmount        string
+	checkCurrency      string
+	checkNoAmount      bool
 }
 
 func (f *paymentFake) ID() string          { return f.id }
@@ -37,7 +41,22 @@ func (f *paymentFake) VerifyCallback(http.Header, []byte) (Callback, error) {
 }
 func (f *paymentFake) Check(context.Context, string) (Callback, error) {
 	f.checkCalls++
-	return Callback{ProviderPaymentID: "inv", Paid: f.checkPaid}, nil
+	id := f.checkID
+	if id == "" {
+		id = "inv"
+	}
+	if f.checkNoAmount {
+		return Callback{ProviderPaymentID: id, Paid: f.checkPaid}, nil
+	}
+	amount := f.checkAmount
+	if amount == "" {
+		amount = f.amount
+	}
+	currency := f.checkCurrency
+	if currency == "" {
+		currency = f.cbCurrency
+	}
+	return Callback{ProviderPaymentID: id, Paid: f.checkPaid, Amount: amount, Currency: currency}, nil
 }
 
 type failingSettler struct{}
@@ -93,6 +112,21 @@ func TestConfirmWebhookRejectsUnderpayment(t *testing.T) {
 	after, _, _ = svc.PaymentIntentByToken(context.Background(), intent.Token)
 	if !after.Paid() {
 		t.Fatalf("intent should be paid: %+v", after)
+	}
+}
+
+func TestConfirmWebhookRejectsCheckIdentityMismatch(t *testing.T) {
+	store := memory.NewPaymentIntentStore()
+	provider := &paymentFake{id: "fake", currency: "USD", paid: true, checkID: "other", checkPaid: true}
+	svc := newSvc(store, provider, noopSettler{})
+	intent := openIntent(t, svc)
+
+	if err := svc.ConfirmWebhook(context.Background(), "fake", nil, nil); err == nil {
+		t.Fatal("expected mismatched gateway payment id to be rejected")
+	}
+	after, _, _ := svc.PaymentIntentByToken(context.Background(), intent.Token)
+	if after.Paid() {
+		t.Fatalf("mismatched callback must not mark intent paid: %+v", after)
 	}
 }
 
@@ -184,6 +218,42 @@ func TestConfirmWebhookAcceptsLateCallbackAfterExpiry(t *testing.T) {
 	// ...and the reconciler settles it.
 	if n, err := svc.ReconcileOnce(context.Background()); err != nil || n != 1 {
 		t.Fatalf("late-paid intent should settle: n=%d err=%v", n, err)
+	}
+}
+
+func TestConfirmWebhookRejectsMissingVerifiedAmount(t *testing.T) {
+	store := memory.NewPaymentIntentStore()
+	// The signed callback claims the full amount, but Check returns no amount;
+	// the callback fields must not be copied into the verified result.
+	provider := &paymentFake{id: "fake", currency: "USD", paid: true, amount: "1.00", cbCurrency: "USD", checkPaid: true, checkNoAmount: true}
+	svc := newSvc(store, provider, noopSettler{})
+	intent := openIntent(t, svc)
+
+	if err := svc.ConfirmWebhook(context.Background(), "fake", nil, nil); err == nil {
+		t.Fatal("expected a verified result without amount/currency to be rejected")
+	}
+	after, _, _ := svc.PaymentIntentByToken(context.Background(), intent.Token)
+	if after.Paid() {
+		t.Fatalf("intent without verified amount must stay pending: %+v", after)
+	}
+}
+
+func TestCallbackCoversIntentFailsClosed(t *testing.T) {
+	intent := domain.PaymentIntent{ChargeAmount: "1.00", ChargeCurrency: "RUB"}
+	if callbackCoversIntent(intent, Callback{Amount: "", Currency: "RUB"}) {
+		t.Fatal("blank amount must be rejected")
+	}
+	if callbackCoversIntent(intent, Callback{Amount: "1.00", Currency: ""}) {
+		t.Fatal("blank currency must be rejected")
+	}
+	if callbackCoversIntent(intent, Callback{Amount: "1.00", Currency: "USD"}) {
+		t.Fatal("mismatched currency must be rejected")
+	}
+	if callbackCoversIntent(intent, Callback{Amount: "not-a-number", Currency: "RUB"}) {
+		t.Fatal("unparsable amount must be rejected")
+	}
+	if callbackCoversIntent(intent, Callback{Amount: "NaN", Currency: "RUB"}) {
+		t.Fatal("non-finite amount must be rejected")
 	}
 }
 

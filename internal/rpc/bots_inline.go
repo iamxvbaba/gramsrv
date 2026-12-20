@@ -877,15 +877,11 @@ func (r *Router) domainInlinePhotoMedia(ctx context.Context, input tg.InputPhoto
 	if r.deps.Files == nil {
 		return nil, mediaInvalidErr()
 	}
-	photoID, ok := inputPhotoID(input)
-	if !ok {
-		return nil, photoInvalidErr()
-	}
-	photo, found, err := r.deps.Files.GetPhoto(ctx, photoID)
+	photo, ok, err := r.inputPhotoWithAccess(ctx, input)
 	if err != nil {
 		return nil, internalErr()
 	}
-	if !found {
+	if !ok {
 		return nil, photoInvalidErr()
 	}
 	return &domain.MessageMedia{Kind: domain.MessageMediaKindPhoto, Photo: &photo}, nil
@@ -895,20 +891,14 @@ func (r *Router) domainInlineDocumentMedia(ctx context.Context, input tg.InputDo
 	if r.deps.Files == nil {
 		return nil, mediaInvalidErr()
 	}
-	docIDs, ok := inputDocumentCandidateIDs(input)
+	doc, ok, err := r.inputDocumentWithAccess(ctx, input)
+	if err != nil {
+		return nil, internalErr()
+	}
 	if !ok {
 		return nil, mediaInvalidErr()
 	}
-	for _, docID := range docIDs {
-		doc, found, err := r.deps.Files.GetDocument(ctx, docID)
-		if err != nil {
-			return nil, internalErr()
-		}
-		if found {
-			return messageMediaFromDocument(doc, false, 0), nil
-		}
-	}
-	return nil, mediaInvalidErr()
+	return messageMediaFromDocument(doc, false, 0), nil
 }
 
 func validInlineDocumentResultType(t string) bool {

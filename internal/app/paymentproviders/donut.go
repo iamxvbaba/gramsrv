@@ -88,7 +88,7 @@ func (p *Donut) VerifyCallback(_ http.Header, body []byte) (Callback, error) {
 		{"recalculated", anyString(parsed["recalculated"])},
 		{"status.type", anyString(status["type"])},
 	})
-	if received == "" || !strings.EqualFold(expected, received) {
+	if received == "" || !constantTimeEqualFold(expected, received) {
 		return Callback{}, fmt.Errorf("donut: invalid signature")
 	}
 	statusType := strings.ToLower(anyString(status["type"]))

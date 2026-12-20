@@ -229,7 +229,11 @@ func (r *Router) onMessagesGetCustomEmojiDocuments(ctx context.Context, document
 	byID := documentsByID(docs)
 	out := make([]tg.DocumentClass, 0, len(documentIDs))
 	for _, id := range documentIDs {
-		if d, ok := byID[id]; ok {
+		// messages.getCustomEmojiDocuments takes bare document ids, so it must
+		// not become a lookup oracle for arbitrary private files. Only actual
+		// custom emoji documents are public in this sense; everything else is
+		// reported as an empty slot without exposing metadata or access hash.
+		if d, ok := byID[id]; ok && d.IsCustomEmoji() {
 			out = append(out, tgDocument(d))
 		} else {
 			out = append(out, &tg.DocumentEmpty{ID: id})

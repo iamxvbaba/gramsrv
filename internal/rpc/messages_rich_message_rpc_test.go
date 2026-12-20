@@ -667,7 +667,18 @@ func TestRichMessageBlockFormatsEncodeDecode(t *testing.T) {
 	for _, id := range []int64{2, 5, 6} {
 		files.docs[id] = domain.Document{ID: id, AccessHash: id + 100, DCID: 2, MimeType: "application/octet-stream", Size: 64}
 	}
-	rich, err := r.domainRichMessageFromInput(ctx, &tg.InputRichMessage{Blocks: blocks})
+	rich, err := r.domainRichMessageFromInput(ctx, &tg.InputRichMessage{
+		Blocks: blocks,
+		Photos: []tg.InputPhotoClass{
+			&tg.InputPhoto{ID: 1, AccessHash: 101},
+			&tg.InputPhoto{ID: 4, AccessHash: 104},
+		},
+		Documents: []tg.InputDocumentClass{
+			&tg.InputDocument{ID: 2, AccessHash: 102},
+			&tg.InputDocument{ID: 5, AccessHash: 105},
+			&tg.InputDocument{ID: 6, AccessHash: 106},
+		},
+	})
 	if err != nil {
 		t.Fatalf("domain rich message: %v", err)
 	}
@@ -1047,7 +1058,18 @@ func TestRichMessageMediaClosureResolvesBlockReferences(t *testing.T) {
 		},
 	}
 
-	rich, err := r.domainRichMessageFromInput(ctx, &tg.InputRichMessage{Blocks: blocks})
+	rich, err := r.domainRichMessageFromInput(ctx, &tg.InputRichMessage{
+		Blocks: blocks,
+		Photos: []tg.InputPhotoClass{
+			&tg.InputPhoto{ID: 889, AccessHash: 989},
+			&tg.InputPhoto{ID: 890, AccessHash: 990},
+			&tg.InputPhoto{ID: 891, AccessHash: 991},
+		},
+		Documents: []tg.InputDocumentClass{
+			&tg.InputDocument{ID: 990, AccessHash: 1090},
+			&tg.InputDocument{ID: 991, AccessHash: 1091},
+		},
+	})
 	if err != nil {
 		t.Fatalf("resolve block media closure: %v", err)
 	}
@@ -1072,6 +1094,81 @@ func TestRichMessageMediaClosureRejectsUnknownReference(t *testing.T) {
 	}
 }
 
+func TestRichMessageMediaReferencesRequireMatchingAccessHash(t *testing.T) {
+	ctx := context.Background()
+	r, _, _ := newMediaTestRouter(t)
+	files := r.deps.Files.(*fakeFiles)
+	files.photos[901] = domain.Photo{
+		ID: 901, AccessHash: 42, DCID: 2,
+		Sizes: []domain.PhotoSize{{Kind: domain.PhotoSizeKindDefault, Type: "x", W: 800, H: 600, Size: 123}},
+	}
+	files.docs[902] = domain.Document{
+		ID: 902, AccessHash: 43, DCID: 2, MimeType: "video/mp4", Size: 456,
+	}
+	photoBlocks := []tg.PageBlockClass{
+		&tg.PageBlockParagraph{Text: &tg.TextPlain{Text: "see photo"}},
+		&tg.PageBlockPhoto{PhotoID: 901, Caption: richEmptyCaption()},
+	}
+	videoBlocks := []tg.PageBlockClass{
+		&tg.PageBlockParagraph{Text: &tg.TextPlain{Text: "see video"}},
+		&tg.PageBlockVideo{VideoID: 902, Caption: richEmptyCaption()},
+	}
+	for _, tc := range []struct {
+		name  string
+		input *tg.InputRichMessage
+		want  string
+	}{
+		{
+			name:  "photo block without input photo",
+			input: &tg.InputRichMessage{Blocks: photoBlocks},
+			want:  "PHOTO_INVALID",
+		},
+		{
+			name: "photo with zero access hash",
+			input: &tg.InputRichMessage{
+				Blocks: photoBlocks,
+				Photos: []tg.InputPhotoClass{&tg.InputPhoto{ID: 901}},
+			},
+			want: "PHOTO_INVALID",
+		},
+		{
+			name: "photo with wrong access hash",
+			input: &tg.InputRichMessage{
+				Blocks: photoBlocks,
+				Photos: []tg.InputPhotoClass{&tg.InputPhoto{ID: 901, AccessHash: 99}},
+			},
+			want: "PHOTO_INVALID",
+		},
+		{
+			name:  "document block without input document",
+			input: &tg.InputRichMessage{Blocks: videoBlocks},
+			want:  "MEDIA_INVALID",
+		},
+		{
+			name: "document with wrong access hash",
+			input: &tg.InputRichMessage{
+				Blocks:    videoBlocks,
+				Documents: []tg.InputDocumentClass{&tg.InputDocument{ID: 902, AccessHash: 99}},
+			},
+			want: "MEDIA_INVALID",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := r.domainRichMessageFromInput(ctx, tc.input); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %s", err, tc.want)
+			}
+		})
+	}
+	rich, err := r.domainRichMessageFromInput(ctx, &tg.InputRichMessage{
+		Blocks:    photoBlocks,
+		Photos:    []tg.InputPhotoClass{&tg.InputPhoto{ID: 901, AccessHash: 42}},
+		Documents: []tg.InputDocumentClass{},
+	})
+	if err != nil || len(rich.Photos) != 1 || rich.Photos[0].ID != 901 {
+		t.Fatalf("matching rich photo = %+v err=%v", rich, err)
+	}
+}
+
 func TestChannelRichPhotoHistoryExactLayerRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	r, owner, channel := newRichChannelTestRouter(t)
@@ -1089,8 +1186,9 @@ func TestChannelRichPhotoHistoryExactLayerRoundTrip(t *testing.T) {
 				&tg.PageBlockParagraph{Text: &tg.TextPlain{Text: "Android full-screen photo"}},
 				&tg.PageBlockPhoto{PhotoID: 889, Caption: richEmptyCaption()},
 			},
-			// Deliberately omit Photos: the PageBlock graph is the authoritative
-			// selection and the uploaded server object completes the output closure.
+			// The referenced photo must be backed by an input photo carrying its
+			// real access_hash; block ids alone are not an authorization capability.
+			Photos: []tg.InputPhotoClass{&tg.InputPhoto{ID: 889, AccessHash: 42}},
 		},
 	})
 	if err != nil {

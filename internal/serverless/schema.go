@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -73,6 +75,9 @@ type liveColumn struct {
 
 // SchemaChanges diffs the declared schema against the live database.
 func (d *Database) SchemaChanges(ctx context.Context, app App, desired SchemaDescriptor) ([]DBChange, error) {
+	if err := validateSchemaDescriptor(desired); err != nil {
+		return nil, err
+	}
 	db, err := d.open(app.ID)
 	if err != nil {
 		return nil, err
@@ -220,6 +225,9 @@ func (d *Database) ApplyChanges(ctx context.Context, app App, changes []DBChange
 		if !selected {
 			continue
 		}
+		if err := rejectForbiddenSQL(change.SQL); err != nil {
+			return applied, fmt.Errorf("serverless: apply %s: %w", change.ID(), err)
+		}
 		if _, err := db.ExecContext(ctx, change.SQL); err != nil {
 			return applied, fmt.Errorf("serverless: apply %s: %w", change.ID(), err)
 		}
@@ -279,6 +287,87 @@ func readTableInfo(ctx context.Context, db *sql.DB, table string) (map[string]li
 		out[name] = liveColumn{name: name, typ: typ, notNull: notNull != 0}
 	}
 	return out, rows.Err()
+}
+
+func validateSchemaDescriptor(desired SchemaDescriptor) error {
+	for _, table := range desired.Tables {
+		if err := validateSchemaIdentifier(table.Name); err != nil {
+			return fmt.Errorf("serverless: invalid table name: %w", err)
+		}
+		for _, column := range table.Columns {
+			if err := validateSchemaIdentifier(column.Name); err != nil {
+				return fmt.Errorf("serverless: table %q column: %w", table.Name, err)
+			}
+			if !validSchemaColumnType(column.Type) {
+				return fmt.Errorf("serverless: table %q column %q has unsupported type %q", table.Name, column.Name, column.Type)
+			}
+			if err := validateSchemaDefault(column.Default); err != nil {
+				return fmt.Errorf("serverless: table %q column %q default: %w", table.Name, column.Name, err)
+			}
+		}
+	}
+	return nil
+}
+
+func validateSchemaIdentifier(name string) error {
+	if strings.TrimSpace(name) == "" || len(name) > 128 {
+		return errors.New("name must be 1..128 bytes")
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return errors.New("name contains a control character")
+		}
+	}
+	return nil
+}
+
+func validSchemaColumnType(typ string) bool {
+	switch strings.ToUpper(strings.TrimSpace(typ)) {
+	case "TEXT", "INTEGER", "REAL", "NUMERIC", "BLOB":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateSchemaDefault(raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var asFragment struct {
+		SQL    string `json:"sql"`
+		Params []any  `json:"params"`
+	}
+	if err := json.Unmarshal(raw, &asFragment); err == nil && asFragment.SQL != "" {
+		if len(asFragment.Params) > 0 {
+			return errors.New("parameterized SQL defaults are not allowed")
+		}
+		expr := strings.TrimSpace(asFragment.SQL)
+		switch strings.ToUpper(expr) {
+		case "CURRENT_TIMESTAMP", "CURRENT_DATE", "CURRENT_TIME", "NULL":
+			return nil
+		}
+		return fmt.Errorf("unsafe SQL default expression %q", expr)
+	}
+	var asString string
+	if err := json.Unmarshal(raw, &asString); err == nil {
+		return nil
+	}
+	var asBool bool
+	if err := json.Unmarshal(raw, &asBool); err == nil {
+		return nil
+	}
+	var asNumber json.Number
+	if err := json.Unmarshal(raw, &asNumber); err == nil {
+		if _, err := strconv.ParseFloat(asNumber.String(), 64); err != nil {
+			return fmt.Errorf("invalid numeric default %q", asNumber)
+		}
+		return nil
+	}
+	if strings.TrimSpace(string(raw)) == "null" {
+		return nil
+	}
+	return errors.New("default must be a string, number, boolean, null or allowed SQL constant")
 }
 
 func createTableSQL(table SchemaTable) string {

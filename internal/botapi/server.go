@@ -3,6 +3,8 @@ package botapi
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -205,6 +207,7 @@ type handler struct {
 	polls         botAPIPollRegistry
 	webhookClient *http.Client
 	freezes       BotAPIFreezeChecker
+	freezePolicy  string
 }
 
 // BotAPIFreezeChecker reports whether a bot or its owner is frozen.
@@ -212,16 +215,59 @@ type BotAPIFreezeChecker interface {
 	AccountFreeze(ctx context.Context, userID int64) (domain.AccountFreeze, bool, error)
 }
 
-// WithFreezeChecker refuses Bot API requests from a bot whose owner (or the bot
-// itself) is frozen, returning 401 BOT_BANNED.
+// WithFreezeChecker installs the freeze lookup for Bot API requests. Under the
+// default "ban" policy every request from a frozen bot or owner is refused with
+// 401 BOT_BANNED; under "readonly" only write methods are refused.
 func WithFreezeChecker(checker BotAPIFreezeChecker) Option {
 	return func(h *handler) { h.freezes = checker }
 }
 
-// botBanned reports whether the bot or its owner is frozen. A lookup failure is
-// distinguished from a freeze so the caller can return 500, not 401.
-func (h *handler) botBanned(ctx context.Context, botID int64) (bool, error) {
+// WithFrozenAccountPolicy selects how a frozen bot or owner is handled.
+// "readonly" permits the finite set of Bot API read methods and refuses every
+// other method with 401 BOT_BANNED; any other value (including the default
+// empty value) refuses all methods.
+func WithFrozenAccountPolicy(policy string) Option {
+	return func(h *handler) { h.freezePolicy = strings.ToLower(strings.TrimSpace(policy)) }
+}
+
+// botAPIReadOnlyMethods is the complete set of Bot API methods that do not
+// mutate state. Any method not listed here is treated as a write so a new or
+// unknown method cannot bypass the frozen-account gate in readonly mode.
+var botAPIReadOnlyMethods = map[string]struct{}{
+	"getme":                           {},
+	"getmyname":                       {},
+	"getmydescription":                {},
+	"getmyshortdescription":           {},
+	"getmycommands":                   {},
+	"getmydefaultadministratorrights": {},
+	"getchat":                         {},
+	"getchatmembercount":              {},
+	"getchatadministrators":           {},
+	"getchatmember":                   {},
+	"getuserchatboosts":               {},
+	"getuserprofilephotos":            {},
+	"getforumtopiciconstickers":       {},
+	"getchatmenubutton":               {},
+	"getupdates":                      {},
+	"getfile":                         {},
+	"getwebhookinfo":                  {},
+	"getstartransactions":             {},
+	"getavailablegifts":               {},
+	"getmystarbalance":                {},
+}
+
+func botAPIReadOnlyMethod(method string) bool {
+	_, ok := botAPIReadOnlyMethods[strings.ToLower(strings.TrimSpace(method))]
+	return ok
+}
+
+// botBanned reports whether the bot or its owner is frozen for method. A lookup
+// failure is distinguished from a freeze so the caller can return 500, not 401.
+func (h *handler) botBanned(ctx context.Context, botID int64, method string) (bool, error) {
 	if h.freezes == nil {
+		return false, nil
+	}
+	if h.freezePolicy == "readonly" && botAPIReadOnlyMethod(method) {
 		return false, nil
 	}
 	profile, found, err := h.bots.BotInfo(ctx, botID)
@@ -309,7 +355,8 @@ func (h *handler) handle(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusUnauthorized, "ACCESS_TOKEN_INVALID")
 		return
 	}
-	if banned, err := h.botBanned(r.Context(), botID); err != nil {
+	method = strings.ToLower(method)
+	if banned, err := h.botBanned(r.Context(), botID, method); err != nil {
 		h.logger.Error("bot api freeze lookup failed", zap.Int64("bot_id", botID), zap.Error(err))
 		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR")
 		return
@@ -317,7 +364,7 @@ func (h *handler) handle(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusUnauthorized, "BOT_BANNED")
 		return
 	}
-	switch strings.ToLower(method) {
+	switch method {
 	case "getme":
 		h.getMe(w, r, botID)
 	case "getmyname":
@@ -1469,7 +1516,7 @@ func (h *handler) downloadFile(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusUnauthorized, "ACCESS_TOKEN_INVALID")
 		return
 	}
-	if banned, err := h.botBanned(r.Context(), botID); err != nil {
+	if banned, err := h.botBanned(r.Context(), botID, "getfile"); err != nil {
 		h.logger.Error("bot api freeze lookup failed", zap.Int64("bot_id", botID), zap.Error(err))
 		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR")
 		return
@@ -1497,6 +1544,11 @@ func (h *handler) downloadFile(w http.ResponseWriter, r *http.Request) {
 			if chunk.MimeType != "" {
 				w.Header().Set("Content-Type", chunk.MimeType)
 			}
+			// Downloads are user-uploaded bytes served from the Bot API origin;
+			// never let an uploaded HTML/SVG document render inline as an active
+			// document on this host (another service port shares the cookie scope).
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Content-Disposition", "attachment")
 			if chunk.Total > 0 {
 				w.Header().Set("Content-Length", strconv.FormatInt(chunk.Total, 10))
 			}
@@ -1662,7 +1714,12 @@ func (h *handler) authenticate(ctx context.Context, token string) (int64, bool) 
 		return 0, false
 	}
 	profile, found, err := h.bots.BotInfo(ctx, botID)
-	if err != nil || !found || profile.TokenSecret != secret {
+	if err != nil || !found || profile.TokenSecret == "" {
+		return 0, false
+	}
+	expected := sha256.Sum256([]byte(profile.TokenSecret))
+	presented := sha256.Sum256([]byte(secret))
+	if subtle.ConstantTimeCompare(expected[:], presented[:]) != 1 {
 		return 0, false
 	}
 	return botID, true
@@ -2058,6 +2115,7 @@ func apiErrorDescription(err error) string {
 		"BUTTON_URL_INVALID",
 		"BOT_INVALID",
 		"CHAT_ID_INVALID",
+		"CHAT_FORBIDDEN",
 		"ENTITY_INVALID",
 		"ENTITIES_TOO_LONG",
 		"ENTITY_BOUNDS_INVALID",

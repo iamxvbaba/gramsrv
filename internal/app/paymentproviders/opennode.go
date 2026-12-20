@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -112,3 +113,48 @@ func (p *OpenNode) VerifyCallback(header http.Header, body []byte) (Callback, er
 		Paid:              status == "paid",
 	}, nil
 }
+
+// Check re-reads the charge from OpenNode. The callback's hashed_order only
+// authenticates the charge id, so the status, amount and currency used for
+// settlement must come from this authoritative API response.
+func (p *OpenNode) Check(ctx context.Context, providerPaymentID string) (Callback, error) {
+	header := http.Header{"Authorization": []string{p.apiKey}}
+	status, raw, err := doRequest(ctx, p.client, http.MethodGet, p.baseURL+"/v1/charge/"+url.PathEscape(providerPaymentID), header, nil)
+	if err != nil {
+		return Callback{}, fmt.Errorf("opennode: check: %w", err)
+	}
+	if status != http.StatusOK {
+		return Callback{}, fmt.Errorf("opennode: check %s", statusSnippet(status, raw))
+	}
+	var parsed struct {
+		Data struct {
+			ID       string      `json:"id"`
+			Status   string      `json:"status"`
+			Amount   json.Number `json:"amount"`
+			Currency string      `json:"currency"`
+		} `json:"data"`
+		ID       string      `json:"id"`
+		Status   string      `json:"status"`
+		Amount   json.Number `json:"amount"`
+		Currency string      `json:"currency"`
+	}
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder.UseNumber()
+	if err := decoder.Decode(&parsed); err != nil {
+		return Callback{}, fmt.Errorf("opennode: decode check: %w", err)
+	}
+	id := firstNonEmpty(parsed.Data.ID, parsed.ID)
+	if id != "" && id != providerPaymentID {
+		return Callback{}, fmt.Errorf("opennode: check charge id mismatch: got %q want %q", id, providerPaymentID)
+	}
+	state := strings.ToLower(strings.TrimSpace(firstNonEmpty(parsed.Data.Status, parsed.Status)))
+	return Callback{
+		ProviderPaymentID: providerPaymentID,
+		Status:            state,
+		Paid:              state == "paid",
+		Amount:            firstNonEmpty(parsed.Data.Amount.String(), parsed.Amount.String()),
+		Currency:          strings.ToUpper(strings.TrimSpace(firstNonEmpty(parsed.Data.Currency, parsed.Currency))),
+	}, nil
+}
+
+var _ StatusChecker = (*OpenNode)(nil)

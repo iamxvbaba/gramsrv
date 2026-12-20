@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -17,9 +18,12 @@ import (
 const sendRateLimitKeyPrefix = "messages:send:"
 
 const (
-	authCodePhoneRateLimitKeyPrefix   = "auth:code:phone-sha256:"
-	authCodeAuthKeyRateLimitKeyPrefix = "auth:code:raw-auth-key:"
-	defaultAuthCodeRateWindow         = 10 * time.Minute
+	authCodePhoneRateLimitKeyPrefix    = "auth:code:phone-sha256:"
+	authCodeAuthKeyRateLimitKeyPrefix  = "auth:code:raw-auth-key:"
+	defaultAuthCodeRateWindow          = 10 * time.Minute
+	loginTokenExportRateLimitKeyPrefix = "auth:export-login-token:raw-auth-key:"
+	loginTokenExportRateLimit          = 60
+	loginTokenExportRateWindow         = time.Minute
 )
 
 const (
@@ -123,6 +127,32 @@ func (r *Router) checkAuthCodeRateLimit(ctx context.Context, phone string) error
 	return nil
 }
 
+// checkLoginTokenExportRateLimit bounds unauthenticated QR-login token exports
+// per raw auth key so a flood cannot fill the shared registry.
+func (r *Router) checkLoginTokenExportRateLimit(ctx context.Context) error {
+	if r.deps.Limiter == nil {
+		return nil
+	}
+	rawAuthKeyID, ok := RawAuthKeyIDFrom(ctx)
+	if !ok || rawAuthKeyID == ([8]byte{}) {
+		return nil
+	}
+	key := loginTokenExportRateLimitKeyPrefix + hex.EncodeToString(rawAuthKeyID[:])
+	allowed, retryAfter, err := r.deps.Limiter.AllowN(ctx, key, 1, loginTokenExportRateLimit, loginTokenExportRateWindow)
+	if err != nil {
+		return internalErr()
+	}
+	if allowed {
+		return nil
+	}
+	if retryAfter <= 0 {
+		retryAfter = 1
+	}
+	r.log.Debug("login token export rate limited",
+		zap.String("dimension", "raw_auth_key"), zap.Int("retry_after", retryAfter))
+	return floodWaitErr(retryAfter)
+}
+
 func (r *Router) checkAuthCodeRateLimitKey(ctx context.Context, key string, limit int, window time.Duration, dimension string) error {
 	allowed, retryAfter, err := r.deps.Limiter.AllowN(ctx, key, 1, limit, window)
 	if err != nil {
@@ -138,6 +168,43 @@ func (r *Router) checkAuthCodeRateLimitKey(ctx context.Context, key string, limi
 		zap.String("dimension", dimension),
 		zap.Int("retry_after", retryAfter))
 	return floodWaitErr(retryAfter)
+}
+
+// checkVerifyEmailCodeRateLimit bounds account.sendVerifyEmailCode, which sends
+// real OTP mail and is reachable both pre-auth (login setup) and authenticated
+// (login-email change). Without this, any call with a valid phone setup hash or
+// any logged-in account could emit unlimited verification emails to arbitrary
+// addresses. The address is hashed so limiter keys and logs never contain it.
+func (r *Router) checkVerifyEmailCodeRateLimit(ctx context.Context, userID int64, email string) error {
+	if r.deps.Limiter == nil {
+		return nil
+	}
+	window := r.cfg.AuthCodeRateWindow
+	if window <= 0 {
+		window = defaultAuthCodeRateWindow
+	}
+	email = strings.ToLower(strings.TrimSpace(email))
+	digest := sha256.Sum256([]byte(email))
+	if limit := r.cfg.AuthCodePhoneRateLimit; limit > 0 {
+		if userID > 0 {
+			if err := r.checkAuthCodeRateLimitKey(ctx, "account:verify-email:user:"+strconv.FormatInt(userID, 10), limit, window, "email_user"); err != nil {
+				return err
+			}
+		}
+		if err := r.checkAuthCodeRateLimitKey(ctx, "account:verify-email:address:"+hex.EncodeToString(digest[:]), limit, window, "email_address"); err != nil {
+			return err
+		}
+	}
+	if userID <= 0 {
+		if limit := r.cfg.AuthCodeAuthKeyRateLimit; limit > 0 {
+			if rawAuthKeyID, ok := RawAuthKeyIDFrom(ctx); ok && rawAuthKeyID != ([8]byte{}) {
+				if err := r.checkAuthCodeRateLimitKey(ctx, "account:verify-email:authkey:"+hex.EncodeToString(rawAuthKeyID[:]), limit, window, "email_auth_key"); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 const (

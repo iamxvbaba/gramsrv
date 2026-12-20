@@ -250,6 +250,56 @@ func TestAuthResetLoginEmailConsumesHashBeforeClearAndResend(t *testing.T) {
 	}
 }
 
+func TestVerifyEmailCodeRateLimitCoversAddressUserAndAuthKey(t *testing.T) {
+	limiter := &captureRateLimiter{}
+	r := New(Config{
+		AuthCodePhoneRateLimit:   5,
+		AuthCodeAuthKeyRateLimit: 20,
+		AuthCodeRateWindow:       time.Minute,
+	}, Deps{Limiter: limiter}, zaptest.NewLogger(t), clock.System)
+
+	const email = "Victim@Example.test"
+	rawAuthKeyID := [8]byte{1, 2, 3, 4, 5, 6, 7, 8}
+	preAuthCtx := WithRawAuthKeyID(context.Background(), rawAuthKeyID)
+	if err := r.checkVerifyEmailCodeRateLimit(preAuthCtx, 0, email); err != nil {
+		t.Fatalf("pre-auth rate limit: %v", err)
+	}
+	if len(limiter.calls) != 2 {
+		t.Fatalf("pre-auth limiter calls = %d, want address + raw auth key", len(limiter.calls))
+	}
+	emailDigest := sha256.Sum256([]byte("victim@example.test"))
+	wantAddressKey := "account:verify-email:address:" + hex.EncodeToString(emailDigest[:])
+	wantAuthKey := "account:verify-email:authkey:" + hex.EncodeToString(rawAuthKeyID[:])
+	if got := limiter.calls[0]; got.key != wantAddressKey || got.limit != 5 || got.window != time.Minute {
+		t.Fatalf("pre-auth address limiter call = %+v", got)
+	}
+	if got := limiter.calls[1]; got.key != wantAuthKey || got.limit != 20 || got.window != time.Minute {
+		t.Fatalf("pre-auth auth-key limiter call = %+v", got)
+	}
+	for _, call := range limiter.calls {
+		if strings.Contains(call.key, "victim") || strings.Contains(call.key, email) {
+			t.Fatalf("limiter key leaked email: %q", call.key)
+		}
+	}
+
+	limiter.calls = nil
+	if err := r.checkVerifyEmailCodeRateLimit(context.Background(), 4242, email); err != nil {
+		t.Fatalf("authenticated rate limit: %v", err)
+	}
+	if len(limiter.calls) != 2 {
+		t.Fatalf("authenticated limiter calls = %d, want user + address", len(limiter.calls))
+	}
+	if limiter.calls[0].key != "account:verify-email:user:4242" || limiter.calls[1].key != wantAddressKey {
+		t.Fatalf("authenticated limiter calls = %+v", limiter.calls)
+	}
+
+	blocked := &captureRateLimiter{block: true, retryAfter: 37}
+	rb := New(Config{AuthCodePhoneRateLimit: 5, AuthCodeRateWindow: time.Minute}, Deps{Limiter: blocked}, zaptest.NewLogger(t), clock.System)
+	if err := rb.checkVerifyEmailCodeRateLimit(context.Background(), 4242, email); err == nil || !strings.Contains(err.Error(), "FLOOD_WAIT") || !strings.Contains(err.Error(), "(37)") {
+		t.Fatalf("blocked email code err = %v, want FLOOD_WAIT 37", err)
+	}
+}
+
 func TestAuthResetLoginEmailInvalidHashNeverClearsFactor(t *testing.T) {
 	authService := &authCodeRateTestService{captureAuthService: &captureAuthService{}, resetErr: auth.ErrCodeExpired}
 	accountService := &authCodeRateTestAccount{}

@@ -212,4 +212,10 @@ func TestPayPalRejectsUntrustedCertificate(t *testing.T) {
 	if _, err := p.downloadCert(context.Background(), "https://api.paypal.com/other/path"); err == nil {
 		t.Fatal("expected unexpected certificate path to be rejected")
 	}
+	if _, err := p.downloadCert(context.Background(), "https://api.paypal.com/v1/notifications/certs/../x"); err == nil {
+		t.Fatal("expected certificate path traversal to be rejected")
+	}
+	if _, err := p.downloadCert(context.Background(), "https://api.paypal.com:8443/v1/notifications/certs/x"); err == nil {
+		t.Fatal("expected non-default certificate port to be rejected")
+	}
 }

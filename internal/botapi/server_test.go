@@ -1326,6 +1326,10 @@ func TestEditDeleteCallbackAndFileEndpoints(t *testing.T) {
 	if rec.Code != http.StatusOK || rec.Body.String() != "hello file" || rec.Header().Get("Content-Type") != "text/plain" {
 		t.Fatalf("download status=%d content-type=%q body=%q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
 	}
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Content-Disposition") != "attachment" {
+		t.Fatalf("download active-content headers = X-Content-Type-Options %q Content-Disposition %q",
+			rec.Header().Get("X-Content-Type-Options"), rec.Header().Get("Content-Disposition"))
+	}
 }
 
 func TestBotAPIFileIDRejectsForgedAndCrossBotTokens(t *testing.T) {

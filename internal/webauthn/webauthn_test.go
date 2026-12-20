@@ -189,6 +189,38 @@ func TestOriginEnforcement(t *testing.T) {
 	}
 }
 
+func TestVerifyAssertionRequiresUserVerification(t *testing.T) {
+	auth, cred := registerAuth(t)
+	ch := randChallenge(t)
+	cd, ad, sig, err := auth.AssertWithoutUserVerification(testRPID, testOrigin, ch)
+	if err != nil {
+		t.Fatalf("assert: %v", err)
+	}
+	if _, err := webauthn.VerifyAssertion(webauthn.VerifyAssertionInput{
+		COSEPublicKey: cred.COSEPublicKey, ClientDataJSON: cd, AuthenticatorData: ad, Signature: sig,
+		RPID: testRPID, Challenge: ch, StoredSignCount: cred.SignCount,
+	}); !errors.Is(err, webauthn.ErrUserNotVerified) {
+		t.Fatalf("err = %v, want ErrUserNotVerified", err)
+	}
+}
+
+func TestRegistrationRequiresUserVerification(t *testing.T) {
+	auth, err := webauthntest.New()
+	if err != nil {
+		t.Fatalf("new authenticator: %v", err)
+	}
+	ch := randChallenge(t)
+	cd, att, err := auth.RegisterWithoutUserVerification(testRPID, testOrigin, ch)
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if _, err := webauthn.VerifyRegistration(webauthn.VerifyRegistrationInput{
+		ClientDataJSON: cd, AttestationObject: att, RPID: testRPID, Challenge: ch,
+	}); !errors.Is(err, webauthn.ErrUserNotVerified) {
+		t.Fatalf("err = %v, want ErrUserNotVerified", err)
+	}
+}
+
 func TestBuildOptionsContainPublicKey(t *testing.T) {
 	reg, err := webauthn.BuildRegistrationOptions(webauthn.RegistrationParams{
 		RPID: testRPID, UserID: []byte("2:123"), UserName: "user", Challenge: randChallenge(t),
@@ -199,11 +231,17 @@ func TestBuildOptionsContainPublicKey(t *testing.T) {
 	if !bytes.Contains(reg, []byte(`"publicKey"`)) || !bytes.Contains(reg, []byte(`"challenge"`)) {
 		t.Fatalf("registration options missing publicKey/challenge: %s", reg)
 	}
+	if !bytes.Contains(reg, []byte(`"userVerification":"required"`)) {
+		t.Fatalf("registration options must require user verification: %s", reg)
+	}
 	login, err := webauthn.BuildLoginOptions(webauthn.LoginParams{RPID: testRPID, Challenge: randChallenge(t)})
 	if err != nil {
 		t.Fatalf("BuildLoginOptions: %v", err)
 	}
 	if !bytes.Contains(login, []byte(`"publicKey"`)) || !bytes.Contains(login, []byte(`"rpId"`)) {
 		t.Fatalf("login options missing publicKey/rpId: %s", login)
+	}
+	if !bytes.Contains(login, []byte(`"userVerification":"required"`)) {
+		t.Fatalf("login options must require user verification: %s", login)
 	}
 }

@@ -190,6 +190,7 @@ func defaultFetchInlineWebFile(ctx context.Context, document domain.BotInlineWeb
 			Proxy:       nil,
 			DialContext: safeExternalDialContext,
 		},
+		CheckRedirect: inlineWebFileRedirectPolicy,
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -211,6 +212,13 @@ func defaultFetchInlineWebFile(ctx context.Context, document domain.BotInlineWeb
 		return nil, "", webDocumentSizeTooBigErr()
 	}
 	return data, resp.Header.Get("Content-Type"), nil
+}
+
+func inlineWebFileRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 || req == nil || req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https") {
+		return errors.New("webfile redirect rejected")
+	}
+	return nil
 }
 
 func safeExternalDialContext(ctx context.Context, network, address string) (net.Conn, error) {

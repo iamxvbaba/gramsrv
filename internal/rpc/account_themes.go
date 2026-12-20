@@ -159,9 +159,14 @@ func (r *Router) onAccountCreateTheme(ctx context.Context, req *tg.AccountCreate
 		Title:         req.Title,
 	}
 	if doc, ok := req.GetDocument(); ok {
-		if d, ok2 := doc.(*tg.InputDocument); ok2 {
-			spec.DocumentID = d.ID
+		document, valid, err := r.inputDocumentWithAccess(ctx, doc)
+		if err != nil {
+			return nil, internalErr()
 		}
+		if !valid {
+			return nil, documentInvalidErr()
+		}
+		spec.DocumentID = document.ID
 	}
 	if settings, ok := req.GetSettings(); ok {
 		spec.Settings = domainThemeSettingsFromInput(settings)
@@ -201,10 +206,15 @@ func (r *Router) onAccountUpdateTheme(ctx context.Context, req *tg.AccountUpdate
 		upd.Title = &v
 	}
 	if doc, ok := req.GetDocument(); ok {
-		if d, ok2 := doc.(*tg.InputDocument); ok2 {
-			id := d.ID
-			upd.DocumentID = &id
+		document, valid, err := r.inputDocumentWithAccess(ctx, doc)
+		if err != nil {
+			return nil, internalErr()
 		}
+		if !valid {
+			return nil, documentInvalidErr()
+		}
+		id := document.ID
+		upd.DocumentID = &id
 	}
 	if settings, ok := req.GetSettings(); ok {
 		s := domainThemeSettingsFromInput(settings)

@@ -83,7 +83,7 @@ func (p Policy) ClientIP(r *http.Request) string {
 	if !p.Trusts(peer) {
 		return peer.String()
 	}
-	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
+	if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
 		parts := strings.Split(forwarded, ",")
 		candidate := peer
 		for i := len(parts) - 1; i >= 0; i-- {
@@ -99,6 +99,10 @@ func (p Policy) ClientIP(r *http.Request) string {
 		if candidate.IsValid() {
 			peer = candidate
 		}
+		// When the proxy supplied X-Forwarded-For, do not let a client-supplied
+		// X-Real-IP header override the resolved chain; only use X-Real-IP as a
+		// fallback for proxies configured with that header alone.
+		return peer.String()
 	}
 	if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
 		if ip, ok := parseIP(realIP); ok {

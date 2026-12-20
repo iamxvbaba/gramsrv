@@ -90,7 +90,7 @@ func (p *Etoplatezhi) VerifyCallback(_ http.Header, body []byte) (Callback, erro
 		return Callback{}, fmt.Errorf("etoplatezhi: decode callback: %w", err)
 	}
 	received, _ := payload["signature"].(string)
-	if received == "" || received != etoplatezhiSign(p.secretKey, payload) {
+	if received == "" || !constantTimeEqualFold(received, etoplatezhiSign(p.secretKey, payload)) {
 		return Callback{}, fmt.Errorf("etoplatezhi: invalid signature")
 	}
 	payment, _ := payload["payment"].(map[string]any)
