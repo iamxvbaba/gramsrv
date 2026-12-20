@@ -127,6 +127,52 @@ func TestAccountCreateThemeFullFlow(t *testing.T) {
 	}
 }
 
+func TestAccountThemeDocumentRequiresMatchingAccessHash(t *testing.T) {
+	const userID = 1000013
+	ctx := WithUserID(context.Background(), userID)
+	files := &fakeFiles{docs: map[int64]domain.Document{
+		555: {ID: 555, AccessHash: 5, DCID: 2, MimeType: "application/x-tgtheme-android", Size: 1234},
+	}}
+	r := newThemeRouter(t, files)
+
+	for _, tc := range []struct {
+		name   string
+		doc    tg.InputDocumentClass
+		wantOK bool
+	}{
+		{name: "zero access hash", doc: &tg.InputDocument{ID: 555}},
+		{name: "wrong access hash", doc: &tg.InputDocument{ID: 555, AccessHash: 6}},
+		{name: "missing document", doc: &tg.InputDocument{ID: 556, AccessHash: 5}},
+		{name: "matching access hash", doc: &tg.InputDocument{ID: 555, AccessHash: 5}, wantOK: true},
+	} {
+		t.Run("create/"+tc.name, func(t *testing.T) {
+			create := &tg.AccountCreateThemeRequest{Title: "Theme"}
+			create.SetDocument(tc.doc)
+			_, err := r.onAccountCreateTheme(ctx, create)
+			if tc.wantOK {
+				if err != nil {
+					t.Fatalf("createTheme err = %v", err)
+				}
+				return
+			}
+			if !tgerr.Is(err, "DOCUMENT_INVALID") {
+				t.Fatalf("createTheme forged document err = %v, want DOCUMENT_INVALID", err)
+			}
+		})
+	}
+
+	create := &tg.AccountCreateThemeRequest{Title: "Editable"}
+	created, err := r.onAccountCreateTheme(ctx, create)
+	if err != nil {
+		t.Fatalf("createTheme without document: %v", err)
+	}
+	update := &tg.AccountUpdateThemeRequest{Theme: &tg.InputTheme{ID: created.ID, AccessHash: created.AccessHash}}
+	update.SetDocument(&tg.InputDocument{ID: 555, AccessHash: 6})
+	if _, err := r.onAccountUpdateTheme(ctx, update); !tgerr.Is(err, "DOCUMENT_INVALID") {
+		t.Fatalf("updateTheme forged document err = %v, want DOCUMENT_INVALID", err)
+	}
+}
+
 func TestAccountDefaultThemeReferencesResolveWithoutCustomPersistence(t *testing.T) {
 	const userID = 1000012
 	ctx := WithClientInfo(

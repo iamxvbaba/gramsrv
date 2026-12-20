@@ -789,14 +789,17 @@ func (r *Router) resolveInputChatPhoto(ctx context.Context, userID int64, input 
 			if r.deps.Files == nil {
 				return nil, false, photoInvalidErr()
 			}
+			// A zero access_hash is not a wildcard: a caller must prove it may
+			// reference the photo, otherwise any guessed photo id could be
+			// copied into the caller's chat avatar.
+			if id == nil || id.ID == 0 || id.AccessHash == 0 {
+				return nil, false, photoInvalidErr()
+			}
 			photo, found, err := r.deps.Files.GetPhoto(ctx, id.ID)
 			if err != nil {
 				return nil, false, internalErr()
 			}
-			if !found {
-				return nil, false, photoInvalidErr()
-			}
-			if id.AccessHash != 0 && photo.AccessHash != 0 && id.AccessHash != photo.AccessHash {
+			if !found || photo.AccessHash == 0 || photo.AccessHash != id.AccessHash {
 				return nil, false, photoInvalidErr()
 			}
 			return &photo, true, nil

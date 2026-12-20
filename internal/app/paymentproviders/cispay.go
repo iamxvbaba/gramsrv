@@ -58,7 +58,7 @@ func (p *CisPay) Create(ctx context.Context, req ChargeRequest) (Charge, error) 
 
 func (p *CisPay) VerifyCallback(header http.Header, body []byte) (Callback, error) {
 	signature := header.Get("X-Signature")
-	if signature == "" || !strings.EqualFold(hmacSHA256Hex([]byte(p.apiKey), body), signature) {
+	if signature == "" || !constantTimeEqualFold(hmacSHA256Hex([]byte(p.apiKey), body), signature) {
 		return Callback{}, fmt.Errorf("cispay: invalid signature")
 	}
 	var parsed struct {

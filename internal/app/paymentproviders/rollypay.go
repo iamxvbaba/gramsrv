@@ -65,7 +65,7 @@ func (p *RollyPay) VerifyCallback(header http.Header, body []byte) (Callback, er
 		return Callback{}, fmt.Errorf("rollypay: missing signature")
 	}
 	message := timestamp + "." + string(body)
-	if !strings.EqualFold(hmacSHA256Hex([]byte(p.secretKey), []byte(message)), signature) {
+	if !constantTimeEqualFold(hmacSHA256Hex([]byte(p.secretKey), []byte(message)), signature) {
 		return Callback{}, fmt.Errorf("rollypay: invalid signature")
 	}
 	var parsed struct {

@@ -168,7 +168,40 @@ type richMessagePhotoBatchProvider interface {
 	GetPhotos(context.Context, []int64) ([]domain.Photo, error)
 }
 
-func (r *Router) resolveRichMessagePhotos(ctx context.Context, ids []int64) ([]domain.Photo, error) {
+// richMessagePhotoAccessHashes extracts the capability hashes supplied with an
+// InputRichMessage. A block only carries a photo id, so these hashes are the
+// caller's proof that it may reference the photo.
+func richMessagePhotoAccessHashes(inputs []tg.InputPhotoClass) (map[int64]int64, error) {
+	hashes := make(map[int64]int64, len(inputs))
+	for _, input := range inputs {
+		photo, ok := input.(*tg.InputPhoto)
+		if !ok || photo == nil || photo.ID == 0 || photo.AccessHash == 0 {
+			return nil, photoInvalidErr()
+		}
+		if previous, exists := hashes[photo.ID]; exists && previous != photo.AccessHash {
+			return nil, photoInvalidErr()
+		}
+		hashes[photo.ID] = photo.AccessHash
+	}
+	return hashes, nil
+}
+
+func richMessageDocumentAccessHashes(inputs []tg.InputDocumentClass) (map[int64]int64, error) {
+	hashes := make(map[int64]int64, len(inputs))
+	for _, input := range inputs {
+		document, ok := input.(*tg.InputDocument)
+		if !ok || document == nil || document.ID == 0 || document.AccessHash == 0 {
+			return nil, mediaInvalidErr()
+		}
+		if previous, exists := hashes[document.ID]; exists && previous != document.AccessHash {
+			return nil, mediaInvalidErr()
+		}
+		hashes[document.ID] = document.AccessHash
+	}
+	return hashes, nil
+}
+
+func (r *Router) resolveRichMessagePhotos(ctx context.Context, ids []int64, accessHashes map[int64]int64) ([]domain.Photo, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -195,7 +228,7 @@ func (r *Router) resolveRichMessagePhotos(ctx context.Context, ids []int64) ([]d
 	out := make([]domain.Photo, 0, len(ids))
 	for _, id := range ids {
 		photo, ok := resolved[id]
-		if !ok || photo.ID != id || len(photo.Sizes) == 0 {
+		if !ok || photo.ID != id || len(photo.Sizes) == 0 || photo.AccessHash == 0 || photo.AccessHash != accessHashes[id] {
 			return nil, photoInvalidErr()
 		}
 		out = append(out, photo)
@@ -203,7 +236,7 @@ func (r *Router) resolveRichMessagePhotos(ctx context.Context, ids []int64) ([]d
 	return out, nil
 }
 
-func (r *Router) resolveRichMessageDocuments(ctx context.Context, ids []int64) ([]domain.Document, error) {
+func (r *Router) resolveRichMessageDocuments(ctx context.Context, ids []int64, accessHashes map[int64]int64) ([]domain.Document, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -218,7 +251,7 @@ func (r *Router) resolveRichMessageDocuments(ctx context.Context, ids []int64) (
 	out := make([]domain.Document, 0, len(ids))
 	for _, id := range ids {
 		document, ok := resolved[id]
-		if !ok || document.ID != id {
+		if !ok || document.ID != id || document.AccessHash == 0 || document.AccessHash != accessHashes[id] {
 			return nil, mediaInvalidErr()
 		}
 		out = append(out, document)
@@ -349,19 +382,27 @@ func (r *Router) domainRichMessageFromInput(ctx context.Context, input tg.InputR
 	if err := validateRichMessageBlocks(in.Blocks); err != nil {
 		return nil, err
 	}
-	for _, photo := range in.Photos {
-		if _, ok := inputPhotoID(photo); !ok {
-			return nil, photoInvalidErr()
-		}
+	photoAccessHashes, err := richMessagePhotoAccessHashes(in.Photos)
+	if err != nil {
+		return nil, err
 	}
-	for _, document := range in.Documents {
-		if _, ok := inputDocumentID(document); !ok {
-			return nil, mediaInvalidErr()
-		}
+	documentAccessHashes, err := richMessageDocumentAccessHashes(in.Documents)
+	if err != nil {
+		return nil, err
 	}
 	refs, err := collectRichMessageMediaRefs(in.Blocks)
 	if err != nil {
 		return nil, err
+	}
+	for _, id := range refs.photoIDs {
+		if _, ok := photoAccessHashes[id]; !ok {
+			return nil, photoInvalidErr()
+		}
+	}
+	for _, id := range refs.documentIDs {
+		if _, ok := documentAccessHashes[id]; !ok {
+			return nil, mediaInvalidErr()
+		}
 	}
 	if (len(refs.photoIDs) > 0 || len(refs.documentIDs) > 0) && r.deps.Files == nil {
 		return nil, notImplementedErr()
@@ -383,11 +424,11 @@ func (r *Router) domainRichMessageFromInput(ctx context.Context, input tg.InputR
 	if projectionErr == nil {
 		rich.BotAPIProjection = projection
 	}
-	rich.Photos, err = r.resolveRichMessagePhotos(ctx, refs.photoIDs)
+	rich.Photos, err = r.resolveRichMessagePhotos(ctx, refs.photoIDs, photoAccessHashes)
 	if err != nil {
 		return nil, err
 	}
-	rich.Documents, err = r.resolveRichMessageDocuments(ctx, refs.documentIDs)
+	rich.Documents, err = r.resolveRichMessageDocuments(ctx, refs.documentIDs, documentAccessHashes)
 	if err != nil {
 		return nil, err
 	}

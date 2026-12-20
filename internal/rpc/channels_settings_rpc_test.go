@@ -362,10 +362,16 @@ func TestChannelsEditPhotoReturnsServiceMessageUpdatesRPC(t *testing.T) {
 		t.Fatalf("message photo = %+v found=%v err=%v, want unchanged %+v", storedPhoto, found, err, photo)
 	}
 
-	// Re-selecting the avatar photo keeps its id.
+	// Re-selecting the avatar photo keeps its id; an access_hash is mandatory.
 	if _, err := r.onChannelsEditPhoto(WithUserID(ctx, owner.ID), &tg.ChannelsEditPhotoRequest{
 		Channel: input,
 		Photo:   &tg.InputChatPhoto{ID: &tg.InputPhoto{ID: tgPhoto.ID}},
+	}); !tgerr.Is(err, "PHOTO_INVALID") {
+		t.Fatalf("channels.editPhoto with a zero access hash err = %v, want PHOTO_INVALID", err)
+	}
+	if _, err := r.onChannelsEditPhoto(WithUserID(ctx, owner.ID), &tg.ChannelsEditPhotoRequest{
+		Channel: input,
+		Photo:   &tg.InputChatPhoto{ID: &tg.InputPhoto{ID: tgPhoto.ID, AccessHash: tgPhoto.AccessHash}},
 	}); !tgerr.Is(err, "CHAT_NOT_MODIFIED") {
 		t.Fatalf("channels.editPhoto with the current avatar err = %v, want CHAT_NOT_MODIFIED", err)
 	}

@@ -773,12 +773,18 @@ func (r *Router) onAccountSendVerifyEmailCode(ctx context.Context, req *tg.Accou
 		if userID == 0 {
 			return nil, authKeyUnregisteredErr()
 		}
+		if err := r.checkVerifyEmailCodeRateLimit(ctx, userID, email); err != nil {
+			return nil, err
+		}
 		pattern, length, err := r.deps.Account.SendLoginEmailCode(ctx, userID, "", "", email, false)
 		if err != nil {
 			return nil, passwordErr(err)
 		}
 		return &tg.AccountSentEmailCode{EmailPattern: pattern, Length: length}, nil
 	case *tg.EmailVerifyPurposeLoginSetup:
+		if err := r.checkVerifyEmailCodeRateLimit(ctx, 0, email); err != nil {
+			return nil, err
+		}
 		pattern, length, err := r.deps.Account.SendLoginEmailCode(ctx, 0, p.PhoneNumber, p.PhoneCodeHash, email, true)
 		if err != nil {
 			return nil, passwordErr(err)

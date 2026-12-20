@@ -7,7 +7,6 @@ import (
 	"math/rand"
 	"net/http"
 	"strconv"
-	"strings"
 )
 
 // KassaAI is a white-label Freekassa: same API and guard webhook, different
@@ -67,7 +66,7 @@ func (p *KassaAI) VerifyCallback(_ http.Header, body []byte) (Callback, error) {
 	amount := fields["AMOUNT"]
 	sign := fields["SIGN"]
 	expected := md5Hex(p.shopID + ":" + normalizeIntegerAmount(amount) + ":" + p.secret2 + ":" + orderID)
-	if !strings.EqualFold(expected, sign) {
+	if !constantTimeEqualFold(expected, sign) {
 		return Callback{}, fmt.Errorf("kassa_ai: invalid signature")
 	}
 	return Callback{ProviderPaymentID: orderID, Status: "success", Paid: true, Amount: amount, Currency: "RUB"}, nil

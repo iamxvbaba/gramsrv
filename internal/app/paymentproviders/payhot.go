@@ -79,7 +79,7 @@ func (p *PayHot) VerifyCallback(header http.Header, body []byte) (Callback, erro
 		if secret == "" {
 			continue
 		}
-		if strings.EqualFold(hmacSHA256Hex([]byte(secret), signed), supplied) {
+		if constantTimeEqualFold(hmacSHA256Hex([]byte(secret), signed), supplied) {
 			valid = true
 		}
 	}

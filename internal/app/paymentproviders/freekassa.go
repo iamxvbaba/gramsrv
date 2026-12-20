@@ -62,7 +62,7 @@ func (p *Freekassa) VerifyCallback(_ http.Header, body []byte) (Callback, error)
 	amount := fields["AMOUNT"]
 	sign := fields["SIGN"]
 	expected := md5Hex(p.shopID + ":" + normalizeIntegerAmount(amount) + ":" + p.secret2 + ":" + orderID)
-	if !strings.EqualFold(expected, sign) {
+	if !constantTimeEqualFold(expected, sign) {
 		return Callback{}, fmt.Errorf("freekassa: invalid signature")
 	}
 	return Callback{ProviderPaymentID: orderID, Status: "success", Paid: true, Amount: amount, Currency: "RUB"}, nil

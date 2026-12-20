@@ -748,16 +748,21 @@ func (h *Handler) requestIP(r *http.Request) string {
 	if !prefixContains(h.trustedProxies, remote) {
 		return remote.String()
 	}
-	forwarded := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
-	for i := len(forwarded) - 1; i >= 0; i-- {
-		candidate, ok := parseRequestIP(strings.TrimSpace(forwarded[i]))
-		if !ok {
-			continue
+	if rawForwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); rawForwarded != "" {
+		forwarded := strings.Split(rawForwarded, ",")
+		for i := len(forwarded) - 1; i >= 0; i-- {
+			candidate, ok := parseRequestIP(strings.TrimSpace(forwarded[i]))
+			if !ok {
+				continue
+			}
+			remote = candidate
+			if !prefixContains(h.trustedProxies, candidate) {
+				return candidate.String()
+			}
 		}
-		remote = candidate
-		if !prefixContains(h.trustedProxies, candidate) {
-			return candidate.String()
-		}
+		// Never let a client-supplied X-Real-IP override an X-Forwarded-For
+		// chain supplied by the trusted proxy.
+		return remote.String()
 	}
 	if candidate, ok := parseRequestIP(strings.TrimSpace(r.Header.Get("X-Real-IP"))); ok {
 		return candidate.String()

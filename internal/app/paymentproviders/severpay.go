@@ -90,7 +90,7 @@ func (p *SeverPay) VerifyCallback(_ http.Header, body []byte) (Callback, error) 
 	}
 	received, _ := parsed["sign"].(string)
 	expected, err := severSignPayload(p.token, parsed)
-	if err != nil || received == "" || expected != received {
+	if err != nil || received == "" || !constantTimeEqualFold(expected, received) {
 		return Callback{}, fmt.Errorf("severpay: invalid signature")
 	}
 	data, _ := parsed["data"].(map[string]any)

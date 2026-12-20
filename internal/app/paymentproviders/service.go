@@ -315,6 +315,10 @@ func (s *Service) confirmCallback(ctx context.Context, providerID string, p Prov
 		if !verified.Paid {
 			return nil
 		}
+		if verified.ProviderPaymentID == "" || verified.ProviderPaymentID != cb.ProviderPaymentID {
+			return fmt.Errorf("paymentproviders: verify callback payment id mismatch: got %q want %q",
+				verified.ProviderPaymentID, cb.ProviderPaymentID)
+		}
 		if verified.Amount == "" {
 			verified.Amount = cb.Amount
 		}

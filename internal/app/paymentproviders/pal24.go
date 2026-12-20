@@ -66,7 +66,7 @@ func (p *Pal24) VerifyCallback(_ http.Header, body []byte) (Callback, error) {
 		return Callback{}, fmt.Errorf("pal24: missing required callback fields")
 	}
 	token := firstNonEmpty(p.signatureToken, p.apiToken)
-	if !strings.EqualFold(md5HexUpper(outSum+":"+invID+":"+token), signature) {
+	if !constantTimeEqualFold(md5HexUpper(outSum+":"+invID+":"+token), signature) {
 		return Callback{}, fmt.Errorf("pal24: invalid signature")
 	}
 	status := strings.ToUpper(fields["Status"])

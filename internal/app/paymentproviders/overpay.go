@@ -73,7 +73,7 @@ func (p *Overpay) VerifyCallback(_ http.Header, body []byte) (Callback, error) {
 // Check re-reads the order; the Overpay callback is not signed.
 func (p *Overpay) Check(ctx context.Context, providerPaymentID string) (Callback, error) {
 	header := headerBasic(p.username, p.password)
-	status, raw, err := doRequest(ctx, p.client, http.MethodGet, p.baseURL+"/orders/"+providerPaymentID, header, nil)
+	status, raw, err := doRequest(ctx, p.client, http.MethodGet, p.baseURL+"/orders/"+url.PathEscape(providerPaymentID), header, nil)
 	if err != nil {
 		return Callback{}, fmt.Errorf("overpay: check: %w", err)
 	}

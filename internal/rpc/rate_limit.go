@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -138,6 +139,43 @@ func (r *Router) checkAuthCodeRateLimitKey(ctx context.Context, key string, limi
 		zap.String("dimension", dimension),
 		zap.Int("retry_after", retryAfter))
 	return floodWaitErr(retryAfter)
+}
+
+// checkVerifyEmailCodeRateLimit bounds account.sendVerifyEmailCode, which sends
+// real OTP mail and is reachable both pre-auth (login setup) and authenticated
+// (login-email change). Without this, any call with a valid phone setup hash or
+// any logged-in account could emit unlimited verification emails to arbitrary
+// addresses. The address is hashed so limiter keys and logs never contain it.
+func (r *Router) checkVerifyEmailCodeRateLimit(ctx context.Context, userID int64, email string) error {
+	if r.deps.Limiter == nil {
+		return nil
+	}
+	window := r.cfg.AuthCodeRateWindow
+	if window <= 0 {
+		window = defaultAuthCodeRateWindow
+	}
+	email = strings.ToLower(strings.TrimSpace(email))
+	digest := sha256.Sum256([]byte(email))
+	if limit := r.cfg.AuthCodePhoneRateLimit; limit > 0 {
+		if userID > 0 {
+			if err := r.checkAuthCodeRateLimitKey(ctx, "account:verify-email:user:"+strconv.FormatInt(userID, 10), limit, window, "email_user"); err != nil {
+				return err
+			}
+		}
+		if err := r.checkAuthCodeRateLimitKey(ctx, "account:verify-email:address:"+hex.EncodeToString(digest[:]), limit, window, "email_address"); err != nil {
+			return err
+		}
+	}
+	if userID <= 0 {
+		if limit := r.cfg.AuthCodeAuthKeyRateLimit; limit > 0 {
+			if rawAuthKeyID, ok := RawAuthKeyIDFrom(ctx); ok && rawAuthKeyID != ([8]byte{}) {
+				if err := r.checkAuthCodeRateLimitKey(ctx, "account:verify-email:authkey:"+hex.EncodeToString(rawAuthKeyID[:]), limit, window, "email_auth_key"); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 const (

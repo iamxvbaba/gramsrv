@@ -38,6 +38,11 @@ func TestPolicyTrustsConfiguredProxyCIDR(t *testing.T) {
 	if got := policy.ClientIP(req); got != "203.0.113.7" {
 		t.Fatalf("spoofed leftmost client IP = %q", got)
 	}
+	// A client-supplied X-Real-IP must not override a proxy-provided XFF chain.
+	req.Header.Set("X-Real-IP", "192.0.2.200")
+	if got := policy.ClientIP(req); got != "203.0.113.7" {
+		t.Fatalf("spoofed X-Real-IP overrode XFF: %q", got)
+	}
 }
 
 func TestPolicyRejectsInvalidCIDR(t *testing.T) {

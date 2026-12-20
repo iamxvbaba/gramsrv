@@ -71,7 +71,7 @@ func (p *AuraPay) VerifyCallback(header http.Header, body []byte) (Callback, err
 		return Callback{}, fmt.Errorf("aurapay: decode callback: %w", err)
 	}
 	expected := sortedValuesHMAC(p.secretKey, parsed)
-	if signature == "" || !strings.EqualFold(expected, signature) {
+	if signature == "" || !constantTimeEqualFold(expected, signature) {
 		return Callback{}, fmt.Errorf("aurapay: invalid signature")
 	}
 	status := strings.ToUpper(anyString(parsed["status"]))

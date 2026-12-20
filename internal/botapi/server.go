@@ -3,6 +3,7 @@ package botapi
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -1497,6 +1498,11 @@ func (h *handler) downloadFile(w http.ResponseWriter, r *http.Request) {
 			if chunk.MimeType != "" {
 				w.Header().Set("Content-Type", chunk.MimeType)
 			}
+			// Downloads are user-uploaded bytes served from the Bot API origin;
+			// never let an uploaded HTML/SVG document render inline as an active
+			// document on this host (another service port shares the cookie scope).
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Content-Disposition", "attachment")
 			if chunk.Total > 0 {
 				w.Header().Set("Content-Length", strconv.FormatInt(chunk.Total, 10))
 			}
@@ -1662,7 +1668,8 @@ func (h *handler) authenticate(ctx context.Context, token string) (int64, bool) 
 		return 0, false
 	}
 	profile, found, err := h.bots.BotInfo(ctx, botID)
-	if err != nil || !found || profile.TokenSecret != secret {
+	if err != nil || !found || profile.TokenSecret == "" ||
+		subtle.ConstantTimeCompare([]byte(profile.TokenSecret), []byte(secret)) != 1 {
 		return 0, false
 	}
 	return botID, true
