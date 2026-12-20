@@ -553,7 +553,7 @@ func TestArchiveRejectsChainedSymlinkEscape(t *testing.T) {
 	}
 }
 
-func TestSanitizeModeDropsPrivilegeBits(t *testing.T) {
+func TestSanitizeModeDropsPrivilegeBitsAndGroupOtherWrite(t *testing.T) {
 	// setuid on a regular file, setgid on a directory, and the sticky bit.
 	if got := sanitizeMode(0o4644); got != 0o644 {
 		t.Errorf("sanitizeMode(0o4644) = %v, want 0644", got)
@@ -561,8 +561,116 @@ func TestSanitizeModeDropsPrivilegeBits(t *testing.T) {
 	if got := sanitizeMode(0o2755); got != 0o755 {
 		t.Errorf("sanitizeMode(0o2755) = %v, want 0755", got)
 	}
-	if got := sanitizeMode(0o1777); got != 0o777 {
-		t.Errorf("sanitizeMode(0o1777) = %v, want 0777", got)
+	if got := sanitizeMode(0o1777); got != 0o755 {
+		t.Errorf("sanitizeMode(0o1777) = %v, want 0755", got)
+	}
+	if got := sanitizeMode(0o666); got != 0o644 {
+		t.Errorf("sanitizeMode(0o666) = %v, want 0644", got)
+	}
+}
+
+func TestSignedManifestRoundTripAndTamperDetection(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(t.TempDir(), "signing.key")
+	key := bytes.Repeat([]byte("k"), 32)
+	if err := os.WriteFile(keyFile, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("payload")
+	payloadPath := filepath.Join(dir, "payload")
+	if err := os.WriteFile(payloadPath, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := &Manifest{
+		Tool: toolName, Version: toolVersion,
+		Artifacts: []Artifact{{Path: "payload", Bytes: int64(len(payload)), SHA256: sha256Hex(payload)}},
+	}
+	if _, err := WriteSignedManifest(dir, manifest, key); err != nil {
+		t.Fatalf("WriteSignedManifest: %v", err)
+	}
+	if err := WriteChecksums(dir, manifest.Artifacts); err != nil {
+		t.Fatalf("WriteChecksums: %v", err)
+	}
+
+	loaded, _, signed, err := LoadVerifiedManifest(dir, keyFile, false)
+	if err != nil || !signed || loaded.Tool != toolName || len(loaded.Artifacts) != 1 {
+		t.Fatalf("LoadVerifiedManifest = loaded=%+v signed=%v err=%v", loaded, signed, err)
+	}
+	recorded, err := ReadChecksums(filepath.Join(dir, checksumsName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyChecksumsMatchManifest(loaded, recorded); err != nil {
+		t.Fatalf("VerifyChecksumsMatchManifest: %v", err)
+	}
+
+	wrongKey := filepath.Join(t.TempDir(), "wrong.key")
+	if err := os.WriteFile(wrongKey, bytes.Repeat([]byte("w"), 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := LoadVerifiedManifest(dir, wrongKey, false); err == nil {
+		t.Fatal("manifest verified with the wrong signing key")
+	}
+
+	// An attacker who changes an artifact and rewrites both MANIFEST.json and
+	// SHA256SUMS still cannot produce a matching MANIFEST.sig without the key.
+	if err := os.WriteFile(payloadPath, []byte("evil!!!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest.Artifacts[0].Bytes = int64(len("evil!!!"))
+	manifest.Artifacts[0].SHA256 = sha256Hex([]byte("evil!!!"))
+	if err := manifest.Write(filepath.Join(dir, manifestName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteChecksums(dir, manifest.Artifacts); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := LoadVerifiedManifest(dir, keyFile, false); err == nil {
+		t.Fatal("tampered manifest passed signature verification")
+	}
+
+	// A present signature must still fail when the key path is missing, even
+	// with -allow-unsigned; only a genuinely unsigned legacy bundle may use the
+	// explicit opt-in.
+	if _, _, _, err := LoadVerifiedManifest(dir, wrongKey, true); err == nil {
+		t.Fatal("wrong key accepted with -allow-unsigned while MANIFEST.sig exists")
+	}
+	if _, _, _, err := LoadVerifiedManifest(dir, filepath.Join(t.TempDir(), "missing.key"), true); err == nil {
+		t.Fatal("missing key accepted with -allow-unsigned while MANIFEST.sig exists")
+	}
+	if err := os.Remove(filepath.Join(dir, signatureName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := LoadVerifiedManifest(dir, keyFile, false); err == nil {
+		t.Fatal("unsigned bundle accepted without -allow-unsigned")
+	}
+	if _, _, signed, err := LoadVerifiedManifest(dir, keyFile, true); err != nil || signed {
+		t.Fatalf("allowUnsigned load = signed=%v err=%v, want false/nil", signed, err)
+	}
+	if _, _, signed, err := LoadVerifiedManifest(dir, filepath.Join(t.TempDir(), "missing.key"), true); err != nil || signed {
+		t.Fatalf("allowUnsigned legacy load without key = signed=%v err=%v, want false/nil", signed, err)
+	}
+}
+
+func TestVerifyChecksumsMatchManifestRejectsMismatch(t *testing.T) {
+	manifest := &Manifest{Artifacts: []Artifact{
+		{Path: "server/schema.sql.zst", SHA256: strings.Repeat("a", 64)},
+		{Path: "server/data.tar.zst", SHA256: strings.Repeat("b", 64)},
+	}}
+	good := []Artifact{
+		{Path: "server/schema.sql.zst", SHA256: strings.Repeat("a", 64)},
+		{Path: "server/data.tar.zst", SHA256: strings.Repeat("b", 64)},
+	}
+	if err := VerifyChecksumsMatchManifest(manifest, good); err != nil {
+		t.Fatalf("good checksums rejected: %v", err)
+	}
+	changed := append([]Artifact(nil), good...)
+	changed[1].SHA256 = strings.Repeat("c", 64)
+	if err := VerifyChecksumsMatchManifest(manifest, changed); err == nil {
+		t.Fatal("changed artifact digest accepted")
+	}
+	if err := VerifyChecksumsMatchManifest(manifest, good[:1]); err == nil {
+		t.Fatal("missing artifact accepted")
 	}
 }
 

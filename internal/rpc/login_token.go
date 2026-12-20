@@ -13,6 +13,9 @@ const (
 	loginTokenTTL        = 30 * time.Second
 	loginTokenBytes      = 32
 	loginTokenMaxRecords = 2048
+	// A just-created pending QR token is never evicted; once the registry has
+	// been saturated for this long, new exports fail instead of cycling tokens.
+	loginTokenMinEvictAge = 5 * time.Second
 )
 
 type loginTokenTarget struct {
@@ -75,7 +78,13 @@ func (r *loginTokenRegistry) export(now time.Time, target loginTokenTarget, auth
 		return loginTokenExport{token: append([]byte(nil), rec.token...), expires: rec.expires}, nil
 	}
 	if len(r.byToken) >= loginTokenMaxRecords {
-		r.evictOldestLocked()
+		oldest := r.oldestLocked()
+		if oldest != nil && now.Sub(oldest.expires.Add(-loginTokenTTL)) < loginTokenMinEvictAge {
+			return loginTokenExport{}, fmt.Errorf("login token registry is full")
+		}
+		if oldest != nil {
+			r.deleteLocked(oldest)
+		}
 	}
 
 	token, err := randomLoginTokenLocked(r.byToken)
@@ -186,16 +195,14 @@ func (r *loginTokenRegistry) deleteLocked(rec *loginTokenRecord) {
 	}
 }
 
-func (r *loginTokenRegistry) evictOldestLocked() {
+func (r *loginTokenRegistry) oldestLocked() *loginTokenRecord {
 	var oldest *loginTokenRecord
 	for _, rec := range r.byToken {
 		if oldest == nil || rec.expires.Before(oldest.expires) {
 			oldest = rec
 		}
 	}
-	if oldest != nil {
-		r.deleteLocked(oldest)
-	}
+	return oldest
 }
 
 func randomLoginTokenLocked(existing map[string]*loginTokenRecord) ([]byte, error) {

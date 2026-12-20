@@ -260,6 +260,9 @@ func (r *Router) onAuthExportLoginToken(ctx context.Context, req *tg.AuthExportL
 	if !ok {
 		return nil, internalErr()
 	}
+	if err := r.checkLoginTokenExportRateLimit(ctx); err != nil {
+		return nil, err
+	}
 	authz := r.authzFromCtx(ctx)
 	result, err := r.loginTokens.export(r.clock.Now(), target, authz, req.ExceptIDs)
 	if err != nil {

@@ -67,7 +67,7 @@ func (r *Router) onAccountUpdateBusinessIntro(ctx context.Context, req *tg.Accou
 	if !ok {
 		return false, premiumAccountRequiredErr()
 	}
-	intro, err := domainBusinessIntro(req)
+	intro, err := r.domainBusinessIntro(ctx, req)
 	if err != nil {
 		return false, err
 	}

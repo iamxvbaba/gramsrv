@@ -60,6 +60,44 @@ func TestSchemaChangesAndApply(t *testing.T) {
 	}
 }
 
+func TestSchemaRejectsUnsafeDDLAndDefaults(t *testing.T) {
+	db := NewDatabase("")
+	defer db.Close()
+	ctx := context.Background()
+	app := App{ID: "app1"}
+
+	maliciousType := SchemaDescriptor{Tables: []SchemaTable{{
+		Name: "counters",
+		Columns: []SchemaColumn{{
+			Name: "x",
+			Type: "TEXT DEFAULT 1); VACUUM INTO '/tmp/other.sqlite'; --",
+		}},
+	}}}
+	if _, err := db.SchemaChanges(ctx, app, maliciousType); err == nil {
+		t.Fatal("unsafe column type was accepted")
+	}
+
+	maliciousDefault := SchemaDescriptor{Tables: []SchemaTable{{
+		Name: "counters",
+		Columns: []SchemaColumn{{
+			Name:    "x",
+			Type:    "TEXT",
+			Default: json.RawMessage(`{"sql":"1); VACUUM INTO '/tmp/other.sqlite'; --"}`),
+		}},
+	}}}
+	if _, err := db.SchemaChanges(ctx, app, maliciousDefault); err == nil {
+		t.Fatal("unsafe SQL default was accepted")
+	}
+
+	changes := []DBChange{{
+		Kind: "create_table", Table: "evil", Status: "safe",
+		SQL: "CREATE TABLE evil (x TEXT); VACUUM INTO '/tmp/other.sqlite';",
+	}}
+	if applied, err := db.ApplyChanges(ctx, app, changes, nil); err == nil || applied != 0 {
+		t.Fatalf("ApplyChanges malicious SQL = applied=%d err=%v, want 0/error", applied, err)
+	}
+}
+
 func TestSchemaDeprecatedDropsAreWarnings(t *testing.T) {
 	db := NewDatabase("")
 	defer db.Close()

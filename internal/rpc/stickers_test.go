@@ -754,6 +754,7 @@ func TestMessagesGetCustomEmojiDocumentsUsesDomainIDs(t *testing.T) {
 				AccessHash: 1,
 				DCID:       2,
 				MimeType:   "application/x-tgsticker",
+				Attributes: []domain.DocumentAttribute{{Kind: domain.DocAttrCustomEmoji, Alt: "😀"}},
 				Thumbs: []domain.PhotoSize{{
 					Kind: domain.PhotoSizeKindCached, Type: "m", W: 128, H: 128, Bytes: []byte("png"),
 				}},
@@ -781,5 +782,31 @@ func TestMessagesGetCustomEmojiDocumentsUsesDomainIDs(t *testing.T) {
 	thumb, ok := doc.Thumbs[0].(*tg.PhotoSize)
 	if !ok || thumb.Type != "m" || thumb.W != 128 || thumb.H != 128 || thumb.Size != 3 {
 		t.Fatalf("doc thumb = %#v, want downloadable m 128x128 size=3", doc.Thumbs[0])
+	}
+}
+
+func TestMessagesGetCustomEmojiDocumentsDoesNotExposeArbitraryDocuments(t *testing.T) {
+	const documentID int64 = 778899
+	ctx := WithUserID(context.Background(), 1780269505)
+	r := &Router{deps: Deps{Files: &fakeFiles{
+		docs: map[int64]domain.Document{
+			documentID: {
+				ID:         documentID,
+				AccessHash: 123,
+				DCID:       2,
+				MimeType:   "video/mp4",
+				Size:       4096,
+			},
+		},
+	}}}
+	docs, err := r.onMessagesGetCustomEmojiDocuments(ctx, []int64{documentID})
+	if err != nil {
+		t.Fatalf("getCustomEmojiDocuments: %v", err)
+	}
+	if len(docs) != 1 {
+		t.Fatalf("docs = %d, want 1", len(docs))
+	}
+	if _, ok := docs[0].(*tg.DocumentEmpty); !ok {
+		t.Fatalf("non-custom-emoji document = %#v, want *tg.DocumentEmpty", docs[0])
 	}
 }

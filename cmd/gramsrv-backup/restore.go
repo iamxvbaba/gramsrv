@@ -21,13 +21,15 @@ func runRestore(args []string) error {
 	pgTools := fs.String("pg-tools", toolsLocal, "where pg_dump/psql live: local or docker")
 	pgContainer := fs.String("pg-container", "", "container providing pg_dump/psql in docker mode")
 	pgBinDir := fs.String("pg-bin-dir", "", "directory holding pg_dump/psql in local mode")
-	restoreGlobals := fs.Bool("restore-globals", true, "replay globals.sql so roles and passwords match the bundle")
+	restoreGlobals := fs.Bool("restore-globals", false, "replay globals.sql as the DSN role (explicit opt-in; roles and passwords are changed)")
 	createDatabase := fs.Bool("create-database", true, "create the target database when missing")
 	withData := fs.Bool("with-data", true, "restore the data/ tree")
 	withConfig := fs.Bool("with-config", true, "restore .env and compose files")
 	force := fs.Bool("force", false, "overwrite existing files in the data tree")
 	dryRun := fs.Bool("dry-run", false, "report the plan without writing anything")
-	skipVerify := fs.Bool("skip-verify", false, "do not re-hash artifacts first (not recommended)")
+	signingKeyFile := fs.String("signing-key-file", "", "path to the bundle signing key (default: "+signingKeyEnv+")")
+	allowUnsigned := fs.Bool("allow-unsigned", false, "restore an unsigned legacy bundle without MANIFEST.sig (not recommended)")
+	skipVerify := fs.Bool("skip-verify", false, "skip signature, checksum and archive verification (not recommended)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -35,24 +37,41 @@ func runRestore(args []string) error {
 		return errors.New("-from is required")
 	}
 
-	manifest, err := ReadManifest(*from)
-	if err != nil {
-		return err
-	}
-	selected := selectComponents(manifest, components.resolve())
-	if len(selected) == 0 {
-		return fmt.Errorf("bundle has no component to restore")
-	}
-
-	if !*skipVerify {
+	var manifest *Manifest
+	var err error
+	if *skipVerify {
+		manifest, err = ReadManifest(*from)
+		if err != nil {
+			return err
+		}
+		fmt.Println("WARNING: -skip-verify bypassed manifest signature and artifact checks")
+	} else {
+		var manifestData []byte
+		var signed bool
+		manifest, manifestData, signed, err = LoadVerifiedManifest(*from, *signingKeyFile, *allowUnsigned)
+		if err != nil {
+			return err
+		}
+		if signed {
+			fmt.Printf("manifest signature ok (manifest sha256 %s)\n", sha256DataHex(manifestData))
+		} else {
+			fmt.Println("WARNING: unsigned bundle accepted via -allow-unsigned; checksums are integrity-only, not authenticity")
+		}
 		recorded, err := ReadChecksums(filepath.Join(*from, checksumsName))
 		if err != nil {
 			return err
 		}
-		if err := VerifyFiles(*from, recorded); err != nil {
+		if err := VerifyChecksumsMatchManifest(manifest, recorded); err != nil {
 			return err
 		}
-		fmt.Printf("verified %d artifacts\n", len(recorded))
+		if err := VerifyFiles(*from, manifest.Artifacts); err != nil {
+			return err
+		}
+		fmt.Printf("verified %d artifacts\n", len(manifest.Artifacts))
+	}
+	selected := selectComponents(manifest, components.resolve())
+	if len(selected) == 0 {
+		return fmt.Errorf("bundle has no component to restore")
 	}
 
 	runner := cmdRunner{mode: *pgTools, container: *pgContainer, binaryDir: *pgBinDir}
@@ -74,23 +93,9 @@ func runRestore(args []string) error {
 
 		client := c.client(runner)
 
-		if c.name == componentServer && *restoreGlobals {
-			if artifact, ok := manifest.Artifact(artifactPath(c.name, "globals.sql.zst")); ok {
-				if err := withArtifact(*from, artifact, func(r io.Reader) error {
-					return client.applyGlobals(r)
-				}); err != nil {
-					return err
-				}
-				fmt.Println("  globals.sql replayed")
-			}
-		}
-
-		if *createDatabase {
-			if err := client.ensureDatabase(c.endpoint.Database); err != nil {
-				return err
-			}
-		}
-
+		// Check the target server version before replaying globals, creating a
+		// database or applying the schema: no artifact may land on an older
+		// server even if a later schema step would fail.
 		target, err := client.serverVersion()
 		if err != nil {
 			return err
@@ -116,6 +121,24 @@ func runRestore(args []string) error {
 		if !ok {
 			return fmt.Errorf("bundle has no %s", artifactPath(c.name, "schema.sql.zst"))
 		}
+
+		if c.name == componentServer && *restoreGlobals {
+			if artifact, ok := manifest.Artifact(artifactPath(c.name, "globals.sql.zst")); ok {
+				if err := withArtifact(*from, artifact, func(r io.Reader) error {
+					return client.applyGlobals(r)
+				}); err != nil {
+					return err
+				}
+				fmt.Println("  globals.sql replayed")
+			}
+		}
+
+		if *createDatabase {
+			if err := client.ensureDatabase(c.endpoint.Database); err != nil {
+				return err
+			}
+		}
+
 		if err := withArtifact(*from, schemaArtifact, func(r io.Reader) error {
 			return client.applySchema(r, c.endpoint.Database)
 		}); err != nil {

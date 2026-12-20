@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -79,7 +80,7 @@ func (p *YooKassa) VerifyCallback(_ http.Header, body []byte) (Callback, error) 
 
 // Check re-reads the payment from the API; the callback is unsigned.
 func (p *YooKassa) Check(ctx context.Context, providerPaymentID string) (Callback, error) {
-	status, raw, err := doRequest(ctx, p.client, http.MethodGet, p.baseURL+"/payments/"+providerPaymentID, headerBasic(p.shopID, p.secretKey), nil)
+	status, raw, err := doRequest(ctx, p.client, http.MethodGet, p.baseURL+"/payments/"+url.PathEscape(providerPaymentID), headerBasic(p.shopID, p.secretKey), nil)
 	if err != nil {
 		return Callback{}, fmt.Errorf("yookassa: check: %w", err)
 	}

@@ -213,6 +213,30 @@ func TestConfirmCompletesOnlyAfterVerifierMatches(t *testing.T) {
 	}
 }
 
+func assertTonConnectIntegrity(t *testing.T, body string) {
+	t.Helper()
+	const prefix = `integrity="sha384-`
+	start := strings.Index(body, prefix)
+	if start < 0 {
+		t.Fatal("page has no sha384 integrity attribute")
+	}
+	rest := body[start+len(prefix):]
+	end := strings.IndexByte(rest, '"')
+	if end <= 0 {
+		t.Fatal("page has a malformed integrity attribute")
+	}
+	const want = "ZqVFXowtibZWJZD+nWWr9s7cmRPacaLPRGmYIEvZe7+uynrdYoMm/YjibekrRZ61"
+	if got := rest[:end]; got != want {
+		t.Fatalf("sha384 integrity payload = %q, want %q", got, want)
+	}
+	if end != 64 {
+		t.Fatalf("sha384 integrity payload is %d characters, want 64", end)
+	}
+	if decoded, err := base64.StdEncoding.DecodeString(rest[:end]); err != nil || len(decoded) != 48 {
+		t.Fatalf("sha384 integrity payload is not a 48-byte base64 digest: err=%v len=%d", err, len(decoded))
+	}
+}
+
 func TestHTTPPageAndMetadata(t *testing.T) {
 	now := time.Now()
 	service, ledger, _, _ := testService(t, now)
@@ -221,6 +245,7 @@ func TestHTTPPageAndMetadata(t *testing.T) {
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "TON Mainnet") || !strings.Contains(page.Body.String(), "Mint gift on TON") {
 		t.Fatalf("page status=%d body=%q", page.Code, page.Body.String())
 	}
+	assertTonConnectIntegrity(t, page.Body.String())
 	if strings.Contains(page.Body.String(), string(service.privateKey)) {
 		t.Fatal("withdrawal page exposed the private signing key")
 	}

@@ -56,7 +56,7 @@ func (p *RioPay) VerifyCallback(header http.Header, body []byte) (Callback, erro
 		return Callback{}, fmt.Errorf("riopay: missing signature")
 	}
 	secret := firstNonEmpty(p.webhookSecret, p.apiToken)
-	if !strings.EqualFold(hmacSHA512Hex([]byte(secret), body), signature) {
+	if !constantTimeEqualFold(hmacSHA512Hex([]byte(secret), body), signature) {
 		return Callback{}, fmt.Errorf("riopay: invalid signature")
 	}
 	var parsed struct {

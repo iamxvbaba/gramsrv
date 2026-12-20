@@ -275,10 +275,14 @@ func TestNowPaymentsCreateAndVerifyCallback(t *testing.T) {
 func TestOpenNodeCreateAndVerifyCallback(t *testing.T) {
 	const apiKey = "on-key"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/charges" {
+		switch r.URL.Path {
+		case "/v1/charges":
+			_, _ = w.Write([]byte(`{"data":{"id":"ch1","hosted_checkout_url":"https://opennode.example/pay"}}`))
+		case "/v1/charge/ch1":
+			_, _ = w.Write([]byte(`{"data":{"id":"ch1","status":"paid","amount":"12.34","currency":"USD"}}`))
+		default:
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
-		_, _ = w.Write([]byte(`{"data":{"id":"ch1","hosted_checkout_url":"https://opennode.example/pay"}}`))
 	}))
 	defer server.Close()
 
@@ -295,5 +299,9 @@ func TestOpenNodeCreateAndVerifyCallback(t *testing.T) {
 	}
 	if _, err := p.VerifyCallback(http.Header{}, []byte(`{"id":"ch1","status":"paid","hashed_order":"bad"}`)); err == nil {
 		t.Fatal("expected invalid hash error")
+	}
+	checked, err := p.Check(context.Background(), "ch1")
+	if err != nil || !checked.Paid || checked.ProviderPaymentID != "ch1" || checked.Amount != "12.34" || checked.Currency != "USD" {
+		t.Fatalf("Check: %+v err=%v", checked, err)
 	}
 }

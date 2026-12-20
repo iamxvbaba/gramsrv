@@ -75,13 +75,13 @@ func (p *Lava) VerifyCallback(header http.Header, body []byte) (Callback, error)
 	if signature == "" {
 		return Callback{}, fmt.Errorf("lava: missing signature")
 	}
-	valid := strings.EqualFold(hmacSHA256Hex([]byte(p.webhookSecret), body), signature)
+	valid := constantTimeEqualFold(hmacSHA256Hex([]byte(p.webhookSecret), body), signature)
 	if !valid {
 		var parsed map[string]any
 		if json.Unmarshal(body, &parsed) == nil {
 			delete(parsed, "signature")
 			if serialized, err := marshalCompact(parsed); err == nil {
-				valid = strings.EqualFold(hmacSHA256Hex([]byte(p.webhookSecret), []byte(serialized)), signature)
+				valid = constantTimeEqualFold(hmacSHA256Hex([]byte(p.webhookSecret), []byte(serialized)), signature)
 			}
 		}
 	}

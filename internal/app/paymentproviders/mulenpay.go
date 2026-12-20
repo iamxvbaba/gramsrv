@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -73,7 +74,7 @@ func (p *MulenPay) VerifyCallback(_ http.Header, body []byte) (Callback, error) 
 
 // Check re-reads the payment; the callback is only a trigger.
 func (p *MulenPay) Check(ctx context.Context, providerPaymentID string) (Callback, error) {
-	status, raw, err := doRequest(ctx, p.client, http.MethodGet, p.baseURL+"/v2/payments/"+providerPaymentID, headerBearer(p.apiKey), nil)
+	status, raw, err := doRequest(ctx, p.client, http.MethodGet, p.baseURL+"/v2/payments/"+url.PathEscape(providerPaymentID), headerBearer(p.apiKey), nil)
 	if err != nil {
 		return Callback{}, fmt.Errorf("mulenpay: check: %w", err)
 	}

@@ -339,7 +339,7 @@ func TestNanoCheckReadsConfirmedReceivable(t *testing.T) {
 	node := &fakeNanoNode{receivable: map[string]string{"H1": "10000000000000000000000000000007"}}
 	p := newTestNano(t, node, 1)
 	cb, err := p.Check(context.Background(), "10000000000000000000000000000007")
-	if err != nil || !cb.Paid || cb.Currency != "XNO" {
+	if err != nil || !cb.Paid || cb.Currency != "USD" || cb.Amount == "" {
 		t.Fatalf("cb=%+v err=%v", cb, err)
 	}
 	// One raw less (an underpayment) or more (an overpayment) is not this intent.

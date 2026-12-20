@@ -2264,6 +2264,50 @@ func assertInlineArticleWebPreview(t *testing.T, res *tg.MessagesBotResults, que
 	}
 }
 
+func TestInlineResultMediaRequiresMatchingAccessHash(t *testing.T) {
+	ctx := context.Background()
+	files := &fakeFiles{
+		photos: map[int64]domain.Photo{
+			901: {ID: 901, AccessHash: 42, DCID: 2, Sizes: []domain.PhotoSize{{Kind: domain.PhotoSizeKindDefault, Type: "x", W: 64, H: 64, Size: 10}}},
+		},
+		docs: map[int64]domain.Document{
+			902: {ID: 902, AccessHash: 43, DCID: 2, MimeType: "application/pdf", Size: 10},
+		},
+	}
+	r := &Router{deps: Deps{Files: files}}
+	for _, tc := range []struct {
+		name  string
+		photo tg.InputPhotoClass
+		doc   tg.InputDocumentClass
+		want  string
+	}{
+		{name: "photo zero hash", photo: &tg.InputPhoto{ID: 901}, want: "PHOTO_INVALID"},
+		{name: "photo wrong hash", photo: &tg.InputPhoto{ID: 901, AccessHash: 99}, want: "PHOTO_INVALID"},
+		{name: "document zero hash", doc: &tg.InputDocument{ID: 902}, want: "MEDIA_INVALID"},
+		{name: "document wrong hash", doc: &tg.InputDocument{ID: 902, AccessHash: 99}, want: "MEDIA_INVALID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			if tc.photo != nil {
+				_, err = r.domainInlinePhotoMedia(ctx, tc.photo)
+			} else {
+				_, err = r.domainInlineDocumentMedia(ctx, tc.doc)
+			}
+			if !tgerr.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %s", err, tc.want)
+			}
+		})
+	}
+	photoMedia, err := r.domainInlinePhotoMedia(ctx, &tg.InputPhoto{ID: 901, AccessHash: 42})
+	if err != nil || photoMedia.Photo == nil || photoMedia.Photo.ID != 901 {
+		t.Fatalf("matching inline photo = %+v err=%v", photoMedia, err)
+	}
+	docMedia, err := r.domainInlineDocumentMedia(ctx, &tg.InputDocument{ID: 902, AccessHash: 43})
+	if err != nil || docMedia.Document == nil || docMedia.Document.ID != 902 {
+		t.Fatalf("matching inline document = %+v err=%v", docMedia, err)
+	}
+}
+
 func inlinePhotoResult(id string, photo domain.Photo, caption string) tg.InputBotInlineResultClass {
 	return &tg.InputBotInlineResultPhoto{
 		ID:    id,

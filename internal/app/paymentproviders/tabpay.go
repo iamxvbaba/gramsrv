@@ -63,7 +63,7 @@ func (p *TabPay) VerifyCallback(header http.Header, body []byte) (Callback, erro
 		return Callback{}, fmt.Errorf("tabpay: stale timestamp")
 	}
 	expected := hmacSHA256Hex([]byte(p.webhookSecret), append([]byte(timestamp+"."), body...))
-	if signature == "" || !strings.EqualFold(expected, signature) {
+	if signature == "" || !constantTimeEqualFold(expected, signature) {
 		return Callback{}, fmt.Errorf("tabpay: invalid signature")
 	}
 	var parsed struct {

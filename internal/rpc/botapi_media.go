@@ -61,13 +61,6 @@ func (r *Router) botAPISendResolved(ctx context.Context, botID int64, peer domai
 	if r.deps.Messages == nil {
 		return domain.Message{}, errors.New("CHAT_ID_INVALID")
 	}
-	if r.deps.Users != nil && peer.ID != botID {
-		if _, found, err := r.deps.Users.ByID(ctx, botID, peer.ID); err != nil {
-			return domain.Message{}, err
-		} else if !found {
-			return domain.Message{}, errors.New("CHAT_ID_INVALID")
-		}
-	}
 	sent, err := r.deps.Messages.SendPrivateText(ctx, botID, domain.SendPrivateTextRequest{
 		SenderUserID: botID, RecipientUserID: peer.ID, RandomID: randomID,
 		Message: body, Entities: append([]domain.MessageEntity(nil), entities...), Media: media,
@@ -100,6 +93,15 @@ func (r *Router) botAPIPrecheckSendPeer(ctx context.Context, botID int64, peer d
 			return err
 		} else if !found {
 			return errors.New("CHAT_ID_INVALID")
+		}
+	}
+	if peer.Type == domain.PeerTypeUser {
+		blocked, err := r.peerBlocksUser(ctx, botID, peer.ID)
+		if err != nil {
+			return err
+		}
+		if blocked {
+			return errors.New("CHAT_FORBIDDEN")
 		}
 	}
 	return nil
@@ -194,6 +196,9 @@ func (r *Router) BotAPISendDice(ctx context.Context, botID, chatID int64, emotic
 	if !ok {
 		return domain.Message{}, errors.New("CHAT_ID_INVALID")
 	}
+	if err := r.botAPIPrecheckSendPeer(ctx, botID, peer); err != nil {
+		return domain.Message{}, err
+	}
 	normalized := normalizeDiceEmoticon(emoticon)
 	if normalized == "" {
 		normalized = "\U0001F3B2"
@@ -222,6 +227,9 @@ func (r *Router) BotAPISendPoll(ctx context.Context, botID, chatID int64, input 
 	peer, ok := botAPIPeerFromChatID(chatID)
 	if !ok {
 		return domain.Message{}, errors.New("CHAT_ID_INVALID")
+	}
+	if err := r.botAPIPrecheckSendPeer(ctx, botID, peer); err != nil {
+		return domain.Message{}, err
 	}
 	if input.Quiz && input.MultipleAnswers {
 		return domain.Message{}, errors.New("POLL_INVALID")

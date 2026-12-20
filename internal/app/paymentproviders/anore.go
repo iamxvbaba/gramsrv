@@ -65,7 +65,7 @@ func (p *Anore) Create(ctx context.Context, req ChargeRequest) (Charge, error) {
 
 func (p *Anore) VerifyCallback(header http.Header, body []byte) (Callback, error) {
 	signature := header.Get("Anore-Signature")
-	if signature == "" || !strings.EqualFold(hmacSHA256Hex([]byte(p.secretKey), body), signature) {
+	if signature == "" || !constantTimeEqualFold(hmacSHA256Hex([]byte(p.secretKey), body), signature) {
 		return Callback{}, fmt.Errorf("anore: invalid signature")
 	}
 	var parsed struct {

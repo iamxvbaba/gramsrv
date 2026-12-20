@@ -108,8 +108,18 @@ func (a *Authenticator) authData(rpID string, flags byte, includeCred bool) []by
 
 // Register simulates createCredential, returning clientDataJSON and attestationObject (fmt=none).
 func (a *Authenticator) Register(rpID, origin string, challenge []byte) (clientDataJSON, attestationObject []byte, err error) {
+	return a.registerWithFlags(rpID, origin, challenge, flagUserPresent|flagUserVerified|flagAttestedCredData)
+}
+
+// RegisterWithoutUserVerification simulates a registration whose authenticator
+// reports user presence but not user verification.
+func (a *Authenticator) RegisterWithoutUserVerification(rpID, origin string, challenge []byte) (clientDataJSON, attestationObject []byte, err error) {
+	return a.registerWithFlags(rpID, origin, challenge, flagUserPresent|flagAttestedCredData)
+}
+
+func (a *Authenticator) registerWithFlags(rpID, origin string, challenge []byte, flags byte) (clientDataJSON, attestationObject []byte, err error) {
 	cd := a.clientDataJSON("webauthn.create", origin, challenge)
-	ad := a.authData(rpID, flagUserPresent|flagUserVerified|flagAttestedCredData, true)
+	ad := a.authData(rpID, flags, true)
 	att := struct {
 		Fmt      string         `cbor:"fmt"`
 		AttStmt  map[string]any `cbor:"attStmt"`
@@ -125,9 +135,19 @@ func (a *Authenticator) Register(rpID, origin string, challenge []byte) (clientD
 // Assert simulates getCredential, returning clientDataJSON, authenticatorData and
 // signature. Each call increments the signature counter by 1.
 func (a *Authenticator) Assert(rpID, origin string, challenge []byte) (clientDataJSON, authenticatorData, signature []byte, err error) {
+	return a.assertWithFlags(rpID, origin, challenge, flagUserPresent|flagUserVerified)
+}
+
+// AssertWithoutUserVerification simulates an assertion whose authenticator
+// reports user presence but not user verification.
+func (a *Authenticator) AssertWithoutUserVerification(rpID, origin string, challenge []byte) (clientDataJSON, authenticatorData, signature []byte, err error) {
+	return a.assertWithFlags(rpID, origin, challenge, flagUserPresent)
+}
+
+func (a *Authenticator) assertWithFlags(rpID, origin string, challenge []byte, flags byte) (clientDataJSON, authenticatorData, signature []byte, err error) {
 	a.signCount++
 	cd := a.clientDataJSON("webauthn.get", origin, challenge)
-	ad := a.authData(rpID, flagUserPresent|flagUserVerified, false)
+	ad := a.authData(rpID, flags, false)
 	cdHash := sha256.Sum256(cd)
 	signed := append(append([]byte(nil), ad...), cdHash[:]...)
 	digest := sha256.Sum256(signed)

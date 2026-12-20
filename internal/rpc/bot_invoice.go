@@ -98,6 +98,11 @@ func (r *Router) BotAPISendInvoice(
 	if !found || recipient.Deleted {
 		return domain.Message{}, errors.New("USER_ID_INVALID")
 	}
+	if blocked, err := r.peerBlocksUser(ctx, botID, recipient.ID); err != nil {
+		return domain.Message{}, err
+	} else if blocked {
+		return domain.Message{}, errors.New("CHAT_FORBIDDEN")
+	}
 	result, err := payments.CreateBotInvoiceMessage(ctx, domain.BotInvoice{
 		BotUserID: botID, ChatID: peer.ID, Title: title, Description: description, Amount: amount, Currency: domain.PremiumCurrencyStars, Payload: payload, Date: now,
 	}, domain.SendPrivateTextRequest{SenderUserID: botID, RecipientUserID: peer.ID, RandomID: randomNonZeroInt64(), Media: media, ReplyMarkup: markup, Date: now})

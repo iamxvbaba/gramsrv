@@ -574,10 +574,11 @@ func ensureNoSymlinkComponents(dest, target string, includeFinal bool) error {
 	return nil
 }
 
-// sanitizeMode drops setuid, setgid and sticky bits: a restored bundle is data,
-// and re-introducing privilege bits would be a surprise.
+// sanitizeMode drops setuid, setgid and sticky bits and removes group/other
+// write permission: a restored bundle is data, and a bundle-controlled mode
+// must not make restored secrets or directories writable by other users.
 func sanitizeMode(mode int64) fs.FileMode {
-	return fs.FileMode(mode).Perm()
+	return fs.FileMode(mode).Perm() &^ fs.FileMode(0o022)
 }
 
 func replaceForWrite(path string, overwrite bool) error {

@@ -1,6 +1,7 @@
 package paymentproviders
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -70,10 +71,19 @@ func (p *Overpay) VerifyCallback(_ http.Header, body []byte) (Callback, error) {
 	return Callback{ProviderPaymentID: parsed.ID, Status: status, Paid: status == "charged"}, nil
 }
 
-// Check re-reads the order; the Overpay callback is not signed.
+type overpayOrder struct {
+	ID       string `json:"id"`
+	Status   string `json:"status"`
+	Amount   any    `json:"amount"`
+	Currency string `json:"currency"`
+}
+
+// Check re-reads the order; the Overpay callback is not signed. The order id,
+// amount and currency all come from the authenticated API response so a forged
+// or misattributed callback cannot settle an intent.
 func (p *Overpay) Check(ctx context.Context, providerPaymentID string) (Callback, error) {
 	header := headerBasic(p.username, p.password)
-	status, raw, err := doRequest(ctx, p.client, http.MethodGet, p.baseURL+"/orders/"+providerPaymentID, header, nil)
+	status, raw, err := doRequest(ctx, p.client, http.MethodGet, p.baseURL+"/orders/"+url.PathEscape(providerPaymentID), header, nil)
 	if err != nil {
 		return Callback{}, fmt.Errorf("overpay: check: %w", err)
 	}
@@ -81,17 +91,49 @@ func (p *Overpay) Check(ctx context.Context, providerPaymentID string) (Callback
 		return Callback{}, fmt.Errorf("overpay: check %s", statusSnippet(status, raw))
 	}
 	var parsed struct {
-		Status string `json:"status"`
-		Orders []struct {
-			Status string `json:"status"`
-		} `json:"orders"`
+		overpayOrder
+		Orders []overpayOrder `json:"orders"`
 	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&parsed); err != nil {
 		return Callback{}, fmt.Errorf("overpay: decode check: %w", err)
 	}
-	statusValue := strings.ToLower(parsed.Status)
-	if statusValue == "" && len(parsed.Orders) > 0 {
-		statusValue = strings.ToLower(parsed.Orders[0].Status)
+	if parsed.ID != "" && parsed.ID != providerPaymentID {
+		return Callback{}, fmt.Errorf("overpay: check order id mismatch: got %q want %q", parsed.ID, providerPaymentID)
 	}
-	return Callback{ProviderPaymentID: providerPaymentID, Status: statusValue, Paid: statusValue == "charged"}, nil
+	matched, found := overpayOrder{}, false
+	for _, order := range parsed.Orders {
+		if order.ID == providerPaymentID {
+			matched, found = order, true
+			break
+		}
+	}
+	statusValue := strings.ToLower(strings.TrimSpace(parsed.Status))
+	amount := anyString(parsed.Amount)
+	currency := strings.ToUpper(strings.TrimSpace(parsed.Currency))
+	if statusValue == "" {
+		if !found {
+			return Callback{}, fmt.Errorf("overpay: check response does not identify order %q", providerPaymentID)
+		}
+		statusValue = strings.ToLower(strings.TrimSpace(matched.Status))
+		amount = anyString(matched.Amount)
+		currency = strings.ToUpper(strings.TrimSpace(matched.Currency))
+	} else if found {
+		if amount == "" {
+			amount = anyString(matched.Amount)
+		}
+		if currency == "" {
+			currency = strings.ToUpper(strings.TrimSpace(matched.Currency))
+		}
+	} else if len(parsed.Orders) > 0 {
+		return Callback{}, fmt.Errorf("overpay: check response lists orders without requested order %q", providerPaymentID)
+	}
+	return Callback{
+		ProviderPaymentID: providerPaymentID,
+		Status:            statusValue,
+		Paid:              statusValue == "charged",
+		Amount:            amount,
+		Currency:          currency,
+	}, nil
 }

@@ -66,7 +66,7 @@ func (p *ParityPay) VerifyCallback(header http.Header, body []byte) (Callback, e
 		return Callback{}, fmt.Errorf("paritypay: decode callback: %w", err)
 	}
 	expected := paritySign(p.callbackSecret, parsed)
-	if signature == "" || !strings.EqualFold(expected, signature) {
+	if signature == "" || !constantTimeEqualFold(expected, signature) {
 		return Callback{}, fmt.Errorf("paritypay: invalid signature")
 	}
 	status := strings.ToUpper(anyString(parsed["status"]))

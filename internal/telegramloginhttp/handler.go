@@ -585,7 +585,8 @@ func (h *Handler) authorizeStatusOrigin(w http.ResponseWriter, r *http.Request, 
 }
 
 func (h *Handler) token(w http.ResponseWriter, r *http.Request) {
-	if !h.allow(w, r, "token-ip", h.requestIP(r), 60, time.Minute) {
+	sourceIP := h.requestIP(r)
+	if !h.allow(w, r, "token-ip", sourceIP, 60, time.Minute) {
 		return
 	}
 	form, ok := parseBoundedForm(w, r, maxTokenFormBytes)
@@ -624,7 +625,9 @@ func (h *Handler) token(w http.ResponseWriter, r *http.Request) {
 		h.invalidClient(w)
 		return
 	}
-	if !h.allow(w, r, "token-client", clientID, 60, time.Minute) {
+	// The client id is public, so the pre-auth bucket must include the source
+	// address; otherwise one caller could lock every RP out of its token endpoint.
+	if !h.allow(w, r, "token-client", clientID+"\x00"+sourceIP, 60, time.Minute) {
 		return
 	}
 	formClientID, unique := optionalSingleValue(form, "client_id")
@@ -748,16 +751,21 @@ func (h *Handler) requestIP(r *http.Request) string {
 	if !prefixContains(h.trustedProxies, remote) {
 		return remote.String()
 	}
-	forwarded := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
-	for i := len(forwarded) - 1; i >= 0; i-- {
-		candidate, ok := parseRequestIP(strings.TrimSpace(forwarded[i]))
-		if !ok {
-			continue
+	if rawForwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); rawForwarded != "" {
+		forwarded := strings.Split(rawForwarded, ",")
+		for i := len(forwarded) - 1; i >= 0; i-- {
+			candidate, ok := parseRequestIP(strings.TrimSpace(forwarded[i]))
+			if !ok {
+				continue
+			}
+			remote = candidate
+			if !prefixContains(h.trustedProxies, candidate) {
+				return candidate.String()
+			}
 		}
-		remote = candidate
-		if !prefixContains(h.trustedProxies, candidate) {
-			return candidate.String()
-		}
+		// Never let a client-supplied X-Real-IP override an X-Forwarded-For
+		// chain supplied by the trusted proxy.
+		return remote.String()
 	}
 	if candidate, ok := parseRequestIP(strings.TrimSpace(r.Header.Get("X-Real-IP"))); ok {
 		return candidate.String()

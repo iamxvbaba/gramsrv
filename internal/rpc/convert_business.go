@@ -82,7 +82,7 @@ func tgBusinessLocation(in *domain.BusinessLocation) (tg.BusinessLocation, bool)
 	return out, true
 }
 
-func domainBusinessIntro(req *tg.AccountUpdateBusinessIntroRequest) (*domain.BusinessIntro, error) {
+func (r *Router) domainBusinessIntro(ctx context.Context, req *tg.AccountUpdateBusinessIntroRequest) (*domain.BusinessIntro, error) {
 	if req == nil {
 		return nil, nil
 	}
@@ -95,8 +95,11 @@ func domainBusinessIntro(req *tg.AccountUpdateBusinessIntroRequest) (*domain.Bus
 		Description: intro.Description,
 	}
 	if sticker, ok := intro.GetSticker(); ok {
-		doc, ok := sticker.(*tg.InputDocument)
-		if !ok || doc.ID == 0 {
+		doc, valid, err := r.inputDocumentWithAccess(ctx, sticker)
+		if err != nil {
+			return nil, internalErr()
+		}
+		if !valid {
 			return nil, documentInvalidErr()
 		}
 		out.StickerDocumentID = doc.ID

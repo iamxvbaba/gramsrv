@@ -40,6 +40,7 @@ var (
 	ErrOriginNotAllowed     = errors.New("webauthn: origin not allowed")
 	ErrRPIDMismatch         = errors.New("webauthn: rp id hash mismatch")
 	ErrUserNotPresent       = errors.New("webauthn: user-present flag not set")
+	ErrUserNotVerified      = errors.New("webauthn: user-verified flag not set")
 	ErrAuthDataInvalid      = errors.New("webauthn: authenticator data invalid")
 	ErrAttestationInvalid   = errors.New("webauthn: attestation object invalid")
 	ErrPublicKeyUnsupported = errors.New("webauthn: unsupported public key algorithm")
@@ -119,7 +120,7 @@ func BuildRegistrationOptions(p RegistrationParams) ([]byte, error) {
 		"attestation": "none",
 		"authenticatorSelection": map[string]any{
 			"residentKey":      "required",
-			"userVerification": "preferred",
+			"userVerification": "required",
 		},
 		"excludeCredentials": exclude,
 	}
@@ -148,7 +149,7 @@ func BuildLoginOptions(p LoginParams) ([]byte, error) {
 		"challenge":        b64.EncodeToString(p.Challenge),
 		"timeout":          timeout,
 		"rpId":             p.RPID,
-		"userVerification": "preferred",
+		"userVerification": "required",
 		"allowCredentials": []any{},
 	}
 	return json.Marshal(map[string]any{"publicKey": pub})
@@ -316,6 +317,9 @@ func VerifyRegistration(in VerifyRegistrationInput) (*Credential, error) {
 	if ad.flags&flagUserPresent == 0 {
 		return nil, ErrUserNotPresent
 	}
+	if ad.flags&flagUserVerified == 0 {
+		return nil, ErrUserNotVerified
+	}
 	if ad.flags&flagAttestedCredData == 0 || len(ad.credID) == 0 || len(ad.credPubKey) == 0 {
 		return nil, ErrAttestationInvalid
 	}
@@ -357,6 +361,9 @@ func VerifyAssertion(in VerifyAssertionInput) (uint32, error) {
 	}
 	if ad.flags&flagUserPresent == 0 {
 		return 0, ErrUserNotPresent
+	}
+	if ad.flags&flagUserVerified == 0 {
+		return 0, ErrUserNotVerified
 	}
 	pub, err := parseCOSEKey(in.COSEPublicKey)
 	if err != nil {

@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -139,12 +140,8 @@ func (m *Manifest) Write(path string) error {
 	return nil
 }
 
-// ReadManifest loads a manifest from a bundle directory.
-func ReadManifest(dir string) (*Manifest, error) {
-	data, err := os.ReadFile(filepath.Join(dir, manifestName))
-	if err != nil {
-		return nil, fmt.Errorf("read manifest: %w", err)
-	}
+// ParseManifest decodes and validates manifest JSON bytes.
+func ParseManifest(data []byte) (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("parse manifest: %w", err)
@@ -153,6 +150,15 @@ func ReadManifest(dir string) (*Manifest, error) {
 		return nil, fmt.Errorf("bundle was produced by %q, want %q", m.Tool, toolName)
 	}
 	return &m, nil
+}
+
+// ReadManifest loads a manifest from a bundle directory.
+func ReadManifest(dir string) (*Manifest, error) {
+	data, err := os.ReadFile(filepath.Join(dir, manifestName))
+	if err != nil {
+		return nil, fmt.Errorf("read manifest: %w", err)
+	}
+	return ParseManifest(data)
 }
 
 // WriteChecksums writes a sha256sum(1) compatible checksum file so operators can
@@ -214,7 +220,7 @@ func VerifyFiles(dir string, artifacts []Artifact) error {
 			failures = append(failures, fmt.Sprintf("%s: %v", a.Path, err))
 			continue
 		}
-		if sum != a.SHA256 {
+		if subtle.ConstantTimeCompare([]byte(strings.ToLower(sum)), []byte(strings.ToLower(a.SHA256))) != 1 {
 			failures = append(failures, fmt.Sprintf("%s: sha256 %s, want %s", a.Path, sum, a.SHA256))
 			continue
 		}
@@ -224,6 +230,40 @@ func VerifyFiles(dir string, artifacts []Artifact) error {
 	}
 	if len(failures) > 0 {
 		return fmt.Errorf("%d artifact(s) failed verification:\n  %s", len(failures), strings.Join(failures, "\n  "))
+	}
+	return nil
+}
+
+// VerifyChecksumsMatchManifest requires SHA256SUMS to describe exactly the
+// artifacts signed in MANIFEST.json. Without this cross-check an attacker could
+// point SHA256SUMS at different files than the manifest later opens.
+func VerifyChecksumsMatchManifest(manifest *Manifest, recorded []Artifact) error {
+	if manifest == nil {
+		return errors.New("missing manifest")
+	}
+	want := make(map[string]string, len(manifest.Artifacts))
+	for _, artifact := range manifest.Artifacts {
+		want[artifact.Path] = strings.ToLower(artifact.SHA256)
+	}
+	got := make(map[string]string, len(recorded))
+	for _, artifact := range recorded {
+		key := filepath.ToSlash(artifact.Path)
+		if _, duplicate := got[key]; duplicate {
+			return fmt.Errorf("%s lists %q more than once", checksumsName, artifact.Path)
+		}
+		got[key] = strings.ToLower(artifact.SHA256)
+	}
+	if len(want) != len(got) {
+		return fmt.Errorf("%s describes %d artifacts but %s describes %d", manifestName, len(want), checksumsName, len(got))
+	}
+	for path, digest := range want {
+		actual, ok := got[path]
+		if !ok {
+			return fmt.Errorf("%s is missing %q", checksumsName, path)
+		}
+		if subtle.ConstantTimeCompare([]byte(actual), []byte(digest)) != 1 {
+			return fmt.Errorf("%s digest for %q does not match %s", checksumsName, path, manifestName)
+		}
 	}
 	return nil
 }
