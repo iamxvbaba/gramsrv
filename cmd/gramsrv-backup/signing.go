@@ -114,8 +114,8 @@ func VerifyManifestSignature(dir string, manifestData, key []byte) error {
 
 // LoadVerifiedManifest reads MANIFEST.json and authenticates it before parsing
 // any field. With allowUnsigned, an unsigned legacy bundle is accepted only
-// when an explicit opt-in flag is set; a present but invalid signature still
-// fails.
+// when MANIFEST.sig is genuinely absent; if the signature file is present but
+// the signing key cannot be loaded or the signature is invalid, loading fails.
 func LoadVerifiedManifest(dir, keyFile string, allowUnsigned bool) (*Manifest, []byte, bool, error) {
 	data, err := os.ReadFile(filepath.Join(dir, manifestName))
 	if err != nil {
@@ -131,8 +131,17 @@ func LoadVerifiedManifest(dir, keyFile string, allowUnsigned bool) (*Manifest, [
 		} else {
 			signed = true
 		}
-	} else if !allowUnsigned {
-		return nil, nil, false, keyErr
+	} else {
+		if !allowUnsigned {
+			return nil, nil, false, keyErr
+		}
+		// A bundle carrying MANIFEST.sig must never be silently downgraded to
+		// the unsigned path just because the key could not be loaded.
+		if _, statErr := os.Stat(filepath.Join(dir, signatureName)); statErr == nil {
+			return nil, nil, false, keyErr
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return nil, nil, false, fmt.Errorf("check manifest signature: %w", statErr)
+		}
 	}
 	manifest, err := ParseManifest(data)
 	if err != nil {

@@ -147,11 +147,11 @@ func TestPlategaCreateAndCallback(t *testing.T) {
 	}
 
 	header := http.Header{"X-Merchantid": []string{merchant}, "X-Secret": []string{secret}}
-	cb, err := p.VerifyCallback(header, []byte(`{"id":"tx-1","status":"CONFIRMED"}`))
+	cb, err := p.VerifyCallback(header, []byte(`{"id":"tx-1","status":"CONFIRMED","amount":"1500.00","currency":"RUB"}`))
 	if err != nil {
 		t.Fatalf("VerifyCallback: %v", err)
 	}
-	if !cb.Paid || cb.ProviderPaymentID != "tx-1" {
+	if !cb.Paid || cb.ProviderPaymentID != "tx-1" || cb.Amount != "1500.00" || cb.Currency != "RUB" {
 		t.Fatalf("unexpected callback: %+v", cb)
 	}
 	if _, err := p.VerifyCallback(http.Header{"X-Merchantid": []string{merchant}, "X-Secret": []string{"bad"}}, nil); err == nil {

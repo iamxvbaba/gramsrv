@@ -63,7 +63,7 @@ func TestWATACallback(t *testing.T) {
 		t.Fatalf("keygen: %v", err)
 	}
 	provider := &WATA{publicKey: &key.PublicKey}
-	body := []byte(`{"paymentLinkId":"w-1","transactionStatus":"Paid"}`)
+	body := []byte(`{"paymentLinkId":"w-1","transactionStatus":"Paid","amount":"1500.00","currency":"RUB"}`)
 	digest := sha512.Sum512(body)
 	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA512, digest[:])
 	if err != nil {
@@ -71,7 +71,7 @@ func TestWATACallback(t *testing.T) {
 	}
 	header := http.Header{"X-Signature": []string{base64.StdEncoding.EncodeToString(sig)}}
 	cb, err := provider.VerifyCallback(header, body)
-	if err != nil || !cb.Paid || cb.ProviderPaymentID != "w-1" {
+	if err != nil || !cb.Paid || cb.ProviderPaymentID != "w-1" || cb.Amount != "1500.00" || cb.Currency != "RUB" {
 		t.Fatalf("verify: cb=%+v err=%v", cb, err)
 	}
 }

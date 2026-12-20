@@ -629,8 +629,15 @@ func TestSignedManifestRoundTripAndTamperDetection(t *testing.T) {
 		t.Fatal("tampered manifest passed signature verification")
 	}
 
-	// A missing signature fails closed by default and is accepted only with the
-	// explicit legacy opt-in.
+	// A present signature must still fail when the key path is missing, even
+	// with -allow-unsigned; only a genuinely unsigned legacy bundle may use the
+	// explicit opt-in.
+	if _, _, _, err := LoadVerifiedManifest(dir, wrongKey, true); err == nil {
+		t.Fatal("wrong key accepted with -allow-unsigned while MANIFEST.sig exists")
+	}
+	if _, _, _, err := LoadVerifiedManifest(dir, filepath.Join(t.TempDir(), "missing.key"), true); err == nil {
+		t.Fatal("missing key accepted with -allow-unsigned while MANIFEST.sig exists")
+	}
 	if err := os.Remove(filepath.Join(dir, signatureName)); err != nil {
 		t.Fatal(err)
 	}
@@ -639,6 +646,9 @@ func TestSignedManifestRoundTripAndTamperDetection(t *testing.T) {
 	}
 	if _, _, signed, err := LoadVerifiedManifest(dir, keyFile, true); err != nil || signed {
 		t.Fatalf("allowUnsigned load = signed=%v err=%v, want false/nil", signed, err)
+	}
+	if _, _, signed, err := LoadVerifiedManifest(dir, filepath.Join(t.TempDir(), "missing.key"), true); err != nil || signed {
+		t.Fatalf("allowUnsigned legacy load without key = signed=%v err=%v, want false/nil", signed, err)
 	}
 }
 

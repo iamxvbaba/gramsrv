@@ -26,17 +26,20 @@ credentials are a token that names the intent; the RPC layer never trusts them
 for payment status. A replayed callback is a no-op, and a replayed
 `sendPaymentForm` settles exactly once through the existing form idempotency.
 
-For gateways whose callback is unsigned or merely a trigger (YooKassa, Overpay,
-MulenPay), the service re-reads the authoritative status from the gateway
-(`StatusChecker`) before marking the intent paid, so a forged callback cannot
-credit anyone. That re-read only happens after the callback resolves to a known
-intent, so an attacker cannot make the server call the merchant API for random
-ids; the endpoint is additionally rate-limited.
+For gateways whose callback is unsigned, merely a trigger, or needs an
+authoritative settlement read (CloudPayments, CoinGate, Mollie, MulenPay, Nano,
+OpenNode, Overpay, PayPal, YooKassa), the service re-reads the status/amount
+from the gateway (`StatusChecker`) before marking the intent paid, so a forged
+callback cannot credit anyone. That re-read only happens after the callback
+resolves to a known intent, so an attacker cannot make the server call the
+merchant API for random ids; the endpoint is additionally rate-limited.
 
-The gateway-reported amount, when it carries one, must cover the invoiced
-`charge_amount`/`charge_currency` before the intent is marked paid, which closes
-the crypto underpayment vector; gateways whose callback omits the amount (or
-reports it in a non-invoice currency) rely on the gateway's own invoice amount.
+The settled amount and currency must both be present, comparable to the
+invoiced `charge_currency` after normalization, and cover the invoiced
+`charge_amount` before the intent is marked paid. The check fails closed:
+missing, mismatched, unparsable or non-finite amounts/currencies are rejected,
+so a provider whose callback or `StatusChecker` response omits them cannot
+settle an intent. This closes the crypto underpayment vector.
 
 ## Supported providers
 
@@ -51,7 +54,7 @@ reports it in a non-invoice currency) rely on the gateway's own invoice amount.
 | MulenPay | fiat | RUB | SHA-1 body `sign`; re-read via API |
 | Pal24 | fiat | RUB | body `SignatureValue`: MD5 upper(`"{OutSum}:{InvId}:{token}"`) |
 | WATA | fiat | RUB | `X-Signature`: RSA PKCS#1 v1.5 + SHA-512 over the raw body |
-| CloudPayments | fiat (cards) | RUB | `X-Content-HMAC`/`Content-HMAC`: base64 HMAC-SHA256 |
+| CloudPayments | fiat (cards) | RUB | `X-Content-HMAC`/`Content-HMAC`: base64 HMAC-SHA256; re-read via API |
 | Freekassa | fiat | RUB | MD5(`shop:amount:secret2:order`) |
 | Kassa AI | fiat | RUB | MD5(`shop:amount:secret2:order`) |
 | RioPay | fiat | RUB | `X-Signature`: HMAC-SHA512 hex over the raw body |
@@ -71,7 +74,7 @@ reports it in a non-invoice currency) rely on the gateway's own invoice amount.
 | Lava | fiat | RUB | `Authorization`/`Signature`: HMAC-SHA256 (raw body or canonical JSON) |
 | Cashera | fiat + crypto | RUB | `X-Api-Key` + `X-Secret` constant-time compare |
 | 2328.io | crypto | USD | body `sign`: HMAC-SHA256 hex over `base64(compact JSON with sign removed)` |
-| PayPal | fiat (cards/balance) | USD | `PayPal-Transmission-Sig`: RSA PKCS#1 v1.5 + SHA-256 over `<id>\|<time>\|<webhook id>\|<crc32>` |
+| PayPal | fiat (cards/balance) | USD | `PayPal-Transmission-Sig`: RSA PKCS#1 v1.5 + SHA-256 over `<id>\|<time>\|<webhook id>\|<crc32>`; re-read via API |
 | Mollie | fiat (iDEAL/cards/SEPA) | EUR | unsigned; webhook carries only the payment id, re-read via API |
 | Adyen | fiat + wallets | EUR | `additionalData.hmacSignature`: HMAC-SHA256 base64 over `pspReference:originalReference:merchantAccountCode:merchantReference:value:currency:eventCode:success` |
 | Checkout.com | fiat + wallets | EUR | `Cko-Signature`: HMAC-SHA256 hex over the raw body |
@@ -79,7 +82,7 @@ reports it in a non-invoice currency) rely on the gateway's own invoice amount.
 | Cryptomus | crypto | USD | body `sign`: MD5 over `base64(json-with-sign-removed) + api_key` |
 | CoinGate | crypto | USD | callback `token` (HMAC-SHA256 of the order id); re-read via API |
 | NOWPayments | crypto | USD | `x-nowpayments-sig`: HMAC-SHA512 hex over the keys-sorted body |
-| OpenNode | crypto (BTC/Lightning) | USD | body `hashed_order`: HMAC-SHA256 hex over the charge id |
+| OpenNode | crypto (BTC/Lightning) | USD | body `hashed_order`: HMAC-SHA256 hex over the charge id; re-read via API |
 | Nano | crypto (XNO, direct to the operator account) | USD | unsigned node callback is a trigger only; the paid state is re-read from the operator's node |
 | Alipay | fiat (QR) | CNY | form `sign`: RSA2 (SHA256withRSA) over the sorted params minus `sign`/`sign_type` |
 | WeChat Pay | fiat (QR) | CNY | `Wechatpay-Signature`: RSA-SHA256 over `<timestamp>\n<nonce>\n<body>` + AES-256-GCM resource decrypt |
