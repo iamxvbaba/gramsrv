@@ -35,9 +35,19 @@ func New(extraCIDRs []string) (Policy, error) {
 		if err != nil {
 			return Policy{}, fmt.Errorf("invalid trusted proxy CIDR %q: %w", raw, err)
 		}
-		prefixes = append(prefixes, prefix.Masked())
+		prefixes = append(prefixes, unmapPrefix(prefix.Masked()))
 	}
 	return Policy{prefixes: prefixes}, nil
+}
+
+// unmapPrefix rewrites an IPv4-mapped IPv6 CIDR (::ffff:a.b.c.d/n, n >= 96)
+// as its IPv4 form. Trusts and ClientIP unmap every peer before the check, so
+// a mapped prefix would otherwise never match any address.
+func unmapPrefix(prefix netip.Prefix) netip.Prefix {
+	if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
+		return netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+	}
+	return prefix
 }
 
 func (p Policy) effectivePrefixes() []netip.Prefix {
