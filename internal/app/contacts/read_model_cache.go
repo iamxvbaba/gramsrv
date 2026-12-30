@@ -102,18 +102,28 @@ func (s *Service) InvalidateViewers(ids ...int64) {
 	if s.cache != nil {
 		s.cache.invalidate(ids...)
 	}
-	if s.blocks != nil && len(ids) > 0 {
-		owners := make(map[int64]struct{}, len(ids))
-		for _, id := range ids {
-			if id > 0 {
-				owners[id] = struct{}{}
-			}
-		}
-		s.blocks.InvalidateWhere(func(key blockRelationshipKey) bool {
-			_, ok := owners[key.ownerUserID]
-			return ok
-		})
+}
+
+// InvalidateBlockViewers drops cached block relationships owned by the given
+// users. It is kept separate from InvalidateViewers so ordinary contact edits
+// (which cannot change block rows) do not scan the block relationship cache.
+func (s *Service) InvalidateBlockViewers(ids ...int64) {
+	if s == nil || s.blocks == nil || len(ids) == 0 {
+		return
 	}
+	owners := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if id > 0 {
+			owners[id] = struct{}{}
+		}
+	}
+	if len(owners) == 0 {
+		return
+	}
+	s.blocks.InvalidateWhere(func(key blockRelationshipKey) bool {
+		_, ok := owners[key.ownerUserID]
+		return ok
+	})
 }
 
 func (s *Service) FlushReadModelCache() {

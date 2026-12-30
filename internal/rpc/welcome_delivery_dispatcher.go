@@ -207,6 +207,12 @@ func (r *Router) welcomeDeliveryUpdates(ctx context.Context, deliveries []domain
 		if rich != nil {
 			wire.SetRichMessage(*rich)
 		}
+		if item.Content.Transcribed {
+			wire.SetTranscribed(true)
+		}
+		if len(item.Content.TranscriptionTimestamps) > 0 {
+			wire.SetTranscriptionTimestamps(tgTranscriptionTimestamps(item.Content.TranscriptionTimestamps))
+		}
 		updates = append(updates, &tg.UpdateNewEphemeralMessage{Message: wire})
 	}
 	return &tg.Updates{

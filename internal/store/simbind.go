@@ -15,6 +15,8 @@ const (
 	SIMBindMatchPhoneCodeHash SIMBindChallengeMatch = "phone_code_hash"
 	// SIMBindMatchToken matches the outbound challenge.
 	SIMBindMatchToken SIMBindChallengeMatch = "token"
+	// SIMBindMatchNonce matches the Layer 239 native challenge nonce.
+	SIMBindMatchNonce SIMBindChallengeMatch = "nonce"
 )
 
 // SIMBindChallengeKind partitions the single per-user challenge by flow, so an
@@ -23,20 +25,29 @@ const (
 type SIMBindChallengeKind string
 
 const (
-	SIMBindChallengeKindCode  SIMBindChallengeKind = "code"
-	SIMBindChallengeKindToken SIMBindChallengeKind = "token"
+	SIMBindChallengeKindCode   SIMBindChallengeKind = "code"
+	SIMBindChallengeKindToken  SIMBindChallengeKind = "token"
+	SIMBindChallengeKindNative SIMBindChallengeKind = "native"
 )
 
 // Kind returns the challenge partition the match refers to.
 func (m SIMBindChallengeMatch) Kind() SIMBindChallengeKind {
-	if m == SIMBindMatchToken {
+	switch m {
+	case SIMBindMatchToken:
 		return SIMBindChallengeKindToken
+	case SIMBindMatchNonce:
+		return SIMBindChallengeKindNative
+	default:
+		return SIMBindChallengeKindCode
 	}
-	return SIMBindChallengeKindCode
 }
 
-// KindOfChallenge derives the partition of a challenge from its secret.
+// KindOfChallenge derives the partition of a challenge from its explicit Kind
+// or, for older rows, from its secret shape.
 func KindOfChallenge(challenge domain.SIMBindChallenge) SIMBindChallengeKind {
+	if challenge.Kind != "" {
+		return SIMBindChallengeKind(challenge.Kind)
+	}
 	if challenge.Token != "" {
 		return SIMBindChallengeKindToken
 	}
@@ -88,4 +99,8 @@ type SIMBindStore interface {
 	// (re)assigned when primary is true, so a non-primary confirm cannot steal the
 	// sim_bind_primary projection from the session that performed the primary bind.
 	MarkSIMBindBound(ctx context.Context, userID int64, primary bool, primaryAuthKey string) error
+
+	// UpdateSIMBindStatus updates only the Layer 239 status projection fields
+	// (limited, prompt, next_check, last_seq) without touching the bind flags.
+	UpdateSIMBindStatus(ctx context.Context, userID int64, limited bool, prompt string, nextCheck int, lastSeq int64) error
 }

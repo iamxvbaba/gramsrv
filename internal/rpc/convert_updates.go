@@ -78,6 +78,21 @@ func tgUpdatesDifference(viewerUserID int64, diff domain.UpdateDifference) tg.Up
 			if nudge.Pts > 0 {
 				update.SetPts(nudge.Pts)
 			}
+			if nudge.Channel != nil {
+				dialog := nudge.Channel.Dialog
+				if dialog.TopMessageID > 0 {
+					update.SetLastMsgID(dialog.TopMessageID)
+				}
+				if dialog.TopMessageDate > 0 {
+					update.SetLastMsgDate(dialog.TopMessageDate)
+				}
+				if dialog.ReadInboxMaxID > 0 {
+					update.SetReadInboxMaxID(dialog.ReadInboxMaxID)
+				}
+				if dialog.ReadOutboxMaxID > 0 {
+					update.SetReadOutboxMaxID(dialog.ReadOutboxMaxID)
+				}
+			}
 			out.OtherUpdates = append(out.OtherUpdates, update)
 		}
 		if nudge.Channel != nil && nudge.Channel.Channel.ID != 0 {

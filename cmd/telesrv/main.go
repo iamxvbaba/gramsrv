@@ -30,6 +30,7 @@ import (
 	adminapp "telesrv/internal/admin"
 	"telesrv/internal/adminapi"
 	"telesrv/internal/app/account"
+	agentapp "telesrv/internal/app/agent"
 	aiapp "telesrv/internal/app/ai"
 	"telesrv/internal/app/auth"
 	authdiagnosticsapp "telesrv/internal/app/authdiagnostics"
@@ -1292,6 +1293,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 	widgetQueryStore := redisstore.NewWidgetQueryStore(rdb)
 	feedStore := postgres.NewFeedStore(pool)
 	simBindStore := postgres.NewSIMBindStore(pool)
+	agentSettingsStore := postgres.NewAgentSettingsStore(pool)
 	// Device push tokens are stored only when push is enabled, so a deployment
 	// that never opts in keeps the registerDevice no-op behaviour.
 	var pushTokenStore storepkg.PushTokenStore
@@ -2556,6 +2558,7 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 			}
 			return svc
 		}(),
+		Agent:      agentapp.New(agentapp.Config{Store: agentSettingsStore, Clock: time.Now, Logger: logger.Named("agent")}),
 		PushTokens: pushTokenStore,
 		Limiter:    rateLimiter,
 	}, logger.Named("rpc"), clock.System)

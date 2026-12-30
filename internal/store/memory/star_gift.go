@@ -435,6 +435,10 @@ func (s *StarGiftStore) ListResaleStarGifts(_ context.Context, filter domain.Sta
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if filter.UnlistedOnly {
+		return s.listUnlistedStarGiftsLocked(filter, giftSet, query)
+	}
+
 	type resaleRow struct {
 		unique  domain.UniqueStarGift
 		amount  domain.StarGiftAmount
@@ -541,7 +545,24 @@ func (s *StarGiftStore) ListResaleStarGifts(_ context.Context, filter domain.Sta
 	if hasMore {
 		end = start + filter.Limit
 	}
-	page := domain.StarGiftResalePage{Count: total, Gifts: make([]domain.UniqueStarGift, 0, end-start)}
+	unlistedCount := 0
+	if filter.WithUnlistedCount {
+		for id, unique := range s.uniqueByID {
+			if unique.Burned || unique.OwnerAddress != "" {
+				continue
+			}
+			if amounts, listed := s.listings[id]; listed && len(amounts) > 0 {
+				continue
+			}
+			if len(giftSet) > 0 {
+				if _, ok := giftSet[unique.GiftID]; !ok {
+					continue
+				}
+			}
+			unlistedCount++
+		}
+	}
+	page := domain.StarGiftResalePage{Count: total, UnlistedCount: unlistedCount, Gifts: make([]domain.UniqueStarGift, 0, end-start)}
 	for _, row := range rows[start:end] {
 		gift := row.unique
 		amount := row.amount
@@ -558,6 +579,66 @@ func (s *StarGiftStore) ListResaleStarGifts(_ context.Context, filter domain.Sta
 			prefix = "n"
 		}
 		page.NextOffset = fmt.Sprintf("%s:%d:%d", prefix, last.primary, last.unique.ID)
+	}
+	return page, nil
+}
+
+// listUnlistedStarGiftsLocked lists collectible gifts with no active resale
+// listing for payments.getUnlistedStarGifts. Results are ordered by unique gift
+// id descending and the offset cursor is the last returned unique gift id.
+func (s *StarGiftStore) listUnlistedStarGiftsLocked(filter domain.StarGiftResaleFilter, giftSet map[int64]struct{}, query string) (domain.StarGiftResalePage, error) {
+	var cursor int64
+	if filter.Offset != "" {
+		parsed, err := strconv.ParseInt(filter.Offset, 10, 64)
+		if err != nil || parsed <= 0 {
+			return domain.StarGiftResalePage{}, domain.ErrStarGiftResaleUnavailable
+		}
+		cursor = parsed
+	}
+	matches := make([]domain.UniqueStarGift, 0)
+	for id, unique := range s.uniqueByID {
+		if unique.Burned || unique.OwnerAddress != "" {
+			continue
+		}
+		if amounts, listed := s.listings[id]; listed && len(amounts) > 0 {
+			continue
+		}
+		if len(giftSet) > 0 {
+			if _, ok := giftSet[unique.GiftID]; !ok {
+				continue
+			}
+		}
+		if filter.GiftNum > 0 && unique.Num != filter.GiftNum {
+			continue
+		}
+		if filter.Offerable && unique.OfferMinStars <= 0 {
+			continue
+		}
+		if query != "" && !strings.Contains(strings.ToLower(unique.Title), query) &&
+			!strings.Contains(strings.ToLower(unique.Slug), query) {
+			continue
+		}
+		if len(filter.ModelIDs) > 0 && (unique.Model.Document == nil || !containsInt64(filter.ModelIDs, unique.Model.Document.ID)) {
+			continue
+		}
+		if len(filter.PatternIDs) > 0 && (unique.Pattern.Document == nil || !containsInt64(filter.PatternIDs, unique.Pattern.Document.ID)) {
+			continue
+		}
+		if len(filter.BackdropIDs) > 0 && !containsInt64(filter.BackdropIDs, int64(unique.Backdrop.BackdropID)) {
+			continue
+		}
+		matches = append(matches, unique)
+	}
+	sort.SliceStable(matches, func(i, j int) bool { return matches[i].ID > matches[j].ID })
+	total := len(matches)
+	start := 0
+	for start < total && cursor > 0 && matches[start].ID >= cursor {
+		start++
+	}
+	end := min(start+filter.Limit, total)
+	page := domain.StarGiftResalePage{Count: total, Gifts: append([]domain.UniqueStarGift{}, matches[start:end]...)}
+	if end < total && end > start {
+		page.NextOffset = strconv.FormatInt(matches[end-1].ID, 10)
 	}
 	return page, nil
 }

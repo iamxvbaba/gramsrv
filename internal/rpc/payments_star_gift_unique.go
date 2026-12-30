@@ -495,6 +495,9 @@ func tgUniqueStarGift(unique domain.UniqueStarGift) *tg.StarGiftUnique {
 	if unique.ValueUSD > 0 {
 		out.SetValueUsdAmount(unique.ValueUSD)
 	}
+	if unique.ValueWeekAgoUSD > 0 {
+		out.SetValueWeekAgoUsdAmount(unique.ValueWeekAgoUSD)
+	}
 	if peer := tgPeer(unique.ThemePeer); peer != nil {
 		out.SetThemePeer(peer)
 	}

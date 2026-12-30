@@ -17,10 +17,11 @@ const (
 )
 
 var (
-	ErrBlocklistInvalid  = errors.New("blocklist mutation invalid")
-	ErrBlocklistLimit    = errors.New("blocklist mutation limit exceeded")
-	ErrBlocklistConflict = errors.New("blocklist snapshot changed")
-	ErrBlocklistRequired = errors.New("blocklist aggregate dependencies required")
+	ErrBlocklistInvalid      = errors.New("blocklist mutation invalid")
+	ErrBlocklistUntilInvalid = errors.New("blocklist until_date is not in the future")
+	ErrBlocklistLimit        = errors.New("blocklist mutation limit exceeded")
+	ErrBlocklistConflict     = errors.New("blocklist snapshot changed")
+	ErrBlocklistRequired     = errors.New("blocklist aggregate dependencies required")
 )
 
 type BlocklistMutationKind uint8
@@ -37,7 +38,9 @@ type BlocklistMutation struct {
 	PeerIDs     []int64
 	ExpectedIDs []int64
 	Date        int
-	Stories     []domain.Story
+	// UntilDate is the optional Layer 239 temporary-block expiry (0 = permanent).
+	UntilDate int
+	Stories   []domain.Story
 }
 
 // The aggregate freezes these facts before building any delivery effects.
@@ -76,6 +79,10 @@ func BlocklistIDs(ids []int64) []int64 {
 }
 func (m BlocklistMutation) Prepare() (BlocklistMutation, error) {
 	if m.OwnerUserID <= 0 || m.Date <= 0 || m.Kind < BlocklistBlock || m.Kind > BlocklistReplace {
+		return BlocklistMutation{}, ErrBlocklistInvalid
+	}
+	if m.UntilDate < 0 || (m.UntilDate != 0 && m.Kind != BlocklistBlock) ||
+		(m.UntilDate != 0 && m.UntilDate <= m.Date) {
 		return BlocklistMutation{}, ErrBlocklistInvalid
 	}
 	if len(m.PeerIDs) > MaxBlocklistPeers || len(m.ExpectedIDs) > MaxBlocklistPeers || len(m.Stories) > domain.MaxStoryListLimit {

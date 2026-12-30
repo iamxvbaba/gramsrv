@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"go.uber.org/zap/zaptest"
 
 	appchannels "telesrv/internal/app/channels"
+	appcontacts "telesrv/internal/app/contacts"
 	appstories "telesrv/internal/app/stories"
 	appusers "telesrv/internal/app/users"
 	"telesrv/internal/domain"
@@ -27,6 +29,43 @@ type countingStoriesService struct {
 	hiddenSnapshotCalls  int
 	pinnedAvailCalls     int
 	pinnedStoriesCalls   int
+}
+
+type countingBlockBatchContacts struct {
+	*appcontacts.Service
+	mu         sync.Mutex
+	single     int
+	batch      int
+	batchSizes []int
+}
+
+func (c *countingBlockBatchContacts) BlockedUntil(ctx context.Context, userID, peerID int64) (bool, int, error) {
+	c.mu.Lock()
+	c.single++
+	c.mu.Unlock()
+	return c.Service.BlockedUntil(ctx, userID, peerID)
+}
+
+func (c *countingBlockBatchContacts) BlockedUntilBatch(ctx context.Context, queries []store.ContactBlockKey) (map[store.ContactBlockKey]store.ContactBlockState, error) {
+	c.mu.Lock()
+	c.batch++
+	c.batchSizes = append(c.batchSizes, len(queries))
+	c.mu.Unlock()
+	return c.Service.BlockedUntilBatch(ctx, queries)
+}
+
+func (c *countingBlockBatchContacts) reset() {
+	c.mu.Lock()
+	c.single = 0
+	c.batch = 0
+	c.batchSizes = nil
+	c.mu.Unlock()
+}
+
+func (c *countingBlockBatchContacts) counts() (single, batch int, batchSizes []int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.single, c.batch, append([]int(nil), c.batchSizes...)
 }
 
 type blockingProjectionStoriesService struct {
@@ -1677,5 +1716,301 @@ func assertRecentStoryMaxID(t *testing.T, recent tg.RecentStory, want int) {
 	got, ok := recent.GetMaxID()
 	if !ok || got != want {
 		t.Fatalf("recent story max_id = %d/%v, want %d", got, ok, want)
+	}
+}
+
+// Story projection and pinned-story caches must not retain a temporarily
+// blocked viewer's hidden/empty result past until_date: the block expires
+// passively, so no contact_blocklist invalidation event is emitted.
+func TestStoryCachesDoNotOutliveTemporaryContactBlock(t *testing.T) {
+	ctx := context.Background()
+	clk := &mutableRPCClock{now: time.Unix(1700001000, 0)}
+	clockFn := func() time.Time { return clk.now }
+	userStore := memory.NewUserStore()
+	author, err := userStore.Create(ctx, domain.User{AccessHash: 93701, Phone: "15550093701", FirstName: "Author"})
+	if err != nil {
+		t.Fatalf("create author: %v", err)
+	}
+	viewer, err := userStore.Create(ctx, domain.User{AccessHash: 93702, Phone: "15550093702", FirstName: "Viewer"})
+	if err != nil {
+		t.Fatalf("create viewer: %v", err)
+	}
+	contactStore := memory.NewContactStore()
+	storyStore := memory.NewStoryStore()
+	updateStore := memory.NewUpdateEventStore()
+	contactStore.SetClock(clockFn)
+	storyStore.SetClock(clockFn)
+	rpcTestBlocklistStores(contactStore, userStore, storyStore, updateStore)
+	contactsSvc := &countingBlockBatchContacts{
+		Service: appcontacts.NewService(contactStore, userStore).Configure(appcontacts.WithClock(clockFn)),
+	}
+	ownerPeer := domain.Peer{Type: domain.PeerTypeUser, ID: author.ID}
+	if _, err := contactsSvc.MutateBlocklist(ctx, store.BlocklistMutation{
+		Kind: store.BlocklistBlock, OwnerUserID: author.ID, PeerIDs: []int64{viewer.ID},
+		Date: int(clk.now.Unix()), UntilDate: int(clk.now.Add(time.Minute).Unix()),
+	}, store.BlocklistDeliveryEffects); err != nil {
+		t.Fatalf("temporary block: %v", err)
+	}
+	if _, err := storyStore.UpsertStory(ctx, domain.UpsertStoryRequest{Story: domain.Story{
+		Owner: ownerPeer, ID: 71, Date: 1700000900, ExpireDate: 1700020000, Public: true, Pinned: true,
+	}}); err != nil {
+		t.Fatalf("upsert pinned story: %v", err)
+	}
+	stories := &countingStoriesService{StoriesService: appstories.NewService(storyStore)}
+	r := New(Config{}, Deps{
+		Contacts: contactsSvc,
+		Users:    appusers.NewService(userStore),
+		Stories:  stories,
+	}, zaptest.NewLogger(t), clk)
+	peers := []domain.Peer{
+		ownerPeer,
+		{Type: domain.PeerTypeUser, ID: 9001},
+		{Type: domain.PeerTypeUser, ID: 9002},
+		{Type: domain.PeerTypeChannel, ID: 9003},
+	}
+
+	// While the temporary block is active the story is hidden and pinned
+	// availability is false. All user peers are checked in one batch call.
+	contactsSvc.reset()
+	if recent, _ := r.storyProjectionMaps(ctx, viewer.ID, peers); len(recent) != 0 {
+		t.Fatalf("projection while blocked = %+v, want empty", recent)
+	}
+	if single, batch, sizes := contactsSvc.counts(); single != 0 || batch != 2 || len(sizes) != 2 || sizes[0] != 3 || sizes[1] != 2 {
+		t.Fatalf("block lookups while blocked = single %d batch %d sizes %v, want 0/2/[3 2]", single, batch, sizes)
+	}
+	if r.storyPinnedAvailable(ctx, viewer.ID, ownerPeer) {
+		t.Fatal("pinned availability while blocked = true, want false")
+	}
+	if list, err := r.cachedPinnedStories(ctx, viewer.ID, ownerPeer, 0, 10); err != nil || len(list.Stories) != 0 {
+		t.Fatalf("pinned stories while blocked = %d err=%v, want empty", len(list.Stories), err)
+	}
+
+	// Advancing past until_date expires the block passively; without any
+	// invalidation event the caches must return the now-visible story.
+	clk.now = clk.now.Add(2 * time.Minute)
+	contactsSvc.reset()
+	recent, _ := r.storyProjectionMaps(ctx, viewer.ID, peers)
+	if story, ok := recent[ownerPeer]; !ok || story.MaxID != 71 {
+		t.Fatalf("projection after expiry = %+v, want max_id 71", recent)
+	}
+	if single, batch, sizes := contactsSvc.counts(); single != 0 || batch != 2 || len(sizes) != 2 || sizes[0] != 3 || sizes[1] != 1 {
+		t.Fatalf("block lookups after expiry = single %d batch %d sizes %v, want 0/2/[3 1]", single, batch, sizes)
+	}
+	if !r.storyPinnedAvailable(ctx, viewer.ID, ownerPeer) {
+		t.Fatal("pinned availability after expiry = false, want true")
+	}
+	list, err := r.cachedPinnedStories(ctx, viewer.ID, ownerPeer, 0, 10)
+	if err != nil || len(list.Stories) != 1 || list.Stories[0].ID != 71 {
+		t.Fatalf("pinned stories after expiry = %+v err=%v, want story 71", list.Stories, err)
+	}
+	if stories.projectionCalls != 2 || stories.pinnedAvailCalls != 2 || stories.pinnedStoriesCalls != 2 {
+		t.Fatalf("loads projection/pinnedAvail/pinnedStories = %d/%d/%d, want 2/2/2 (blocked result must not be cached)",
+			stories.projectionCalls, stories.pinnedAvailCalls, stories.pinnedStoriesCalls)
+	}
+}
+
+func TestStoryProjectionSingleflightKeySeparatesCacheability(t *testing.T) {
+	viewerID := int64(94101)
+	peers := []domain.Peer{{Type: domain.PeerTypeUser, ID: 94102}}
+	cacheable := storyProjectionSingleflightKey(viewerID, peers, func(storyProjectionCacheKey) bool { return true })
+	uncacheable := storyProjectionSingleflightKey(viewerID, peers, func(storyProjectionCacheKey) bool { return false })
+	if cacheable == uncacheable {
+		t.Fatalf("singleflight key ignores cacheability: %q", cacheable)
+	}
+}
+
+type storyCacheRaceHook struct {
+	StoriesService
+	onProjection func()
+	onHasPinned  func()
+	onGetPinned  func()
+}
+
+func (s *storyCacheRaceHook) GetPeerStoryProjections(ctx context.Context, viewerUserID int64, peers []domain.Peer, now int) ([]domain.PeerStoryProjection, error) {
+	if s.onProjection != nil {
+		s.onProjection()
+	}
+	return s.StoriesService.GetPeerStoryProjections(ctx, viewerUserID, peers, now)
+}
+
+func (s *storyCacheRaceHook) HasPinnedStories(ctx context.Context, viewerUserID int64, peer domain.Peer, now int) (bool, error) {
+	if s.onHasPinned != nil {
+		s.onHasPinned()
+	}
+	return s.StoriesService.HasPinnedStories(ctx, viewerUserID, peer, now)
+}
+
+func (s *storyCacheRaceHook) GetPinnedStories(ctx context.Context, viewerUserID int64, peer domain.Peer, offsetID, limit, now int) (domain.StoryList, error) {
+	if s.onGetPinned != nil {
+		s.onGetPinned()
+	}
+	return s.StoriesService.GetPinnedStories(ctx, viewerUserID, peer, offsetID, limit, now)
+}
+
+type storyCacheRaceFixture struct {
+	router      *Router
+	hook        *storyCacheRaceHook
+	clk         *mutableRPCClock
+	authorCtx   context.Context
+	viewerID    int64
+	ownerPeer   domain.Peer
+	viewerInput *tg.InputPeerUser
+	once        sync.Once
+	blockErr    error
+}
+
+func newStoryCacheRaceFixture(t *testing.T) *storyCacheRaceFixture {
+	t.Helper()
+	ctx := context.Background()
+	clk := &mutableRPCClock{now: time.Unix(1700001000, 0)}
+	clockFn := func() time.Time { return clk.now }
+	userStore := memory.NewUserStore()
+	author, err := userStore.Create(ctx, domain.User{AccessHash: 93801, Phone: "15550093801", FirstName: "Author"})
+	if err != nil {
+		t.Fatalf("create author: %v", err)
+	}
+	viewer, err := userStore.Create(ctx, domain.User{AccessHash: 93802, Phone: "15550093802", FirstName: "Viewer"})
+	if err != nil {
+		t.Fatalf("create viewer: %v", err)
+	}
+	contactStore := memory.NewContactStore()
+	storyStore := memory.NewStoryStore()
+	updateStore := memory.NewUpdateEventStore()
+	contactStore.SetClock(clockFn)
+	storyStore.SetClock(clockFn)
+	rpcTestBlocklistStores(contactStore, userStore, storyStore, updateStore)
+	contactsSvc := appcontacts.NewService(contactStore, userStore).Configure(appcontacts.WithClock(clockFn))
+	ownerPeer := domain.Peer{Type: domain.PeerTypeUser, ID: author.ID}
+	if _, err := storyStore.UpsertStory(ctx, domain.UpsertStoryRequest{Story: domain.Story{
+		Owner: ownerPeer, ID: 81, Date: 1700000900, ExpireDate: 1700020000, Public: true, Pinned: true,
+	}}); err != nil {
+		t.Fatalf("upsert pinned story: %v", err)
+	}
+	hook := &storyCacheRaceHook{StoriesService: appstories.NewService(storyStore)}
+	router := New(Config{}, Deps{
+		Contacts: contactsSvc,
+		Users:    appusers.NewService(userStore),
+		Stories:  hook,
+	}, zaptest.NewLogger(t), clk)
+	return &storyCacheRaceFixture{
+		router: router, hook: hook, clk: clk,
+		authorCtx: WithUserID(ctx, author.ID), viewerID: viewer.ID, ownerPeer: ownerPeer,
+		viewerInput: &tg.InputPeerUser{UserID: viewer.ID, AccessHash: viewer.AccessHash},
+	}
+}
+
+func (f *storyCacheRaceFixture) triggerTempBlock() {
+	f.once.Do(func() {
+		req := &tg.ContactsBlockRequest{ID: f.viewerInput}
+		req.SetUntilDate(int(f.clk.now.Add(time.Minute).Unix()))
+		_, f.blockErr = f.router.onContactsBlock(f.authorCtx, req)
+	})
+}
+
+func (f *storyCacheRaceFixture) checkBlockCreated(t *testing.T) {
+	t.Helper()
+	if f.blockErr != nil {
+		t.Fatalf("mid-load temporary block: %v", f.blockErr)
+	}
+}
+
+// A temporary block created while a story cache lookup is in flight must not
+// be written back: the post-load revalidation rejects caching, so expiry
+// restores visibility without waiting for the cache TTL.
+func TestStoryCachesDoNotCacheMidLoadTemporaryBlock(t *testing.T) {
+	ctx := context.Background()
+	t.Run("projection", func(t *testing.T) {
+		f := newStoryCacheRaceFixture(t)
+		f.hook.onProjection = f.triggerTempBlock
+		peers := []domain.Peer{f.ownerPeer}
+		if recent, _ := f.router.storyProjectionMaps(ctx, f.viewerID, peers); len(recent) != 0 {
+			t.Fatalf("projection while blocked = %+v, want empty", recent)
+		}
+		f.checkBlockCreated(t)
+		f.clk.now = f.clk.now.Add(2 * time.Minute)
+		recent, _ := f.router.storyProjectionMaps(ctx, f.viewerID, peers)
+		if story, ok := recent[f.ownerPeer]; !ok || story.MaxID != 81 {
+			t.Fatalf("projection after expiry = %+v, want max_id 81 (mid-load block was cached)", recent)
+		}
+	})
+	t.Run("pinned-available", func(t *testing.T) {
+		f := newStoryCacheRaceFixture(t)
+		f.hook.onHasPinned = f.triggerTempBlock
+		if f.router.storyPinnedAvailable(ctx, f.viewerID, f.ownerPeer) {
+			t.Fatal("pinned availability while blocked = true, want false")
+		}
+		f.checkBlockCreated(t)
+		f.clk.now = f.clk.now.Add(2 * time.Minute)
+		if !f.router.storyPinnedAvailable(ctx, f.viewerID, f.ownerPeer) {
+			t.Fatal("pinned availability after expiry = false; mid-load block was cached")
+		}
+	})
+	t.Run("pinned-stories", func(t *testing.T) {
+		f := newStoryCacheRaceFixture(t)
+		f.hook.onGetPinned = f.triggerTempBlock
+		if list, err := f.router.cachedPinnedStories(ctx, f.viewerID, f.ownerPeer, 0, 10); err != nil || len(list.Stories) != 0 {
+			t.Fatalf("pinned stories while blocked = %d err=%v, want empty", len(list.Stories), err)
+		}
+		f.checkBlockCreated(t)
+		f.clk.now = f.clk.now.Add(2 * time.Minute)
+		list, err := f.router.cachedPinnedStories(ctx, f.viewerID, f.ownerPeer, 0, 10)
+		if err != nil || len(list.Stories) != 1 || list.Stories[0].ID != 81 {
+			t.Fatalf("pinned stories after expiry = %+v err=%v, want story 81 (mid-load block was cached)", list.Stories, err)
+		}
+	})
+}
+
+type failingBlockContacts struct {
+	*appcontacts.Service
+	err error
+}
+
+func (f *failingBlockContacts) BlockedUntil(context.Context, int64, int64) (bool, int, error) {
+	return false, 0, f.err
+}
+
+func (f *failingBlockContacts) BlockedUntilBatch(context.Context, []store.ContactBlockKey) (map[store.ContactBlockKey]store.ContactBlockState, error) {
+	return nil, f.err
+}
+
+type contactsWithoutBlockReader struct {
+	ContactsService
+}
+
+func TestTemporaryBlockCapabilityMissingFailsClosedForCaching(t *testing.T) {
+	ctx := context.Background()
+	r := New(Config{}, Deps{Contacts: &contactsWithoutBlockReader{}}, zaptest.NewLogger(t), fixedClock{now: time.Unix(1700001000, 0)})
+	peer := domain.Peer{Type: domain.PeerTypeUser, ID: 94201}
+	viewerID := int64(94202)
+	if !r.storyViewerTemporarilyBlocked(ctx, viewerID, peer) {
+		t.Fatal("contacts without block-state capability treated as unblocked for caching")
+	}
+	if blocked := r.storyTemporarilyBlockedPeers(ctx, viewerID, []domain.Peer{peer}); len(blocked) != 1 {
+		t.Fatalf("contacts without batch block-state capability treated as unblocked: %+v", blocked)
+	}
+	r.storePeerSettingsProjectionIfStable(ctx, viewerID, peer, domain.PeerSettings{BlockContact: true}, 0)
+	if _, cached := r.peerSettingsProjectionCache.Lookup(viewerID, peer); cached {
+		t.Fatal("peer settings cached despite missing temporary-block capability")
+	}
+}
+
+func TestTemporaryBlockLookupErrorsFailClosedForCaching(t *testing.T) {
+	ctx := context.Background()
+	contacts := &failingBlockContacts{
+		Service: appcontacts.NewService(memory.NewContactStore()),
+		err:     errors.New("contacts block lookup failed"),
+	}
+	r := New(Config{}, Deps{Contacts: contacts}, zaptest.NewLogger(t), fixedClock{now: time.Unix(1700001000, 0)})
+	peer := domain.Peer{Type: domain.PeerTypeUser, ID: 94201}
+	viewerID := int64(94202)
+	if !r.storyViewerTemporarilyBlocked(ctx, viewerID, peer) {
+		t.Fatal("single block lookup error treated as unblocked for caching")
+	}
+	if blocked := r.storyTemporarilyBlockedPeers(ctx, viewerID, []domain.Peer{peer}); len(blocked) != 1 {
+		t.Fatalf("batched block lookup error treated as unblocked: %+v", blocked)
+	}
+	r.storePeerSettingsProjectionIfStable(ctx, viewerID, peer, domain.PeerSettings{BlockContact: true}, 0)
+	if _, cached := r.peerSettingsProjectionCache.Lookup(viewerID, peer); cached {
+		t.Fatal("peer settings cached despite block lookup error")
 	}
 }

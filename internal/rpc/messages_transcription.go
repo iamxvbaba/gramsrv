@@ -35,11 +35,37 @@ func (r *Router) onMessagesTranscribeAudio(
 	if err != nil {
 		return nil, tgerr400("TRANSCRIPTION_FAILED")
 	}
-	return &tg.MessagesTranscribedAudio{
+	out := &tg.MessagesTranscribedAudio{
 		Pending:         res.Pending,
 		TranscriptionID: res.TranscriptionID,
 		Text:            res.Text,
-	}, nil
+	}
+	if len(res.Timestamps) > 0 {
+		out.SetTimestamps(tgTranscriptionTimestamps(res.Timestamps))
+	}
+	return out, nil
+}
+
+func domainTranscriptionTimestampsFromTG(in []tg.TranscriptionTimestamp) ([]domain.TranscriptionTimestamp, bool) {
+	if len(in) > domain.MaxTranscriptionTimestamps {
+		return nil, false
+	}
+	out := make([]domain.TranscriptionTimestamp, 0, len(in))
+	for _, item := range in {
+		if item.Offset < 0 || item.TimeMs < 0 {
+			return nil, false
+		}
+		out = append(out, domain.TranscriptionTimestamp{Offset: item.Offset, TimeMs: item.TimeMs})
+	}
+	return out, true
+}
+
+func tgTranscriptionTimestamps(in []domain.TranscriptionTimestamp) []tg.TranscriptionTimestamp {
+	out := make([]tg.TranscriptionTimestamp, 0, len(in))
+	for _, item := range in {
+		out = append(out, tg.TranscriptionTimestamp{Offset: item.Offset, TimeMs: item.TimeMs})
+	}
+	return out
 }
 
 // voiceMessageDocument loads the voice document at (peer, msgID) from the viewer's perspective,
@@ -104,32 +130,41 @@ func (r *Router) PushTranscribedAudioUpdate(ctx context.Context,
 	msgID int,
 	transcriptionID int64,
 	text string,
+	timestamps []domain.TranscriptionTimestamp,
 ) {
 	if userID == 0 || peer.ID == 0 || msgID <= 0 {
 		return
 	}
+	update := &tg.UpdateTranscribedAudio{
+		Peer:            tgPeer(peer),
+		MsgID:           msgID,
+		TranscriptionID: transcriptionID,
+		Text:            text,
+	}
+	if len(timestamps) > 0 {
+		update.SetTimestamps(tgTranscriptionTimestamps(timestamps))
+	}
 	r.pushUserUpdates(ctx, userID, &tg.Updates{
-		Updates: []tg.UpdateClass{&tg.UpdateTranscribedAudio{
-			Peer:            tgPeer(peer),
-			MsgID:           msgID,
-			TranscriptionID: transcriptionID,
-			Text:            text,
-		}},
-		Date: int(r.clock.Now().Unix()),
+		Updates: []tg.UpdateClass{update},
+		Date:    int(r.clock.Now().Unix()),
 	})
 }
 
 // PushTranscribedAudioFileUpdate pushes the completed upload transcription to the
 // requester's online sessions (messages.transcribeAudioFile completion).
-func (r *Router) PushTranscribedAudioFileUpdate(ctx context.Context, userID int64, transcriptionID int64, text string) {
+func (r *Router) PushTranscribedAudioFileUpdate(ctx context.Context, userID int64, transcriptionID int64, text string, timestamps []domain.TranscriptionTimestamp) {
 	if userID == 0 || transcriptionID == 0 {
 		return
 	}
+	update := &tg.UpdateTranscribedAudioFile{
+		TranscriptionID: transcriptionID,
+		Text:            text,
+	}
+	if len(timestamps) > 0 {
+		update.SetTimestamps(tgTranscriptionTimestamps(timestamps))
+	}
 	r.pushUserUpdates(ctx, userID, &tg.Updates{
-		Updates: []tg.UpdateClass{&tg.UpdateTranscribedAudioFile{
-			TranscriptionID: transcriptionID,
-			Text:            text,
-		}},
-		Date: int(r.clock.Now().Unix()),
+		Updates: []tg.UpdateClass{update},
+		Date:    int(r.clock.Now().Unix()),
 	})
 }

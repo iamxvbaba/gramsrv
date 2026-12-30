@@ -702,6 +702,7 @@ func cloneInlineResults(in domain.BotInlineResults) domain.BotInlineResults {
 
 func cloneInlineResult(in domain.BotInlineResult) domain.BotInlineResult {
 	in.Entities = append([]domain.MessageEntity(nil), in.Entities...)
+	in.TranscriptionTimestamps = append([]domain.TranscriptionTimestamp(nil), in.TranscriptionTimestamps...)
 	if in.Thumb != nil {
 		thumb := cloneInlineWebDocument(*in.Thumb)
 		in.Thumb = &thumb

@@ -57,7 +57,12 @@ func (s *Service) GetStakingInfo(ctx context.Context, userID int64) (ton.Staking
 	if err != nil {
 		return ton.StakingInfo{}, err
 	}
-	return s.staking.StakingInfo(ctx, link.Address)
+	info, err := s.staking.StakingInfo(ctx, link.Address)
+	if err != nil {
+		return ton.StakingInfo{}, err
+	}
+	info.FillProfitEstimates()
+	return info, nil
 }
 
 // Stake builds the prepared deposit transaction for the caller's wallet. It

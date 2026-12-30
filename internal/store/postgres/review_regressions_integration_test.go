@@ -148,7 +148,7 @@ func TestMessageTranscriptionRateFeedbackPostgres(t *testing.T) {
 	}); err != nil || !created {
 		t.Fatalf("create transcription pending created=%v err=%v", created, err)
 	}
-	if err := store.MarkTranscriptionDone(ctx, docID, "hello"); err != nil {
+	if err := store.MarkTranscriptionDone(ctx, docID, "hello", nil); err != nil {
 		t.Fatalf("mark transcription done: %v", err)
 	}
 	if found, err := store.RateTranscription(ctx, docID+77, true); err != nil || !found {

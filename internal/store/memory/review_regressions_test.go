@@ -405,7 +405,7 @@ func TestMemoryTranscriptionStoreFeedbackRoundTrip(t *testing.T) {
 	if err != nil || !created || row.Status != domain.TranscriptionStatusPending {
 		t.Fatalf("create transcription = %+v created=%v err=%v", row, created, err)
 	}
-	if err := store.MarkTranscriptionDone(ctx, 55, "hello"); err != nil {
+	if err := store.MarkTranscriptionDone(ctx, 55, "hello", nil); err != nil {
 		t.Fatalf("mark done: %v", err)
 	}
 	if found, err := store.RateTranscription(ctx, 77, true); err != nil || !found {

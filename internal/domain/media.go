@@ -278,6 +278,8 @@ type DocumentAttribute struct {
 	SupportsStreaming bool    `json:"supports_streaming,omitempty"`
 	NoSound           bool    `json:"no_sound,omitempty"`
 	VideoCodec        string  `json:"video_codec,omitempty"`
+	// DisplayMetadata is the Layer 239 videoMessageDisplayMetadata timeline.
+	DisplayMetadata *VideoMessageDisplayMetadata `json:"display_metadata,omitempty"`
 
 	// audio
 	AudioDuration int    `json:"audio_duration,omitempty"`
@@ -289,6 +291,50 @@ type DocumentAttribute struct {
 	// filename
 	FileName string `json:"file_name,omitempty"`
 }
+
+// VideoMessageDisplayMetadata is the Layer 239 video-message display timeline:
+// a bounded list of track events applied by the client during playback.
+type VideoMessageDisplayMetadata struct {
+	Events []VideoMessageTrackEvent `json:"events,omitempty"`
+}
+
+// VideoMessageTrackEvent is one videoMessageTrackEvent entry.
+type VideoMessageTrackEvent struct {
+	Instant bool                   `json:"instant,omitempty"`
+	Pts     int64                  `json:"pts,omitempty"`
+	Data    VideoTrackEventDetails `json:"data"`
+}
+
+// VideoTrackEventDetails is the union body of videoMessageTrackEventData.
+type VideoTrackEventDetails struct {
+	Kind         string           `json:"kind"`
+	Primary      VideoMappedTrack `json:"primary,omitempty"`
+	Secondary    VideoMappedTrack `json:"secondary,omitempty"`
+	HasSecondary bool             `json:"has_secondary,omitempty"`
+	Swapped      bool             `json:"swapped,omitempty"`
+	Pip          bool             `json:"pip,omitempty"`
+	Shape        string           `json:"shape,omitempty"`
+	Left         bool             `json:"left,omitempty"`
+	Bottom       bool             `json:"bottom,omitempty"`
+	X            int              `json:"x,omitempty"`
+	Y            int              `json:"y,omitempty"`
+}
+
+// VideoRect is the display rectangle of a mapped video track.
+type VideoRect struct {
+	X int `json:"x"`
+	Y int `json:"y"`
+	W int `json:"w"`
+	H int `json:"h"`
+}
+
+// VideoMappedTrack is a display rectangle for one video track.
+type VideoMappedTrack struct {
+	Rect VideoRect `json:"rect"`
+}
+
+// MaxVideoDisplayMetadataEvents bounds one video display timeline.
+const MaxVideoDisplayMetadataEvents = 512
 
 // Document is a stored Telegram document (sticker, gif, file, video, audio, custom emoji, ...).
 type Document struct {
@@ -467,6 +513,44 @@ func ClonePhotoPtr(photo *Photo) *Photo {
 		clone.Sizes[i].BackgroundColors = append([]int(nil), photo.Sizes[i].BackgroundColors...)
 	}
 	return &clone
+}
+
+// CloneDocument returns a deep copy of a document, including its attribute
+// pointers and nested thumbnail slices. nil stays nil.
+func CloneDocument(in *Document) *Document {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	out.FileReference = append([]byte(nil), in.FileReference...)
+	if len(in.Attributes) > 0 {
+		attrs := make([]DocumentAttribute, len(in.Attributes))
+		copy(attrs, in.Attributes)
+		for i := range attrs {
+			attrs[i].Waveform = append([]byte(nil), in.Attributes[i].Waveform...)
+			if in.Attributes[i].MaskCoords != nil {
+				coords := *in.Attributes[i].MaskCoords
+				attrs[i].MaskCoords = &coords
+			}
+			if in.Attributes[i].DisplayMetadata != nil {
+				metadata := *in.Attributes[i].DisplayMetadata
+				metadata.Events = append([]VideoMessageTrackEvent(nil), in.Attributes[i].DisplayMetadata.Events...)
+				attrs[i].DisplayMetadata = &metadata
+			}
+		}
+		out.Attributes = attrs
+	}
+	if len(in.Thumbs) > 0 {
+		thumbs := make([]PhotoSize, len(in.Thumbs))
+		copy(thumbs, in.Thumbs)
+		for i := range thumbs {
+			thumbs[i].Bytes = append([]byte(nil), in.Thumbs[i].Bytes...)
+			thumbs[i].Sizes = append([]int(nil), in.Thumbs[i].Sizes...)
+			thumbs[i].BackgroundColors = append([]int(nil), in.Thumbs[i].BackgroundColors...)
+		}
+		out.Thumbs = thumbs
+	}
+	return &out
 }
 
 // MessageMediaKind enumerates the media payloads a message can carry.
@@ -938,6 +1022,11 @@ type MessageMedia struct {
 	// InvertMedia maps message.invert_media: the media (typically a link preview) renders above the text.
 	// Stored in the media snapshot rather than the message row to avoid a new message-table column; projected to tg.Message.invert_media on read.
 	InvertMedia bool `json:"invert_media,omitempty"`
+	// Transcribed / TranscriptionTimestamps carry the Layer 239 message flags
+	// supplied on messages.sendMedia. Like InvertMedia they live in the media
+	// snapshot so both private and channel media persistence keep them.
+	Transcribed             bool                     `json:"transcribed,omitempty"`
+	TranscriptionTimestamps []TranscriptionTimestamp `json:"transcription_timestamps,omitempty"`
 }
 
 // IsMusic reports whether the message media is a music document rather than a

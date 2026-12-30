@@ -131,6 +131,33 @@ func (f *fakeUsernameRegistry) Collectible(_ context.Context, username string) (
 	return asset, nil
 }
 
+func (f *fakeUsernameRegistry) Transfer(_ context.Context, req domain.TransferCollectibleUsernameRequest) (domain.CollectibleUsername, bool, error) {
+	if f.err != nil {
+		return domain.CollectibleUsername{}, false, f.err
+	}
+	name := strings.ToLower(domain.NormalizeUsername(req.Username))
+	asset, ok := f.collectibles[name]
+	if !ok {
+		return domain.CollectibleUsername{}, false, domain.ErrCollectibleUsernameNotFound
+	}
+	if !asset.Owned() || asset.Owner == req.To {
+		return asset, false, nil
+	}
+	from := asset.Owner
+	asset.Owner = req.To
+	if f.byPeer != nil {
+		for i, row := range f.byPeer[from] {
+			if row.CollectibleID == asset.ID {
+				f.byPeer[from] = append(f.byPeer[from][:i], f.byPeer[from][i+1:]...)
+				break
+			}
+		}
+		f.byPeer[req.To] = append(f.byPeer[req.To], domain.Username{Username: asset.Username, Active: true, CollectibleID: asset.ID})
+	}
+	f.collectibles[name] = asset
+	return asset, true, nil
+}
+
 var _ UsernameRegistryService = (*fakeUsernameRegistry)(nil)
 
 func TestTgUsernamesFromRegistryFollowsStoredOrder(t *testing.T) {

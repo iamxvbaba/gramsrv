@@ -118,6 +118,16 @@ func (c ContactReadModelCaches) FlushReadModelCache() {
 	}
 }
 
+// InvalidateBlockViewers fans out block-relationship invalidation to caches
+// that keep a dedicated block cache (the contacts service).
+func (c ContactReadModelCaches) InvalidateBlockViewers(ids ...int64) {
+	for _, cache := range c {
+		if blockCache, ok := cache.(interface{ InvalidateBlockViewers(...int64) }); ok {
+			blockCache.InvalidateBlockViewers(ids...)
+		}
+	}
+}
+
 type PrivacyReadModelCache interface {
 	InvalidateOwners(...int64)
 	FlushReadModelCache()
@@ -524,6 +534,11 @@ func (l *ReadModelChangeListener) handlePayload(payload string) {
 	case "contact_account", "contact_blocklist":
 		if evt.OwnerUserID != 0 && l.caches.Contacts != nil {
 			l.caches.Contacts.InvalidateViewers(evt.OwnerUserID)
+			if evt.Model == "contact_blocklist" {
+				if blockCache, ok := l.caches.Contacts.(interface{ InvalidateBlockViewers(...int64) }); ok {
+					blockCache.InvalidateBlockViewers(evt.OwnerUserID)
+				}
+			}
 		}
 		if evt.OwnerUserID != 0 && l.caches.Stories != nil {
 			l.caches.Stories.InvalidateStoryReadModelPeer(domain.Peer{Type: domain.PeerTypeUser, ID: evt.OwnerUserID})

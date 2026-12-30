@@ -41,6 +41,21 @@ func (r *Router) registerAccountSimBind(d *tlprofile.Dispatcher) {
 	})
 }
 
+// registerAccountSimBindNative maps the Layer 239 native SIM-status methods. It
+// is called from registerLayer239; the same SIM-bind service and fail-closed
+// SIM_BIND_UNAVAILABLE behavior apply.
+func (r *Router) registerAccountSimBindNative(d *tlprofile.Dispatcher) {
+	registerRPC[*tg.AccountRequestSimBindNativeRequest](d, tlprofile.SemanticMethodAccountRequestSimBindNative, func(ctx context.Context, req *tg.AccountRequestSimBindNativeRequest) (any, error) {
+		return r.onAccountRequestSimBindNative(ctx, req)
+	})
+	registerRPC[*tg.AccountConfirmSimBindNativeRequest](d, tlprofile.SemanticMethodAccountConfirmSimBindNative, func(ctx context.Context, req *tg.AccountConfirmSimBindNativeRequest) (any, error) {
+		return r.onAccountConfirmSimBindNative(ctx, req)
+	})
+	registerRPC[*tg.AccountReportSimStatusRequest](d, tlprofile.SemanticMethodAccountReportSimStatus, func(ctx context.Context, req *tg.AccountReportSimStatusRequest) (any, error) {
+		return r.onAccountReportSimStatus(ctx, req)
+	})
+}
+
 // simBindUnavailableErr is the scoped error an unconfigured deployment (no
 // SIM-bind service) returns for the whole family.
 func simBindUnavailableErr() error {
@@ -121,8 +136,16 @@ func (r *Router) onAccountConfirmSimBind(ctx context.Context, req *tg.AccountCon
 	if err := r.checkSIMBindRateLimit(ctx, simBindConfirmRatePrefix, 20, time.Hour); err != nil {
 		return nil, err
 	}
+	var status *domain.SIMBindStatus
+	if input, ok := req.GetStatus(); ok {
+		converted, convErr := domainSIMBindStatusFromInput(input)
+		if convErr != nil {
+			return nil, convErr
+		}
+		status = &converted
+	}
 	authKeyID, _ := AuthKeyIDFrom(ctx)
-	state, err := service.Confirm(ctx, userID, req.PhoneCodeHash, req.PhoneCode, authKeyID)
+	state, err := service.ConfirmWithStatus(ctx, userID, req.PhoneCodeHash, req.PhoneCode, status, authKeyID)
 	if err != nil {
 		return nil, r.simBindRPCError(ctx, userID, err)
 	}
@@ -235,6 +258,152 @@ func (r *Router) onAccountReportSimBindDiagnostics(ctx context.Context, req *tg.
 	return r.simBindUpdates(state), nil
 }
 
+func (r *Router) onAccountRequestSimBindNative(ctx context.Context, _ *tg.AccountRequestSimBindNativeRequest) (*tg.AccountSimBindNonce, error) {
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return nil, internalErr()
+	}
+	service, err := r.simBindService()
+	if err != nil {
+		return nil, err
+	}
+	if err := r.checkSIMBindRateLimit(ctx, simBindRequestRatePrefix, 5, time.Hour); err != nil {
+		return nil, err
+	}
+	challenge, err := service.RequestNative(ctx, userID)
+	if err != nil {
+		return nil, r.simBindRPCError(ctx, userID, err)
+	}
+	return &tg.AccountSimBindNonce{Nonce: challenge.Token, Expires: challenge.Expires}, nil
+}
+
+func (r *Router) onAccountConfirmSimBindNative(ctx context.Context, req *tg.AccountConfirmSimBindNativeRequest) (tg.UpdatesClass, error) {
+	if req == nil || req.Nonce == "" {
+		return nil, inputRequestInvalidErr()
+	}
+	status, err := domainSIMBindStatusFromInput(req.Status)
+	if err != nil {
+		return nil, err
+	}
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return nil, internalErr()
+	}
+	service, err := r.simBindService()
+	if err != nil {
+		return nil, err
+	}
+	if err := r.checkSIMBindRateLimit(ctx, simBindConfirmRatePrefix, 20, time.Hour); err != nil {
+		return nil, err
+	}
+	authKeyID, _ := AuthKeyIDFrom(ctx)
+	state, err := service.ConfirmNative(ctx, userID, req.Nonce, status, authKeyID)
+	if err != nil {
+		return nil, r.simBindRPCError(ctx, userID, err)
+	}
+	return r.simBindUpdates(state), nil
+}
+
+func (r *Router) onAccountReportSimStatus(ctx context.Context, req *tg.AccountReportSimStatusRequest) (tg.UpdatesClass, error) {
+	if req == nil {
+		return nil, inputRequestInvalidErr()
+	}
+	status, err := domainSIMBindStatusFromInput(req.Status)
+	if err != nil {
+		return nil, err
+	}
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil {
+		return nil, internalErr()
+	}
+	service, err := r.simBindService()
+	if err != nil {
+		return nil, err
+	}
+	if err := r.checkSIMBindRateLimit(ctx, simBindReportRatePrefix, 60, time.Hour); err != nil {
+		return nil, err
+	}
+	state, err := service.ReportStatus(ctx, userID, status)
+	if err != nil {
+		return nil, r.simBindRPCError(ctx, userID, err)
+	}
+	return r.simBindUpdates(state), nil
+}
+
+// domainSIMBindStatusFromInput converts and bounds inputSimStatus (Layer 239).
+func domainSIMBindStatusFromInput(input tg.InputSimStatus) (domain.SIMBindStatus, error) {
+	status := domain.SIMBindStatus{
+		Fresh:              input.Fresh,
+		Ambiguous:          input.Ambiguous,
+		PermissionPrompted: input.PermissionPrompted,
+		Trigger:            input.Trigger,
+		Seq:                input.Seq,
+		CheckDate:          input.CheckDate,
+		Slots:              len(input.Slots),
+	}
+	if input.CheckDate < 0 || input.Seq < 0 || len(input.Trigger) > 128 || len(input.Slots) > domain.MaxSIMBindStatusSlots {
+		return domain.SIMBindStatus{}, inputRequestInvalidErr()
+	}
+	switch value := input.Status.(type) {
+	case *tg.SimMatchStatusMatched:
+		status.Match = domain.SIMBindMatchMatched
+	case *tg.SimMatchStatusNoNumberOnSim:
+		status.Match = domain.SIMBindMatchNoNumberOnSim
+	case *tg.SimMatchStatusNoPermission:
+		status.Match = domain.SIMBindMatchNoPermission
+	case *tg.SimMatchStatusNumberMismatch:
+		status.Match = domain.SIMBindMatchNumberMismatch
+	case *tg.SimMatchStatusSimMissing:
+		status.Match = domain.SIMBindMatchSimMissing
+	case *tg.SimMatchStatusUnsupported:
+		status.Match = domain.SIMBindMatchUnsupported
+	default:
+		_ = value
+		return domain.SIMBindStatus{}, inputRequestInvalidErr()
+	}
+	if id, ok := input.GetMatchedSubscriptionID(); ok {
+		if id < 0 {
+			return domain.SIMBindStatus{}, inputRequestInvalidErr()
+		}
+		status.MatchedSubscriptionID = id
+	}
+	if count, ok := input.GetActiveSubscriptionCount(); ok {
+		if count < 0 || count > 64 {
+			return domain.SIMBindStatus{}, inputRequestInvalidErr()
+		}
+		status.ActiveSubscription = count
+	}
+	for _, slot := range input.Slots {
+		if slot.SlotIndex < 0 || slot.SlotIndex > 64 {
+			return domain.SIMBindStatus{}, inputRequestInvalidErr()
+		}
+		if state, ok := slot.GetSimState(); ok && (state < 0 || state > 64) {
+			return domain.SIMBindStatus{}, inputRequestInvalidErr()
+		}
+		if subscription, ok := slot.GetSubscriptionID(); ok && subscription < 0 {
+			return domain.SIMBindStatus{}, inputRequestInvalidErr()
+		}
+		if mcc, ok := slot.GetHomeMccMnc(); ok && len(mcc) > 32 {
+			return domain.SIMBindStatus{}, inputRequestInvalidErr()
+		}
+		if carrier, ok := slot.GetCarrier(); ok && len(carrier) > 64 {
+			return domain.SIMBindStatus{}, inputRequestInvalidErr()
+		}
+	}
+	if env, ok := input.GetEnv(); ok {
+		if mcc, ok := env.GetNetworkMccMnc(); ok && len(mcc) > 32 {
+			return domain.SIMBindStatus{}, inputRequestInvalidErr()
+		}
+	}
+	if value, ok := input.GetIosAuthStatus(); ok && len(value) > 128 {
+		return domain.SIMBindStatus{}, inputRequestInvalidErr()
+	}
+	if value, ok := input.GetIosHint(); ok && len(value) > 256 {
+		return domain.SIMBindStatus{}, inputRequestInvalidErr()
+	}
+	return status, nil
+}
+
 func (r *Router) simBindUpdates(state domain.SIMBindState) *tg.Updates {
 	return &tg.Updates{
 		Updates: []tg.UpdateClass{&tg.UpdateSimBindState{State: simBindStateToTL(state)}},
@@ -249,8 +418,25 @@ func simBindStateToTL(state domain.SIMBindState) tg.AccountSimBindState {
 	out.SetWeak(state.Weak)
 	out.SetRequired(state.Required)
 	out.SetRestricted(state.Restricted)
+	if state.Limited {
+		out.SetLimited(true)
+	}
 	if state.UntilDate != 0 {
 		out.SetUntilDate(state.UntilDate)
+	}
+	if state.NextCheck != 0 {
+		out.SetNextCheck(state.NextCheck)
+	}
+	if state.LastSeq != 0 {
+		out.SetLastSeq(state.LastSeq)
+	}
+	switch state.Prompt {
+	case domain.SIMBindPromptBind:
+		out.SetPrompt(&tg.SimBindPromptBind{})
+	case domain.SIMBindPromptPermission:
+		out.SetPrompt(&tg.SimBindPromptPermission{})
+	case domain.SIMBindPromptWarning:
+		out.SetPrompt(&tg.SimBindPromptWarning{})
 	}
 	return out
 }

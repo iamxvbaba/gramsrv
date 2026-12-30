@@ -2426,3 +2426,60 @@ func channelMessagesFromClass(in tg.MessagesMessagesClass) []tg.MessageClass {
 	}
 	return nil
 }
+
+// A document inline result that advertises transcribed/timestamps must keep
+// that metadata on the message media when the user selects and sends it.
+func TestInlineBotDocumentCarriesTranscriptionOnSend(t *testing.T) {
+	ctx := context.Background()
+	f := newInlineBotRPCTestFixture(t)
+	ownerCtx := WithUserID(ctx, f.owner.ID)
+	botCtx := WithUserID(ctx, f.bot.ID)
+	queryID, _ := f.router.inlines.registerWithCacheKey(
+		f.router.clock.Now(), f.bot.ID, f.owner.ID,
+		domain.Peer{Type: domain.PeerTypeUser, ID: f.peer.ID},
+		inlineCacheKey{query: "transcribed-document"},
+	)
+	docResult, ok := inlineDocumentResult("transcribed-doc", f.document, "transcribed caption").(*tg.InputBotInlineResultDocument)
+	if !ok {
+		t.Fatal("inlineDocumentResult did not return InputBotInlineResultDocument")
+	}
+	docResult.Transcribed = true
+	docResult.SetTranscriptionTimestamps([]tg.TranscriptionTimestamp{{Offset: 0, TimeMs: 100}, {Offset: 5, TimeMs: 250}})
+	if ok, err := f.router.onMessagesSetInlineBotResults(botCtx, &tg.MessagesSetInlineBotResultsRequest{
+		QueryID: queryID,
+		Results: []tg.InputBotInlineResultClass{docResult},
+	}); err != nil || !ok {
+		t.Fatalf("set inline results = %v,%v, want true,nil", ok, err)
+	}
+	updatesClass, err := f.router.onMessagesSendInlineBotResult(ownerCtx, &tg.MessagesSendInlineBotResultRequest{
+		Peer:     inputPeerUser(f.peer),
+		RandomID: 991902,
+		QueryID:  queryID,
+		ID:       "transcribed-doc",
+	})
+	if err != nil {
+		t.Fatalf("send inline document result: %v", err)
+	}
+	sent := messageFromUpdates(t, updatesClass)
+	if !sent.GetTranscribed() {
+		t.Fatal("sent message missing transcribed flag")
+	}
+	timestamps, has := sent.GetTranscriptionTimestamps()
+	if !has || len(timestamps) != 2 || timestamps[0].Offset != 0 || timestamps[0].TimeMs != 100 ||
+		timestamps[1].Offset != 5 || timestamps[1].TimeMs != 250 {
+		t.Fatalf("sent message transcription_timestamps = %#v,%v", timestamps, has)
+	}
+	history, err := f.router.deps.Messages.GetHistory(ownerCtx, f.owner.ID, domain.MessageFilter{
+		HasPeer: true,
+		Peer:    domain.Peer{Type: domain.PeerTypeUser, ID: f.peer.ID},
+		Limit:   1,
+	})
+	if err != nil || len(history.Messages) != 1 {
+		t.Fatalf("owner history len = %d err=%v, want 1,nil", len(history.Messages), err)
+	}
+	media := history.Messages[0].Media
+	if media == nil || !media.Transcribed || len(media.TranscriptionTimestamps) != 2 ||
+		media.TranscriptionTimestamps[0].Offset != 0 || media.TranscriptionTimestamps[1].TimeMs != 250 {
+		t.Fatalf("stored inline document media = %#v, want transcription metadata", media)
+	}
+}

@@ -570,7 +570,7 @@ func (r *Router) onMessagesGetPeerSettings(ctx context.Context, input tg.InputPe
 		if err != nil {
 			return nil, err
 		}
-		r.peerSettingsProjectionCache.StoreIfEpoch(userID, peer, settings, loadEpoch)
+		r.storePeerSettingsProjectionIfStable(ctx, userID, peer, settings, loadEpoch)
 	}
 	users := r.peerSettingsUsers(ctx, userID, input)
 	// messages.getPeerSettings is requested while a chat is opened and official
@@ -583,6 +583,26 @@ func (r *Router) onMessagesGetPeerSettings(ctx context.Context, input tg.InputPe
 		Settings: tgPeerSettings(settings),
 		Users:    users,
 	}, nil
+}
+
+// storePeerSettingsProjectionIfStable caches peer settings only when the block
+// state cannot change passively. A temporary contact block expires without a
+// write, so keeping it in the long-lived projection cache would pin the stale
+// setting past until_date.
+func (r *Router) storePeerSettingsProjectionIfStable(ctx context.Context, viewerUserID int64, peer domain.Peer, settings domain.PeerSettings, loadEpoch uint64) {
+	if peer.Type == domain.PeerTypeUser && r.deps.Contacts != nil {
+		reader, ok := r.deps.Contacts.(ContactBlockStateReader)
+		if !ok {
+			// Fail closed: without temporary-block capability the cached peer
+			// settings could outlive a block expiry.
+			return
+		}
+		blocked, until, err := reader.BlockedUntil(ctx, viewerUserID, peer.ID)
+		if err != nil || (blocked && until != 0) {
+			return
+		}
+	}
+	r.peerSettingsProjectionCache.StoreIfEpoch(viewerUserID, peer, settings, loadEpoch)
 }
 
 func (r *Router) buildPeerSettingsProjection(ctx context.Context, userID int64, peer domain.Peer) (domain.PeerSettings, error) {

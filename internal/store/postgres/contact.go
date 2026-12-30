@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/store"
 	"telesrv/internal/store/postgres/sqlcgen"
 )
 
@@ -1146,20 +1147,91 @@ func scanContactProjectionRows(row contactScanner) (int64, domain.Contact, error
 }
 
 func (s *ContactStore) IsBlocked(ctx context.Context, userID, blockedUserID int64) (bool, error) {
+	blocked, _, err := s.BlockedUntil(ctx, userID, blockedUserID)
+	return blocked, err
+}
+
+// BlockedUntil reports whether userID currently blocks blockedUserID and, for
+// temporary blocks, the until_date expiry (0 for permanent blocks).
+func (s *ContactStore) BlockedUntil(ctx context.Context, userID, blockedUserID int64) (bool, int, error) {
 	if userID == 0 || blockedUserID == 0 {
-		return false, nil
+		return false, 0, nil
 	}
-	var blocked bool
-	if err := s.db.QueryRow(ctx, `
-SELECT EXISTS (
-  SELECT 1
-  FROM contact_blocks
-  WHERE owner_user_id = $1
-    AND blocked_user_id = $2
-)`, userID, blockedUserID).Scan(&blocked); err != nil {
-		return false, fmt.Errorf("check contact block: %w", err)
+	var until int
+	err := s.db.QueryRow(ctx, `
+SELECT until_date
+FROM contact_blocks
+WHERE owner_user_id = $1
+  AND blocked_user_id = $2
+  AND (until_date = 0 OR until_date > EXTRACT(EPOCH FROM now())::int)`, userID, blockedUserID).Scan(&until)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, 0, nil
 	}
-	return blocked, nil
+	if err != nil {
+		return false, 0, fmt.Errorf("check contact block: %w", err)
+	}
+	return true, until, nil
+}
+
+// BlockedUntilBatch resolves many block relationships using one query per
+// bounded chunk instead of one round trip per pair.
+func (s *ContactStore) BlockedUntilBatch(ctx context.Context, queries []store.ContactBlockKey) (map[store.ContactBlockKey]store.ContactBlockState, error) {
+	out := make(map[store.ContactBlockKey]store.ContactBlockState, len(queries))
+	if len(queries) == 0 {
+		return out, nil
+	}
+	unique := make([]store.ContactBlockKey, 0, len(queries))
+	seen := make(map[store.ContactBlockKey]struct{}, len(queries))
+	for _, query := range queries {
+		out[query] = store.ContactBlockState{}
+		if query.OwnerUserID <= 0 || query.BlockedUserID <= 0 {
+			continue
+		}
+		if _, duplicate := seen[query]; duplicate {
+			continue
+		}
+		seen[query] = struct{}{}
+		unique = append(unique, query)
+	}
+	const batchSize = 1000
+	for start := 0; start < len(unique); start += batchSize {
+		end := start + batchSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		chunk := unique[start:end]
+		owners := make([]int64, len(chunk))
+		blocked := make([]int64, len(chunk))
+		for i, query := range chunk {
+			owners[i] = query.OwnerUserID
+			blocked[i] = query.BlockedUserID
+		}
+		rows, err := s.db.Query(ctx, `
+SELECT b.owner_user_id, b.blocked_user_id, b.until_date, EXTRACT(EPOCH FROM now())::int
+FROM contact_blocks b
+JOIN unnest($1::bigint[], $2::bigint[]) AS q(owner_user_id, blocked_user_id)
+  ON b.owner_user_id = q.owner_user_id
+ AND b.blocked_user_id = q.blocked_user_id
+WHERE b.until_date = 0 OR b.until_date > EXTRACT(EPOCH FROM now())::int`, owners, blocked)
+		if err != nil {
+			return nil, fmt.Errorf("check contact blocks batch: %w", err)
+		}
+		for rows.Next() {
+			var query store.ContactBlockKey
+			var until, checkedAt int
+			if err := rows.Scan(&query.OwnerUserID, &query.BlockedUserID, &until, &checkedAt); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("scan contact block batch: %w", err)
+			}
+			out[query] = store.ContactBlockState{Blocked: true, Until: until, CheckedAt: checkedAt}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan contact block batch: %w", err)
+		}
+		rows.Close()
+	}
+	return out, nil
 }
 
 func (s *ContactStore) ListBlocked(ctx context.Context, userID int64, offset, limit int) (domain.BlockedContactList, error) {
@@ -1176,13 +1248,15 @@ func (s *ContactStore) ListBlocked(ctx context.Context, userID int64, offset, li
 	if err := s.db.QueryRow(ctx, `
 SELECT COUNT(*)::int
 FROM contact_blocks
-WHERE owner_user_id = $1`, userID).Scan(&count); err != nil {
+WHERE owner_user_id = $1
+  AND (until_date = 0 OR until_date > EXTRACT(EPOCH FROM now())::int)`, userID).Scan(&count); err != nil {
 		return domain.BlockedContactList{}, fmt.Errorf("count blocked contacts: %w", err)
 	}
 	rows, err := s.db.Query(ctx, `
 SELECT
   b.blocked_user_id,
   b.date,
+  b.until_date,
   u.access_hash,
   u.phone,
   u.first_name,
@@ -1195,6 +1269,7 @@ SELECT
 FROM contact_blocks b
 JOIN users u ON u.id = b.blocked_user_id
 WHERE b.owner_user_id = $1
+  AND (b.until_date = 0 OR b.until_date > EXTRACT(EPOCH FROM now())::int)
 ORDER BY b.date DESC, b.blocked_user_id DESC
 OFFSET $2
 LIMIT $3`, userID, offset, limit)
@@ -1209,6 +1284,7 @@ LIMIT $3`, userID, offset, limit)
 		if err := rows.Scan(
 			&item.User.ID,
 			&item.Date,
+			&item.UntilDate,
 			&item.User.AccessHash,
 			&item.User.Phone,
 			&item.User.FirstName,

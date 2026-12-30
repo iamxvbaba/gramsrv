@@ -11,9 +11,23 @@ import (
 	"telesrv/internal/domain"
 )
 
+const maxTranslationReferenceLength = 256
+
+func validateTranslationReference(ref string, present bool) error {
+	if present && len(ref) > maxTranslationReferenceLength {
+		return inputRequestInvalidErr()
+	}
+	return nil
+}
+
 func (r *Router) onMessagesTranslateText(ctx context.Context, req *tg.MessagesTranslateTextRequest) (*tg.MessagesTranslateResult, error) {
 	if req == nil {
 		return nil, inputTextEmptyErr()
+	}
+	if ref, ok := req.GetRef(); ok {
+		if err := validateTranslationReference(ref, true); err != nil {
+			return nil, err
+		}
 	}
 	userID, _, err := r.currentUserID(ctx)
 	if err != nil {

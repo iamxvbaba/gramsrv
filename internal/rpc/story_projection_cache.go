@@ -14,6 +14,7 @@ import (
 
 	"telesrv/internal/domain"
 	"telesrv/internal/readmodelcache"
+	"telesrv/internal/store"
 )
 
 const (
@@ -74,11 +75,22 @@ func (c *storyProjectionCache) getMany(
 	peers []domain.Peer,
 	loadMissing func(context.Context, []domain.Peer) (map[domain.Peer]tg.RecentStory, map[domain.Peer]bool),
 ) (map[domain.Peer]tg.RecentStory, map[domain.Peer]bool) {
+	return c.getManyWithCachePolicy(ctx, viewerUserID, peers, nil, nil, loadMissing)
+}
+
+func (c *storyProjectionCache) getManyWithCachePolicy(
+	ctx context.Context,
+	viewerUserID int64,
+	peers []domain.Peer,
+	cacheable func(storyProjectionCacheKey) bool,
+	revalidate func([]storyProjectionCacheKey) map[storyProjectionCacheKey]bool,
+	loadMissing func(context.Context, []domain.Peer) (map[domain.Peer]tg.RecentStory, map[domain.Peer]bool),
+) (map[domain.Peer]tg.RecentStory, map[domain.Peer]bool) {
 	if c == nil {
 		return loadMissing(ctx, peers)
 	}
-	v, _, _ := c.sf.Do(storyProjectionSingleflightKey(viewerUserID, peers), func() (any, error) {
-		recent, hidden := c.getManyUncached(ctx, viewerUserID, peers, loadMissing)
+	v, _, _ := c.sf.Do(storyProjectionSingleflightKey(viewerUserID, peers, cacheable), func() (any, error) {
+		recent, hidden := c.getManyUncached(ctx, viewerUserID, peers, cacheable, revalidate, loadMissing)
 		return storyProjectionMaps{recent: recent, hidden: hidden}, nil
 	})
 	res := v.(storyProjectionMaps)
@@ -89,6 +101,8 @@ func (c *storyProjectionCache) getManyUncached(
 	ctx context.Context,
 	viewerUserID int64,
 	peers []domain.Peer,
+	cacheable func(storyProjectionCacheKey) bool,
+	revalidate func([]storyProjectionCacheKey) map[storyProjectionCacheKey]bool,
 	loadMissing func(context.Context, []domain.Peer) (map[domain.Peer]tg.RecentStory, map[domain.Peer]bool),
 ) (map[domain.Peer]tg.RecentStory, map[domain.Peer]bool) {
 	keys := make([]storyProjectionCacheKey, 0, len(peers))
@@ -96,7 +110,12 @@ func (c *storyProjectionCache) getManyUncached(
 		keys = append(keys, storyProjectionCacheKey{viewerUserID: viewerUserID, peer: peer})
 	}
 	values, _ := c.cache.GetOrLoadBatch(ctx, keys,
-		func(storyProjectionCacheKey) (int64, bool) { return 0, true }, // pure TTL, no version gate
+		func(key storyProjectionCacheKey) (int64, bool) {
+			if cacheable != nil && !cacheable(key) {
+				return 0, false
+			}
+			return 0, true // pure TTL, no version gate
+		},
 		func(ctx context.Context, missing []storyProjectionCacheKey) (map[storyProjectionCacheKey]storyProjectionValue, error) {
 			missPeers := make([]domain.Peer, len(missing))
 			for i, k := range missing {
@@ -116,7 +135,7 @@ func (c *storyProjectionCache) getManyUncached(
 				out[k] = v
 			}
 			return out, nil
-		})
+		}, revalidate)
 	recentOut := make(map[domain.Peer]tg.RecentStory, len(values))
 	hiddenOut := make(map[domain.Peer]bool, len(values))
 	for k, v := range values {
@@ -156,9 +175,116 @@ func (c *storyProjectionCache) Flush() {
 	c.cache.Flush()
 }
 
+// storyViewerTemporarilyBlocked reports whether peer currently has a temporary
+// block against viewer, which makes the peer's stories/pinned list invisible
+// until until_date without a row write (so the contact_blocklist trigger cannot
+// invalidate viewer-scoped caches on expiry). Story cache entries for such a
+// pair must bypass caching.
+func (r *Router) storyViewerTemporarilyBlocked(ctx context.Context, viewerUserID int64, peer domain.Peer) bool {
+	if peer.Type != domain.PeerTypeUser || viewerUserID == 0 || peer.ID == 0 || viewerUserID == peer.ID || r.deps.Contacts == nil {
+		return false
+	}
+	reader, ok := r.deps.Contacts.(ContactBlockStateReader)
+	if !ok {
+		// Fail closed for caching: a Contacts implementation without the
+		// temporary-block capability must not silently bypass expiry checks.
+		return true
+	}
+	blocked, until, err := reader.BlockedUntil(ctx, peer.ID, viewerUserID)
+	// Fail closed for caching: a lookup error must bypass the cache rather than
+	// letting a possibly blocked result be stored.
+	return err != nil || (blocked && until != 0)
+}
+
+// storyTemporarilyBlockedPeers batch-resolves which user peers currently have a
+// temporary block against viewer. One query for all peers keeps story
+// projection from turning into an N+1 block lookup.
+func (r *Router) storyTemporarilyBlockedPeers(ctx context.Context, viewerUserID int64, peers []domain.Peer) map[domain.Peer]struct{} {
+	out := make(map[domain.Peer]struct{})
+	if viewerUserID == 0 || len(peers) == 0 || r.deps.Contacts == nil {
+		return out
+	}
+	queries := make([]store.ContactBlockKey, 0, len(peers))
+	seen := make(map[store.ContactBlockKey]struct{}, len(peers))
+	for _, peer := range peers {
+		if peer.Type != domain.PeerTypeUser || peer.ID == 0 || peer.ID == viewerUserID {
+			continue
+		}
+		query := store.ContactBlockKey{OwnerUserID: peer.ID, BlockedUserID: viewerUserID}
+		if _, duplicate := seen[query]; duplicate {
+			continue
+		}
+		seen[query] = struct{}{}
+		queries = append(queries, query)
+	}
+	if len(queries) == 0 {
+		return out
+	}
+	reader, ok := r.deps.Contacts.(ContactBlockStateReader)
+	if !ok {
+		// Fail closed: treat every queried peer as uncacheable when the live
+		// Contacts dependency cannot answer temporary-block expiry.
+		for _, query := range queries {
+			out[domain.Peer{Type: domain.PeerTypeUser, ID: query.OwnerUserID}] = struct{}{}
+		}
+		return out
+	}
+	if states, err := reader.BlockedUntilBatch(ctx, queries); err == nil {
+		for _, query := range queries {
+			state := states[query]
+			if state.Blocked && state.Until != 0 {
+				out[domain.Peer{Type: domain.PeerTypeUser, ID: query.OwnerUserID}] = struct{}{}
+			}
+		}
+		return out
+	}
+	for _, query := range queries {
+		peer := domain.Peer{Type: domain.PeerTypeUser, ID: query.OwnerUserID}
+		if r.storyViewerTemporarilyBlocked(ctx, viewerUserID, peer) {
+			out[peer] = struct{}{}
+		}
+	}
+	return out
+}
+
 func (r *Router) storyProjectionMaps(ctx context.Context, viewerUserID int64, peers []domain.Peer) (map[domain.Peer]tg.RecentStory, map[domain.Peer]bool) {
 	if r.deps.Stories == nil || viewerUserID == 0 || len(peers) == 0 {
 		return nil, nil
+	}
+	temporarilyBlocked := r.storyTemporarilyBlockedPeers(ctx, viewerUserID, peers)
+	storyCacheable := func(key storyProjectionCacheKey) bool {
+		_, blocked := temporarilyBlocked[key.peer]
+		return !blocked
+	}
+	// Re-check block state after the backend load before write-back, so a
+	// temporary block created while the load is in flight cannot be cached.
+	storyRevalidate := func(keys []storyProjectionCacheKey) map[storyProjectionCacheKey]bool {
+		allowed := make(map[storyProjectionCacheKey]bool, len(keys))
+		keyPeers := make([]domain.Peer, 0, len(keys))
+		seen := make(map[domain.Peer]struct{}, len(keys))
+		for _, key := range keys {
+			if !storyCacheable(key) {
+				allowed[key] = false
+				continue
+			}
+			if _, duplicate := seen[key.peer]; duplicate {
+				continue
+			}
+			seen[key.peer] = struct{}{}
+			keyPeers = append(keyPeers, key.peer)
+		}
+		if len(keyPeers) == 0 {
+			return allowed
+		}
+		blockedNow := r.storyTemporarilyBlockedPeers(ctx, viewerUserID, keyPeers)
+		for _, key := range keys {
+			if _, checked := allowed[key]; checked {
+				continue
+			}
+			_, blocked := blockedNow[key.peer]
+			allowed[key] = !blocked
+		}
+		return allowed
 	}
 	provider, sparse := r.deps.Stories.(storySparseProjectionProvider)
 	if sparse && r.storySparseProjectionCache != nil {
@@ -191,7 +317,7 @@ func (r *Router) storyProjectionMaps(ctx context.Context, viewerUserID int64, pe
 				recent, _ := r.storyProjectionFreshMaps(ctx, viewerUserID, activePeers)
 				return recent, hidden
 			}
-			recent, _ := r.storyProjectionCache.getMany(ctx, viewerUserID, activePeers, func(ctx context.Context, missPeers []domain.Peer) (map[domain.Peer]tg.RecentStory, map[domain.Peer]bool) {
+			recent, _ := r.storyProjectionCache.getManyWithCachePolicy(ctx, viewerUserID, activePeers, storyCacheable, storyRevalidate, func(ctx context.Context, missPeers []domain.Peer) (map[domain.Peer]tg.RecentStory, map[domain.Peer]bool) {
 				return r.storyProjectionFreshMaps(ctx, viewerUserID, missPeers)
 			})
 			return recent, hidden
@@ -203,12 +329,12 @@ func (r *Router) storyProjectionMaps(ctx context.Context, viewerUserID int64, pe
 	if r.storyProjectionCache == nil {
 		return r.storyProjectionFreshMaps(ctx, viewerUserID, peers)
 	}
-	return r.storyProjectionCache.getMany(ctx, viewerUserID, peers, func(ctx context.Context, missPeers []domain.Peer) (map[domain.Peer]tg.RecentStory, map[domain.Peer]bool) {
+	return r.storyProjectionCache.getManyWithCachePolicy(ctx, viewerUserID, peers, storyCacheable, storyRevalidate, func(ctx context.Context, missPeers []domain.Peer) (map[domain.Peer]tg.RecentStory, map[domain.Peer]bool) {
 		return r.storyProjectionFreshMaps(ctx, viewerUserID, missPeers)
 	})
 }
 
-func storyProjectionSingleflightKey(viewerUserID int64, peers []domain.Peer) string {
+func storyProjectionSingleflightKey(viewerUserID int64, peers []domain.Peer, cacheable func(storyProjectionCacheKey) bool) string {
 	uniq := make(map[domain.Peer]struct{}, len(peers))
 	keys := make([]domain.Peer, 0, len(peers))
 	for _, peer := range peers {
@@ -234,6 +360,13 @@ func storyProjectionSingleflightKey(viewerUserID int64, peers []domain.Peer) str
 		b.WriteString(string(peer.Type))
 		b.WriteByte(':')
 		b.WriteString(strconv.FormatInt(peer.ID, 10))
+		if cacheable != nil {
+			if cacheable(storyProjectionCacheKey{viewerUserID: viewerUserID, peer: peer}) {
+				b.WriteString(":c")
+			} else {
+				b.WriteString(":u")
+			}
+		}
 	}
 	return b.String()
 }

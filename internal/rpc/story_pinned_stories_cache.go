@@ -58,6 +58,13 @@ func (c *storyPinnedStoriesCache) getOrLoad(ctx context.Context, key storyPinned
 	return c.cache.GetOrLoad(ctx, key, load)
 }
 
+func (c *storyPinnedStoriesCache) getOrLoadIf(ctx context.Context, key storyPinnedStoriesCacheKey, cacheable func() bool, load func() (domain.StoryList, error)) (domain.StoryList, error) {
+	if c == nil || key.viewerUserID == 0 || key.peer.ID == 0 {
+		return load()
+	}
+	return c.cache.GetOrLoadIf(ctx, key, cacheable, load)
+}
+
 func (c *storyPinnedStoriesCache) Delete(viewerUserID int64, peer domain.Peer) {
 	if c == nil || viewerUserID == 0 || peer.ID == 0 {
 		return

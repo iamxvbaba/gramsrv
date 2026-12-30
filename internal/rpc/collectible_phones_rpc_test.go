@@ -51,6 +51,14 @@ func TestFragmentCollectiblePhoneInfoHonorsProjectedVisibility(t *testing.T) {
 		info.CryptoCurrency != "TON" || info.CryptoAmount != 3753000000000 {
 		t.Fatalf("info=%+v", info)
 	}
+	if info.Chats == nil || info.Users == nil || len(info.Users) != 1 {
+		t.Fatalf("phone collectible vectors = chats:%d users:%d, want mandatory empty chats and owner user", len(info.Chats), len(info.Users))
+	}
+	if assigned, ok := info.GetAssignedTo(); !ok {
+		t.Fatal("phone collectible assigned_to missing")
+	} else if peer, ok := assigned.(*tg.PeerUser); !ok || peer.UserID != a.OwnerUserID {
+		t.Fatalf("phone collectible assigned_to = %#v, want user %d", assigned, a.OwnerUserID)
+	}
 	r = New(Config{}, Deps{Users: collectiblePhoneRPCUsers{}, CollectiblePhones: collectiblePhoneRPCStore{asset: a}}, zaptest.NewLogger(t), clock.System)
 	if _, err := r.onFragmentGetCollectibleInfo(ctx, &tg.FragmentGetCollectibleInfoRequest{Collectible: &tg.InputCollectiblePhone{Phone: a.Phone}}); !tgerr.Is(err, "COLLECTIBLE_NOT_FOUND") {
 		t.Fatalf("hidden err=%v", err)

@@ -10,6 +10,10 @@ import (
 	"telesrv/internal/store"
 )
 
+func blockActiveAt(item domain.BlockedContact, now int) bool {
+	return item.UntilDate == 0 || item.UntilDate > now
+}
+
 // Tests must wire the same concrete stores used by their reads and updates.
 // No private fallback stores are created by the blocklist aggregate.
 func (s *ContactStore) AttachBlocklistStores(stories *StoryStore, privacy *PrivacyStore, users *UserStore, channels *ChannelStore) {
@@ -26,9 +30,12 @@ func (s *ContactStore) ReadBlocklistIDs(_ context.Context, owner int64) ([]int64
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	now := int(s.clockNow().Unix())
 	ids := make([]int64, 0, len(s.blocks[owner]))
-	for id := range s.blocks[owner] {
-		ids = append(ids, id)
+	for id, item := range s.blocks[owner] {
+		if blockActiveAt(item, now) {
+			ids = append(ids, id)
+		}
 	}
 	if len(ids) > store.MaxBlocklistPeers {
 		return nil, store.ErrBlocklistLimit
@@ -60,6 +67,18 @@ func (s *ContactStore) MutateBlocklist(_ context.Context, m store.BlocklistMutat
 	defer users.mu.RUnlock()
 	channels.mu.RLock()
 	defer channels.mu.RUnlock()
+	// Cleanup, temporary-block validation, and story publication use the same
+	// store clock as passive reads, matching PostgreSQL's database clock.
+	now := int(s.clockNow().Unix())
+	if m.Kind == store.BlocklistBlock && m.UntilDate != 0 && m.UntilDate <= now {
+		return store.BlocklistMutationSnapshot{}, store.ErrBlocklistUntilInvalid
+	}
+	for id, item := range s.blocks[m.OwnerUserID] {
+		if !blockActiveAt(item, now) {
+			delete(s.blocks[m.OwnerUserID], id)
+			delete(stories.blocked[m.OwnerUserID], id)
+		}
+	}
 	current := make([]int64, 0, len(s.blocks[m.OwnerUserID]))
 	for id := range s.blocks[m.OwnerUserID] {
 		current = append(current, id)
@@ -82,6 +101,22 @@ func (s *ContactStore) MutateBlocklist(_ context.Context, m store.BlocklistMutat
 		return store.BlocklistMutationSnapshot{}, store.ErrBlocklistConflict
 	}
 	if len(changes) == 0 {
+		switch m.Kind {
+		case store.BlocklistBlock:
+			if len(m.PeerIDs) == 1 {
+				row := s.blocks[m.OwnerUserID][m.PeerIDs[0]]
+				row.Date, row.UntilDate = m.Date, m.UntilDate
+				s.blocks[m.OwnerUserID][m.PeerIDs[0]] = row
+			}
+		case store.BlocklistReplace:
+			for id, row := range s.blocks[m.OwnerUserID] {
+				if row.UntilDate != 0 {
+					row.UntilDate = 0
+					s.blocks[m.OwnerUserID][id] = row
+				}
+			}
+		}
+		publishStoryBlocksLocked(stories, m.OwnerUserID, s.blocks[m.OwnerUserID], now)
 		return store.BlocklistMutationSnapshot{OwnerUserID: m.OwnerUserID, Date: m.Date}, nil
 	}
 	phone, found := privacy.rules[privacyStoreKey{ownerUserID: m.OwnerUserID, key: domain.PrivacyKeyPhoneNumber}]
@@ -134,11 +169,18 @@ func (s *ContactStore) MutateBlocklist(_ context.Context, m store.BlocklistMutat
 	}
 	working := make(map[int64]domain.BlockedContact, len(current)+len(changes))
 	for id, v := range s.blocks[m.OwnerUserID] {
+		if m.Kind == store.BlocklistReplace {
+			v.UntilDate = 0
+		}
 		working[id] = v
 	}
 	for _, c := range changes {
 		if c.Blocked {
-			working[c.PeerUserID] = domain.BlockedContact{User: domain.User{ID: c.PeerUserID}, Date: m.Date}
+			until := 0
+			if m.Kind == store.BlocklistBlock {
+				until = m.UntilDate
+			}
+			working[c.PeerUserID] = domain.BlockedContact{User: domain.User{ID: c.PeerUserID}, Date: m.Date, UntilDate: until}
 		} else {
 			delete(working, c.PeerUserID)
 		}
@@ -150,10 +192,20 @@ func (s *ContactStore) MutateBlocklist(_ context.Context, m store.BlocklistMutat
 		events.dispatches[effect.TargetUserID] = append(events.dispatches[effect.TargetUserID], memoryUpdateDispatch{Pts: event.Pts})
 	}
 	s.blocks[m.OwnerUserID] = working
-	shared := make(map[int64]bool, len(working))
-	for id := range working {
-		shared[id] = true
-	}
-	stories.blocked[m.OwnerUserID] = shared
+	publishStoryBlocksLocked(stories, m.OwnerUserID, working, now)
 	return store.CloneBlocklistSnapshot(snapshot)
+}
+
+func publishStoryBlocksLocked(stories *StoryStore, ownerUserID int64, working map[int64]domain.BlockedContact, now int) {
+	shared := make(map[int64]int, len(working))
+	for id, item := range working {
+		if blockActiveAt(item, now) {
+			shared[id] = item.UntilDate
+		}
+	}
+	if len(shared) == 0 {
+		delete(stories.blocked, ownerUserID)
+		return
+	}
+	stories.blocked[ownerUserID] = shared
 }

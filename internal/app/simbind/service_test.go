@@ -442,3 +442,23 @@ func TestReportStateOnlyChangeWeakens(t *testing.T) {
 		t.Fatalf("sim_changed did not weaken: state=%#v err=%v", state, err)
 	}
 }
+
+// Native SIM-bind confirmations use the same attempt cap as code/outbound
+// tokens: repeated wrong nonces invalidate the challenge at the threshold.
+func TestConfirmNativeLocksAfterMaxAttempts(t *testing.T) {
+	ctx := context.Background()
+	service, _ := newTestService(t)
+	challenge, err := service.RequestNative(ctx, 7)
+	if err != nil {
+		t.Fatalf("RequestNative: %v", err)
+	}
+	status := domain.SIMBindStatus{Match: domain.SIMBindMatchMatched}
+	for i := 0; i < domain.MaxSIMBindAttempts; i++ {
+		if _, err := service.ConfirmNative(ctx, 7, "wrong-nonce", status, [8]byte{1}); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
+			t.Fatalf("attempt %d err = %v, want ErrSIMBindChallengeInvalid", i, err)
+		}
+	}
+	if _, err := service.ConfirmNative(ctx, 7, challenge.Token, status, [8]byte{1}); !errors.Is(err, domain.ErrSIMBindChallengeInvalid) {
+		t.Fatalf("after max attempts err = %v, want ErrSIMBindChallengeInvalid", err)
+	}
+}

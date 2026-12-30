@@ -740,9 +740,13 @@ func (r *Router) onMessagesTranscribeAudioFile(ctx context.Context, req *tg.Mess
 	if err != nil {
 		return nil, tgerr400("TRANSCRIPTION_FAILED")
 	}
-	return &tg.MessagesTranscribedAudio{
+	out := &tg.MessagesTranscribedAudio{
 		Pending:         res.Pending,
 		TranscriptionID: res.TranscriptionID,
 		Text:            res.Text,
-	}, nil
+	}
+	if len(res.Timestamps) > 0 {
+		out.SetTimestamps(tgTranscriptionTimestamps(res.Timestamps))
+	}
+	return out, nil
 }

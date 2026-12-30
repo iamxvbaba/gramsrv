@@ -157,9 +157,15 @@ func (r *Router) domainWelcomeSendContent(ctx context.Context, userID int64, req
 	if err != nil {
 		return domain.WelcomeMessageContent{}, err
 	}
+	rawTimestamps, _ := request.GetTranscriptionTimestamps()
+	timestamps, ok := domainTranscriptionTimestampsFromTG(rawTimestamps)
+	if !ok {
+		return domain.WelcomeMessageContent{}, inputRequestInvalidErr()
+	}
 	content := domain.WelcomeMessageContent{
 		Message: request.Message, Entities: entities, Media: media, ReplyMarkup: markup,
 		RichMessage: rich, InvertMedia: request.InvertMedia, NoForwards: request.Noforwards,
+		Transcribed: request.Transcribed, TranscriptionTimestamps: timestamps,
 	}
 	if err := content.Validate(); err != nil {
 		if request.Message == "" && media == nil && rich.IsZero() {
@@ -223,6 +229,18 @@ func (r *Router) domainWelcomeEditFields(ctx context.Context, userID int64, requ
 		}
 		fields.SetRichMessage = true
 		fields.RichMessage = converted
+	}
+	if request.GetTranscribed() {
+		fields.SetTranscribed = true
+		fields.Transcribed = true
+	}
+	if rawTimestamps, ok := request.GetTranscriptionTimestamps(); ok {
+		timestamps, valid := domainTranscriptionTimestampsFromTG(rawTimestamps)
+		if !valid {
+			return fields, inputRequestInvalidErr()
+		}
+		fields.SetTranscriptionTimestamps = true
+		fields.TranscriptionTimestamps = timestamps
 	}
 	if fields.Empty() {
 		return fields, inputRequestInvalidErr()
@@ -327,6 +345,12 @@ func tgWelcomeMessage(message domain.WelcomeMessage) (tg.EphemeralMessage, error
 	}
 	if rich != nil {
 		out.SetRichMessage(*rich)
+	}
+	if message.Content.Transcribed {
+		out.SetTranscribed(true)
+	}
+	if len(message.Content.TranscriptionTimestamps) > 0 {
+		out.SetTranscriptionTimestamps(tgTranscriptionTimestamps(message.Content.TranscriptionTimestamps))
 	}
 	return out, nil
 }

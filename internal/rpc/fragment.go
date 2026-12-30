@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/iamxvbaba/td/tg"
@@ -29,6 +30,14 @@ import (
 func (r *Router) registerFragment(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.FragmentGetCollectibleInfoRequest](d, tlprofile.SemanticMethodFragmentGetCollectibleInfo, func(ctx context.Context, layerRequest *tg.FragmentGetCollectibleInfoRequest) (any, error) {
 		return r.onFragmentGetCollectibleInfo(ctx, layerRequest)
+	})
+}
+
+// registerFragmentAssignUsername maps the Layer 239 fragment.assignUsername
+// method. It is called from registerLayer239.
+func (r *Router) registerFragmentAssignUsername(d *tlprofile.Dispatcher) {
+	registerRPC[*tg.FragmentAssignUsernameRequest](d, tlprofile.SemanticMethodFragmentAssignUsername, func(ctx context.Context, req *tg.FragmentAssignUsernameRequest) (any, error) {
+		return r.onFragmentAssignUsername(ctx, req)
 	})
 }
 
@@ -96,8 +105,18 @@ func (r *Router) collectiblePhoneInfo(ctx context.Context, viewerUserID int64, p
 		return nil, collectibleNotFoundErr()
 	}
 	info := asset.Info()
-	return &tg.FragmentCollectibleInfo{PurchaseDate: info.PurchaseDate, Currency: info.Currency,
-		Amount: info.Amount, CryptoCurrency: info.CryptoCurrency, CryptoAmount: info.CryptoAmount, URL: info.URL}, nil
+	out := &tg.FragmentCollectibleInfo{
+		PurchaseDate:   info.PurchaseDate,
+		Currency:       info.Currency,
+		Amount:         info.Amount,
+		CryptoCurrency: info.CryptoCurrency,
+		CryptoAmount:   info.CryptoAmount,
+		URL:            info.URL,
+		Chats:          []tg.ChatClass{},
+		Users:          []tg.UserClass{},
+	}
+	r.applyCollectibleOwnerVectors(ctx, viewerUserID, domain.Peer{Type: domain.PeerTypeUser, ID: asset.OwnerUserID}, out)
+	return out, nil
 }
 
 func (r *Router) collectibleUsernameInfo(ctx context.Context, userID int64, username string) (*tg.FragmentCollectibleInfo, error) {
@@ -134,8 +153,125 @@ func (r *Router) collectibleUsernameInfo(ctx context.Context, userID int64, user
 		CryptoCurrency: info.CryptoCurrency,
 		CryptoAmount:   info.CryptoAmount,
 		URL:            info.URL,
+		Chats:          []tg.ChatClass{},
+		Users:          []tg.UserClass{},
 	}
+	r.applyCollectibleOwnerVectors(ctx, userID, asset.Owner, out)
 	return out, nil
+}
+
+// applyCollectibleOwnerVectors populates the Layer 239 assigned_to peer and
+// mandatory chats/users vectors of fragment.collectibleInfo for any owned asset
+// (username or phone).
+func (r *Router) applyCollectibleOwnerVectors(ctx context.Context, viewerUserID int64, owner domain.Peer, out *tg.FragmentCollectibleInfo) {
+	if out == nil || owner.ID == 0 {
+		return
+	}
+	if assigned := tgPeer(owner); assigned != nil {
+		out.SetAssignedTo(assigned)
+	}
+	switch owner.Type {
+	case domain.PeerTypeUser:
+		if r.deps.Users == nil {
+			return
+		}
+		if u, found, err := r.deps.Users.ByID(ctx, viewerUserID, owner.ID); err == nil && found {
+			out.Users = r.tgUsersForViewer(viewerUserID, []domain.User{u})
+		}
+	case domain.PeerTypeChannel:
+		out.Chats = r.tgChatsForChannelIDs(ctx, viewerUserID, []int64{owner.ID})
+	}
+}
+
+// onFragmentAssignUsername assigns a collectible username already owned by the
+// caller (or by a channel the caller owns) to the caller's account or owned
+// channel. This deployment has no Fragment TON wallet flow, so the assignment is
+// applied against the local registry and answers assignUsernameResultAssigned.
+func (r *Router) onFragmentAssignUsername(ctx context.Context, req *tg.FragmentAssignUsernameRequest) (tg.FragmentAssignUsernameResultClass, error) {
+	if req == nil {
+		return nil, collectibleInvalidErr()
+	}
+	userID, _, err := r.currentUserID(ctx)
+	if err != nil || userID <= 0 {
+		return nil, internalErr()
+	}
+	name := domain.NormalizeUsername(req.Username)
+	if !domain.ValidCollectibleUsername(name) {
+		return nil, collectibleInvalidErr()
+	}
+	target := domain.Peer{Type: domain.PeerTypeUser, ID: userID}
+	if input, ok := req.GetPeer(); ok {
+		peer, valid := r.domainPeerFromInputPeer(userID, input)
+		if !valid || peer.ID == 0 {
+			return nil, peerIDInvalidErr()
+		}
+		target = peer
+	}
+	switch target.Type {
+	case domain.PeerTypeUser:
+		if target.ID != userID {
+			return nil, peerIDInvalidErr()
+		}
+	case domain.PeerTypeChannel:
+		if !r.userOwnsChannelForUsername(ctx, userID, target.ID) {
+			return nil, tgerr400("CHANNEL_PRIVATE")
+		}
+	default:
+		return nil, peerIDInvalidErr()
+	}
+	if r.deps.Usernames == nil {
+		return nil, collectibleNotFoundErr()
+	}
+	asset, err := r.deps.Usernames.Collectible(ctx, name)
+	if err != nil {
+		return nil, collectibleInfoErr(err)
+	}
+	if !asset.Owned() {
+		return nil, collectibleNotFoundErr()
+	}
+	if !r.userMayMoveCollectible(ctx, userID, asset.Owner) {
+		return nil, collectibleNotFoundErr()
+	}
+	if asset.Owner == target {
+		return &tg.FragmentAssignUsernameResultAssigned{}, nil
+	}
+	if _, _, err := r.deps.Usernames.Transfer(ctx, domain.TransferCollectibleUsernameRequest{
+		Username: name,
+		To:       target,
+		Actor:    fmt.Sprintf("user:%d", userID),
+		Reason:   "fragment.assignUsername",
+		// Include the asset version so moving a username away and back does not
+		// collide with an earlier replay key; the owner == target check above
+		// already handles a true no-op reassignment.
+		CommandKey: fmt.Sprintf("fragment-assign:%d:%s:%d:%s:%d", userID, name, asset.Version, target.Type, target.ID),
+	}); err != nil {
+		return nil, collectibleUsernameErr(err)
+	}
+	r.invalidateRegistryProjection(asset.Owner)
+	r.invalidateRegistryProjection(target)
+	return &tg.FragmentAssignUsernameResultAssigned{}, nil
+}
+
+func (r *Router) userOwnsChannelForUsername(ctx context.Context, userID, channelID int64) bool {
+	if r.deps.Channels == nil || userID <= 0 || channelID <= 0 {
+		return false
+	}
+	view, err := r.deps.Channels.ResolveChannel(ctx, userID, channelID)
+	if err != nil {
+		return false
+	}
+	return view.Self.Role == domain.ChannelRoleCreator
+}
+
+func (r *Router) userMayMoveCollectible(ctx context.Context, userID int64, owner domain.Peer) bool {
+	switch owner.Type {
+	case domain.PeerTypeUser:
+		return owner.ID == userID
+	case domain.PeerTypeChannel:
+		return r.userOwnsChannelForUsername(ctx, userID, owner.ID)
+	default:
+		return false
+	}
 }
 
 func (r *Router) collectibleVisibleTo(ctx context.Context, userID int64, asset domain.CollectibleUsername) (bool, error) {

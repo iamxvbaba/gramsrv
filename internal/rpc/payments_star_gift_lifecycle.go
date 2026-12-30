@@ -12,6 +12,7 @@ import (
 
 	"github.com/iamxvbaba/td/tg"
 	"github.com/iamxvbaba/td/tgerr"
+	"github.com/iamxvbaba/td/tlprofile"
 
 	"telesrv/internal/domain"
 )
@@ -568,6 +569,9 @@ func (r *Router) resaleStarGiftsResult(ctx context.Context, page domain.StarGift
 	if page.NextOffset != "" {
 		out.SetNextOffset(page.NextOffset)
 	}
+	if page.UnlistedCount > 0 {
+		out.SetUnlistedCount(page.UnlistedCount)
+	}
 	viewerID, _, _ := r.currentUserID(ctx)
 	out.Users = r.tgUsersForViewer(viewerID, r.domainUsersForIDs(ctx, viewerID, uniqueInt64(userIDs)))
 	out.Chats = r.tgChatsForChannelIDs(ctx, viewerID, uniqueInt64(channelIDs))
@@ -602,6 +606,73 @@ func (r *Router) resaleStarGiftsResult(ctx context.Context, page domain.StarGift
 	return out, nil
 }
 
+// registerPaymentsUnlistedStarGifts maps payments.getUnlistedStarGifts
+// (Layer 239). It is called from registerLayer239.
+func (r *Router) registerPaymentsUnlistedStarGifts(d *tlprofile.Dispatcher) {
+	registerRPC[*tg.PaymentsGetUnlistedStarGiftsRequest](d, tlprofile.SemanticMethodPaymentsGetUnlistedStarGifts, func(ctx context.Context, req *tg.PaymentsGetUnlistedStarGiftsRequest) (any, error) {
+		return r.onPaymentsGetUnlistedStarGifts(ctx, req)
+	})
+}
+
+// onPaymentsGetUnlistedStarGifts lists collectible gifts with no active resale
+// listing, optionally restricted to offerable gifts, a gift/serial selection or
+// attribute filters. It shares the resale marketplace storage with
+// payments.getResaleStarGifts and returns payments.unlistedStarGifts.
+func (r *Router) onPaymentsGetUnlistedStarGifts(ctx context.Context, req *tg.PaymentsGetUnlistedStarGiftsRequest) (*tg.PaymentsUnlistedStarGifts, error) {
+	if req == nil || r.deps.Gifts == nil {
+		return nil, starGiftInvalidErr()
+	}
+	if len(req.GiftIDs) > domain.MaxStarGiftResaleGiftIDs {
+		return nil, starGiftInvalidErr()
+	}
+	giftNum, _ := req.GetGiftNum()
+	if giftNum < 0 {
+		return nil, starGiftInvalidErr()
+	}
+	limit := req.Limit
+	if limit <= 0 || limit > domain.MaxSavedStarGiftsLimit {
+		limit = domain.MaxSavedStarGiftsLimit
+	}
+	filter := domain.StarGiftResaleFilter{
+		GiftIDs: req.GiftIDs, UnlistedOnly: true, Offerable: req.Offerable,
+		GiftNum: giftNum, Offset: req.Offset, Limit: limit,
+	}
+	if attributes, ok := req.GetAttributes(); ok {
+		if len(attributes) > domain.MaxStarGiftResaleAttributes {
+			return nil, starGiftInvalidErr()
+		}
+		if err := applyResaleAttributes(attributes, &filter); err != nil {
+			return nil, err
+		}
+	}
+	page, err := r.deps.Gifts.ListResale(ctx, filter)
+	if err != nil {
+		return nil, starGiftLifecycleErr(err)
+	}
+	out := &tg.PaymentsUnlistedStarGifts{
+		Count: page.Count,
+		Gifts: make([]tg.StarGiftClass, 0, len(page.Gifts)),
+		Chats: []tg.ChatClass{},
+		Users: []tg.UserClass{},
+	}
+	userIDs, channelIDs := make([]int64, 0), make([]int64, 0)
+	for _, gift := range page.Gifts {
+		out.Gifts = append(out.Gifts, tgUniqueStarGift(gift))
+		if gift.Owner.Type == domain.PeerTypeUser {
+			userIDs = append(userIDs, gift.Owner.ID)
+		} else if gift.Owner.Type == domain.PeerTypeChannel {
+			channelIDs = append(channelIDs, gift.Owner.ID)
+		}
+	}
+	if page.NextOffset != "" {
+		out.SetNextOffset(page.NextOffset)
+	}
+	viewerID, _, _ := r.currentUserID(ctx)
+	out.Users = r.tgUsersForViewer(viewerID, r.domainUsersForIDs(ctx, viewerID, uniqueInt64(userIDs)))
+	out.Chats = r.tgChatsForChannelIDs(ctx, viewerID, uniqueInt64(channelIDs))
+	return out, nil
+}
+
 func (r *Router) onPaymentsGetResaleStarGifts(ctx context.Context, req *tg.PaymentsGetResaleStarGiftsRequest) (*tg.PaymentsResaleStarGifts, error) {
 	if req == nil || r.deps.Gifts == nil || req.GiftID <= 0 {
 		return nil, starGiftInvalidErr()
@@ -614,7 +685,10 @@ func (r *Router) onPaymentsGetResaleStarGifts(ctx context.Context, req *tg.Payme
 		return starGiftResaleEmptyPage(), nil
 	}
 	filter := domain.StarGiftResaleFilter{GiftID: req.GiftID, SortByPrice: req.SortByPrice, SortByNum: req.SortByNum,
-		ForCraft: req.ForCraft, StarsOnly: req.StarsOnly, Offset: req.Offset, Limit: req.Limit}
+		ForCraft: req.ForCraft, StarsOnly: req.StarsOnly, Offset: req.Offset, Limit: req.Limit,
+		// The legacy read always narrows to one gift, so the unlisted count is
+		// bounded by that pool and feeds the Layer 238 unlisted_count field.
+		WithUnlistedCount: true}
 	if filter.Limit <= 0 {
 		filter.Limit = domain.MaxSavedStarGiftsLimit
 	}
@@ -661,6 +735,10 @@ func (r *Router) onPaymentsGetResaleStarGiftsMerged(ctx context.Context, req *tg
 	filter := domain.StarGiftResaleFilter{
 		GiftIDs: req.GiftIDs, SortByPrice: req.SortByPrice, SortByNum: req.SortByNum,
 		SortDesc: req.SortDesc, StarsOnly: req.StarsOnly, Offset: req.Offset, Limit: req.Limit,
+		// Only compute unlisted_count when gift_ids bounds the count to
+		// specific pools; an unfiltered merged page would otherwise scan the
+		// whole collectible table on every request.
+		WithUnlistedCount: len(req.GiftIDs) > 0,
 	}
 	if query, ok := req.GetQuery(); ok {
 		filter.Query = strings.TrimSpace(query)

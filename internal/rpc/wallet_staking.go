@@ -110,7 +110,7 @@ func (r *Router) onWalletUnstake(ctx context.Context, req *tg.WalletUnstakeReque
 }
 
 func stakingInfoToTL(info ton.StakingInfo) *tg.WalletStakingInfo {
-	return &tg.WalletStakingInfo{
+	out := &tg.WalletStakingInfo{
 		Halted:         info.Halted,
 		DepositsClosed: info.DepositsClosed,
 		Apr:            info.Apr,
@@ -119,6 +119,16 @@ func stakingInfoToTL(info ton.StakingInfo) *tg.WalletStakingInfo {
 		PendingTon:     info.PendingTon,
 		RoundClosesAt:  info.RoundClosesAt,
 	}
+	if info.DailyProfit > 0 {
+		out.SetDailyProfit(info.DailyProfit)
+	}
+	if info.MonthlyProfit > 0 {
+		out.SetMonthlyProfit(info.MonthlyProfit)
+	}
+	if info.EarnedTotal > 0 {
+		out.SetEarnedTotal(info.EarnedTotal)
+	}
+	return out
 }
 
 func stakingPreparedToTL(prepared ton.StakingPrepared) *tg.WalletStakingPrepared {

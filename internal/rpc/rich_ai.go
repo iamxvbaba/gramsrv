@@ -132,6 +132,11 @@ func (r *Router) onMessagesTranslateRichMessage(ctx context.Context, req *tg.Mes
 	if req == nil {
 		return nil, inputTextEmptyErr()
 	}
+	if ref, ok := req.GetRef(); ok {
+		if err := validateTranslationReference(ref, true); err != nil {
+			return nil, err
+		}
+	}
 	userID, _, err := r.currentUserID(ctx)
 	if err != nil {
 		return nil, internalErr()

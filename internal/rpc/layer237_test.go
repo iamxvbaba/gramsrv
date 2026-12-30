@@ -20,9 +20,8 @@ import (
 	"telesrv/internal/store/memory"
 )
 
-// Layer 237 is the canonical profile. The server must admit it, keep it as the
-// session default and never clamp it to an older profile.
-func TestLayer237IsSupportedCanonicalProfile(t *testing.T) {
+// Layer 237 stays a supported exact profile once the canonical schema advances.
+func TestLayer237IsSupportedProfile(t *testing.T) {
 	profile, ok := tlprofile.ResolveProfile(237)
 	if !ok || profile != tlprofile.Profile237 {
 		t.Fatalf("ResolveProfile(237) = %d, %v, want Profile237", profile, ok)
@@ -30,14 +29,10 @@ func TestLayer237IsSupportedCanonicalProfile(t *testing.T) {
 	if !isSupportedLayer(237) {
 		t.Fatal("isSupportedLayer(237) = false, want true")
 	}
-	if isSupportedLayer(238) {
-		t.Fatal("isSupportedLayer(238) = true, want false for an ungenerated future layer")
-	}
-	if int(tlprofile.ProfileCanonical) != 237 {
-		t.Fatalf("canonical profile = %d, want 237", tlprofile.ProfileCanonical)
-	}
-	if currentClientLayer != 237 {
-		t.Fatalf("currentClientLayer = %d, want 237", currentClientLayer)
+	// Layer 237 must still receive its exact historical wire profile: a canonical
+	// feedSettings field is projected away for a 237 session.
+	if feed, ok := tlprofile.WireID(tlprofile.Profile237, tlprofile.SemanticMethodFeedGetSettings); !ok || feed == 0 {
+		t.Fatalf("Layer 237 feed.getSettings wire id missing: %#x ok=%v", feed, ok)
 	}
 }
 

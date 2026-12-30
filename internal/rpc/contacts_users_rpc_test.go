@@ -11,6 +11,7 @@ import (
 	"github.com/iamxvbaba/td/bin"
 	"github.com/iamxvbaba/td/clock"
 	"github.com/iamxvbaba/td/tg"
+	"github.com/iamxvbaba/td/tgerr"
 	"github.com/iamxvbaba/td/tlprofile"
 	"go.uber.org/zap/zaptest"
 
@@ -1632,7 +1633,7 @@ func TestContactsBlockMissingStoryBoundaryDoesNotWrite(t *testing.T) {
 	ctx = WithUserID(ctx, owner.ID)
 	input := &tg.InputPeerUser{UserID: peer.ID, AccessHash: peer.AccessHash}
 	for _, kind := range []store.BlocklistMutationKind{store.BlocklistBlock, store.BlocklistUnblock, store.BlocklistReplace} {
-		if ok, err := r.mutateContactBlocklist(ctx, kind, []tg.InputPeerClass{input}); err == nil || ok {
+		if ok, err := r.mutateContactBlocklist(ctx, kind, []tg.InputPeerClass{input}, 0); err == nil || ok {
 			t.Fatal("missing read dependency returned success", kind, err)
 		}
 	}
@@ -1643,6 +1644,50 @@ func TestContactsBlockMissingStoryBoundaryDoesNotWrite(t *testing.T) {
 	ev, err := events.ListAfter(ctx, owner.ID, 0, 100)
 	if err != nil || len(ev) != 0 {
 		t.Fatal(ev, err)
+	}
+}
+
+func TestContactsBlockRejectsPastUntilDate(t *testing.T) {
+	ctx := context.Background()
+	userStore := memory.NewUserStore()
+	owner, err := userStore.Create(ctx, domain.User{AccessHash: 1, Phone: "15550009901", FirstName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := userStore.Create(ctx, domain.User{AccessHash: 2, Phone: "15550009902", FirstName: "Peer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contacts := memory.NewContactStore()
+	storyStore := memory.NewStoryStore()
+	updateStore := memory.NewUpdateEventStore()
+	rpcTestBlocklistStores(contacts, userStore, storyStore, updateStore)
+	now := time.Unix(1700000100, 0)
+	r := New(Config{}, Deps{
+		Users:    appusers.NewService(userStore),
+		Contacts: appcontacts.NewService(contacts, userStore),
+		Stories:  appstories.NewService(storyStore),
+	}, zaptest.NewLogger(t), fixedClock{now: now})
+	ownerCtx := WithUserID(ctx, owner.ID)
+	input := &tg.InputPeerUser{UserID: peer.ID, AccessHash: peer.AccessHash}
+	for _, until := range []int{int(now.Unix()), int(now.Unix()) - 10} {
+		req := &tg.ContactsBlockRequest{ID: input}
+		req.SetUntilDate(until)
+		if ok, err := r.onContactsBlock(ownerCtx, req); ok || !tgerr.Is(err, "INPUT_REQUEST_INVALID") {
+			t.Fatalf("past until_date %d = %v,%v, want false,INPUT_REQUEST_INVALID", until, ok, err)
+		}
+	}
+	// Simulate a store clock ahead of the router clock: the RPC edge accepts
+	// the future-looking expiry, but the store must still reject it against
+	// its own clock.
+	contacts.SetClock(func() time.Time { return now.Add(5 * time.Minute) })
+	req := &tg.ContactsBlockRequest{ID: input}
+	req.SetUntilDate(int(now.Add(time.Minute).Unix()))
+	if ok, err := r.onContactsBlock(ownerCtx, req); ok || !tgerr.Is(err, "INPUT_REQUEST_INVALID") {
+		t.Fatalf("store-clock past until_date = %v,%v, want false,INPUT_REQUEST_INVALID", ok, err)
+	}
+	if ids, err := contacts.ReadBlocklistIDs(ctx, owner.ID); err != nil || len(ids) != 0 {
+		t.Fatalf("past until_date wrote blocklist ids = %v err=%v", ids, err)
 	}
 }
 

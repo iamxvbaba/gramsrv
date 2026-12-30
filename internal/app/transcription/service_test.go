@@ -66,12 +66,13 @@ func (s *fakeTranscriptionStore) ResetTranscriptionPending(_ context.Context, re
 	return row, true, nil
 }
 
-func (s *fakeTranscriptionStore) MarkTranscriptionDone(_ context.Context, documentID int64, text string) error {
+func (s *fakeTranscriptionStore) MarkTranscriptionDone(_ context.Context, documentID int64, text string, timestamps []domain.TranscriptionTimestamp) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	row := s.rows[documentID]
 	row.Status = domain.TranscriptionStatusDone
 	row.Text = text
+	row.Timestamps = append([]domain.TranscriptionTimestamp{}, timestamps...)
 	s.rows[documentID] = row
 	return nil
 }
@@ -155,7 +156,7 @@ func TestTranscribeStartsJobAndPushesResult(t *testing.T) {
 		text string
 	}
 	svc := NewService(store, &fakeFileSource{data: []byte("ogg"), total: 3}, server.URL, 5*time.Second, zaptest.NewLogger(t))
-	svc.SetCompletionHandler(func(_ context.Context, userID int64, _ domain.Peer, msgID int, _ int64, text string) {
+	svc.SetCompletionHandler(func(_ context.Context, userID int64, _ domain.Peer, msgID int, _ int64, text string, _ []domain.TranscriptionTimestamp) {
 		pushed.mu.Lock()
 		defer pushed.mu.Unlock()
 		pushed.user, pushed.msg, pushed.text = userID, msgID, text
@@ -296,7 +297,9 @@ func TestTranscribeBoundsJobsAndFansOutSharedRetry(t *testing.T) {
 	defer unblock()
 	svc := NewService(st, &fakeFileSource{data: []byte("ogg"), total: 3}, server.URL, 5*time.Second, zaptest.NewLogger(t))
 	completed := make(chan int64, maxTranscriptionSubscribers+maxConcurrentTranscriptions)
-	svc.SetCompletionHandler(func(_ context.Context, userID int64, _ domain.Peer, _ int, _ int64, _ string) { completed <- userID })
+	svc.SetCompletionHandler(func(_ context.Context, userID int64, _ domain.Peer, _ int, _ int64, _ string, _ []domain.TranscriptionTimestamp) {
+		completed <- userID
+	})
 	peer := domain.Peer{Type: domain.PeerTypeUser, ID: 999}
 	var retryID int64
 	for i := 1; i <= maxTranscriptionSubscribers; i++ {

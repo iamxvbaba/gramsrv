@@ -118,6 +118,12 @@ func tgMessage(m domain.Message) tg.MessageClass {
 		if m.Media.InvertMedia {
 			msg.SetInvertMedia(true)
 		}
+		if m.Media.Transcribed {
+			msg.SetTranscribed(true)
+		}
+		if len(m.Media.TranscriptionTimestamps) > 0 {
+			msg.SetTranscriptionTimestamps(tgTranscriptionTimestamps(m.Media.TranscriptionTimestamps))
+		}
 	}
 	// reply_markup (bot reply/inline keyboard): carried only by a normal tg.Message (service messages do not carry it).
 	if markup := tgReplyMarkup(m.ReplyMarkup); markup != nil {

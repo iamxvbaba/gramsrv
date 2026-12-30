@@ -608,8 +608,9 @@ func (c *CachedContactStore) ReadBlocklistIDs(ctx context.Context, owner int64) 
 
 func (c *CachedContactStore) MutateBlocklist(ctx context.Context, m store.BlocklistMutation, build store.DeliveryEffectsBuilder[store.BlocklistMutationSnapshot]) (store.BlocklistMutationSnapshot, error) {
 	result, err := c.inner.MutateBlocklist(ctx, m, build)
-	if err == nil && len(result.Changes) > 0 {
-		ids := []int64{m.OwnerUserID}
+	if err == nil {
+		ids := make([]int64, 0, 1+len(result.Changes))
+		ids = append(ids, m.OwnerUserID)
 		for _, change := range result.Changes {
 			ids = append(ids, change.PeerUserID)
 		}
@@ -620,6 +621,14 @@ func (c *CachedContactStore) MutateBlocklist(ctx context.Context, m store.Blockl
 
 func (c *CachedContactStore) IsBlocked(ctx context.Context, userID, blockedUserID int64) (bool, error) {
 	return c.inner.IsBlocked(ctx, userID, blockedUserID)
+}
+
+func (c *CachedContactStore) BlockedUntil(ctx context.Context, userID, blockedUserID int64) (bool, int, error) {
+	return c.inner.BlockedUntil(ctx, userID, blockedUserID)
+}
+
+func (c *CachedContactStore) BlockedUntilBatch(ctx context.Context, queries []store.ContactBlockKey) (map[store.ContactBlockKey]store.ContactBlockState, error) {
+	return c.inner.BlockedUntilBatch(ctx, queries)
 }
 
 func (c *CachedContactStore) ListBlocked(ctx context.Context, userID int64, offset, limit int) (domain.BlockedContactList, error) {

@@ -299,7 +299,7 @@ func (s *BotStore) UpdateBotTokenSecret(ctx context.Context, botUserID int64, se
 }
 
 // withBumpTx runs the update closure and bumps the bot's bot_info_version in a single transaction, returning the new version.
-func (s *BotStore) withBumpTx(ctx context.Context, botUserID int64, fn func(q *sqlcgen.Queries) error) (int, error) {
+func (s *BotStore) withBumpTx(ctx context.Context, botUserID int64, fn func(q *sqlcgen.Queries, tx pgx.Tx) error) (int, error) {
 	beginner, ok := s.db.(txBeginner)
 	if !ok {
 		return 0, fmt.Errorf("bot update: db does not support transactions")
@@ -316,7 +316,7 @@ func (s *BotStore) withBumpTx(ctx context.Context, botUserID int64, fn func(q *s
 		return 0, fmt.Errorf("bot update: lock: %w", err)
 	}
 	q := s.q.WithTx(tx)
-	if err := fn(q); err != nil {
+	if err := fn(q, tx); err != nil {
 		return 0, err
 	}
 	ver, err := q.BumpBotInfoVersion(ctx, botUserID)
@@ -340,7 +340,7 @@ func (s *BotStore) UpdateBotCommands(ctx context.Context, botUserID int64, comma
 	if len(commands) == 0 {
 		payload = []byte("[]")
 	}
-	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries) error {
+	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries, tx pgx.Tx) error {
 		if _, err := q.UpdateBotCommandsRow(ctx, sqlcgen.UpdateBotCommandsRowParams{
 			BotUserID: botUserID,
 			Commands:  payload,
@@ -382,7 +382,7 @@ func (s *BotStore) UpdateBotScopedCommands(ctx context.Context, botUserID int64,
 		}
 		params.Commands = payload
 	}
-	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries) error {
+	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries, tx pgx.Tx) error {
 		if len(commands) == 0 {
 			if _, err := q.DeleteBotCommandScopeRow(ctx, deleteParams); err != nil {
 				return fmt.Errorf("delete bot scoped commands: %w", err)
@@ -506,7 +506,7 @@ func (s *BotStore) UpdateBotMenuButtonForUser(ctx context.Context, botUserID, us
 	if userID <= 0 {
 		return 0, domain.ErrBotMenuButtonInvalid
 	}
-	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries) error {
+	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries, tx pgx.Tx) error {
 		if _, err := q.GetBotMenuButtonOverrideRow(ctx, sqlcgen.GetBotMenuButtonOverrideRowParams{
 			BotUserID: botUserID,
 			UserID:    userID,
@@ -557,7 +557,7 @@ func (s *BotStore) GetBotMenuButtonForUser(ctx context.Context, botUserID, userI
 }
 
 func (s *BotStore) UpdateBotInfo(ctx context.Context, botUserID int64, upd domain.BotInfoUpdate) (int, error) {
-	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries) error {
+	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries, tx pgx.Tx) error {
 		if upd.SetName || upd.SetAbout {
 			params := sqlcgen.UpdateBotProfileFieldsParams{ID: botUserID}
 			if upd.SetName {
@@ -583,12 +583,54 @@ func (s *BotStore) UpdateBotInfo(ctx context.Context, botUserID int64, upd domai
 				return fmt.Errorf("update bot description: %w", err)
 			}
 		}
+		if upd.SetDescriptionPhoto || upd.SetDescriptionDocument {
+			switch {
+			case upd.SetDescriptionPhoto && upd.SetDescriptionDocument:
+				photoJSON, err := marshalBotDescriptionMedia(upd.DescriptionPhoto)
+				if err != nil {
+					return fmt.Errorf("encode bot description photo: %w", err)
+				}
+				docJSON, err := marshalBotDescriptionMedia(upd.DescriptionDocument)
+				if err != nil {
+					return fmt.Errorf("encode bot description document: %w", err)
+				}
+				if _, err := tx.Exec(ctx, `UPDATE bots SET description_photo=$2::jsonb, description_document=$3::jsonb, updated_at=now() WHERE bot_user_id=$1`,
+					botUserID, photoJSON, docJSON); err != nil {
+					return fmt.Errorf("update bot description media: %w", err)
+				}
+			case upd.SetDescriptionPhoto:
+				photoJSON, err := marshalBotDescriptionMedia(upd.DescriptionPhoto)
+				if err != nil {
+					return fmt.Errorf("encode bot description photo: %w", err)
+				}
+				if _, err := tx.Exec(ctx, `UPDATE bots SET description_photo=$2::jsonb, updated_at=now() WHERE bot_user_id=$1`,
+					botUserID, photoJSON); err != nil {
+					return fmt.Errorf("update bot description photo: %w", err)
+				}
+			case upd.SetDescriptionDocument:
+				docJSON, err := marshalBotDescriptionMedia(upd.DescriptionDocument)
+				if err != nil {
+					return fmt.Errorf("encode bot description document: %w", err)
+				}
+				if _, err := tx.Exec(ctx, `UPDATE bots SET description_document=$2::jsonb, updated_at=now() WHERE bot_user_id=$1`,
+					botUserID, docJSON); err != nil {
+					return fmt.Errorf("update bot description document: %w", err)
+				}
+			}
+		}
 		return nil
 	})
 }
 
+func marshalBotDescriptionMedia[T any](value *T) ([]byte, error) {
+	if value == nil {
+		return []byte("{}"), nil
+	}
+	return json.Marshal(value)
+}
+
 func (s *BotStore) UpdateBotMenuButton(ctx context.Context, botUserID int64, button domain.BotMenuButton) (int, error) {
-	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries) error {
+	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries, tx pgx.Tx) error {
 		if _, err := q.UpdateBotMenuButtonRow(ctx, sqlcgen.UpdateBotMenuButtonRowParams{
 			BotUserID:      botUserID,
 			MenuButtonType: int16(button.Type),
@@ -602,7 +644,7 @@ func (s *BotStore) UpdateBotMenuButton(ctx context.Context, botUserID int64, but
 }
 
 func (s *BotStore) SetBotInlinePlaceholder(ctx context.Context, botUserID int64, placeholder string) (int, error) {
-	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries) error {
+	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries, tx pgx.Tx) error {
 		if _, err := q.SetBotInlinePlaceholderRow(ctx, sqlcgen.SetBotInlinePlaceholderRowParams{
 			BotUserID:         botUserID,
 			InlinePlaceholder: placeholder,
@@ -614,7 +656,7 @@ func (s *BotStore) SetBotInlinePlaceholder(ctx context.Context, botUserID int64,
 }
 
 func (s *BotStore) SetBotInlineGeo(ctx context.Context, botUserID int64, inlineGeo bool) (int, error) {
-	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries) error {
+	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries, tx pgx.Tx) error {
 		if _, err := q.SetBotInlineGeoRow(ctx, sqlcgen.SetBotInlineGeoRowParams{
 			BotUserID:    botUserID,
 			BotInlineGeo: inlineGeo,
@@ -626,7 +668,7 @@ func (s *BotStore) SetBotInlineGeo(ctx context.Context, botUserID int64, inlineG
 }
 
 func (s *BotStore) SetBotNochats(ctx context.Context, botUserID int64, nochats bool) (int, error) {
-	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries) error {
+	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries, tx pgx.Tx) error {
 		if _, err := q.SetBotNochatsRow(ctx, sqlcgen.SetBotNochatsRowParams{
 			BotUserID:  botUserID,
 			BotNochats: nochats,
@@ -638,7 +680,7 @@ func (s *BotStore) SetBotNochats(ctx context.Context, botUserID int64, nochats b
 }
 
 func (s *BotStore) SetBotChatHistory(ctx context.Context, botUserID int64, chatHistory bool) (int, error) {
-	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries) error {
+	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries, tx pgx.Tx) error {
 		if _, err := q.SetBotChatHistoryRow(ctx, sqlcgen.SetBotChatHistoryRowParams{
 			BotUserID:      botUserID,
 			BotChatHistory: chatHistory,
@@ -711,7 +753,7 @@ func (s *BotStore) UpdateBotSettings(ctx context.Context, botUserID int64, upd d
 		v := upd.CallbackMode
 		params.CallbackMode = &v
 	}
-	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries) error {
+	return s.withBumpTx(ctx, botUserID, func(q *sqlcgen.Queries, tx pgx.Tx) error {
 		if _, err := q.UpdateBotSettingsRow(ctx, params); err != nil {
 			return fmt.Errorf("update bot settings: %w", err)
 		}

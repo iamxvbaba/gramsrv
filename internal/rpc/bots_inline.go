@@ -232,6 +232,14 @@ func (r *Router) onMessagesSendInlineBotResult(ctx context.Context, req *tg.Mess
 			return nil, err
 		}
 	}
+	if media != nil {
+		if result.Transcribed {
+			media.Transcribed = true
+		}
+		if len(result.TranscriptionTimestamps) > 0 {
+			media.TranscriptionTimestamps = append([]domain.TranscriptionTimestamp(nil), result.TranscriptionTimestamps...)
+		}
+	}
 	r.resolveInlineContactMediaForSender(ctx, userID, media)
 	updates, duplicate, err := r.sendOutgoing(ctx, userID, peer, outgoingSend{
 		randomID:     req.RandomID,
@@ -631,15 +639,22 @@ func (r *Router) domainInlineResultFromTG(ctx context.Context, botID int64, raw 
 		if err != nil {
 			return domain.BotInlineResult{}, err
 		}
+		rawTimestamps, _ := result.GetTranscriptionTimestamps()
+		timestamps, ok := domainTranscriptionTimestampsFromTG(rawTimestamps)
+		if !ok {
+			return domain.BotInlineResult{}, inputRequestInvalidErr()
+		}
 		return domain.BotInlineResult{
-			ID:          result.ID,
-			Type:        result.Type,
-			Title:       result.Title,
-			Description: result.Description,
-			Message:     message,
-			Entities:    entities,
-			ReplyMarkup: markup,
-			Media:       media,
+			ID:                      result.ID,
+			Type:                    result.Type,
+			Title:                   result.Title,
+			Description:             result.Description,
+			Message:                 message,
+			Entities:                entities,
+			ReplyMarkup:             markup,
+			Media:                   media,
+			Transcribed:             result.Transcribed,
+			TranscriptionTimestamps: timestamps,
 		}, nil
 	default:
 		return domain.BotInlineResult{}, resultTypeInvalidErr()
@@ -1166,6 +1181,12 @@ func tgBotInlineResult(in domain.BotInlineResult) tg.BotInlineResultClass {
 		}
 		if in.Media.Kind == domain.MessageMediaKindDocument && in.Media.Document != nil {
 			mediaOut.SetDocument(tgDocument(*in.Media.Document))
+		}
+		if in.Transcribed {
+			mediaOut.SetTranscribed(true)
+		}
+		if len(in.TranscriptionTimestamps) > 0 {
+			mediaOut.SetTranscriptionTimestamps(tgTranscriptionTimestamps(in.TranscriptionTimestamps))
 		}
 		return mediaOut
 	}

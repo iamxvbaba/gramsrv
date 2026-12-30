@@ -244,21 +244,25 @@ func (r *Router) onContactsBlock(ctx context.Context, req *tg.ContactsBlockReque
 	if req == nil {
 		return false, userIDInvalidErr()
 	}
-	return r.mutateContactBlocklist(ctx, store.BlocklistBlock, []tg.InputPeerClass{req.ID})
+	untilDate, _ := req.GetUntilDate()
+	if untilDate < 0 {
+		return false, inputRequestInvalidErr()
+	}
+	return r.mutateContactBlocklist(ctx, store.BlocklistBlock, []tg.InputPeerClass{req.ID}, untilDate)
 }
 func (r *Router) onContactsUnblock(ctx context.Context, req *tg.ContactsUnblockRequest) (bool, error) {
 	if req == nil {
 		return false, userIDInvalidErr()
 	}
-	return r.mutateContactBlocklist(ctx, store.BlocklistUnblock, []tg.InputPeerClass{req.ID})
+	return r.mutateContactBlocklist(ctx, store.BlocklistUnblock, []tg.InputPeerClass{req.ID}, 0)
 }
 func (r *Router) onContactsSetBlocked(ctx context.Context, req *tg.ContactsSetBlockedRequest) (bool, error) {
 	if req == nil || len(req.ID) > maxContactSetBlocked || req.Limit < 0 || req.Limit > maxContactSetBlocked {
 		return false, limitInvalidErr()
 	}
-	return r.mutateContactBlocklist(ctx, store.BlocklistReplace, req.ID)
+	return r.mutateContactBlocklist(ctx, store.BlocklistReplace, req.ID, 0)
 }
-func (r *Router) mutateContactBlocklist(ctx context.Context, kind store.BlocklistMutationKind, inputs []tg.InputPeerClass) (bool, error) {
+func (r *Router) mutateContactBlocklist(ctx context.Context, kind store.BlocklistMutationKind, inputs []tg.InputPeerClass, untilDate int) (bool, error) {
 	userID, _, err := r.currentUserID(ctx)
 	if err != nil {
 		return false, internalErr()
@@ -275,17 +279,21 @@ func (r *Router) mutateContactBlocklist(ctx context.Context, kind store.Blocklis
 		return false, internalErr()
 	}
 	now := int(r.clock.Now().Unix())
+	if untilDate < 0 || (untilDate != 0 && untilDate <= now) {
+		return false, inputRequestInvalidErr()
+	}
 	stories, err := r.deps.Stories.ListOwnerActiveStories(ctx, userID, domain.Peer{Type: domain.PeerTypeUser, ID: userID}, now, domain.MaxStoryListLimit)
 	if err != nil {
 		return false, internalErr()
 	}
-	result, err := r.deps.Contacts.MutateBlocklist(ctx, store.BlocklistMutation{Kind: kind, OwnerUserID: userID, PeerIDs: ids, Date: now, Stories: stories.Stories}, store.BlocklistDeliveryEffects)
-	if err != nil {
+	if _, err := r.deps.Contacts.MutateBlocklist(ctx, store.BlocklistMutation{Kind: kind, OwnerUserID: userID, PeerIDs: ids, Date: now, UntilDate: untilDate, Stories: stories.Stories}, store.BlocklistDeliveryEffects); err != nil {
 		return false, contactErr(err)
 	}
-	if len(result.Changes) > 0 {
-		r.invalidateRPCProjectionForViewer(userID)
-	}
+	// Always invalidate, even when the store diff is empty (for example
+	// unblocking a peer whose temporary block already expired): the cached peer
+	// settings still reflect the previous block state.
+	r.invalidateRPCProjectionForViewer(userID)
+	r.InvalidateStoryReadModelPeer(domain.Peer{Type: domain.PeerTypeUser, ID: userID})
 	return true, nil
 }
 
@@ -1112,6 +1120,8 @@ func contactErr(err error) error {
 	switch {
 	case errors.Is(err, store.ErrBlocklistLimit), errors.Is(err, store.ErrActiveChannelMemberPairsLimit):
 		return limitInvalidErr()
+	case errors.Is(err, store.ErrBlocklistUntilInvalid):
+		return inputRequestInvalidErr()
 	case errors.Is(err, store.ErrBlocklistInvalid):
 		return contactIDInvalidErr()
 	case errors.Is(err, store.ErrBlocklistConflict):

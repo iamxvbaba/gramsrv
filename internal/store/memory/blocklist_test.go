@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"telesrv/internal/domain"
 	"telesrv/internal/store"
@@ -99,8 +100,10 @@ func TestBlocklistMemoryAtomicFailuresAndNoop(t *testing.T) {
 		t.Fatal("no-op called builder")
 		return nil, nil
 	}
-	if r, err := f.contacts.MutateBlocklist(ctx, m, noop); err != nil || len(r.Changes) != 0 || !reflect.DeepEqual(f.contacts.blocks[f.owner.ID][f.peers[0].ID], row) {
-		t.Fatal("repeat changed date or state", err)
+	if r, err := f.contacts.MutateBlocklist(ctx, m, noop); err != nil || len(r.Changes) != 0 ||
+		f.contacts.blocks[f.owner.ID][f.peers[0].ID].Date != m.Date ||
+		f.contacts.blocks[f.owner.ID][f.peers[0].ID].UntilDate != row.UntilDate {
+		t.Fatal("repeat did not refresh the block date or changed state", err)
 	}
 	f.apply(t, f.command(t, store.BlocklistUnblock, f.peers[0].ID))
 	if _, err := f.contacts.MutateBlocklist(ctx, f.command(t, store.BlocklistUnblock, f.peers[0].ID), noop); err != nil {
@@ -258,5 +261,134 @@ func TestBlocklistMemoryCompleteSnapshotAndFanoutBound(t *testing.T) {
 	// set itself, rather than silently freezing a truncated page.
 	if _, err := f.contacts.MutateBlocklist(ctx, f.command(t, store.BlocklistUnblock, ids[0]), store.BlocklistDeliveryEffects); !errors.Is(err, store.ErrBlocklistLimit) {
 		t.Fatal("active story overflow accepted", err)
+	}
+}
+
+func TestBlocklistMemoryTemporaryExpiryAndPermanentReblock(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1700001000, 0)
+	clockFn := func() time.Time { return now }
+
+	// A temporary block expires on the injected clock and stops hiding stories.
+	expiring := newBlocklistFixture(t, 1)
+	expiring.contacts.SetClock(clockFn)
+	expiring.stories.SetClock(clockFn)
+	owner := domain.Peer{Type: domain.PeerTypeUser, ID: expiring.owner.ID}
+	viewer := expiring.peers[0].ID
+	if _, err := expiring.stories.UpsertStory(ctx, domain.UpsertStoryRequest{Story: domain.Story{
+		Owner: owner, ID: 1, Date: int(now.Unix()) - 10, ExpireDate: int(now.Unix()) + 3600, Public: true,
+	}}); err != nil {
+		t.Fatalf("upsert story: %v", err)
+	}
+	temp := expiring.command(t, store.BlocklistBlock, viewer)
+	temp.Date = int(now.Unix())
+	temp.UntilDate = int(now.Add(time.Minute).Unix())
+	expiring.apply(t, temp)
+	if blocked, err := expiring.contacts.IsBlocked(ctx, expiring.owner.ID, viewer); err != nil || !blocked {
+		t.Fatalf("temporary block active = %v err %v, want true", blocked, err)
+	}
+	if list, err := expiring.stories.GetPeerStories(ctx, viewer, owner, int(now.Unix())); err != nil || len(list.Stories) != 0 {
+		t.Fatalf("stories during temporary block = %d err %v, want hidden", len(list.Stories), err)
+	}
+	now = now.Add(2 * time.Minute)
+	if blocked, err := expiring.contacts.IsBlocked(ctx, expiring.owner.ID, viewer); err != nil || blocked {
+		t.Fatalf("expired temporary block = %v err %v, want false", blocked, err)
+	}
+	if list, err := expiring.stories.GetPeerStories(ctx, viewer, owner, int(now.Unix())); err != nil || len(list.Stories) != 1 {
+		t.Fatalf("stories after temporary block expiry = %d err %v, want visible", len(list.Stories), err)
+	}
+
+	// Re-blocking an already temporarily blocked peer without until_date makes
+	// the block permanent and refreshes the block date.
+	now = time.Unix(1700001000, 0)
+	reblock := newBlocklistFixture(t, 1)
+	reblock.contacts.SetClock(clockFn)
+	reblock.stories.SetClock(clockFn)
+	viewer = reblock.peers[0].ID
+	temp = reblock.command(t, store.BlocklistBlock, viewer)
+	temp.Date = int(now.Unix())
+	temp.UntilDate = int(now.Add(10 * time.Minute).Unix())
+	reblock.apply(t, temp)
+	now = now.Add(30 * time.Second)
+	permanent := reblock.command(t, store.BlocklistBlock, viewer)
+	permanent.Date = int(now.Unix())
+	permanent.UntilDate = 0
+	reblock.apply(t, permanent)
+	row := reblock.contacts.blocks[reblock.owner.ID][viewer]
+	if row.UntilDate != 0 || row.Date != int(now.Unix()) {
+		t.Fatalf("reblocked row = %+v, want permanent with refreshed date %d", row, int(now.Unix()))
+	}
+	now = now.Add(20 * time.Minute)
+	if blocked, err := reblock.contacts.IsBlocked(ctx, reblock.owner.ID, viewer); err != nil || !blocked {
+		t.Fatalf("permanent reblock after previous expiry = %v err %v, want true", blocked, err)
+	}
+
+	// setBlocked (BlocklistReplace) clears stale expiries on existing peers.
+	now = time.Unix(1700001000, 0)
+	replace := newBlocklistFixture(t, 1)
+	replace.contacts.SetClock(clockFn)
+	replace.stories.SetClock(clockFn)
+	viewer = replace.peers[0].ID
+	temp = replace.command(t, store.BlocklistBlock, viewer)
+	temp.Date = int(now.Unix())
+	temp.UntilDate = int(now.Add(10 * time.Minute).Unix())
+	replace.apply(t, temp)
+	current, err := replace.contacts.ReadBlocklistIDs(ctx, replace.owner.ID)
+	if err != nil {
+		t.Fatalf("read blocklist ids: %v", err)
+	}
+	replaced, err := store.BlocklistMutation{
+		Kind: store.BlocklistReplace, OwnerUserID: replace.owner.ID, PeerIDs: []int64{viewer},
+		ExpectedIDs: current, Date: int(now.Unix()),
+	}.Prepare()
+	if err != nil {
+		t.Fatalf("prepare replace: %v", err)
+	}
+	replace.apply(t, replaced)
+	if row := replace.contacts.blocks[replace.owner.ID][viewer]; row.UntilDate != 0 {
+		t.Fatalf("replace left temporary expiry: %+v", row)
+	}
+	now = now.Add(20 * time.Minute)
+	if blocked, err := replace.contacts.IsBlocked(ctx, replace.owner.ID, viewer); err != nil || !blocked {
+		t.Fatalf("replaced permanent block = %v err %v, want true", blocked, err)
+	}
+}
+
+func TestBlocklistMemoryRejectsPastUntilDateUsingStoreClock(t *testing.T) {
+	f := newBlocklistFixture(t, 1)
+	now := time.Unix(1700001000, 0)
+	f.contacts.SetClock(func() time.Time { return now })
+	m := f.command(t, store.BlocklistBlock, f.peers[0].ID)
+	m.Date = int(now.Unix()) - 300
+	m.UntilDate = int(now.Unix()) - 60
+	if _, err := f.contacts.MutateBlocklist(context.Background(), m, store.BlocklistDeliveryEffects); !errors.Is(err, store.ErrBlocklistUntilInvalid) {
+		t.Fatalf("past until_date err = %v, want ErrBlocklistUntilInvalid", err)
+	}
+	if len(f.contacts.blocks[f.owner.ID]) != 0 {
+		t.Fatal("past until_date wrote a block row")
+	}
+}
+
+func TestBlocklistMemoryMutationCleanupUsesStoreClock(t *testing.T) {
+	now := time.Unix(1700001000, 0)
+	clockFn := func() time.Time { return now }
+	f := newBlocklistFixture(t, 2)
+	f.contacts.SetClock(clockFn)
+	first := f.command(t, store.BlocklistBlock, f.peers[0].ID)
+	first.Date = int(now.Unix())
+	first.UntilDate = int(now.Add(time.Minute).Unix())
+	f.apply(t, first)
+	if _, ok := f.contacts.blocks[f.owner.ID][f.peers[0].ID]; !ok {
+		t.Fatal("temporary block missing before expiry")
+	}
+	// Advance the store clock past until_date while keeping the second
+	// mutation's Date in the past; cleanup must follow the store clock like
+	// ReadBlocklistIDs and PostgreSQL.
+	now = now.Add(2 * time.Minute)
+	second := f.command(t, store.BlocklistBlock, f.peers[1].ID)
+	second.Date = 1700001000
+	f.apply(t, second)
+	if _, ok := f.contacts.blocks[f.owner.ID][f.peers[0].ID]; ok {
+		t.Fatal("expired temporary block survived mutation cleanup after store clock advanced")
 	}
 }

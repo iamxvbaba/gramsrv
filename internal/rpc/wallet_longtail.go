@@ -231,7 +231,9 @@ func (r *Router) registerWalletLongtail(d *tlprofile.Dispatcher) {
 		if r.deps.LocalWalletCards != nil {
 			return r.setLocalWalletCard(ctx, uid, link.Address, balance, req)
 		}
-		return &tg.WalletCard{Address: link.Address, Balance: balance}, nil
+		card := &tg.WalletCard{Address: link.Address, Balance: balance}
+		r.applyWalletCardStaking(ctx, uid, card)
+		return card, nil
 	})
 
 	// On-ramp: served from the configured gateways via app/onramp; fail-closed

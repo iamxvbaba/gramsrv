@@ -38,8 +38,9 @@ type CloseFriendsEditResult struct {
 
 // BlockedContact is one owner-visible blocked peer.
 type BlockedContact struct {
-	User User
-	Date int
+	User      User
+	Date      int
+	UntilDate int
 }
 
 // BlockedContactList describes contacts.getBlocked output.

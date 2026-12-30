@@ -686,6 +686,17 @@ type ContactsService interface {
 	GetBlocked(ctx context.Context, userID int64, offset, limit int) (domain.BlockedContactList, error)
 }
 
+// ContactBlockStateReader exposes expiry-aware temporary-block lookups used by
+// read-model caches to avoid caching stale visibility past until_date.
+// ContactsService intentionally does not require it so lightweight test or
+// alternative Contacts implementations remain valid; every cache path that
+// depends on temporary-block expiry type-asserts to this interface and fails
+// closed when a live ContactsService does not provide it.
+type ContactBlockStateReader interface {
+	BlockedUntil(ctx context.Context, userID, blockedUserID int64) (bool, int, error)
+	BlockedUntilBatch(ctx context.Context, queries []store.ContactBlockKey) (map[store.ContactBlockKey]store.ContactBlockState, error)
+}
+
 // DialogsService abstracts dialog list queries.
 type DialogsService interface {
 	GetDialogsHash(ctx context.Context, userID int64, filter domain.DialogFilter) (domain.DialogHashCheck, error)
@@ -781,8 +792,12 @@ type SIMBindService interface {
 	GetState(ctx context.Context, userID int64) (domain.SIMBindState, error)
 	Request(ctx context.Context, userID int64) (domain.SIMBindSentCode, error)
 	Confirm(ctx context.Context, userID int64, phoneCodeHash, phoneCode string, authKeyID [8]byte) (domain.SIMBindState, error)
+	ConfirmWithStatus(ctx context.Context, userID int64, phoneCodeHash, phoneCode string, status *domain.SIMBindStatus, authKeyID [8]byte) (domain.SIMBindState, error)
 	RequestOutbound(ctx context.Context, userID int64) (domain.SIMBindChallenge, error)
 	ConfirmOutbound(ctx context.Context, userID int64, token string, authKeyID [8]byte) (domain.SIMBindState, error)
+	RequestNative(ctx context.Context, userID int64) (domain.SIMBindChallenge, error)
+	ConfirmNative(ctx context.Context, userID int64, nonce string, status domain.SIMBindStatus, authKeyID [8]byte) (domain.SIMBindState, error)
+	ReportStatus(ctx context.Context, userID int64, status domain.SIMBindStatus) (domain.SIMBindState, error)
 	ReportState(ctx context.Context, userID int64, simChanged bool) (domain.SIMBindState, error)
 	ReportDiagnostics(ctx context.Context, userID int64, events int) (domain.SIMBindState, error)
 	// ProjectPrimary reports whether the deployment opts into projecting
@@ -1150,8 +1165,8 @@ type TranscriptionService interface {
 	// TranscribeFile transcribes an uploaded file; a previously failed file job
 	// is terminal and the caller maps it to TRANSCRIPTION_FAILED.
 	TranscribeFile(ctx context.Context, userID int64, document domain.Document) (domain.TranscriptionResult, error)
-	SetCompletionHandler(handler func(ctx context.Context, userID int64, peer domain.Peer, msgID int, transcriptionID int64, text string))
-	SetFileCompletionHandler(handler func(ctx context.Context, userID int64, transcriptionID int64, text string))
+	SetCompletionHandler(handler func(ctx context.Context, userID int64, peer domain.Peer, msgID int, transcriptionID int64, text string, timestamps []domain.TranscriptionTimestamp))
+	SetFileCompletionHandler(handler func(ctx context.Context, userID int64, transcriptionID int64, text string, timestamps []domain.TranscriptionTimestamp))
 }
 
 // WelcomeMessageService owns the independent durable Layer 229 peer templates.
@@ -1217,6 +1232,9 @@ type UsernameRegistryService interface {
 	// Collectible returns the asset and owner needed by the RPC edge to enforce
 	// fragment visibility before projecting fragment.collectibleInfo.
 	Collectible(ctx context.Context, username string) (domain.CollectibleUsername, error)
+	// Transfer moves a collectible asset between peers or out of the vault.
+	// The RPC edge authorizes fragment.assignUsername before calling it.
+	Transfer(ctx context.Context, req domain.TransferCollectibleUsernameRequest) (domain.CollectibleUsername, bool, error)
 }
 
 // AccountRatingService exposes the stored gramsrv composite rating used by the
@@ -1353,7 +1371,10 @@ type Deps struct {
 	// SIMBind owns the Layer 237 account SIM-bind state machine. When nil the
 	// account.*simBind* methods fail closed with SIM_BIND_UNAVAILABLE rather
 	// than reaching the unhandled-RPC trace.
-	SIMBind     SIMBindService
+	SIMBind SIMBindService
+	// Agent owns the Layer 239 agent settings state machine. When nil the
+	// agent.* family fails closed with AGENT_UNAVAILABLE.
+	Agent       AgentService
 	Limiter     RateLimiter
 	Metrics     Metrics
 	SecretChats SecretChatService

@@ -267,7 +267,7 @@ func (r *Router) applyContactPeerStateToUserFull(ctx context.Context, viewerUser
 		if err != nil {
 			return err
 		}
-		r.peerSettingsProjectionCache.StoreIfEpoch(viewerUserID, peer, settings, loadEpoch)
+		r.storePeerSettingsProjectionIfStable(ctx, viewerUserID, peer, settings, loadEpoch)
 	}
 	full.Settings = tgPeerSettings(settings)
 	if r.deps.Contacts != nil {
@@ -1178,6 +1178,16 @@ func tgBotInfoFromProfile(userID int64, profile domain.BotProfile, found bool) t
 	}
 	if profile.Description != "" {
 		info.SetDescription(profile.Description)
+	}
+	if profile.DescriptionPhoto != nil && profile.DescriptionPhoto.ID != 0 {
+		if photo := tgPhoto(*profile.DescriptionPhoto); photo != nil {
+			info.SetDescriptionPhoto(photo)
+		}
+	}
+	if profile.DescriptionDocument != nil && profile.DescriptionDocument.ID != 0 {
+		if document := tgDocument(*profile.DescriptionDocument); document != nil {
+			info.SetDescriptionDocument(document)
+		}
 	}
 	if len(profile.Commands) > 0 {
 		cmds := make([]tg.BotCommand, 0, len(profile.Commands))

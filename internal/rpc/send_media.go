@@ -395,6 +395,9 @@ func (r *Router) onMessagesSendMedia(ctx context.Context, req *tg.MessagesSendMe
 		if media == nil {
 			return nil, mediaInvalidErr()
 		}
+		if err := applySendMediaTranscription(req, media); err != nil {
+			return nil, err
+		}
 		return r.sendMonoforumMessage(ctx, userID, checkedPeer, mono, monoforumAdmin, domain.SendMonoforumMessageRequest{
 			SavedPeer:              savedPeer,
 			RandomID:               req.RandomID,
@@ -446,6 +449,9 @@ func (r *Router) onMessagesSendMedia(ctx context.Context, req *tg.MessagesSendMe
 	}
 	if media == nil {
 		return nil, mediaInvalidErr()
+	}
+	if err := applySendMediaTranscription(req, media); err != nil {
+		return nil, err
 	}
 	// reply_markup: a bot may send an inline keyboard and an ordinary reply
 	// keyboard/hide/force; for a non-bot it is silently dropped.
@@ -1145,6 +1151,20 @@ func messageMediaFromDocument(doc domain.Document, spoiler bool, ttl int) *domai
 	return media
 }
 
+func applySendMediaTranscription(req *tg.MessagesSendMediaRequest, media *domain.MessageMedia) error {
+	if req == nil || media == nil {
+		return nil
+	}
+	raw, _ := req.GetTranscriptionTimestamps()
+	timestamps, ok := domainTranscriptionTimestampsFromTG(raw)
+	if !ok {
+		return inputRequestInvalidErr()
+	}
+	media.Transcribed = req.Transcribed
+	media.TranscriptionTimestamps = timestamps
+	return nil
+}
+
 func inputPhotoID(input tg.InputPhotoClass) (int64, bool) {
 	if p, ok := input.(*tg.InputPhoto); ok && p != nil && p.ID != 0 {
 		return p.ID, true
@@ -1204,7 +1224,13 @@ func domainDocumentAttributes(attrs []tg.DocumentAttributeClass) []domain.Docume
 			}
 			out = append(out, attr)
 		case *tg.DocumentAttributeVideo:
-			out = append(out, domain.DocumentAttribute{Kind: domain.DocAttrVideo, W: v.W, H: v.H, Duration: v.Duration, RoundMessage: v.RoundMessage, SupportsStreaming: v.SupportsStreaming, NoSound: v.Nosound, VideoCodec: v.VideoCodec})
+			attr := domain.DocumentAttribute{Kind: domain.DocAttrVideo, W: v.W, H: v.H, Duration: v.Duration, RoundMessage: v.RoundMessage, SupportsStreaming: v.SupportsStreaming, NoSound: v.Nosound, VideoCodec: v.VideoCodec}
+			if metadata, ok := v.GetDisplayMetadata(); ok {
+				if converted, valid := domainVideoDisplayMetadata(metadata); valid {
+					attr.DisplayMetadata = converted
+				}
+			}
+			out = append(out, attr)
 		case *tg.DocumentAttributeAudio:
 			out = append(out, domain.DocumentAttribute{Kind: domain.DocAttrAudio, AudioDuration: v.Duration, Voice: v.Voice, Title: v.Title, Performer: v.Performer, Waveform: v.Waveform})
 		case *tg.DocumentAttributeFilename:

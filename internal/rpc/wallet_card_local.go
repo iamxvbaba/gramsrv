@@ -45,6 +45,7 @@ type localWalletCardLayout struct {
 
 func (r *Router) localWalletCard(ctx context.Context, uid int64, address string, balance int64) (tg.WalletCard, error) {
 	card := tg.WalletCard{Address: address, Balance: balance}
+	r.applyWalletCardStaking(ctx, uid, &card)
 	if r.deps.LocalWalletCards == nil {
 		return card, nil
 	}
@@ -101,6 +102,7 @@ func (r *Router) setLocalWalletCard(ctx context.Context, uid int64, address stri
 		}
 	}
 	card := &tg.WalletCard{Address: address, Balance: balance}
+	r.applyWalletCardStaking(ctx, uid, card)
 	layout := localWalletCardLayout{Stickers: stickers, Background: background}
 	if err := r.renderLocalWalletCard(ctx, uid, card, layout); err != nil {
 		return nil, internalErr()
@@ -159,6 +161,30 @@ func (r *Router) renderLocalWalletCard(ctx context.Context, uid int64, card *tg.
 	}
 	return nil
 }
+
+// applyWalletCardStaking fills the Layer 239 wallet.card staking projection
+// when the configured wallet has a staking backend and the account has a live
+// stake. A missing/disabled backend leaves both optional fields absent.
+func (r *Router) applyWalletCardStaking(ctx context.Context, uid int64, card *tg.WalletCard) {
+	if card == nil || r == nil || r.deps.Wallet == nil {
+		return
+	}
+	staking, ok := r.deps.Wallet.(WalletStakingService)
+	if !ok || !staking.StakingEnabled() {
+		return
+	}
+	info, err := staking.GetStakingInfo(ctx, uid)
+	if err != nil {
+		return
+	}
+	if info.Staked > 0 {
+		card.SetStakedBalance(info.Staked)
+	}
+	if info.MonthlyProfit > 0 {
+		card.SetMonthlyProfit(info.MonthlyProfit)
+	}
+}
+
 func (r *Router) localWalletCardItems(ctx context.Context, uid int64, address string, selectors []string, after int64, limit int) ([]tg.WalletNftItem, string, error) {
 	items := []tg.WalletNftItem{}
 	if r.deps.LocalWalletCardGifts == nil {
