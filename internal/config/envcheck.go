@@ -2,7 +2,6 @@ package config
 
 import (
 	"fmt"
-	"log"
 	"os"
 	"sort"
 	"strings"
@@ -95,15 +94,15 @@ func unknownEnvKeys() []string {
 }
 
 // checkUnknownEnv implements CFG-003's runtime half: fail in production, warn in
-// development.
-func checkUnknownEnv(mode string) error {
+// development. Development returns the ignored keys so the caller can log them
+// through the configured structured logger after startup.
+func checkUnknownEnv(mode string) ([]string, error) {
 	unknown := unknownEnvKeys()
 	if len(unknown) == 0 {
-		return nil
+		return nil, nil
 	}
 	if mode == ConfigModeProduction {
-		return fmt.Errorf("unregistered TELESRV_* environment variables (use a registered key or remove them): %s", strings.Join(unknown, ", "))
+		return nil, fmt.Errorf("unregistered TELESRV_* environment variables (use a registered key or remove them): %s", strings.Join(unknown, ", "))
 	}
-	log.Printf("config: ignoring unregistered TELESRV_* environment variables: %s", strings.Join(unknown, ", "))
-	return nil
+	return unknown, nil
 }

@@ -7,7 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/pgx/v5" // register the pgx5:// migrate driver
@@ -145,36 +148,85 @@ func withTx(ctx context.Context, db sqlcgen.DBTX, op string, fn func(pgx.Tx) err
 	return nil
 }
 
+// Ping opens a single connection to verify the server is reachable. It is used
+// by the startup dependency wait before running migrations, which get their
+// own longer timeout.
+func Ping(ctx context.Context, dsn string) error {
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return conn.Close(closeCtx)
+}
+
 // Migrate migrates the database to the latest version using the embedded migration scripts. Idempotent: returns nil when already current.
 func Migrate(dsn string) error {
-	_, err := MigrateAndStatus(dsn)
+	_, err := MigrateAndStatus(context.Background(), dsn)
 	return err
 }
 
-// MigrateAndStatus migrates the database with the embedded migration scripts and returns the resulting schema version.
-func MigrateAndStatus(dsn string) (MigrationStatus, error) {
-	ctx := context.Background()
+// MigrateAndStatus migrates the database with the embedded migration scripts
+// and returns the resulting schema version. ctx bounds connection, lock, and
+// migration execution; the migrate library itself does not expose
+// context-aware calls, so each call runs under a select on ctx.
+//
+// On ctx expiry the underlying golang-migrate call cannot be canceled and may
+// still be running in the background (its Close is skipped to avoid racing
+// it). Callers must treat a returned context error as fatal and exit the
+// process (as telesrv's startup path does); do not continue using this
+// function in-process after such a timeout.
+func MigrateAndStatus(ctx context.Context, dsn string) (MigrationStatus, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	lockConn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		return MigrationStatus{}, fmt.Errorf("connect migration lock: %w", err)
 	}
-	defer lockConn.Close(ctx)
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = lockConn.Close(closeCtx)
+	}()
 	if _, err := lockConn.Exec(ctx, `SELECT pg_advisory_lock($1)`, phoneIdentityMigrationLockKey); err != nil {
 		return MigrationStatus{}, fmt.Errorf("lock migrations: %w", err)
 	}
 	defer func() {
-		_, _ = lockConn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, phoneIdentityMigrationLockKey)
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = lockConn.Exec(unlockCtx, `SELECT pg_advisory_unlock($1)`, phoneIdentityMigrationLockKey)
 	}()
 
 	src, err := iofs.New(deploy.Migrations, "migrations")
 	if err != nil {
 		return MigrationStatus{}, fmt.Errorf("iofs source: %w", err)
 	}
-	m, err := migrate.NewWithSourceInstance("iofs", src, toPgx5DSN(dsn))
+	m, err := migrate.NewWithSourceInstance("iofs", src, migrationDSN(ctx, dsn))
 	if err != nil {
 		return MigrationStatus{}, fmt.Errorf("migrate new: %w", err)
 	}
-	defer m.Close()
+	// On a deadline abort the migrate goroutine may still be inside the
+	// library; skip Close so we do not race it. Startup exits on the returned
+	// error, which closes the process's connections anyway.
+	aborted := false
+	defer func() {
+		if !aborted {
+			_, _ = m.Close()
+		}
+	}()
+	runInContext := func(fn func() error) error {
+		done := make(chan error, 1)
+		go func() { done <- fn() }()
+		select {
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+			aborted = true
+			return ctx.Err()
+		}
+	}
 	status, err := migrationStatus(m)
 	if err != nil {
 		return MigrationStatus{}, err
@@ -183,7 +235,7 @@ func MigrateAndStatus(dsn string) (MigrationStatus, error) {
 		return MigrationStatus{}, fmt.Errorf("migrate version %d is dirty", status.Version)
 	}
 	if status.Empty || status.Version < phoneIdentityPredecessorVersion {
-		if err := m.Migrate(phoneIdentityPredecessorVersion); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+		if err := runInContext(func() error { return m.Migrate(phoneIdentityPredecessorVersion) }); err != nil && !errors.Is(err, migrate.ErrNoChange) {
 			return MigrationStatus{}, fmt.Errorf("migrate to phone identity predecessor: %w", err)
 		}
 		status, err = migrationStatus(m)
@@ -199,7 +251,7 @@ func MigrateAndStatus(dsn string) (MigrationStatus, error) {
 			return MigrationStatus{}, fmt.Errorf("migrate phone identities: %w", err)
 		}
 	}
-	if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	if err := runInContext(m.Up); err != nil && !errors.Is(err, migrate.ErrNoChange) {
 		return MigrationStatus{}, fmt.Errorf("migrate up: %w", err)
 	}
 	return migrationStatus(m)
@@ -225,4 +277,51 @@ func toPgx5DSN(dsn string) string {
 		return "pgx5://" + s
 	}
 	return dsn
+}
+
+// migrationDSN converts the DSN for golang-migrate and, when ctx carries a
+// deadline, attaches connect and server-side statement/lock timeouts. The
+// migrate library does not expose context-aware operations for its own
+// connection or advisory lock, so these server-side bounds complement the
+// context select around Migrate/Up in MigrateAndStatus.
+func migrationDSN(ctx context.Context, dsn string) string {
+	converted := toPgx5DSN(dsn)
+	if !strings.Contains(converted, "://") {
+		return converted
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return converted
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return converted
+	}
+	u, err := url.Parse(converted)
+	if err != nil {
+		return converted
+	}
+	q := u.Query()
+	ms := remaining.Milliseconds()
+	if ms < 1 {
+		ms = 1
+	}
+	seconds := (ms + 999) / 1000
+	if seconds > 30 {
+		// The connectivity probe just succeeded; do not let the migration
+		// library's own dial hang for the whole statement budget.
+		seconds = 30
+	}
+	setIfEmpty := func(key, value string) {
+		if q.Get(key) == "" {
+			q.Set(key, value)
+		}
+	}
+	setIfEmpty("x-statement-timeout", strconv.FormatInt(ms, 10))
+	setIfEmpty("connect_timeout", strconv.FormatInt(seconds, 10))
+	if q.Get("options") == "" {
+		q.Set("options", fmt.Sprintf("-c statement_timeout=%d -c lock_timeout=%d", ms, ms))
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
 }

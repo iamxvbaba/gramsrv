@@ -1,0 +1,39 @@
+[Unit]
+Description=gramsrv Telegram-compatible server
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+WorkingDirectory=/opt/gramsrv
+# Default to journald format; a TELESRV_LOG_FORMAT entry in .env overrides it.
+Environment=TELESRV_LOG_FORMAT=journald
+EnvironmentFile=/opt/gramsrv/.env
+SyslogLevelPrefix=yes
+ExecStart=/opt/gramsrv/bin/gramsrv
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=15min
+TimeoutStopSec=30
+LimitNOFILE=65535
+MemoryMax=6G
+
+# Sandboxing: the server only reads its working tree and writes data/.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/gramsrv/data
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -132,24 +133,29 @@ func configMode() string {
 }
 
 // loadPersistedOverrides reads the non-secret overrides from server_config so a
-// Restart-class change saved in the UI is applied at startup. It is best-effort:
-// an unavailable database or a missing table yields no overrides.
-func loadPersistedOverrides(ctx context.Context, dsn string) map[string]string {
+// Restart-class change saved in the UI is applied at startup. ctx bounds the
+// connect/query attempt; the caller retries startup-time failures until
+// Postgres is reachable. A missing table is treated as "no overrides" so fresh
+// databases can still start.
+func loadPersistedOverrides(ctx context.Context, dsn string) (map[string]string, error) {
 	if strings.TrimSpace(dsn) == "" {
-		return nil
+		return nil, nil
 	}
 	pool, err := postgres.Open(ctx, dsn)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("connect postgres: %w", err)
 	}
 	defer pool.Close()
 	rows, err := postgres.NewServerConfigStore(pool, config.FeatureFor).ListServerConfig(ctx)
 	if err != nil {
-		return nil
+		if strings.Contains(strings.ToLower(err.Error()), "does not exist") {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("list server_config: %w", err)
 	}
 	out := make(map[string]string, len(rows))
 	for _, row := range rows {
 		out[row.Key] = row.Value
 	}
-	return out
+	return out, nil
 }

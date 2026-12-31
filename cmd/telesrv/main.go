@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 
@@ -90,6 +91,7 @@ import (
 	"telesrv/internal/giftclaim"
 	"telesrv/internal/identity"
 	"telesrv/internal/mtprotoedge"
+	obslogging "telesrv/internal/observability/logging"
 	obsmetrics "telesrv/internal/observability/metrics"
 	"telesrv/internal/officialgifts"
 	"telesrv/internal/otpdelivery"
@@ -107,6 +109,7 @@ import (
 	"telesrv/internal/store/memory"
 	"telesrv/internal/store/postgres"
 	"telesrv/internal/store/redisstore"
+	"telesrv/internal/systemdnotify"
 	"telesrv/internal/telegramloginhttp"
 	"telesrv/internal/ton"
 	"telesrv/internal/ton/offline"
@@ -117,16 +120,16 @@ import (
 )
 
 func main() {
-	logger, level, err := newLogger()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "init logger:", err)
-		os.Exit(1)
-	}
-	defer func() { _ = logger.Sync() }()
-
 	// Subcommands (currently only the template extractor) short-circuit the
-	// server. Everything else is a normal run with optional flags.
+	// server and do not need config/DB access; they only need a logger for
+	// their own error path.
 	if len(os.Args) > 1 && os.Args[1] == "embedded" {
+		logger, _, err := newLogger()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "init logger:", err)
+			os.Exit(1)
+		}
+		defer func() { _ = logger.Sync() }()
 		if err := runEmbedded(os.Args[2:]); err != nil {
 			logger.Error("telesrv embedded", zap.Error(err))
 			_ = logger.Sync()
@@ -140,9 +143,51 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	if err := run(logger, level, opts); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// Build a logger from the environment/.env config first so Postgres retry
+	// warnings and fatal startup errors are formatted with the configured
+	// TELESRV_LOG_FORMAT/LEVEL. Once persisted Configuration Center overrides
+	// are loaded, rebuild only if they changed the logging settings and stop
+	// the bootstrap logger's buffered writer.
+	baseCfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "telesrv exiting:", fmt.Errorf("load config: %w", err))
+		os.Exit(1)
+	}
+	logger, level, stopLogger, err := newLoggerFromConfig(baseCfg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "init logger:", err)
+		os.Exit(1)
+	}
+	redirectStdLog(logger)
+	exitWithError := func(err error) {
+		logger.Error("telesrv exiting", zap.Error(err))
+		_ = logger.Sync()
+		stopLogger()
+		os.Exit(1)
+	}
+	cfg, appliedOverrides, migrationStatus, err := resolveConfig(ctx, logger, baseCfg)
+	if err != nil {
+		exitWithError(err)
+	}
+	if cfg.LogFormat != baseCfg.LogFormat || cfg.LogLevel != baseCfg.LogLevel {
+		nextLogger, nextLevel, nextStop, err := newLoggerFromConfig(cfg)
+		if err != nil {
+			exitWithError(fmt.Errorf("init logger: %w", err))
+		}
+		stopLogger()
+		logger, level, stopLogger = nextLogger, nextLevel, nextStop
+		redirectStdLog(logger)
+	}
+	defer func() { stopLogger() }()
+	if len(cfg.UnknownEnvKeys) > 0 {
+		logger.Warn("config: ignoring unregistered TELESRV_* environment variables", zap.Strings("keys", cfg.UnknownEnvKeys))
+	}
+	if err := run(ctx, logger, level, cfg, appliedOverrides, migrationStatus, opts); err != nil {
 		logger.Error("telesrv exiting", zap.Error(err))
 		_ = logger.Sync() // os.Exit skips defers; buffered writes need an explicit flush of the error log
+		stopLogger()
 		os.Exit(1)
 	}
 }
@@ -223,7 +268,73 @@ func runEmbedded(args []string) error {
 	}
 }
 
-// newLogger builds the runtime logger. Two key changes (versus the old zap.NewDevelopment):
+// redirectStdLog routes remaining stdlib log.Printf calls (mtprotoedge failure
+// paths, config advisories) through the structured logger at WARN so they get
+// the configured format, a level token/priority, and show up in gramsrvctl
+// errors/log level filters.
+func redirectStdLog(logger *zap.Logger) {
+	if _, err := zap.RedirectStdLogAt(logger, zapcore.WarnLevel); err != nil {
+		logger.Warn("redirect standard library log to structured logger", zap.Error(err))
+	}
+}
+
+// newLoggerFromConfig builds the runtime logger from configuration. The stop
+// function flushes and stops the buffered writer; callers that replace the
+// logger must invoke it on the old logger.
+func newLoggerFromConfig(cfg config.Config) (*zap.Logger, zap.AtomicLevel, func(), error) {
+	level, err := obslogging.ParseLevel(cfg.LogLevel)
+	if err != nil {
+		return nil, zap.AtomicLevel{}, nil, err
+	}
+	return obslogging.NewWithStop(obslogging.Options{
+		Format: cfg.LogFormat,
+		Level:  level,
+	})
+}
+
+// resolveConfig waits for Postgres/migrations and applies the persisted
+// non-secret overrides (Configuration Center L1) so Restart-class settings
+// saved in the UI take effect on this start. Waiting before the override read
+// is important: on a host reboot Postgres may come up after gramsrv, and
+// reading overrides too early would silently drop them for the process
+// lifetime. Retry warnings go through the bootstrap logger.
+func resolveConfig(ctx context.Context, logger *zap.Logger, cfg config.Config) (config.Config, int, postgres.MigrationStatus, error) {
+	const startupDependencyTimeout = 30 * time.Second
+	const startupDependencyInterval = 2 * time.Second
+	// Migrations get a separate, longer budget: index builds or data backfills
+	// can legitimately exceed the 30s connection wait, and a rolling deploy's
+	// second instance may need to wait for the first instance's advisory lock.
+	const startupMigrationTimeout = 10 * time.Minute
+	if _, err := retryDependency(ctx, logger, "postgres", startupDependencyTimeout, startupDependencyInterval, func(attemptCtx context.Context) (struct{}, error) {
+		return struct{}{}, postgres.Ping(attemptCtx, cfg.PostgresDSN)
+	}); err != nil {
+		return config.Config{}, 0, postgres.MigrationStatus{}, fmt.Errorf("connect postgres: %w", err)
+	}
+	logger.Info("running PostgreSQL schema migrations")
+	migrateCtx, cancelMigration := context.WithTimeout(ctx, startupMigrationTimeout)
+	migrationStatus, err := postgres.MigrateAndStatus(migrateCtx, cfg.PostgresDSN)
+	cancelMigration()
+	if err != nil {
+		return config.Config{}, 0, postgres.MigrationStatus{}, fmt.Errorf("postgres migrate: %w", err)
+	}
+	overrides, err := retryDependency(ctx, logger, "postgres config overrides", startupDependencyTimeout, startupDependencyInterval, func(attemptCtx context.Context) (map[string]string, error) {
+		return loadPersistedOverrides(attemptCtx, cfg.PostgresDSN)
+	})
+	if err != nil {
+		return config.Config{}, 0, postgres.MigrationStatus{}, fmt.Errorf("load persisted configuration overrides: %w", err)
+	}
+	if len(overrides) == 0 {
+		return cfg, 0, migrationStatus, nil
+	}
+	merged, err := config.LoadWithOverrides(overrides)
+	if err != nil {
+		return config.Config{}, 0, postgres.MigrationStatus{}, fmt.Errorf("apply persisted configuration overrides: %w", err)
+	}
+	return merged, len(overrides), migrationStatus, nil
+}
+
+// newLogger builds an environment-only logger for subcommands that run before
+// configuration is loaded. Two key changes (versus the old zap.NewDevelopment):
 //   - Configurable level (TELESRV_LOG_LEVEL, default info): the old version was fixed at
 //     Debug, and 65 Debug calls on hot paths (including one per frame in mtprotoedge) would
 //     flood the log during connection bursts. info is enough for production/load testing;
@@ -236,25 +347,17 @@ func runEmbedded(args []string) error {
 //     "one system call per line" to "flush once per batch". FlushInterval controls the upper
 //     bound on log visibility latency.
 func newLogger() (*zap.Logger, zap.AtomicLevel, error) {
-	level := zapcore.InfoLevel
-	if v := strings.TrimSpace(os.Getenv("TELESRV_LOG_LEVEL")); v != "" {
-		if err := level.UnmarshalText([]byte(strings.ToLower(v))); err != nil {
-			return nil, zap.AtomicLevel{}, fmt.Errorf("parse TELESRV_LOG_LEVEL %q: %w", v, err)
-		}
-	}
-	ws := &zapcore.BufferedWriteSyncer{
-		WS:            zapcore.AddSync(os.Stderr),
-		FlushInterval: 500 * time.Millisecond,
+	level, err := obslogging.ParseLevel(os.Getenv("TELESRV_LOG_LEVEL"))
+	if err != nil {
+		return nil, zap.AtomicLevel{}, err
 	}
 	// An atomic level lets a Hot configuration change (TELESRV_LOG_LEVEL) take
-	// effect without a restart (see configreload.go).
-	atomic := zap.NewAtomicLevelAt(level)
-	core := zapcore.NewCore(zapcore.NewConsoleEncoder(zap.NewDevelopmentEncoderConfig()), ws, atomic)
-	return zap.New(core,
-		zap.AddCaller(),
-		zap.AddStacktrace(zapcore.ErrorLevel),
-		zap.ErrorOutput(zapcore.AddSync(os.Stderr)),
-	), atomic, nil
+	// effect without a restart (see configreload.go). Format and buffering are
+	// handled by the logging package (TELESRV_LOG_FORMAT=console|json|journald).
+	return obslogging.New(obslogging.Options{
+		Format: os.Getenv("TELESRV_LOG_FORMAT"),
+		Level:  level,
+	})
 }
 
 func localStarGiftWithdrawalOption(publicBaseURL, publicLinkWebAddr string, logger *zap.Logger) (stargifts.Option, error) {
@@ -750,9 +853,22 @@ func logConfigDrift(logger *zap.Logger) {
 		return
 	}
 	if len(drift.Missing) > 0 {
-		logger.Info("declared in .env.example but not set on this machine; using code defaults",
+		// The full list is useful when comparing a new release against an old
+		// .env, but dumping hundreds of keys into one INFO line buries startup in
+		// a multi-kilobyte wall of text. Keep the complete list at debug and log
+		// a short summary at the normal level.
+		logger.Debug("declared in .env.example but not set on this machine; using code defaults",
 			zap.Int("count", len(drift.Missing)),
 			zap.Strings("keys", drift.Missing))
+		const sampleLimit = 5
+		sample := drift.Missing
+		if len(sample) > sampleLimit {
+			sample = sample[:sampleLimit]
+		}
+		logger.Info("config keys from .env.example are not set; using code defaults",
+			zap.Int("count", len(drift.Missing)),
+			zap.Strings("sample", sample),
+			zap.Bool("truncated", len(drift.Missing) > len(sample)))
 	}
 	if len(drift.Unknown) > 0 {
 		logger.Warn("keys in .env are not listed in .env.example: possibly a key-name typo or a lagging template; a typo's value is silently ignored",
@@ -761,11 +877,7 @@ func logConfigDrift(logger *zap.Logger) {
 	}
 }
 
-func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
-	cfg, err := config.Load()
-	if err != nil {
-		return fmt.Errorf("load config: %w", err)
-	}
+func run(ctx context.Context, logger *zap.Logger, level zap.AtomicLevel, cfg config.Config, appliedOverrides int, migrationStatus postgres.MigrationStatus, opts runOptions) error {
 	if err := validateDevelopmentAuth(cfg); err != nil {
 		return err
 	}
@@ -776,19 +888,8 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 	if opts.customPath != "" {
 		cfg.CustomDir = opts.customPath
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	// Apply the persisted non-secret overrides (Configuration Center L1) so a
-	// Restart-class change saved in the UI takes effect on this start. The read
-	// is best-effort: on a fresh database the table may not exist yet, in which
-	// case there is nothing to apply.
-	if overrides := loadPersistedOverrides(ctx, cfg.PostgresDSN); len(overrides) > 0 {
-		merged, mergeErr := config.LoadWithOverrides(overrides)
-		if mergeErr != nil {
-			return fmt.Errorf("apply persisted configuration overrides: %w", mergeErr)
-		}
-		cfg = merged
-		logger.Info("applied persisted configuration overrides", zap.Int("count", len(overrides)))
+	if appliedOverrides > 0 {
+		logger.Info("applied persisted configuration overrides", zap.Int("count", appliedOverrides))
 	}
 	logConfigDrift(logger)
 	if err := branding.Configure(cfg.Branding); err != nil {
@@ -871,15 +972,14 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 	// initialization, so even the seed/warm-up phases can be profiled.
 	startDebugServer(ctx, cfg.DebugAddr, metricRegistry, logger)
 
-	// Persistence dependencies: migrate the schema first, then establish
-	// connections. Auth keys and business facts land in PostgreSQL, while Redis
-	// carries only rebuildable short-TTL state, caches, counters and rate limits.
-	// Dependencies are started by deploy/docker-compose.yml; failing to connect
-	// fails startup (during development you must docker compose up first).
-	migrationStatus, err := postgres.MigrateAndStatus(cfg.PostgresDSN)
-	if err != nil {
-		return fmt.Errorf("postgres migrate: %w", err)
-	}
+	// Persistence dependencies: the schema was migrated and persisted overrides
+	// were resolved in loadResolvedConfig before the logger was built. Auth keys
+	// and business facts land in PostgreSQL, while Redis carries only rebuildable
+	// short-TTL state, caches, counters and rate limits. A host reboot can still
+	// start gramsrv a few seconds before the Redis container accepts connections,
+	// so retry briefly before failing startup.
+	const startupDependencyTimeout = 30 * time.Second
+	const startupDependencyInterval = 2 * time.Second
 	logger.Info("PostgreSQL schema migrated",
 		zap.Uint("schema_version", migrationStatus.Version),
 		zap.Bool("schema_dirty", migrationStatus.Dirty),
@@ -956,8 +1056,12 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 		}
 	}
 
-	rdb, err := redisstore.Open(ctx, cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB)
-	if err != nil {
+	var rdb *redis.Client
+	if err := retryDependencyErr(ctx, logger, "redis", startupDependencyTimeout, startupDependencyInterval, func(attemptCtx context.Context) error {
+		var openErr error
+		rdb, openErr = redisstore.Open(attemptCtx, cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB)
+		return openErr
+	}); err != nil {
 		return fmt.Errorf("connect redis: %w", err)
 	}
 	defer func() { _ = rdb.Close() }()
@@ -3064,6 +3168,9 @@ func run(logger *zap.Logger, level zap.AtomicLevel, opts runOptions) error {
 				zap.Uint("schema_version", migrationStatus.Version),
 				zap.String("blob_backend", "localfs"),
 			)
+			if err := systemdnotify.Notify("READY=1"); err != nil {
+				logger.Warn("systemd notify READY=1", zap.Error(err))
+			}
 			// Cache warm-up is a pure optimization and reads thousands of blobs. It
 			// runs after the listener is ready to avoid competing for I/O with the
 			// seed/langpack disk reads and slowing startup; epoch validation ensures a

@@ -1,0 +1,35 @@
+[Unit]
+Description=gramsrv admin panel
+After=network-online.target gramsrv.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/gramsrv
+# Default to journald mode; a TELESRV_LOG_FORMAT entry in .env overrides it.
+Environment=TELESRV_LOG_FORMAT=journald
+EnvironmentFile=/opt/gramsrv/.env
+SyslogLevelPrefix=yes
+ExecStart=/opt/gramsrv/bin/gramsrv-admin
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65535
+MemoryMax=1G
+
+# The admin panel reads the install tree, edits .env in place, and persists
+# server identity/config assets under data/ (identity.json, icon, templates).
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/gramsrv/.env /opt/gramsrv/data
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target
