@@ -98,6 +98,12 @@ type Config struct {
 	// It is a Hot setting: a change is applied to the live logger without a
 	// restart (see cmd/telesrv's config reloader).
 	LogLevel string
+	// LogFormat is the process logger output format (console|json|journald).
+	LogFormat string
+	// UnknownEnvKeys lists unregistered TELESRV_* environment variables ignored
+	// in development mode (empty in production, where they fail startup). The
+	// caller logs them through its structured logger after it is configured.
+	UnknownEnvKeys []string
 	// ConfigMode is TELESRV_CONFIG_MODE: development (default) keeps the .env
 	// loader; production ignores .env and expects platform-delivered secrets.
 	ConfigMode string
@@ -1168,7 +1174,8 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	if err := checkUnknownEnv(configMode); err != nil {
+	ignoredEnvKeys, err := checkUnknownEnv(configMode)
+	if err != nil {
 		return Config{}, err
 	}
 	fileEnv, err := loadConfigEnvMode(configMode)
@@ -1324,6 +1331,8 @@ func Load() (Config, error) {
 		DefaultCountryCode:                countryCode,
 		StrictDCCheck:                     envBoolOr("TELESRV_STRICT_DC_CHECK", false),
 		LogLevel:                          envOr("TELESRV_LOG_LEVEL", "info"),
+		LogFormat:                         envOr("TELESRV_LOG_FORMAT", "console"),
+		UnknownEnvKeys:                    ignoredEnvKeys,
 		ConfigMode:                        configMode,
 		VaultAddr:                         envAllowEmptyOr("TELESRV_VAULT_ADDR", ""),
 		VaultRole:                         envAllowEmptyOr("TELESRV_VAULT_ROLE", ""),

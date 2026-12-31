@@ -25,6 +25,13 @@ func init() {
 		Type:        TypeEnum, Enum: []string{"debug", "info", "warn", "error"}, Default: "info",
 		Reload: ReloadHot, EnabledByDefault: true,
 	})
+	register(Spec{
+		Key: "TELESRV_LOG_FORMAT", Group: "Logging", Feature: "logging",
+		Label:       "log format",
+		Description: "output format of the server logger: console (default development text), json (one JSON object per line for log shippers), or journald (text without the process timestamp, for systemd-journald). Commented out in .env.example so the systemd unit's journald default applies unless explicitly set.",
+		Type:        TypeEnum, Enum: []string{"console", "json", "journald"}, Default: "console",
+		Reload: ReloadRestart, EnabledByDefault: false,
+	})
 	// Statistics zoom/async graph tokens and contact export tokens are signed
 	// by the rpc layer from loaded configuration. Multi-instance deployments
 	// must share these secrets so a token issued by one node validates on

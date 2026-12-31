@@ -7,11 +7,21 @@ import "testing"
 // registered keys are exempt.
 func TestCheckUnknownEnv(t *testing.T) {
 	t.Setenv("TELESRV_BOGUS_SETTING_XYZ", "1")
-	if err := checkUnknownEnv(ConfigModeProduction); err == nil {
+	if _, err := checkUnknownEnv(ConfigModeProduction); err == nil {
 		t.Fatal("expected production to reject an unregistered key")
 	}
-	if err := checkUnknownEnv(ConfigModeDevelopment); err != nil {
+	ignored, err := checkUnknownEnv(ConfigModeDevelopment)
+	if err != nil {
 		t.Fatalf("development must warn only: %v", err)
+	}
+	foundIgnored := false
+	for _, k := range ignored {
+		if k == "TELESRV_BOGUS_SETTING_XYZ" {
+			foundIgnored = true
+		}
+	}
+	if !foundIgnored {
+		t.Fatalf("development advisory missing bogus key: %v", ignored)
 	}
 	found := false
 	for _, k := range unknownEnvKeys() {

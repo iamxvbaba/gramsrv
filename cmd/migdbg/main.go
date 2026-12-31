@@ -6,8 +6,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
+	"github.com/jackc/pgx/v5"
 
 	"telesrv/deploy"
 	"telesrv/internal/store/postgres"
@@ -29,7 +29,7 @@ func main() {
 		fmt.Println("MIGRATE_ERR:", err)
 		os.Exit(1)
 	}
-	st, err := postgres.MigrateAndStatus(dsn)
+	st, err := postgres.MigrateAndStatus(ctx, dsn)
 	fmt.Println("STATUS:", st, "err=", err)
 
 	src, err := iofs.New(deploy.Migrations, "migrations")

@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"context"
 	"os"
 	"sort"
 	"strconv"
@@ -181,7 +182,7 @@ func TestStarGiftLifecycleMigrationsApply(t *testing.T) {
 
 	head := headMigrationVersion(t)
 
-	status, err := MigrateAndStatus(dsn)
+	status, err := MigrateAndStatus(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("migrate star gift lifecycle schema: %v", err)
 	}

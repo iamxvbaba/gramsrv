@@ -106,6 +106,7 @@ services:
       args: *build-args
     environment:
       TELESRV_LOG_LEVEL: ${TELESRV_LOG_LEVEL:-info}
+      TELESRV_LOG_FORMAT: ${TELESRV_LOG_FORMAT:-console}
       TELESRV_CONFIG_MODE: ${TELESRV_CONFIG_MODE:-development}
       TELESRV_VAULT_ADDR: ${TELESRV_VAULT_ADDR:-}
       TELESRV_VAULT_ROLE: ${TELESRV_VAULT_ROLE:-}

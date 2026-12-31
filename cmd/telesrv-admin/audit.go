@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -28,7 +27,7 @@ import (
 // The result's Details are expected not to contain credentials; the operator-
 // account handlers above never put the password in them (see adminusers_api.go).
 func (s *server) recordAgentCommand(r *http.Request, meta admin.CommandMeta, action, status string, result *admin.CommandResult, cmdErr error) {
-	logf := log.Printf
+	logf := logError
 	if s == nil || s.read == nil || s.read.pool == nil {
 		// Only reachable when an admin-user route is used without a read store,
 		// which the handlers refuse before this is called. Logging keeps the

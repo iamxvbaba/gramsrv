@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"log"
 	"net"
 	"net/http"
 	"os"
@@ -29,8 +28,10 @@ const (
 )
 
 func main() {
+	initAdminLogging()
 	if err := run(); err != nil {
-		log.Fatal(err)
+		logError("%v", err)
+		os.Exit(1)
 	}
 }
 
@@ -66,7 +67,7 @@ func run() error {
 		defer cancel()
 		_ = httpServer.Shutdown(shutdownCtx)
 	}()
-	log.Printf("telesrv-admin listening on %s", cfg.Addr)
+	logInfo("telesrv-admin listening on %s", cfg.Addr)
 	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
 	}
@@ -151,6 +152,9 @@ func loadConfig() (uiConfig, error) {
 	appCfg, err := config.Load()
 	if err != nil {
 		return uiConfig{}, fmt.Errorf("load config: %w", err)
+	}
+	if len(appCfg.UnknownEnvKeys) > 0 {
+		logWarn("config: ignoring unregistered TELESRV_* environment variables: %s", strings.Join(appCfg.UnknownEnvKeys, ", "))
 	}
 	// The admin panel can also create accounts by phone number, so it must use
 	// the same format policy as the telesrv main process; otherwise a number

@@ -79,20 +79,20 @@ func (s *Server) handleExchange(ctx context.Context, conn transport.Conn, first 
 		// req_pq frame count over the bound (client handshake restart loop): drop the
 		// connection immediately, prompting the client to reconnect with a fresh handshake.
 		if errors.Is(err, errTooManyHandshakeReqPQ) {
-			s.log.Info("Key exchange aborted: too many req_pq retries (client handshake restart loop)",
+			s.log.Debug("Key exchange aborted: too many req_pq retries (client handshake restart loop)",
 				zap.Int("max", maxHandshakeReqPQ))
 			return nil, err
 		}
 		// Only this handshake's overall duration bound expired (ctx itself is not
 		// canceled): abandon and close, prompting the client to reconnect.
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			s.log.Info("Key exchange aborted: exceeded max duration (possible client req_pq restart loop)",
+			s.log.Debug("Key exchange aborted: exceeded max duration (possible client req_pq restart loop)",
 				zap.Duration("max", s.handshakeMaxDur))
 			return nil, err
 		}
 		var exErr *exchange.ServerExchangeError
 		if errors.As(err, &exErr) {
-			s.log.Info("Key exchange rejected", zap.Int32("code", exErr.Code), zap.Error(err))
+			s.log.Debug("Key exchange rejected", zap.Int32("code", exErr.Code), zap.Error(err))
 			return nil, s.sendProtoError(ctx, conn, exErr.Code)
 		}
 		return nil, fmt.Errorf("key exchange: %w", err)

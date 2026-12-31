@@ -994,7 +994,10 @@ func (s *Server) serveDetectedConn(ctx context.Context, raw net.Conn, obfuscated
 		return
 	}
 	if err := s.serveConn(ctx, conn, remote, local); err != nil && !isClientDisconnect(err) {
-		s.log.Info("Connection closed with error", zap.String("remote_addr", remote), zap.String("local_addr", local), zap.Error(err))
+		// Ordinary client-side connection failures (malformed frames, abrupt
+		// resets, scanner probes) are expected background noise on a public
+		// port. Keep them at debug so the default INFO journal stays readable.
+		s.log.Debug("Connection closed with error", zap.String("remote_addr", remote), zap.String("local_addr", local), zap.Error(err))
 	}
 }
 
