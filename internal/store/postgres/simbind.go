@@ -28,9 +28,10 @@ func (s *SIMBindStore) GetSIMBindState(ctx context.Context, userID int64) (domai
 		return domain.SIMBindState{}, false, domain.ErrSIMBindStateInvalid
 	}
 	var state domain.SIMBindState
-	err := s.db.QueryRow(ctx, `SELECT user_id,bound,primary_sim,weak,required,restricted,until_date,primary_auth_key
+	err := s.db.QueryRow(ctx, `SELECT user_id,bound,primary_sim,weak,required,restricted,until_date,primary_auth_key,limited,prompt,next_check,last_seq
 FROM sim_bind_state WHERE user_id=$1`, userID).
-		Scan(&state.UserID, &state.Bound, &state.Primary, &state.Weak, &state.Required, &state.Restricted, &state.UntilDate, &state.PrimaryAuthKey)
+		Scan(&state.UserID, &state.Bound, &state.Primary, &state.Weak, &state.Required, &state.Restricted, &state.UntilDate, &state.PrimaryAuthKey,
+			&state.Limited, &state.Prompt, &state.NextCheck, &state.LastSeq)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.SIMBindState{}, false, nil
 	}
@@ -45,8 +46,8 @@ func (s *SIMBindStore) SetSIMBindState(ctx context.Context, state domain.SIMBind
 		return domain.ErrSIMBindStateInvalid
 	}
 	_, err := s.db.Exec(ctx, `INSERT INTO sim_bind_state
-(user_id,bound,primary_sim,weak,required,restricted,until_date,primary_auth_key,updated_at)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,now())
+(user_id,bound,primary_sim,weak,required,restricted,until_date,primary_auth_key,limited,prompt,next_check,last_seq,updated_at)
+VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,now())
 ON CONFLICT (user_id) DO UPDATE SET
 bound=EXCLUDED.bound,
 primary_sim=EXCLUDED.primary_sim,
@@ -55,8 +56,13 @@ required=EXCLUDED.required,
 restricted=EXCLUDED.restricted,
 until_date=EXCLUDED.until_date,
 primary_auth_key=EXCLUDED.primary_auth_key,
+limited=EXCLUDED.limited,
+prompt=EXCLUDED.prompt,
+next_check=EXCLUDED.next_check,
+last_seq=EXCLUDED.last_seq,
 updated_at=now()`,
-		state.UserID, state.Bound, state.Primary, state.Weak, state.Required, state.Restricted, state.UntilDate, state.PrimaryAuthKey)
+		state.UserID, state.Bound, state.Primary, state.Weak, state.Required, state.Restricted, state.UntilDate, state.PrimaryAuthKey,
+		state.Limited, state.Prompt, state.NextCheck, state.LastSeq)
 	if err != nil {
 		return fmt.Errorf("set sim bind state: %w", err)
 	}
@@ -69,9 +75,9 @@ func (s *SIMBindStore) GetSIMBindChallenge(ctx context.Context, userID int64, ma
 	}
 	var challenge domain.SIMBindChallenge
 	var numbers []string
-	err := s.db.QueryRow(ctx, `SELECT user_id,token,phone_code_hash,expires,numbers,attempts
+	err := s.db.QueryRow(ctx, `SELECT kind,user_id,token,phone_code_hash,expires,numbers,attempts
 FROM sim_bind_challenge WHERE user_id=$1 AND kind=$2`, userID, string(match.Kind())).
-		Scan(&challenge.UserID, &challenge.Token, &challenge.PhoneCodeHash, &challenge.Expires, &numbers, &challenge.Attempts)
+		Scan(&challenge.Kind, &challenge.UserID, &challenge.Token, &challenge.PhoneCodeHash, &challenge.Expires, &numbers, &challenge.Attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.SIMBindChallenge{}, false, nil
 	}
@@ -118,7 +124,7 @@ func (s *SIMBindStore) IncrementSIMBindChallengeAttempts(ctx context.Context, us
 	case store.SIMBindMatchPhoneCodeHash:
 		query = `UPDATE sim_bind_challenge SET attempts = attempts + 1, updated_at = now()
 WHERE user_id=$1 AND kind=$2 AND phone_code_hash=$3 RETURNING attempts`
-	case store.SIMBindMatchToken:
+	case store.SIMBindMatchToken, store.SIMBindMatchNonce:
 		query = `UPDATE sim_bind_challenge SET attempts = attempts + 1, updated_at = now()
 WHERE user_id=$1 AND kind=$2 AND token=$3 RETURNING attempts`
 	default:
@@ -143,17 +149,17 @@ func (s *SIMBindStore) ConsumeSIMBindChallenge(ctx context.Context, userID int64
 	switch match {
 	case store.SIMBindMatchPhoneCodeHash:
 		query = `DELETE FROM sim_bind_challenge WHERE user_id=$1 AND kind=$2 AND phone_code_hash=$3
-RETURNING user_id,token,phone_code_hash,expires,numbers,attempts`
-	case store.SIMBindMatchToken:
+RETURNING kind,user_id,token,phone_code_hash,expires,numbers,attempts`
+	case store.SIMBindMatchToken, store.SIMBindMatchNonce:
 		query = `DELETE FROM sim_bind_challenge WHERE user_id=$1 AND kind=$2 AND token=$3
-RETURNING user_id,token,phone_code_hash,expires,numbers,attempts`
+RETURNING kind,user_id,token,phone_code_hash,expires,numbers,attempts`
 	default:
 		return domain.SIMBindChallenge{}, false, nil
 	}
 	var challenge domain.SIMBindChallenge
 	var numbers []string
 	err := s.db.QueryRow(ctx, query, userID, string(match.Kind()), value).
-		Scan(&challenge.UserID, &challenge.Token, &challenge.PhoneCodeHash, &challenge.Expires, &numbers, &challenge.Attempts)
+		Scan(&challenge.Kind, &challenge.UserID, &challenge.Token, &challenge.PhoneCodeHash, &challenge.Expires, &numbers, &challenge.Attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.SIMBindChallenge{}, false, nil
 	}
@@ -207,6 +213,26 @@ updated_at = now()`, userID, primary, authKeyArg)
 	return nil
 }
 
+func (s *SIMBindStore) UpdateSIMBindStatus(ctx context.Context, userID int64, limited bool, prompt string, nextCheck int, lastSeq int64) error {
+	if s == nil || s.db == nil || userID == 0 {
+		return domain.ErrSIMBindStateInvalid
+	}
+	if len(prompt) > 32 {
+		return domain.ErrSIMBindStateInvalid
+	}
+	if _, err := s.db.Exec(ctx, `INSERT INTO sim_bind_state (user_id,limited,prompt,next_check,last_seq,updated_at)
+VALUES($1,$2,$3,$4,$5,now())
+ON CONFLICT (user_id) DO UPDATE SET
+limited=EXCLUDED.limited,
+prompt=EXCLUDED.prompt,
+next_check=EXCLUDED.next_check,
+last_seq=EXCLUDED.last_seq,
+updated_at=now()`, userID, limited, prompt, nextCheck, lastSeq); err != nil {
+		return fmt.Errorf("update sim bind status: %w", err)
+	}
+	return nil
+}
+
 func (s *SIMBindStore) DeleteSIMBindChallenge(ctx context.Context, userID int64, match store.SIMBindChallengeMatch, value string) error {
 	if s == nil || s.db == nil || userID == 0 {
 		return domain.ErrSIMBindStateInvalid
@@ -215,7 +241,7 @@ func (s *SIMBindStore) DeleteSIMBindChallenge(ctx context.Context, userID int64,
 	switch match {
 	case store.SIMBindMatchPhoneCodeHash:
 		query = `DELETE FROM sim_bind_challenge WHERE user_id=$1 AND kind=$2 AND phone_code_hash=$3`
-	case store.SIMBindMatchToken:
+	case store.SIMBindMatchToken, store.SIMBindMatchNonce:
 		query = `DELETE FROM sim_bind_challenge WHERE user_id=$1 AND kind=$2 AND token=$3`
 	default:
 		return nil

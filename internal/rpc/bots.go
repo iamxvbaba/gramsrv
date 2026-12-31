@@ -520,7 +520,35 @@ func (r *Router) onBotsSetBotInfo(ctx context.Context, req *tg.BotsSetBotInfoReq
 	if description, ok := req.GetDescription(); ok {
 		upd.SetDescription, upd.Description = true, description
 	}
-	if !upd.SetName && !upd.SetAbout && !upd.SetDescription {
+	if photoInput, ok := req.GetDescriptionPhoto(); ok {
+		if _, empty := photoInput.(*tg.InputPhotoEmpty); empty || photoInput == nil {
+			upd.SetDescriptionPhoto = true
+		} else {
+			photo, found, err := r.inputPhotoWithAccess(ctx, photoInput)
+			if err != nil {
+				return false, internalErr()
+			}
+			if !found {
+				return false, photoInvalidErr()
+			}
+			upd.SetDescriptionPhoto, upd.DescriptionPhoto = true, &photo
+		}
+	}
+	if documentInput, ok := req.GetDescriptionDocument(); ok {
+		if _, empty := documentInput.(*tg.InputDocumentEmpty); empty || documentInput == nil {
+			upd.SetDescriptionDocument = true
+		} else {
+			document, found, err := r.inputDocumentWithAccess(ctx, documentInput)
+			if err != nil {
+				return false, internalErr()
+			}
+			if !found {
+				return false, documentInvalidErr()
+			}
+			upd.SetDescriptionDocument, upd.DescriptionDocument = true, &document
+		}
+	}
+	if !upd.SetName && !upd.SetAbout && !upd.SetDescription && !upd.SetDescriptionPhoto && !upd.SetDescriptionDocument {
 		return true, nil
 	}
 	if _, err := r.deps.Bots.SetBotInfo(ctx, botID, upd); err != nil {

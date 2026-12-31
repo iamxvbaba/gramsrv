@@ -65,9 +65,9 @@ type Service struct {
 	// completed pushes updateTranscribedAudio after the background task writes the DB; it is
 	// injected by main after the router is created, to avoid the app layer depending on rpc
 	// in the reverse direction.
-	completed func(ctx context.Context, userID int64, peer domain.Peer, msgID int, transcriptionID int64, text string)
+	completed func(ctx context.Context, userID int64, peer domain.Peer, msgID int, transcriptionID int64, text string, timestamps []domain.TranscriptionTimestamp)
 	// fileCompleted pushes updateTranscribedAudioFile for an upload job.
-	fileCompleted func(ctx context.Context, userID int64, transcriptionID int64, text string)
+	fileCompleted func(ctx context.Context, userID int64, transcriptionID int64, text string, timestamps []domain.TranscriptionTimestamp)
 }
 
 func NewService(
@@ -87,13 +87,13 @@ func NewService(
 	}
 }
 
-func (s *Service) SetCompletionHandler(handler func(ctx context.Context, userID int64, peer domain.Peer, msgID int, transcriptionID int64, text string)) {
+func (s *Service) SetCompletionHandler(handler func(ctx context.Context, userID int64, peer domain.Peer, msgID int, transcriptionID int64, text string, timestamps []domain.TranscriptionTimestamp)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.completed = handler
 }
 
-func (s *Service) SetFileCompletionHandler(handler func(ctx context.Context, userID int64, transcriptionID int64, text string)) {
+func (s *Service) SetFileCompletionHandler(handler func(ctx context.Context, userID int64, transcriptionID int64, text string, timestamps []domain.TranscriptionTimestamp)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.fileCompleted = handler
@@ -172,7 +172,7 @@ func (s *Service) transcribe(
 		return domain.TranscriptionResult{}, err
 	}
 	if found && row.Status == domain.TranscriptionStatusDone {
-		return domain.TranscriptionResult{TranscriptionID: row.TranscriptionID, Text: row.Text}, nil
+		return domain.TranscriptionResult{TranscriptionID: row.TranscriptionID, Text: row.Text, Timestamps: append([]domain.TranscriptionTimestamp{}, row.Timestamps...)}, nil
 	}
 	if found && row.Status == domain.TranscriptionStatusFailed && file {
 		// Terminal for upload jobs: do not reset and re-run ASR on every poll.
@@ -211,7 +211,7 @@ func (s *Service) transcribe(
 				return domain.TranscriptionResult{}, ErrDocument
 			}
 			if row.Status == domain.TranscriptionStatusDone {
-				return domain.TranscriptionResult{TranscriptionID: row.TranscriptionID, Text: row.Text}, nil
+				return domain.TranscriptionResult{TranscriptionID: row.TranscriptionID, Text: row.Text, Timestamps: append([]domain.TranscriptionTimestamp{}, row.Timestamps...)}, nil
 			}
 			job.transcriptionID = row.TranscriptionID
 		}
@@ -269,7 +269,7 @@ func (s *Service) startJob(document domain.Document, job jobRequest) bool {
 func (s *Service) run(parent context.Context, document domain.Document, job jobRequest) {
 	ctx, cancel := context.WithTimeout(parent, s.client.Timeout)
 	defer cancel()
-	text, err := s.transcribeDocument(ctx, document.ID)
+	text, timestamps, err := s.transcribeDocument(ctx, document.ID)
 	s.requestMu.Lock()
 	defer s.requestMu.Unlock()
 	defer func() { s.mu.Lock(); delete(s.inflight, job.documentID); s.mu.Unlock() }()
@@ -285,7 +285,7 @@ func (s *Service) run(parent context.Context, document domain.Document, job jobR
 		}
 		return
 	}
-	if err := s.store.MarkTranscriptionDone(dbCtx, job.documentID, text); err != nil {
+	if err := s.store.MarkTranscriptionDone(dbCtx, job.documentID, text, timestamps); err != nil {
 		s.log.Warn("mark transcription done", zap.Error(err))
 		return
 	}
@@ -300,65 +300,79 @@ func (s *Service) run(parent context.Context, document domain.Document, job jobR
 		}
 		if subscriber.file {
 			if fileCompleted != nil {
-				fileCompleted(dbCtx, subscriber.userID, job.transcriptionID, text)
+				fileCompleted(dbCtx, subscriber.userID, job.transcriptionID, text, timestamps)
 			}
 			continue
 		}
 		if subscriber.msgID > 0 && completed != nil {
-			completed(dbCtx, subscriber.userID, subscriber.peer, subscriber.msgID, job.transcriptionID, text)
+			completed(dbCtx, subscriber.userID, subscriber.peer, subscriber.msgID, job.transcriptionID, text, timestamps)
 		}
 	}
 
 }
 
-func (s *Service) transcribeDocument(ctx context.Context, documentID int64) (string, error) {
+func (s *Service) transcribeDocument(ctx context.Context, documentID int64) (string, []domain.TranscriptionTimestamp, error) {
 	chunk, found, err := s.files.GetFile(ctx, domain.FileDownloadRequest{
 		LocationKey: fmt.Sprintf("doc:%d", documentID),
 		Limit:       maxDocumentBytes + 1,
 	})
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if !found || chunk.Total <= 0 || chunk.Total > maxDocumentBytes ||
 		int64(len(chunk.Bytes)) != chunk.Total {
-		return "", ErrDocument
+		return "", nil, ErrDocument
 	}
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	part, err := writer.CreateFormFile("file", "voice.ogg")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if _, err := part.Write(chunk.Bytes); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if err := writer.Close(); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url+"/inference", &body)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer resp.Body.Close()
 	payload, err := io.ReadAll(io.LimitReader(resp.Body, asrResponseLimit))
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("asr responded %d", resp.StatusCode)
+		return "", nil, fmt.Errorf("asr responded %d", resp.StatusCode)
 	}
 	var parsed struct {
-		Text string `json:"text"`
+		Text       string `json:"text"`
+		Timestamps []struct {
+			Offset int `json:"offset"`
+			TimeMs int `json:"time_ms"`
+		} `json:"timestamps"`
 	}
 	if err := json.Unmarshal(payload, &parsed); err != nil {
-		return "", fmt.Errorf("decode asr response: %w", err)
+		return "", nil, fmt.Errorf("decode asr response: %w", err)
 	}
-	return strings.TrimSpace(parsed.Text), nil
+	timestamps := make([]domain.TranscriptionTimestamp, 0, len(parsed.Timestamps))
+	for _, item := range parsed.Timestamps {
+		if item.Offset < 0 || item.TimeMs < 0 {
+			return "", nil, fmt.Errorf("decode asr response: negative transcription timestamp")
+		}
+		timestamps = append(timestamps, domain.TranscriptionTimestamp{Offset: item.Offset, TimeMs: item.TimeMs})
+		if len(timestamps) > domain.MaxTranscriptionTimestamps {
+			return "", nil, fmt.Errorf("decode asr response: too many transcription timestamps")
+		}
+	}
+	return strings.TrimSpace(parsed.Text), timestamps, nil
 }
 
 func newTranscriptionID() (int64, error) {

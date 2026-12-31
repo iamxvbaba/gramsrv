@@ -23,9 +23,24 @@ type StoryStore struct {
 	albums    map[storyAlbumKey]domain.StoryAlbum
 	profiles  map[int64]domain.User
 	contacts  map[int64]map[int64]domain.Contact
-	blocked   map[int64]map[int64]bool
+	blocked   map[int64]map[int64]int // viewer id -> block expiry (0 = permanent)
 	channels  *ChannelStore
 	members   map[int64]map[int64]bool
+	now       func() time.Time
+}
+
+// SetClock overrides the clock used for temporary block expiry checks.
+func (s *StoryStore) SetClock(now func() time.Time) {
+	s.mu.Lock()
+	s.now = now
+	s.mu.Unlock()
+}
+
+func (s *StoryStore) clockNow() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 type storyKey struct {
@@ -74,7 +89,7 @@ func NewStoryStore(channels ...*ChannelStore) *StoryStore {
 		albums:    make(map[storyAlbumKey]domain.StoryAlbum),
 		profiles:  make(map[int64]domain.User),
 		contacts:  make(map[int64]map[int64]domain.Contact),
-		blocked:   make(map[int64]map[int64]bool),
+		blocked:   make(map[int64]map[int64]int),
 		channels:  channelStore,
 		members:   make(map[int64]map[int64]bool),
 	}
@@ -125,18 +140,18 @@ func (s *StoryStore) SetStoryBlockedUsers(ownerUserID int64, viewerUserIDs ...in
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.blocked == nil {
-		s.blocked = make(map[int64]map[int64]bool)
+		s.blocked = make(map[int64]map[int64]int)
 	}
 	if len(viewerUserIDs) == 0 {
 		delete(s.blocked, ownerUserID)
 		return
 	}
-	blocked := make(map[int64]bool, len(viewerUserIDs))
+	blocked := make(map[int64]int, len(viewerUserIDs))
 	for _, viewerUserID := range viewerUserIDs {
 		if viewerUserID == 0 || viewerUserID == ownerUserID {
 			continue
 		}
-		blocked[viewerUserID] = true
+		blocked[viewerUserID] = 0
 	}
 	if len(blocked) == 0 {
 		delete(s.blocked, ownerUserID)
@@ -1809,7 +1824,14 @@ func (s *StoryStore) storyViewerBlockedLocked(owner domain.Peer, viewerUserID in
 		return false
 	}
 	blocked := s.blocked[owner.ID]
-	return blocked != nil && blocked[viewerUserID]
+	if blocked == nil {
+		return false
+	}
+	until, ok := blocked[viewerUserID]
+	if !ok {
+		return false
+	}
+	return until == 0 || until > int(s.clockNow().Unix())
 }
 
 func keyForStory(peer domain.Peer, id int) storyKey {

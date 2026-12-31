@@ -140,6 +140,13 @@ func (s *Service) Request(ctx context.Context, userID int64) (domain.SIMBindSent
 // be projected onto it. Failed attempts are counted and the challenge is consumed
 // atomically so two concurrent confirms cannot both win.
 func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phoneCode string, authKeyID [8]byte) (domain.SIMBindState, error) {
+	return s.ConfirmWithStatus(ctx, userID, phoneCodeHash, phoneCode, nil, authKeyID)
+}
+
+// ConfirmWithStatus verifies the submitted code, marks the SIM bound and, when
+// the Layer 239 status payload is present, records its status projection fields
+// (limited/prompt/next_check/last_seq) on the resulting state.
+func (s *Service) ConfirmWithStatus(ctx context.Context, userID int64, phoneCodeHash, phoneCode string, status *domain.SIMBindStatus, authKeyID [8]byte) (domain.SIMBindState, error) {
 	challenge, found, err := s.store.GetSIMBindChallenge(ctx, userID, store.SIMBindMatchPhoneCodeHash)
 	if err != nil {
 		return domain.SIMBindState{}, err
@@ -195,7 +202,10 @@ func (s *Service) Confirm(ctx context.Context, userID int64, phoneCodeHash, phon
 	// so fall back to the last known state merged with the bind fields.
 	state, err := s.GetState(ctx, userID)
 	if err != nil {
-		return mergeBoundState(prev, userID, authKeyID, s.projectPrimary), nil
+		state = mergeBoundState(prev, userID, authKeyID, s.projectPrimary)
+	}
+	if status != nil {
+		s.applyStatusProjection(ctx, userID, status, &state)
 	}
 	return state, nil
 }
@@ -383,4 +393,166 @@ func (s *Service) ReportDiagnostics(ctx context.Context, userID int64, events in
 		return domain.SIMBindState{UserID: userID}, domain.ErrSIMBindStateInvalid
 	}
 	return s.GetState(ctx, userID)
+}
+
+// RequestNative issues the Layer 239 native SIM-binding challenge nonce the
+// client answers with ConfirmNative.
+func (s *Service) RequestNative(ctx context.Context, userID int64) (domain.SIMBindChallenge, error) {
+	nonce, err := s.randomHex(16)
+	if err != nil {
+		return domain.SIMBindChallenge{}, err
+	}
+	challenge := domain.SIMBindChallenge{
+		UserID:  userID,
+		Kind:    string(store.SIMBindChallengeKindNative),
+		Token:   nonce,
+		Expires: s.now() + domain.SIMBindChallengeTTLSeconds,
+		Numbers: []string{},
+	}
+	if err := s.store.SetSIMBindChallenge(ctx, challenge); err != nil {
+		return domain.SIMBindChallenge{}, err
+	}
+	return challenge, nil
+}
+
+// ConfirmNative verifies the native challenge nonce. A matched SIM status binds
+// the account (respecting Config.ProjectPrimary for the primary-session
+// projection); any other status only records the status projection fields.
+func (s *Service) ConfirmNative(ctx context.Context, userID int64, nonce string, status domain.SIMBindStatus, authKeyID [8]byte) (domain.SIMBindState, error) {
+	if !validSIMBindStatus(status) {
+		return domain.SIMBindState{}, domain.ErrSIMBindStateInvalid
+	}
+	challenge, found, err := s.store.GetSIMBindChallenge(ctx, userID, store.SIMBindMatchNonce)
+	if err != nil {
+		return domain.SIMBindState{}, err
+	}
+	if !found || challenge.Token == "" {
+		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
+	}
+	if challenge.Attempts >= domain.MaxSIMBindAttempts {
+		s.deleteChallenge(ctx, userID, store.SIMBindMatchNonce, challenge.Token)
+		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
+	}
+	if !constantTimeEqual(challenge.Token, nonce) {
+		if err := s.recordFailedAttempt(ctx, userID, store.SIMBindMatchNonce, challenge.Token); err != nil {
+			return domain.SIMBindState{}, err
+		}
+		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
+	}
+	if challenge.Expires != 0 && challenge.Expires < s.now() {
+		s.deleteChallenge(ctx, userID, store.SIMBindMatchNonce, nonce)
+		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
+	}
+	consumed, ok, err := s.store.ConsumeSIMBindChallenge(ctx, userID, store.SIMBindMatchNonce, nonce)
+	if err != nil {
+		return domain.SIMBindState{}, err
+	}
+	if !ok {
+		return domain.SIMBindState{}, domain.ErrSIMBindChallengeInvalid
+	}
+	prev, err := s.GetState(ctx, userID)
+	if err != nil {
+		s.restoreChallenge(ctx, consumed)
+		return domain.SIMBindState{}, err
+	}
+	bound := status.Match == domain.SIMBindMatchMatched
+	if bound {
+		if err := s.persistBind(ctx, userID, authKeyID, s.projectPrimary); err != nil {
+			s.restoreChallenge(ctx, consumed)
+			return domain.SIMBindState{}, err
+		}
+	}
+	state, readErr := s.GetState(ctx, userID)
+	if readErr != nil {
+		if bound {
+			state = mergeBoundState(prev, userID, authKeyID, s.projectPrimary)
+		} else {
+			state = prev
+		}
+	}
+	if bound {
+		state.Bound = true
+		state.Weak = false
+		if s.projectPrimary && authKeyID != ([8]byte{}) {
+			state.Primary = true
+			state.PrimaryAuthKey = hex.EncodeToString(authKeyID[:])
+		}
+	}
+	s.applyStatusProjection(ctx, userID, &status, &state)
+	return state, nil
+}
+
+// ReportStatus records a client-reported Layer 239 InputSimStatus and returns
+// the updated state. A matched status clears the prompt/limit; other outcomes
+// set the corresponding prompt selector and limited flag.
+func (s *Service) ReportStatus(ctx context.Context, userID int64, status domain.SIMBindStatus) (domain.SIMBindState, error) {
+	if !validSIMBindStatus(status) {
+		return domain.SIMBindState{}, domain.ErrSIMBindStateInvalid
+	}
+	limited, prompt, nextCheck, lastSeq := simBindStatusFields(status)
+	if err := s.store.UpdateSIMBindStatus(ctx, userID, limited, prompt, nextCheck, lastSeq); err != nil {
+		return domain.SIMBindState{}, err
+	}
+	state, err := s.GetState(ctx, userID)
+	if err != nil {
+		return domain.SIMBindState{UserID: userID, Limited: limited, Prompt: prompt, NextCheck: nextCheck, LastSeq: lastSeq}, nil
+	}
+	state.Limited = limited
+	state.Prompt = prompt
+	state.NextCheck = nextCheck
+	state.LastSeq = lastSeq
+	return state, nil
+}
+
+func validSIMBindStatus(status domain.SIMBindStatus) bool {
+	switch status.Match {
+	case domain.SIMBindMatchMatched,
+		domain.SIMBindMatchNoNumberOnSim,
+		domain.SIMBindMatchNoPermission,
+		domain.SIMBindMatchNumberMismatch,
+		domain.SIMBindMatchSimMissing,
+		domain.SIMBindMatchUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
+func simBindStatusFields(status domain.SIMBindStatus) (limited bool, prompt string, nextCheck int, lastSeq int64) {
+	nextCheck = status.CheckDate
+	lastSeq = status.Seq
+	switch status.Match {
+	case domain.SIMBindMatchMatched:
+		prompt = ""
+	case domain.SIMBindMatchNoPermission:
+		prompt = domain.SIMBindPromptPermission
+		limited = true
+	case domain.SIMBindMatchNumberMismatch, domain.SIMBindMatchNoNumberOnSim,
+		domain.SIMBindMatchSimMissing, domain.SIMBindMatchUnsupported:
+		prompt = domain.SIMBindPromptWarning
+		if status.Match == domain.SIMBindMatchUnsupported {
+			limited = true
+		}
+	default:
+		prompt = domain.SIMBindPromptBind
+	}
+	if status.Ambiguous {
+		limited = true
+	}
+	return limited, prompt, nextCheck, lastSeq
+}
+
+func (s *Service) applyStatusProjection(ctx context.Context, userID int64, status *domain.SIMBindStatus, state *domain.SIMBindState) {
+	if status == nil || state == nil {
+		return
+	}
+	limited, prompt, nextCheck, lastSeq := simBindStatusFields(*status)
+	if err := s.store.UpdateSIMBindStatus(ctx, userID, limited, prompt, nextCheck, lastSeq); err != nil {
+		s.log.Warn("update sim bind status projection failed",
+			zap.Int64("user_id", userID), zap.Error(err))
+	}
+	state.Limited = limited
+	state.Prompt = prompt
+	state.NextCheck = nextCheck
+	state.LastSeq = lastSeq
 }

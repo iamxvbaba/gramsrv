@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -23,14 +24,15 @@ func NewMessageTranscriptionStore(db sqlcgen.DBTX) *MessageTranscriptionStore {
 
 var _ store.TranscriptionStore = (*MessageTranscriptionStore)(nil)
 
-const messageTranscriptionColumns = `document_id, transcription_id, status, text,
+const messageTranscriptionColumns = `document_id, transcription_id, status, text, timestamps,
        requested_by, peer_type, peer_id, msg_id, failure, feedback_good, created_at, updated_at`
 
 func scanMessageTranscription(row pgx.Row) (domain.MessageTranscription, error) {
 	var out domain.MessageTranscription
 	var status, peerType, text string
+	var timestamps []byte
 	var feedbackGood pgtype.Bool
-	err := row.Scan(&out.DocumentID, &out.TranscriptionID, &status, &text,
+	err := row.Scan(&out.DocumentID, &out.TranscriptionID, &status, &text, &timestamps,
 		&out.RequestedBy, &peerType, &out.Peer.ID, &out.MsgID, &out.Failure, &feedbackGood,
 		&out.CreatedAt, &out.UpdatedAt)
 	if err != nil {
@@ -39,6 +41,14 @@ func scanMessageTranscription(row pgx.Row) (domain.MessageTranscription, error) 
 	out.Status = domain.TranscriptionStatus(status)
 	out.Peer.Type = domain.PeerType(peerType)
 	out.Text = text
+	if len(timestamps) > 0 {
+		if err := json.Unmarshal(timestamps, &out.Timestamps); err != nil {
+			return domain.MessageTranscription{}, fmt.Errorf("decode transcription timestamps: %w", err)
+		}
+	}
+	if out.Timestamps == nil {
+		out.Timestamps = []domain.TranscriptionTimestamp{}
+	}
 	if feedbackGood.Valid {
 		v := feedbackGood.Bool
 		out.FeedbackGood = &v
@@ -119,14 +129,21 @@ RETURNING `+messageTranscriptionColumns,
 	return row, true, nil
 }
 
-func (s *MessageTranscriptionStore) MarkTranscriptionDone(ctx context.Context, documentID int64, text string) error {
+func (s *MessageTranscriptionStore) MarkTranscriptionDone(ctx context.Context, documentID int64, text string, timestamps []domain.TranscriptionTimestamp) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("message transcription store is not configured")
 	}
+	if timestamps == nil {
+		timestamps = []domain.TranscriptionTimestamp{}
+	}
+	payload, err := json.Marshal(timestamps)
+	if err != nil {
+		return fmt.Errorf("encode transcription timestamps: %w", err)
+	}
 	if _, err := s.db.Exec(ctx, `
 UPDATE message_transcriptions
-SET status = 'done', text = $2, failure = '', updated_at = now()
-WHERE document_id = $1`, documentID, text); err != nil {
+SET status = 'done', text = $2, timestamps = $3::jsonb, failure = '', updated_at = now()
+WHERE document_id = $1`, documentID, text, payload); err != nil {
 		return fmt.Errorf("mark message transcription done: %w", err)
 	}
 	return nil

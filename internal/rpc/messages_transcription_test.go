@@ -20,8 +20,8 @@ type stubTranscriptions struct {
 	peer        domain.Peer
 	msgID       int
 	docID       int64
-	handler     func(ctx context.Context, userID int64, peer domain.Peer, msgID int, transcriptionID int64, text string)
-	fileHandler func(ctx context.Context, userID int64, transcriptionID int64, text string)
+	handler     func(ctx context.Context, userID int64, peer domain.Peer, msgID int, transcriptionID int64, text string, timestamps []domain.TranscriptionTimestamp)
+	fileHandler func(ctx context.Context, userID int64, transcriptionID int64, text string, timestamps []domain.TranscriptionTimestamp)
 }
 
 func (s *stubTranscriptions) TranscribeFile(
@@ -35,7 +35,7 @@ func (s *stubTranscriptions) TranscribeFile(
 }
 
 func (s *stubTranscriptions) SetFileCompletionHandler(
-	handler func(ctx context.Context, userID int64, transcriptionID int64, text string),
+	handler func(ctx context.Context, userID int64, transcriptionID int64, text string, timestamps []domain.TranscriptionTimestamp),
 ) {
 	s.fileHandler = handler
 }
@@ -53,7 +53,7 @@ func (s *stubTranscriptions) Transcribe(
 }
 
 func (s *stubTranscriptions) SetCompletionHandler(
-	handler func(ctx context.Context, userID int64, peer domain.Peer, msgID int, transcriptionID int64, text string),
+	handler func(ctx context.Context, userID int64, peer domain.Peer, msgID int, transcriptionID int64, text string, timestamps []domain.TranscriptionTimestamp),
 ) {
 	s.handler = handler
 }

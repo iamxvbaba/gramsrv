@@ -30,6 +30,7 @@ func cloneMessageTranscription(row domain.MessageTranscription) domain.MessageTr
 		v := *row.FeedbackGood
 		row.FeedbackGood = &v
 	}
+	row.Timestamps = append([]domain.TranscriptionTimestamp{}, row.Timestamps...)
 	return row
 }
 
@@ -86,12 +87,13 @@ func (s *MessageTranscriptionStore) ResetTranscriptionPending(_ context.Context,
 	row.Peer = req.Peer
 	row.MsgID = req.MsgID
 	row.Failure = ""
+	row.Timestamps = nil
 	row.UpdatedAt = time.Now().UTC()
 	s.rows[req.DocumentID] = row
 	return cloneMessageTranscription(row), true, nil
 }
 
-func (s *MessageTranscriptionStore) MarkTranscriptionDone(_ context.Context, documentID int64, text string) error {
+func (s *MessageTranscriptionStore) MarkTranscriptionDone(_ context.Context, documentID int64, text string, timestamps []domain.TranscriptionTimestamp) error {
 	if s == nil || documentID <= 0 {
 		return nil
 	}
@@ -103,6 +105,7 @@ func (s *MessageTranscriptionStore) MarkTranscriptionDone(_ context.Context, doc
 	}
 	row.Status = domain.TranscriptionStatusDone
 	row.Text = text
+	row.Timestamps = append([]domain.TranscriptionTimestamp{}, timestamps...)
 	row.Failure = ""
 	row.UpdatedAt = time.Now().UTC()
 	s.rows[documentID] = row

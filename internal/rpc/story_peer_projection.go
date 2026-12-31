@@ -657,9 +657,13 @@ func (r *Router) storyPinnedAvailable(ctx context.Context, viewerUserID int64, p
 	if r.deps.Stories == nil || viewerUserID == 0 || peer.ID == 0 {
 		return false
 	}
-	available, err := r.storyPinnedCache.getOrLoad(ctx, viewerUserID, peer, func() (bool, error) {
+	load := func() (bool, error) {
 		return r.deps.Stories.HasPinnedStories(ctx, viewerUserID, peer, int(r.clock.Now().Unix()))
-	})
+	}
+	cacheable := func() bool {
+		return !r.storyViewerTemporarilyBlocked(ctx, viewerUserID, peer)
+	}
+	available, err := r.storyPinnedCache.getOrLoadIf(ctx, viewerUserID, peer, cacheable, load)
 	if err != nil {
 		r.log.Warn("project story pinned availability failed",
 			zap.Int64("viewer_user_id", viewerUserID),

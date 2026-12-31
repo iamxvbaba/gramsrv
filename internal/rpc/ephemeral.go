@@ -317,7 +317,15 @@ func (r *Router) domainEphemeralInputContent(ctx context.Context, userID int64, 
 	if request.Message == "" && media == nil {
 		return domain.EphemeralContent{}, messageEmptyErr()
 	}
-	content := domain.EphemeralContent{Message: request.Message, Entities: entities, Media: media, ReplyMarkup: markup}
+	rawTimestamps, _ := request.GetTranscriptionTimestamps()
+	timestamps, ok := domainTranscriptionTimestampsFromTG(rawTimestamps)
+	if !ok {
+		return domain.EphemeralContent{}, inputRequestInvalidErr()
+	}
+	content := domain.EphemeralContent{
+		Message: request.Message, Entities: entities, Media: media, ReplyMarkup: markup,
+		Transcribed: request.Transcribed, TranscriptionTimestamps: timestamps,
+	}
 	if domain.ValidateEphemeralContent(content) != nil {
 		return domain.EphemeralContent{}, inputRequestInvalidErr()
 	}
@@ -438,6 +446,12 @@ func tgEphemeralMessage(viewerUserID int64, message domain.EphemeralMessage) tg.
 	}
 	if message.Content.ReplyMarkup != nil && !message.Content.ReplyMarkup.IsZero() {
 		out.SetReplyMarkup(tgReplyMarkup(message.Content.ReplyMarkup))
+	}
+	if message.Content.Transcribed {
+		out.SetTranscribed(true)
+	}
+	if len(message.Content.TranscriptionTimestamps) > 0 {
+		out.SetTranscriptionTimestamps(tgTranscriptionTimestamps(message.Content.TranscriptionTimestamps))
 	}
 	if message.ReplyToEphemeralID > 0 {
 		reply := &tg.MessageReplyHeader{ReplyToEphemeral: true}

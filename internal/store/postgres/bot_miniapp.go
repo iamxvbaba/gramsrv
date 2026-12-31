@@ -44,17 +44,32 @@ func (s *BotStore) enrichBotProfile(ctx context.Context, profile domain.BotProfi
 		return profile, nil
 	}
 	var hasMain, hasAttach, hasPreview bool
+	var photoJSON, docJSON []byte
 	if err := s.db.QueryRow(ctx, `
 SELECT
   EXISTS(SELECT 1 FROM bot_apps WHERE bot_user_id=$1 AND is_main),
   EXISTS(SELECT 1 FROM attach_menu_bots WHERE bot_user_id=$1),
-  EXISTS(SELECT 1 FROM bot_app_preview_media WHERE bot_user_id=$1)`, profile.BotUserID).
-		Scan(&hasMain, &hasAttach, &hasPreview); err != nil {
+  EXISTS(SELECT 1 FROM bot_app_preview_media WHERE bot_user_id=$1),
+  (SELECT description_photo FROM bots WHERE bot_user_id=$1),
+  (SELECT description_document FROM bots WHERE bot_user_id=$1)`, profile.BotUserID).
+		Scan(&hasMain, &hasAttach, &hasPreview, &photoJSON, &docJSON); err != nil {
 		return profile, fmt.Errorf("enrich bot profile: flags: %w", err)
 	}
 	profile.HasMainApp = hasMain
 	profile.HasAttachMenu = hasAttach
 	profile.HasPreviewMedias = hasPreview
+	if len(photoJSON) > 0 && string(photoJSON) != "{}" {
+		var photo domain.Photo
+		if json.Unmarshal(photoJSON, &photo) == nil && photo.ID != 0 {
+			profile.DescriptionPhoto = &photo
+		}
+	}
+	if len(docJSON) > 0 && string(docJSON) != "{}" {
+		var document domain.Document
+		if json.Unmarshal(docJSON, &document) == nil && document.ID != 0 {
+			profile.DescriptionDocument = &document
+		}
+	}
 	settings, found, err := s.GetBotAppSettings(ctx, profile.BotUserID)
 	if err != nil {
 		return profile, err

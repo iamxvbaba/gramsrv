@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	privacyapp "telesrv/internal/app/privacy"
 	"telesrv/internal/domain"
@@ -28,6 +29,16 @@ func (s *serviceCountingContactStore) ListByUser(ctx context.Context, userID int
 func (s *serviceCountingContactStore) IsBlocked(ctx context.Context, userID, blockedUserID int64) (bool, error) {
 	s.blockedCalls++
 	return s.ContactStore.IsBlocked(ctx, userID, blockedUserID)
+}
+
+func (s *serviceCountingContactStore) BlockedUntil(ctx context.Context, userID, blockedUserID int64) (bool, int, error) {
+	s.blockedCalls++
+	return s.ContactStore.BlockedUntil(ctx, userID, blockedUserID)
+}
+
+func (s *serviceCountingContactStore) BlockedUntilBatch(ctx context.Context, queries []store.ContactBlockKey) (map[store.ContactBlockKey]store.ContactBlockState, error) {
+	s.blockedCalls++
+	return s.ContactStore.BlockedUntilBatch(ctx, queries)
 }
 
 type serviceCountingUserStore struct {
@@ -85,7 +96,7 @@ func TestGetContactsReturnsNotModifiedFromReadModelHashWithoutLoadingList(t *tes
 	}
 }
 
-func TestIsBlockedUsesBoundedCacheAndOwnerInvalidation(t *testing.T) {
+func TestIsBlockedUsesBoundedCacheAndBlockOwnerInvalidation(t *testing.T) {
 	ctx := context.Background()
 	base := memory.NewContactStore()
 	users := memory.NewUserStore()
@@ -118,13 +129,54 @@ func TestIsBlockedUsesBoundedCacheAndOwnerInvalidation(t *testing.T) {
 	if blocked, _ := svc.IsBlocked(ctx, owner.ID, peer.ID); !blocked {
 		t.Fatal("backing change crossed cache before read-model invalidation")
 	}
+	// Ordinary contact-list invalidation must not scan the block relationship
+	// cache; only blocklist mutations invalidate it.
 	svc.InvalidateViewers(owner.ID)
+	if blocked, _ := svc.IsBlocked(ctx, owner.ID, peer.ID); !blocked || counting.blockedCalls != 1 {
+		t.Fatalf("InvalidateViewers touched block cache: blocked=%v reads=%d", blocked, counting.blockedCalls)
+	}
+	svc.InvalidateBlockViewers(owner.ID)
 	blocked, err := svc.IsBlocked(ctx, owner.ID, peer.ID)
 	if err != nil || blocked {
 		t.Fatalf("IsBlocked after invalidation=%v err=%v", blocked, err)
 	}
 	if counting.blockedCalls != 2 {
 		t.Fatalf("blocked reads=%d want exact reload", counting.blockedCalls)
+	}
+}
+
+func TestIsBlockedCacheUsesStoreRelativeExpiryWithClockSkew(t *testing.T) {
+	ctx := context.Background()
+	storeNow := time.Unix(1700001000, 0)
+	appNow := storeNow.Add(time.Hour)
+	base := memory.NewContactStore()
+	users := memory.NewUserStore()
+	owner, err := users.Create(ctx, domain.User{FirstName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := users.Create(ctx, domain.User{FirstName: "Peer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stories := memory.NewStoryStore()
+	base.SetClock(func() time.Time { return storeNow })
+	stories.SetClock(func() time.Time { return storeNow })
+	base.AttachBlocklistStores(stories, memory.NewPrivacyStore(), users, memory.NewChannelStore())
+	svc := NewService(base, users).Configure(WithClock(func() time.Time { return appNow }))
+	if _, err := svc.MutateBlocklist(ctx, store.BlocklistMutation{
+		Kind: store.BlocklistBlock, OwnerUserID: owner.ID, PeerIDs: []int64{peer.ID},
+		Date: int(storeNow.Unix()), UntilDate: int(storeNow.Add(time.Minute).Unix()),
+	}, store.BlocklistDeliveryEffects); err != nil {
+		t.Fatalf("temporary block: %v", err)
+	}
+	if blocked, err := svc.IsBlocked(ctx, owner.ID, peer.ID); err != nil || !blocked {
+		t.Fatalf("temporary block with host clock ahead = %v err=%v, want true", blocked, err)
+	}
+	storeNow = storeNow.Add(2 * time.Minute)
+	appNow = appNow.Add(2 * time.Minute)
+	if blocked, err := svc.IsBlocked(ctx, owner.ID, peer.ID); err != nil || blocked {
+		t.Fatalf("temporary block after elapsed expiry = %v err=%v, want false", blocked, err)
 	}
 }
 
@@ -786,4 +838,64 @@ func (p contactProfilePhotos) CurrentProfilePhotos(_ context.Context, _ domain.P
 		}
 	}
 	return out, nil
+}
+
+func TestIsBlockedCacheHonorsTemporaryExpiryAndZeroChangeUnblock(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1700001000, 0)
+	clockFn := func() time.Time { return now }
+	base := memory.NewContactStore()
+	users := memory.NewUserStore()
+	owner, err := users.Create(ctx, domain.User{FirstName: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := users.Create(ctx, domain.User{FirstName: "Peer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stories := memory.NewStoryStore()
+	base.SetClock(clockFn)
+	stories.SetClock(clockFn)
+	base.AttachBlocklistStores(stories, memory.NewPrivacyStore(), users, memory.NewChannelStore())
+	svc := NewService(base, users).Configure(WithClock(clockFn))
+	mutate := func(kind store.BlocklistMutationKind, until int) store.BlocklistMutationSnapshot {
+		t.Helper()
+		m := store.BlocklistMutation{
+			Kind: kind, OwnerUserID: owner.ID, PeerIDs: []int64{peer.ID},
+			Date: int(now.Unix()), UntilDate: until,
+		}
+		if kind == store.BlocklistReplace {
+			m.ExpectedIDs, err = base.ReadBlocklistIDs(ctx, owner.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		result, err := svc.MutateBlocklist(ctx, m, store.BlocklistDeliveryEffects)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+
+	mutate(store.BlocklistBlock, int(now.Add(time.Minute).Unix()))
+	if blocked, err := svc.IsBlocked(ctx, owner.ID, peer.ID); err != nil || !blocked {
+		t.Fatalf("active temporary block = %v err=%v, want true", blocked, err)
+	}
+	now = now.Add(2 * time.Minute)
+	if blocked, err := svc.IsBlocked(ctx, owner.ID, peer.ID); err != nil || blocked {
+		t.Fatalf("expired temporary block cached as %v err=%v, want false", blocked, err)
+	}
+
+	// Seed a cached temporary block, then unblock after it already expired:
+	// the store diff is empty, yet the cached value must still be invalidated.
+	key := blockRelationshipKey{ownerUserID: owner.ID, blockedUserID: peer.ID}
+	svc.blocks.Store(key, blockRelationshipState{Blocked: true, Until: int(now.Add(time.Hour).Unix())})
+	result := mutate(store.BlocklistUnblock, 0)
+	if len(result.Changes) != 0 {
+		t.Fatalf("unblock of expired block changes = %d, want 0", len(result.Changes))
+	}
+	if blocked, err := svc.IsBlocked(ctx, owner.ID, peer.ID); err != nil || blocked {
+		t.Fatalf("cached block after zero-change unblock = %v err=%v, want false", blocked, err)
+	}
 }

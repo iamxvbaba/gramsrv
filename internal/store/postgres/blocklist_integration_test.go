@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -320,5 +321,59 @@ func TestBlocklistPostgresLimitsAndCompleteFanout(t *testing.T) {
 	var count int
 	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM user_update_events WHERE user_id=ANY($1::bigint[])`, ids[:1024]).Scan(&count); err != nil || count != 2048 {
 		t.Fatal("viewer fanout incomplete", count, err)
+	}
+}
+
+func TestBlocklistPostgresRejectsPastUntilDateUsingDatabaseClock(t *testing.T) {
+	f := newPGBlocklistFixture(t, 1)
+	ctx := context.Background()
+	now := int(time.Now().Unix())
+	m := f.command(t, store.BlocklistBlock, f.peers[0].ID)
+	// Application clock behind the database: this passes Prepare because
+	// until_date > Date, but is already in the past for PostgreSQL.
+	m.Date = now - 3600
+	m.UntilDate = now - 1800
+	if _, err := f.contacts.MutateBlocklist(ctx, m, store.BlocklistDeliveryEffects); !errors.Is(err, store.ErrBlocklistUntilInvalid) {
+		t.Fatalf("past until_date err = %v, want ErrBlocklistUntilInvalid", err)
+	}
+	if ids, err := f.contacts.ReadBlocklistIDs(ctx, f.owner.ID); err != nil || len(ids) != 0 {
+		t.Fatalf("past until_date wrote ids = %v err=%v", ids, err)
+	}
+}
+
+func TestBlocklistPostgresTemporaryExpiryUsesDatabaseClock(t *testing.T) {
+	f := newPGBlocklistFixture(t, 1)
+	ctx := context.Background()
+	now := int(time.Now().Unix())
+	peerID := f.peers[0].ID
+	m := f.command(t, store.BlocklistBlock, peerID)
+	m.Date = now
+	m.UntilDate = now + 60
+	if r := f.apply(t, m); len(r.Changes) != 1 {
+		t.Fatalf("temporary block changes = %d, want 1", len(r.Changes))
+	}
+	if blocked, err := f.contacts.IsBlocked(ctx, f.owner.ID, peerID); err != nil || !blocked {
+		t.Fatalf("temporary block active = %v err=%v, want true", blocked, err)
+	}
+	// Simulate passive expiry by moving until_date into the past while the row
+	// remains. Reads hide it and the next mutation must delete it using the same
+	// database clock instead of conflicting on the primary key.
+	if _, err := f.pool.Exec(ctx, `UPDATE contact_blocks SET until_date = EXTRACT(EPOCH FROM now())::int - 1 WHERE owner_user_id=$1 AND blocked_user_id=$2`, f.owner.ID, peerID); err != nil {
+		t.Fatalf("expire temp block: %v", err)
+	}
+	if blocked, err := f.contacts.IsBlocked(ctx, f.owner.ID, peerID); err != nil || blocked {
+		t.Fatalf("expired temporary block = %v err=%v, want false", blocked, err)
+	}
+	if ids, err := f.contacts.ReadBlocklistIDs(ctx, f.owner.ID); err != nil || len(ids) != 0 {
+		t.Fatalf("expired blocklist ids = %v err=%v, want empty", ids, err)
+	}
+	reblock := f.command(t, store.BlocklistBlock, peerID)
+	reblock.Date = now + 10
+	reblock.UntilDate = 0
+	if r := f.apply(t, reblock); len(r.Changes) != 1 {
+		t.Fatalf("permanent reblock after passive expiry changes = %d, want 1", len(r.Changes))
+	}
+	if blocked, err := f.contacts.IsBlocked(ctx, f.owner.ID, peerID); err != nil || !blocked {
+		t.Fatalf("permanent reblock active = %v err=%v, want true", blocked, err)
 	}
 }

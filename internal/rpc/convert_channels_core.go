@@ -208,6 +208,12 @@ func tgChannelMessage(viewerUserID int64, m domain.ChannelMessage) tg.MessageCla
 		if m.Media.InvertMedia {
 			msg.SetInvertMedia(true)
 		}
+		if m.Media.Transcribed {
+			msg.SetTranscribed(true)
+		}
+		if len(m.Media.TranscriptionTimestamps) > 0 {
+			msg.SetTranscriptionTimestamps(tgTranscriptionTimestamps(m.Media.TranscriptionTimestamps))
+		}
 	}
 	if m.TTLPeriod > 0 {
 		msg.SetTTLPeriod(m.TTLPeriod)

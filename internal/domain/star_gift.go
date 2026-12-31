@@ -245,6 +245,7 @@ type UniqueStarGift struct {
 	ValueAmount             int64
 	ValueCurrency           string
 	ValueUSD                int64
+	ValueWeekAgoUSD         int64
 	ThemePeer               Peer
 	Host                    Peer
 	OfferMinStars           int
@@ -669,12 +670,26 @@ type StarGiftResaleFilter struct {
 	BackdropIDs []int64
 	Offset      string
 	Limit       int
+	// UnlistedOnly selects collectible gifts with no active resale listing
+	// (Layer 239 payments.getUnlistedStarGifts).
+	UnlistedOnly bool
+	// Offerable restricts unlisted results to gifts accepting purchase offers.
+	Offerable bool
+	// GiftNum restricts to a collectible serial number when positive.
+	GiftNum int
+	// WithUnlistedCount requests UnlistedCount to be populated for resale
+	// pages. It is opt-in because the count is a separate anti-join across
+	// collectible gifts and many callers never display it.
+	WithUnlistedCount bool
 }
 
 type StarGiftResalePage struct {
 	Gifts      []UniqueStarGift
 	Count      int
 	NextOffset string
+	// UnlistedCount is the number of unlisted collectible gifts matching the
+	// same gift filter (Layer 239 payments.resaleStarGifts.unlisted_count).
+	UnlistedCount int
 }
 
 type StarGiftValueInfo struct {

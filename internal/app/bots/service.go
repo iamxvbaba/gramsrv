@@ -1064,7 +1064,7 @@ func (s *Service) SetBotInfo(ctx context.Context, botUserID int64, upd domain.Bo
 	if upd.SetDescription && utf8.RuneCountInString(upd.Description) > domain.MaxBotDescriptionLen {
 		return 0, domain.ErrBotInfoInvalid
 	}
-	if !upd.SetName && !upd.SetAbout && !upd.SetDescription {
+	if !upd.SetName && !upd.SetAbout && !upd.SetDescription && !upd.SetDescriptionPhoto && !upd.SetDescriptionDocument {
 		return 0, domain.ErrBotInfoInvalid
 	}
 	version, err := s.bots.UpdateBotInfo(ctx, botUserID, upd)

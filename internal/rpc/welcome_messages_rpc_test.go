@@ -330,3 +330,78 @@ func TestWelcomeMessagesExactLayer229Only(t *testing.T) {
 		}
 	}
 }
+
+func TestWelcomeMessageRPCPreservesTranscriptionMetadata(t *testing.T) {
+	router, service, ctx, peer := newWelcomeRPCRouter(t)
+	send := &tg.EphemeralSendMessageRequest{
+		Welcome: true, Peer: peer, ReceiverID: &tg.InputUserEmpty{},
+		Message: "Voice welcome", RandomID: 1005, Transcribed: true,
+	}
+	send.SetTranscriptionTimestamps([]tg.TranscriptionTimestamp{{Offset: 0, TimeMs: 120}, {Offset: 5, TimeMs: 340}})
+	updates, err := router.onEphemeralSendMessage(ctx, send)
+	if err != nil {
+		t.Fatalf("send transcribed welcome: %v", err)
+	}
+	sent := updates.(*tg.Updates).Updates[0].(*tg.UpdateNewEphemeralMessage).Message
+	timestamps, ok := sent.GetTranscriptionTimestamps()
+	if !sent.GetTranscribed() || !ok || len(timestamps) != 2 || timestamps[0].TimeMs != 120 || timestamps[1].Offset != 5 || timestamps[1].TimeMs != 340 {
+		t.Fatalf("sent welcome transcription = %v timestamps=%+v ok=%v", sent.GetTranscribed(), timestamps, ok)
+	}
+	if len(service.messages) != 1 || !service.messages[0].Content.Transcribed ||
+		len(service.messages[0].Content.TranscriptionTimestamps) != 2 {
+		t.Fatalf("stored welcome content = %+v", service.messages)
+	}
+
+	listed, err := router.onEphemeralGetWelcomeMessages(ctx, &tg.EphemeralGetWelcomeMessagesRequest{Peer: peer, Hash: 0})
+	if err != nil {
+		t.Fatalf("list transcribed welcome: %v", err)
+	}
+	listedMessages := listed.(*tg.EphemeralWelcomeMessages).Messages
+	listedTimestamps, listedOK := listedMessages[0].GetTranscriptionTimestamps()
+	if len(listedMessages) != 1 || !listedMessages[0].GetTranscribed() || !listedOK ||
+		len(listedTimestamps) != 2 || listedTimestamps[1].TimeMs != 340 {
+		t.Fatalf("listed welcome transcription = %+v", listedMessages)
+	}
+
+	edit := &tg.EphemeralEditMessageRequest{
+		Welcome: true, Peer: peer, ReceiverID: &tg.InputUserEmpty{}, ID: 1,
+	}
+	edit.SetTranscribed(true)
+	edit.SetTranscriptionTimestamps([]tg.TranscriptionTimestamp{{Offset: 1, TimeMs: 50}})
+	editedUpdates, err := router.onEphemeralEditWelcomeMessage(ctx, edit)
+	if err != nil {
+		t.Fatalf("edit transcribed welcome: %v", err)
+	}
+	edited := editedUpdates.(*tg.Updates).Updates[0].(*tg.UpdateEditEphemeralMessage).Message
+	editedTimestamps, editedOK := edited.GetTranscriptionTimestamps()
+	if !edited.GetTranscribed() || !editedOK || len(editedTimestamps) != 1 || editedTimestamps[0].Offset != 1 || editedTimestamps[0].TimeMs != 50 {
+		t.Fatalf("edited welcome transcription = %v timestamps=%+v ok=%v", edited.GetTranscribed(), editedTimestamps, editedOK)
+	}
+
+	clear := &tg.EphemeralEditMessageRequest{
+		Welcome: true, Peer: peer, ReceiverID: &tg.InputUserEmpty{}, ID: 1,
+	}
+	clear.SetTranscriptionTimestamps([]tg.TranscriptionTimestamp{})
+	clearedUpdates, err := router.onEphemeralEditWelcomeMessage(ctx, clear)
+	if err != nil {
+		t.Fatalf("clear welcome timestamps: %v", err)
+	}
+	cleared := clearedUpdates.(*tg.Updates).Updates[0].(*tg.UpdateEditEphemeralMessage).Message
+	if !cleared.GetTranscribed() {
+		t.Fatalf("clear timestamps dropped transcribed flag: %+v", cleared)
+	}
+	if value, has := cleared.GetTranscriptionTimestamps(); has && len(value) != 0 {
+		t.Fatalf("cleared welcome transcription_timestamps = %+v, want absent or empty", value)
+	}
+	if len(service.messages[0].Content.TranscriptionTimestamps) != 0 {
+		t.Fatalf("stored welcome timestamps after clear = %+v", service.messages[0].Content.TranscriptionTimestamps)
+	}
+
+	bad := &tg.EphemeralEditMessageRequest{
+		Welcome: true, Peer: peer, ReceiverID: &tg.InputUserEmpty{}, ID: 1,
+	}
+	bad.SetTranscriptionTimestamps([]tg.TranscriptionTimestamp{{Offset: -1, TimeMs: 1}})
+	if _, err := router.onEphemeralEditWelcomeMessage(ctx, bad); !tgerr.Is(err, "INPUT_REQUEST_INVALID") {
+		t.Fatalf("invalid welcome timestamps err = %v, want INPUT_REQUEST_INVALID", err)
+	}
+}

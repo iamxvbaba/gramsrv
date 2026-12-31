@@ -69,7 +69,10 @@ func TestWelcomeDeliveryTargetsOnlyJoiningMemberAndAcksFirstCompatibleFanout(t *
 	delivery := domain.WelcomeMessageDelivery{
 		ID: 11, JoinEventID: 12, ChannelID: 3001, TargetUserID: 2001,
 		TemplateID: 3, EphemeralID: 77, JoinedAt: int(now.Unix()),
-		Content:      domain.WelcomeMessageContent{Message: "welcome"},
+		Content: domain.WelcomeMessageContent{
+			Message: "welcome", Transcribed: true,
+			TranscriptionTimestamps: []domain.TranscriptionTimestamp{{Offset: 0, TimeMs: 90}},
+		},
 		AttemptCount: 1, ExpiresAt: now.Add(time.Hour),
 	}
 	second := delivery
@@ -107,6 +110,10 @@ func TestWelcomeDeliveryTargetsOnlyJoiningMemberAndAcksFirstCompatibleFanout(t *
 	if message.ID != delivery.EphemeralID || message.Message != "welcome" || message.Out || message.WelcomeTemplate ||
 		message.ReceiverID != 0 || !fromOK || !peerOK || from.ChannelID != delivery.ChannelID || peer.ChannelID != delivery.ChannelID {
 		t.Fatalf("welcome message=%#v", message)
+	}
+	deliveredTimestamps, deliveredOK := message.GetTranscriptionTimestamps()
+	if !message.GetTranscribed() || !deliveredOK || len(deliveredTimestamps) != 1 || deliveredTimestamps[0].TimeMs != 90 {
+		t.Fatalf("delivered welcome transcription = %v timestamps=%+v ok=%v", message.GetTranscribed(), deliveredTimestamps, deliveredOK)
 	}
 	secondAdded, ok := updates.Updates[1].(*tg.UpdateNewEphemeralMessage)
 	if !ok || secondAdded.Message.ID != second.EphemeralID || secondAdded.Message.Message != second.Content.Message {

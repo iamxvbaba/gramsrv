@@ -32,6 +32,16 @@ type blockRelationshipKey struct {
 	blockedUserID int64
 }
 
+// blockRelationshipState carries the temporary-block expiry so a cached
+// relationship is not served past until_date. Until==0 means no expiry.
+// ExpiresAt is computed from the backing store's remaining lifetime so cache
+// expiry does not compare unrelated application and database clocks.
+type blockRelationshipState struct {
+	Blocked   bool
+	Until     int
+	ExpiresAt time.Time
+}
+
 type phonePrivacyService interface {
 	userprojection.PrivacyEvaluator
 	userprojection.BatchPrivacyEvaluator
@@ -49,7 +59,8 @@ type Service struct {
 	projector *userprojection.Projector
 	versions  store.ReadModelVersionStore
 	cache     *contactListReadModelCache
-	blocks    *readmodelcache.Cache[blockRelationshipKey, bool]
+	blocks    *readmodelcache.Cache[blockRelationshipKey, blockRelationshipState]
+	clock     func() time.Time
 }
 
 // Option adjusts optional contacts service dependencies.
@@ -78,21 +89,39 @@ func WithReadModelVersions(v store.ReadModelVersionStore) Option {
 	return func(s *Service) { s.versions = v }
 }
 
+// WithClock overrides the clock used for temporary block expiry checks.
+func WithClock(now func() time.Time) Option {
+	return func(s *Service) {
+		if now != nil {
+			s.clock = now
+		}
+	}
+}
+
 // NewService creates the contacts service.
 func NewService(contacts store.ContactStore, users ...store.UserStore) *Service {
 	s := &Service{
 		contacts: contacts,
 		cache:    newContactListReadModelCache(defaultContactListReadModelTTL),
-		blocks: readmodelcache.New(readmodelcache.Config[blockRelationshipKey, bool]{
-			MaxEntries: blockRelationshipCacheSize,
-			TTL:        blockRelationshipCacheTTL,
-		}),
+		clock:    time.Now,
 	}
+	s.blocks = readmodelcache.New(readmodelcache.Config[blockRelationshipKey, blockRelationshipState]{
+		MaxEntries: blockRelationshipCacheSize,
+		TTL:        blockRelationshipCacheTTL,
+		Now:        func() time.Time { return s.clockNow() },
+	})
 	if len(users) > 0 {
 		s.users = users[0]
 	}
 	s.rebuildProjector()
 	return s
+}
+
+func (s *Service) clockNow() time.Time {
+	if s != nil && s.clock != nil {
+		return s.clock()
+	}
+	return time.Now()
 }
 
 // Configure applies optional dependencies after construction.
@@ -585,25 +614,157 @@ func (s *Service) MutateBlocklist(ctx context.Context, m store.BlocklistMutation
 		}
 	}
 	result, err := s.contacts.MutateBlocklist(ctx, m, build)
-	if err == nil && len(result.Changes) > 0 {
-		ids := []int64{m.OwnerUserID}
+	if err == nil {
+		// Invalidate even when the store diff is empty: unblocking a peer whose
+		// temporary block already expired produces no changes but must still
+		// drop any cached relationship for the owner.
+		ids := make([]int64, 0, 1+len(result.Changes))
+		ids = append(ids, m.OwnerUserID)
 		for _, c := range result.Changes {
 			ids = append(ids, c.PeerUserID)
 		}
 		s.InvalidateViewers(ids...)
+		s.InvalidateBlockViewers(m.OwnerUserID)
 	}
 	return result, err
 }
 
-// IsBlocked reports whether owner has blocked peer.
-func (s *Service) IsBlocked(ctx context.Context, userID, peerUserID int64) (bool, error) {
+func (s *Service) cachedBlockRelationshipState(state store.ContactBlockState) blockRelationshipState {
+	if !state.Blocked {
+		return blockRelationshipState{}
+	}
+	out := blockRelationshipState{Blocked: true, Until: state.Until}
+	if state.Until == 0 {
+		return out
+	}
+	now := s.clockNow()
+	remaining := state.Until - int(now.Unix())
+	if state.CheckedAt > 0 {
+		remaining = state.Until - state.CheckedAt
+	}
+	if remaining <= 0 {
+		return blockRelationshipState{}
+	}
+	out.ExpiresAt = now.Add(time.Duration(remaining) * time.Second)
+	return out
+}
+
+func blockRelationshipExpired(state blockRelationshipState, now time.Time) bool {
+	if !state.Blocked || state.Until == 0 {
+		return false
+	}
+	if !state.ExpiresAt.IsZero() {
+		return !state.ExpiresAt.After(now)
+	}
+	return state.Until <= int(now.Unix())
+}
+
+func (s *Service) blockRelationship(ctx context.Context, userID, peerUserID int64) (blockRelationshipState, error) {
 	if s == nil || s.contacts == nil || userID == 0 || peerUserID == 0 {
-		return false, nil
+		return blockRelationshipState{}, nil
 	}
 	key := blockRelationshipKey{ownerUserID: userID, blockedUserID: peerUserID}
-	return s.blocks.GetOrLoad(ctx, key, func() (bool, error) {
-		return s.contacts.IsBlocked(ctx, userID, peerUserID)
+	state, err := s.blocks.GetOrLoad(ctx, key, func() (blockRelationshipState, error) {
+		query := store.ContactBlockKey{OwnerUserID: userID, BlockedUserID: peerUserID}
+		loaded, err := s.contacts.BlockedUntilBatch(ctx, []store.ContactBlockKey{query})
+		if err != nil {
+			return blockRelationshipState{}, err
+		}
+		return s.cachedBlockRelationshipState(loaded[query]), nil
 	})
+	if err != nil {
+		return blockRelationshipState{}, err
+	}
+	if blockRelationshipExpired(state, s.clockNow()) {
+		// Passive expiry: the backing row is still present, but the cached
+		// relationship is no longer in force. Drop it so a later block can load
+		// fresh state instead of reusing this expired entry.
+		s.blocks.Invalidate(key)
+		return blockRelationshipState{}, nil
+	}
+	return state, nil
+}
+
+// BlockedUntil reports whether owner currently blocks peer and, for temporary
+// blocks, the until_date expiry (0 for permanent blocks / no active block).
+func (s *Service) BlockedUntil(ctx context.Context, userID, peerUserID int64) (bool, int, error) {
+	state, err := s.blockRelationship(ctx, userID, peerUserID)
+	if err != nil {
+		return false, 0, err
+	}
+	return state.Blocked, state.Until, nil
+}
+
+// BlockedUntilBatch resolves many block relationships with one batch backend
+// load for cache misses and expiry-aware checks for every cached entry.
+func (s *Service) BlockedUntilBatch(ctx context.Context, queries []store.ContactBlockKey) (map[store.ContactBlockKey]store.ContactBlockState, error) {
+	out := make(map[store.ContactBlockKey]store.ContactBlockState, len(queries))
+	if len(queries) == 0 {
+		return out, nil
+	}
+	if s == nil || s.contacts == nil {
+		return out, nil
+	}
+	keys := make([]blockRelationshipKey, 0, len(queries))
+	seen := make(map[blockRelationshipKey]struct{}, len(queries))
+	for _, query := range queries {
+		out[query] = store.ContactBlockState{}
+		if query.OwnerUserID <= 0 || query.BlockedUserID <= 0 {
+			continue
+		}
+		key := blockRelationshipKey{ownerUserID: query.OwnerUserID, blockedUserID: query.BlockedUserID}
+		if _, duplicate := seen[key]; duplicate {
+			continue
+		}
+		seen[key] = struct{}{}
+		keys = append(keys, key)
+	}
+	if len(keys) == 0 {
+		return out, nil
+	}
+	values, err := s.blocks.GetOrLoadBatch(ctx, keys,
+		func(blockRelationshipKey) (int64, bool) { return 0, true },
+		func(ctx context.Context, missing []blockRelationshipKey) (map[blockRelationshipKey]blockRelationshipState, error) {
+			batch := make([]store.ContactBlockKey, len(missing))
+			for i, key := range missing {
+				batch[i] = store.ContactBlockKey{OwnerUserID: key.ownerUserID, BlockedUserID: key.blockedUserID}
+			}
+			loaded, err := s.contacts.BlockedUntilBatch(ctx, batch)
+			if err != nil {
+				return nil, err
+			}
+			states := make(map[blockRelationshipKey]blockRelationshipState, len(missing))
+			for _, key := range missing {
+				state := loaded[store.ContactBlockKey{OwnerUserID: key.ownerUserID, BlockedUserID: key.blockedUserID}]
+				states[key] = s.cachedBlockRelationshipState(state)
+			}
+			return states, nil
+		})
+	if err != nil {
+		return nil, err
+	}
+	now := s.clockNow()
+	for _, key := range keys {
+		state := values[key]
+		if blockRelationshipExpired(state, now) {
+			s.blocks.Invalidate(key)
+			state = blockRelationshipState{}
+		}
+		out[store.ContactBlockKey{OwnerUserID: key.ownerUserID, BlockedUserID: key.blockedUserID}] = store.ContactBlockState{
+			Blocked: state.Blocked,
+			Until:   state.Until,
+		}
+	}
+	return out, nil
+}
+
+// IsBlocked reports whether owner has blocked peer.
+func (s *Service) IsBlocked(ctx context.Context, userID, peerUserID int64) (bool, error) {
+	state, err := s.blockRelationship(ctx, userID, peerUserID)
+	if err != nil {
+		return false, err
+	}
+	return state.Blocked, nil
 }
 
 // GetBlocked returns a bounded blocked contact page.

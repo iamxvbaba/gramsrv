@@ -436,6 +436,12 @@ func (s *BotStore) UpdateBotInfo(_ context.Context, botUserID int64, upd domain.
 		if upd.SetDescription {
 			p.Description = upd.Description
 		}
+		if upd.SetDescriptionPhoto {
+			p.DescriptionPhoto = cloneBotPhoto(upd.DescriptionPhoto)
+		}
+		if upd.SetDescriptionDocument {
+			p.DescriptionDocument = cloneBotDocument(upd.DescriptionDocument)
+		}
 	})
 }
 
@@ -1006,11 +1012,21 @@ func (s *BotStore) DeleteBotChatState(_ context.Context, botUserID, userID int64
 func cloneBotProfile(p domain.BotProfile) domain.BotProfile {
 	out := p
 	out.Commands = append([]domain.BotCommand(nil), p.Commands...)
+	out.DescriptionPhoto = cloneBotPhoto(p.DescriptionPhoto)
+	out.DescriptionDocument = cloneBotDocument(p.DescriptionDocument)
 	if p.AppSettings != nil {
 		settings := cloneBotAppSettings(*p.AppSettings)
 		out.AppSettings = &settings
 	}
 	return out
+}
+
+func cloneBotPhoto(in *domain.Photo) *domain.Photo {
+	return domain.ClonePhotoPtr(in)
+}
+
+func cloneBotDocument(in *domain.Document) *domain.Document {
+	return domain.CloneDocument(in)
 }
 
 func (s *BotStore) enrichBotProfileLocked(p domain.BotProfile) domain.BotProfile {

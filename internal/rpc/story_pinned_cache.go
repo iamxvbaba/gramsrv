@@ -32,6 +32,13 @@ func (c *storyPinnedAvailableCache) getOrLoad(ctx context.Context, viewerUserID 
 	return c.cache.GetOrLoad(ctx, storyProjectionCacheKey{viewerUserID: viewerUserID, peer: peer}, load)
 }
 
+func (c *storyPinnedAvailableCache) getOrLoadIf(ctx context.Context, viewerUserID int64, peer domain.Peer, cacheable func() bool, load func() (bool, error)) (bool, error) {
+	if c == nil || viewerUserID == 0 || peer.ID == 0 {
+		return load()
+	}
+	return c.cache.GetOrLoadIf(ctx, storyProjectionCacheKey{viewerUserID: viewerUserID, peer: peer}, cacheable, load)
+}
+
 func (c *storyPinnedAvailableCache) Delete(viewerUserID int64, peer domain.Peer) {
 	if c == nil || viewerUserID == 0 || peer.ID == 0 {
 		return

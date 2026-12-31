@@ -181,6 +181,59 @@ func (c *Cache[K, V]) GetOrLoadVersioned(ctx context.Context, key K, currentHash
 	return c.getOrLoad(ctx, key, currentHash, true, load)
 }
 
+type conditionalLoadResult[V any] struct {
+	value V
+	retry bool
+}
+
+// GetOrLoadIf is GetOrLoad with a dynamic cacheability policy. cacheable is
+// checked before using the cache and again after load before write-back, so a
+// value loaded after an external state change (such as a temporary block
+// starting mid-load) is returned to the caller but never cached.
+func (c *Cache[K, V]) GetOrLoadIf(ctx context.Context, key K, cacheable func() bool, load func() (V, error)) (V, error) {
+	if c == nil || cacheable == nil {
+		return c.GetOrLoad(ctx, key, load)
+	}
+	for {
+		if !cacheable() {
+			return load()
+		}
+		if v, ok := c.lookup(key, 0, false); ok {
+			return v, nil
+		}
+		res, err, _ := c.sf.Do(c.singleflightKey(key, 0, false)+"#if", func() (any, error) {
+			if v, ok := c.lookup(key, 0, false); ok {
+				return conditionalLoadResult[V]{value: v}, nil
+			}
+			loadEpoch := c.cacheEpoch()
+			v, err := load()
+			if err != nil {
+				return conditionalLoadResult[V]{}, err
+			}
+			if !cacheable() {
+				return conditionalLoadResult[V]{value: v}, nil
+			}
+			if !c.storeIfEpoch(key, v, 0, loadEpoch) {
+				return conditionalLoadResult[V]{value: v, retry: true}, nil
+			}
+			return conditionalLoadResult[V]{value: v}, nil
+		})
+		if err != nil {
+			var zero V
+			return zero, err
+		}
+		result := res.(conditionalLoadResult[V])
+		if result.retry {
+			if err := ctx.Err(); err != nil {
+				var zero V
+				return zero, err
+			}
+			continue
+		}
+		return c.cloneValue(result.value), nil
+	}
+}
+
 func (c *Cache[K, V]) getOrLoad(ctx context.Context, key K, currentHash int64, versioned bool, load func() (V, error)) (V, error) {
 	if c == nil {
 		return load()
@@ -352,6 +405,8 @@ func (c *Cache[K, V]) StoreVersioned(key K, hash int64, v V) {
 //     negative-cache sentinel for "looked up but does not exist"), so negative
 //     results are cached too and keys with no result do not repeatedly hit the
 //     backend.
+//   - revalidate is optional and runs after loadMissing, before write-back; a
+//     key whose entry in the returned map is false is returned uncached.
 //
 // If an invalidation arrives during the batch load (epoch change), the whole pass
 // is retried, ensuring pre-invalidation batch data does not mask the invalidation
@@ -362,12 +417,17 @@ func (c *Cache[K, V]) GetOrLoadBatch(
 	keys []K,
 	versionOf func(K) (hash int64, cacheable bool),
 	loadMissing func(context.Context, []K) (map[K]V, error),
+	revalidate ...func([]K) map[K]bool,
 ) (map[K]V, error) {
 	if len(keys) == 0 {
 		return map[K]V{}, nil
 	}
 	if c == nil {
 		return loadMissing(ctx, dedupeKeys(keys))
+	}
+	var revalidateAfterLoad func([]K) map[K]bool
+	if len(revalidate) > 0 {
+		revalidateAfterLoad = revalidate[0]
 	}
 	for {
 		out := make(map[K]V, len(keys))
@@ -405,6 +465,14 @@ func (c *Cache[K, V]) GetOrLoadBatch(
 			loaded, loadErr := loadMissing(ctx, ownedKeys)
 			retry := false
 			if loadErr == nil {
+				if revalidateAfterLoad != nil {
+					allowed := revalidateAfterLoad(ownedKeys)
+					for i := range owned {
+						if !allowed[owned[i].miss.key] {
+							owned[i].miss.cacheable = false
+						}
+					}
+				}
 				entries := make([]batchStoreEntry[K, V], 0, len(owned))
 				for _, owner := range owned {
 					value, ok := loaded[owner.miss.key]

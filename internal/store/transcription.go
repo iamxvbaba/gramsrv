@@ -13,7 +13,7 @@ type TranscriptionStore interface {
 	CreateTranscriptionPending(ctx context.Context, req domain.PendingTranscriptionRequest) (domain.MessageTranscription, bool, error)
 	// ResetTranscriptionPending changes a failed row back to pending and records the new requester; only failed rows can be reset.
 	ResetTranscriptionPending(ctx context.Context, req domain.PendingTranscriptionRequest) (domain.MessageTranscription, bool, error)
-	MarkTranscriptionDone(ctx context.Context, documentID int64, text string) error
+	MarkTranscriptionDone(ctx context.Context, documentID int64, text string, timestamps []domain.TranscriptionTimestamp) error
 	MarkTranscriptionFailed(ctx context.Context, documentID int64, failure string) error
 }
 

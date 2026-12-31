@@ -23,11 +23,61 @@ type SIMBindState struct {
 	Weak       bool
 	Required   bool
 	Restricted bool
-	UntilDate  int
+	// Limited reports a client-reported SIM permission/environment restriction.
+	Limited bool
+	// Prompt is the Layer 239 UI prompt selector ("bind", "permission",
+	// "warning" or empty for none).
+	Prompt    string
+	NextCheck int
+	LastSeq   int64
+	UntilDate int
 	// PrimaryAuthKey is the hex auth-key id of the session that completed the
 	// bind; authorization.sim_bind_primary is projected onto that session only.
 	PrimaryAuthKey string
 }
+
+// SIMBindStatus is the protocol-neutral form of inputSimStatus (Layer 239).
+// Only the bounded fields needed for the account.simBindState projection are
+// retained; raw slot/environment telemetry is validated at the RPC edge and not
+// persisted.
+type SIMBindStatus struct {
+	Fresh                 bool
+	Ambiguous             bool
+	PermissionPrompted    bool
+	Match                 string
+	Trigger               string
+	Seq                   int64
+	CheckDate             int
+	MatchedSubscriptionID int
+	Slots                 int
+	ActiveSubscription    int
+}
+
+const (
+	// SIMBindMatchMatched is the simMatchStatusMatched wire outcome.
+	SIMBindMatchMatched = "matched"
+	// SIMBindMatchNoNumberOnSim is the simMatchStatusNoNumberOnSim outcome.
+	SIMBindMatchNoNumberOnSim = "no_number_on_sim"
+	// SIMBindMatchNoPermission is the simMatchStatusNoPermission outcome.
+	SIMBindMatchNoPermission = "no_permission"
+	// SIMBindMatchNumberMismatch is the simMatchStatusNumberMismatch outcome.
+	SIMBindMatchNumberMismatch = "number_mismatch"
+	// SIMBindMatchSimMissing is the simMatchStatusSimMissing outcome.
+	SIMBindMatchSimMissing = "sim_missing"
+	// SIMBindMatchUnsupported is the simMatchStatusUnsupported outcome.
+	SIMBindMatchUnsupported = "unsupported"
+)
+
+const (
+	// SIMBindPromptBind selects simBindPromptBind.
+	SIMBindPromptBind = "bind"
+	// SIMBindPromptPermission selects simBindPromptPermission.
+	SIMBindPromptPermission = "permission"
+	// SIMBindPromptWarning selects simBindPromptWarning.
+	SIMBindPromptWarning = "warning"
+	// MaxSIMBindStatusSlots bounds the client-reported SIM slot vector.
+	MaxSIMBindStatusSlots = 8
+)
 
 // SIMBindSentCode is the protocol-neutral result of account.requestSimBind: the
 // hash the client returns to account.confirmSimBind plus the code length.
@@ -41,7 +91,10 @@ type SIMBindSentCode struct {
 // deployment verification code is never stored here; Confirm compares the
 // submitted code against the service's configured code.
 type SIMBindChallenge struct {
-	UserID        int64
+	UserID int64
+	// Kind partitions the challenge flows: "code" (incoming), "token"
+	// (outbound) or "native" (Layer 239 requestSimBindNative nonce).
+	Kind          string
 	Token         string
 	PhoneCodeHash string
 	Expires       int

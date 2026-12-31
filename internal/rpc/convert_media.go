@@ -555,6 +555,9 @@ func tgDocumentAttributes(mimeType string, attrs []domain.DocumentAttribute) []t
 			if a.VideoCodec != "" {
 				video.SetVideoCodec(a.VideoCodec)
 			}
+			if metadata, ok := tgVideoDisplayMetadata(a.DisplayMetadata); ok {
+				video.SetDisplayMetadata(metadata)
+			}
 			out = append(out, video)
 		case domain.DocAttrAudio:
 			attr := &tg.DocumentAttributeAudio{

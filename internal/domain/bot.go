@@ -221,6 +221,12 @@ type BotInfoUpdate struct {
 	About          string
 	SetDescription bool
 	Description    string
+	// Layer 239 description media (bots.setBotInfo description_photo /
+	// description_document). A nil pointer with the Set flag clears the media.
+	SetDescriptionPhoto    bool
+	DescriptionPhoto       *Photo
+	SetDescriptionDocument bool
+	DescriptionDocument    *Document
 }
 
 // BotSettingsUpdate is a partial update of bots.setBotSettings (Layer 235). When
@@ -518,15 +524,17 @@ func (i BotInvoice) Valid() bool {
 func (i BotInvoice) Settled() bool { return i.Paid && i.ChargeID != "" }
 
 type BotProfile struct {
-	BotUserID         int64
-	OwnerUserID       int64
-	TokenSecret       string
-	Description       string
-	Commands          []BotCommand
-	ChatHistory       bool // privacy mode off = true (bot_chat_history flag)
-	Nochats           bool // true = groups not allowed (bot_nochats flag)
-	InlineGeo         bool
-	InlinePlaceholder string
+	BotUserID           int64
+	OwnerUserID         int64
+	TokenSecret         string
+	Description         string
+	DescriptionPhoto    *Photo
+	DescriptionDocument *Document
+	Commands            []BotCommand
+	ChatHistory         bool // privacy mode off = true (bot_chat_history flag)
+	Nochats             bool // true = groups not allowed (bot_nochats flag)
+	InlineGeo           bool
+	InlinePlaceholder   string
 	// InlineFeedback/Nochats/ChatHistory/InlineMode/Business/... are the
 	// bots.setBotSettings (Layer 235) capability settings. InlineMode mirrors the
 	// inline_mode flag independently of a non-empty InlinePlaceholder.

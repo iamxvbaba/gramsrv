@@ -92,7 +92,7 @@ func matchSIMBindChallenge(challenge domain.SIMBindChallenge, match store.SIMBin
 	switch match {
 	case store.SIMBindMatchPhoneCodeHash:
 		return challenge.PhoneCodeHash != "" && challenge.PhoneCodeHash == value
-	case store.SIMBindMatchToken:
+	case store.SIMBindMatchToken, store.SIMBindMatchNonce:
 		return challenge.Token != "" && challenge.Token == value
 	default:
 		return false
@@ -127,6 +127,19 @@ func (s *SIMBindStore) MarkSIMBindBound(_ context.Context, userID int64, primary
 			state.PrimaryAuthKey = primaryAuthKey
 		}
 	}
+	s.states[userID] = state
+	return nil
+}
+
+func (s *SIMBindStore) UpdateSIMBindStatus(_ context.Context, userID int64, limited bool, prompt string, nextCheck int, lastSeq int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.states[userID]
+	state.UserID = userID
+	state.Limited = limited
+	state.Prompt = prompt
+	state.NextCheck = nextCheck
+	state.LastSeq = lastSeq
 	s.states[userID] = state
 	return nil
 }

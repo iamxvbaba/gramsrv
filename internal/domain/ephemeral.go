@@ -58,11 +58,13 @@ type EphemeralDevice struct {
 // EphemeralContent is the mutable presentation payload. Identity, routing and
 // reply ancestry live on EphemeralMessage and never change during edits.
 type EphemeralContent struct {
-	Message     string
-	Entities    []MessageEntity
-	Media       *MessageMedia
-	ReplyMarkup *MessageReplyMarkup
-	RichMessage *MessageRichMessage
+	Message                 string
+	Entities                []MessageEntity
+	Media                   *MessageMedia
+	ReplyMarkup             *MessageReplyMarkup
+	RichMessage             *MessageRichMessage
+	Transcribed             bool                     `json:"Transcribed,omitempty"`
+	TranscriptionTimestamps []TranscriptionTimestamp `json:"TranscriptionTimestamps,omitempty"`
 }
 
 // EphemeralMessage is a short-lived bot/member interaction. It deliberately
@@ -285,7 +287,8 @@ func (m EphemeralMessage) ValidateStored() error {
 	}
 	if m.Deleted {
 		if m.Version < 2 || m.Content.Message != "" || len(m.Content.Entities) != 0 || m.Content.Media != nil ||
-			m.Content.ReplyMarkup != nil || !m.Content.RichMessage.IsZero() {
+			m.Content.ReplyMarkup != nil || !m.Content.RichMessage.IsZero() || m.Content.Transcribed ||
+			len(m.Content.TranscriptionTimestamps) != 0 {
 			return ErrEphemeralInvalid
 		}
 		return nil
@@ -315,6 +318,14 @@ func ValidateEphemeralContent(content EphemeralContent) error {
 	}
 	if content.Message == "" && content.Media == nil && content.RichMessage.IsZero() {
 		return ErrEphemeralInvalid
+	}
+	if len(content.TranscriptionTimestamps) > MaxTranscriptionTimestamps {
+		return ErrEphemeralInvalid
+	}
+	for _, ts := range content.TranscriptionTimestamps {
+		if ts.Offset < 0 || ts.TimeMs < 0 {
+			return ErrEphemeralInvalid
+		}
 	}
 	return nil
 }

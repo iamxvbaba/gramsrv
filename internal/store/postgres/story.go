@@ -135,6 +135,7 @@ func storyBaseVisiblePredicateFor(alias, viewerParam string) string {
           FROM contact_blocks b
           WHERE b.owner_user_id = ` + alias + `.owner_peer_id
             AND b.blocked_user_id = ` + viewerParam + `
+            AND (b.until_date = 0 OR b.until_date > EXTRACT(EPOCH FROM now())::int)
         )
       )
       AND
@@ -1318,6 +1319,7 @@ SELECT
       FROM contact_blocks b
       WHERE b.owner_user_id = $2
         AND b.blocked_user_id = sv.viewer_user_id
+        AND (b.until_date = 0 OR b.until_date > EXTRACT(EPOCH FROM now())::int)
     )
   )
 FROM story_views sv

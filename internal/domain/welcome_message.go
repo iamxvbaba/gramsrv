@@ -29,19 +29,22 @@ var (
 // WelcomeMessageContent is a durable peer template. It intentionally does not
 // contain transient receiver, device, callback, report, TTL or reply fields.
 type WelcomeMessageContent struct {
-	Message     string
-	Entities    []MessageEntity
-	Media       *MessageMedia
-	ReplyMarkup *MessageReplyMarkup
-	RichMessage *MessageRichMessage
-	InvertMedia bool
-	NoForwards  bool
+	Message                 string
+	Entities                []MessageEntity
+	Media                   *MessageMedia
+	ReplyMarkup             *MessageReplyMarkup
+	RichMessage             *MessageRichMessage
+	InvertMedia             bool
+	NoForwards              bool
+	Transcribed             bool                     `json:"Transcribed,omitempty"`
+	TranscriptionTimestamps []TranscriptionTimestamp `json:"TranscriptionTimestamps,omitempty"`
 }
 
 func (c WelcomeMessageContent) Validate() error {
 	if err := ValidateEphemeralContent(EphemeralContent{
 		Message: c.Message, Entities: c.Entities, Media: c.Media,
 		ReplyMarkup: c.ReplyMarkup, RichMessage: c.RichMessage,
+		Transcribed: c.Transcribed, TranscriptionTimestamps: c.TranscriptionTimestamps,
 	}); err != nil {
 		return ErrWelcomeMessageInvalid
 	}
@@ -94,23 +97,27 @@ func (r CreateWelcomeMessageRequest) Validate() error {
 }
 
 type WelcomeMessageEditFields struct {
-	SetMessage     bool
-	Message        string
-	SetEntities    bool
-	Entities       []MessageEntity
-	SetMedia       bool
-	Media          *MessageMedia
-	SetReplyMarkup bool
-	ReplyMarkup    *MessageReplyMarkup
-	SetRichMessage bool
-	RichMessage    *MessageRichMessage
-	SetInvertMedia bool
-	InvertMedia    bool
+	SetMessage                 bool
+	Message                    string
+	SetEntities                bool
+	Entities                   []MessageEntity
+	SetMedia                   bool
+	Media                      *MessageMedia
+	SetReplyMarkup             bool
+	ReplyMarkup                *MessageReplyMarkup
+	SetRichMessage             bool
+	RichMessage                *MessageRichMessage
+	SetInvertMedia             bool
+	InvertMedia                bool
+	SetTranscribed             bool
+	Transcribed                bool
+	SetTranscriptionTimestamps bool
+	TranscriptionTimestamps    []TranscriptionTimestamp
 }
 
 func (f WelcomeMessageEditFields) Empty() bool {
 	return !f.SetMessage && !f.SetEntities && !f.SetMedia && !f.SetReplyMarkup &&
-		!f.SetRichMessage && !f.SetInvertMedia
+		!f.SetRichMessage && !f.SetInvertMedia && !f.SetTranscribed && !f.SetTranscriptionTimestamps
 }
 
 func (f WelcomeMessageEditFields) Apply(current WelcomeMessageContent) (WelcomeMessageContent, error) {
@@ -125,6 +132,14 @@ func (f WelcomeMessageEditFields) Apply(current WelcomeMessageContent) (WelcomeM
 	}
 	if f.SetMedia {
 		current.Media = f.Media
+		// Replacing media invalidates transcription metadata that belonged to
+		// the old document unless the same edit explicitly supplies it.
+		if !f.SetTranscribed {
+			current.Transcribed = false
+		}
+		if !f.SetTranscriptionTimestamps {
+			current.TranscriptionTimestamps = nil
+		}
 	}
 	if f.SetReplyMarkup {
 		current.ReplyMarkup = f.ReplyMarkup
@@ -134,6 +149,12 @@ func (f WelcomeMessageEditFields) Apply(current WelcomeMessageContent) (WelcomeM
 	}
 	if f.SetInvertMedia {
 		current.InvertMedia = f.InvertMedia
+	}
+	if f.SetTranscribed {
+		current.Transcribed = f.Transcribed
+	}
+	if f.SetTranscriptionTimestamps {
+		current.TranscriptionTimestamps = f.TranscriptionTimestamps
 	}
 	if err := current.Validate(); err != nil {
 		return WelcomeMessageContent{}, err

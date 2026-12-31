@@ -10,6 +10,17 @@ const (
 	TranscriptionStatusFailed  TranscriptionStatus = "failed"
 )
 
+// TranscriptionTimestamp is one Layer 239 transcriptionTimestamp entry: a text
+// offset paired with the media playback timestamp in milliseconds.
+type TranscriptionTimestamp struct {
+	Offset int
+	TimeMs int
+}
+
+// MaxTranscriptionTimestamps bounds the timestamp vector accepted from an ASR
+// response or persisted for one transcription.
+const MaxTranscriptionTimestamps = 2048
+
 // MessageTranscription is the transcription result for one voice document, deduplicated by document_id:
 // the same file referenced by multiple messages/users runs ASR only once.
 type MessageTranscription struct {
@@ -17,6 +28,7 @@ type MessageTranscription struct {
 	TranscriptionID int64
 	Status          TranscriptionStatus
 	Text            string
+	Timestamps      []TranscriptionTimestamp
 	RequestedBy     int64
 	Peer            Peer
 	MsgID           int
@@ -40,4 +52,5 @@ type TranscriptionResult struct {
 	TranscriptionID int64
 	Pending         bool
 	Text            string
+	Timestamps      []TranscriptionTimestamp
 }

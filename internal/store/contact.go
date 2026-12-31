@@ -6,6 +6,22 @@ import (
 	"telesrv/internal/domain"
 )
 
+// ContactBlockKey identifies one owner->blocked block relationship.
+type ContactBlockKey struct {
+	OwnerUserID   int64
+	BlockedUserID int64
+}
+
+// ContactBlockState reports whether the relationship is currently blocked and,
+// for temporary blocks, its until_date expiry (0 for permanent blocks / no
+// active block). CheckedAt is the backing store's clock when the inquiry ran so
+// callers can derive a cache lifetime without comparing unrelated clocks.
+type ContactBlockState struct {
+	Blocked   bool
+	Until     int
+	CheckedAt int
+}
+
 // ContactStore persists a user's contact list.
 type ContactStore interface {
 	ListByUser(ctx context.Context, userID int64) (domain.ContactList, error)
@@ -23,6 +39,13 @@ type ContactStore interface {
 	ReadBlocklistIDs(ctx context.Context, ownerUserID int64) ([]int64, error)
 	MutateBlocklist(ctx context.Context, mutation BlocklistMutation, effects DeliveryEffectsBuilder[BlocklistMutationSnapshot]) (BlocklistMutationSnapshot, error)
 	IsBlocked(ctx context.Context, userID, blockedUserID int64) (bool, error)
+	// BlockedUntil reports whether userID currently blocks blockedUserID and,
+	// for temporary blocks, the until_date expiry (0 for permanent blocks / no
+	// active block), so callers can keep caches expiry-aware.
+	BlockedUntil(ctx context.Context, userID, blockedUserID int64) (bool, int, error)
+	// BlockedUntilBatch resolves many block relationships in one backend call.
+	// The result has one entry per requested key.
+	BlockedUntilBatch(ctx context.Context, queries []ContactBlockKey) (map[ContactBlockKey]ContactBlockState, error)
 	ListBlocked(ctx context.Context, userID int64, offset, limit int) (domain.BlockedContactList, error)
 }
 

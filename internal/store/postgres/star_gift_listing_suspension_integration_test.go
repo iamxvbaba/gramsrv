@@ -182,6 +182,29 @@ func TestStarGiftResaleSuspendedByAccountFreezePostgres(t *testing.T) {
 	if resale, floor := catalogFloor(); resale != 1 || floor != 900 {
 		t.Fatalf("catalog projections while frozen = %d/%d, want 1/900", resale, floor)
 	}
+	// A listing suspended by the freeze is still absent from the resale
+	// marketplace, so its gift is unlisted: getUnlistedStarGifts includes it and
+	// the resale page's unlisted_count records it.
+	unlisted, err := lifecycle.ListResaleStarGifts(ctx, domain.StarGiftResaleFilter{
+		GiftID: entry.Gift.ID, UnlistedOnly: true, Limit: 10,
+	})
+	if err != nil {
+		t.Fatalf("list unlisted while frozen: %v", err)
+	}
+	unlistedIDs := make(map[int64]bool, len(unlisted.Gifts))
+	for _, gift := range unlisted.Gifts {
+		unlistedIDs[gift.ID] = true
+	}
+	if !unlistedIDs[sellerUnique.ID] || unlistedIDs[peerUnique.ID] {
+		t.Fatalf("unlisted while frozen = %v, want only the suspended seller gift %d", unlistedIDs, sellerUnique.ID)
+	}
+	resalePage, err := lifecycle.ListResaleStarGifts(ctx, domain.StarGiftResaleFilter{GiftID: entry.Gift.ID, Limit: 10, WithUnlistedCount: true})
+	if err != nil {
+		t.Fatalf("list resale with unlisted count while frozen: %v", err)
+	}
+	if resalePage.UnlistedCount != 1 {
+		t.Fatalf("resale unlisted_count while frozen = %d, want 1", resalePage.UnlistedCount)
+	}
 	// The listing row must preserve the price and listing time: unfreezing returns the gift to the
 	// storefront rather than restoring it from scratch.
 	var amount, listedAt, updatedAt int64

@@ -17,7 +17,7 @@ func (s *ContactStore) ReadBlocklistIDs(ctx context.Context, owner int64) ([]int
 	if owner <= 0 {
 		return nil, store.ErrBlocklistInvalid
 	}
-	rows, err := s.db.Query(ctx, `SELECT blocked_user_id FROM contact_blocks WHERE owner_user_id=$1 ORDER BY blocked_user_id LIMIT $2`, owner, store.MaxBlocklistPeers+1)
+	rows, err := s.db.Query(ctx, `SELECT blocked_user_id FROM contact_blocks WHERE owner_user_id=$1 AND (until_date=0 OR until_date > EXTRACT(EPOCH FROM now())::int) ORDER BY blocked_user_id LIMIT $2`, owner, store.MaxBlocklistPeers+1)
 	if err != nil {
 		return nil, err
 	}
@@ -57,6 +57,22 @@ func (s *ContactStore) MutateBlocklist(ctx context.Context, m store.BlocklistMut
 		if err := lockUsersForUpdate(ctx, tx, ids...); err != nil {
 			return err
 		}
+		if m.Kind == store.BlocklistBlock && m.UntilDate != 0 {
+			var databaseNow int
+			if err := tx.QueryRow(ctx, `SELECT EXTRACT(EPOCH FROM now())::int`).Scan(&databaseNow); err != nil {
+				return err
+			}
+			if m.UntilDate <= databaseNow {
+				return store.ErrBlocklistUntilInvalid
+			}
+		}
+		// Use the database clock for expiry cleanup, matching ReadBlocklistIDs
+		// and the block visibility predicates so a clock skew between the
+		// application and PostgreSQL cannot turn an expired row into a spurious
+		// primary-key conflict.
+		if _, err := tx.Exec(ctx, `DELETE FROM contact_blocks WHERE owner_user_id=$1 AND until_date > 0 AND until_date <= EXTRACT(EPOCH FROM now())::int`, m.OwnerUserID); err != nil {
+			return err
+		}
 		contacts := NewContactStore(tx)
 		current, err := contacts.ReadBlocklistIDs(ctx, m.OwnerUserID)
 		if err != nil {
@@ -81,6 +97,25 @@ func (s *ContactStore) MutateBlocklist(ctx context.Context, m store.BlocklistMut
 			return store.ErrBlocklistConflict
 		}
 		if len(changes) == 0 {
+			switch m.Kind {
+			case store.BlocklistBlock:
+				// Re-blocking an already-blocked peer must refresh both the block
+				// date and the expiry, including clearing a previous until_date
+				// when the new block is permanent.
+				if len(m.PeerIDs) == 1 {
+					if _, err := tx.Exec(ctx, `UPDATE contact_blocks SET date=$3, until_date=$4
+WHERE owner_user_id=$1 AND blocked_user_id=$2`, m.OwnerUserID, m.PeerIDs[0], m.Date, m.UntilDate); err != nil {
+						return err
+					}
+				}
+			case store.BlocklistReplace:
+				// setBlocked replaces the whole set with permanent blocks; reset
+				// stale temporary expiries on peers that were already blocked.
+				if _, err := tx.Exec(ctx, `UPDATE contact_blocks SET until_date=0
+WHERE owner_user_id=$1 AND until_date<>0`, m.OwnerUserID); err != nil {
+					return err
+				}
+			}
 			snapshot = store.BlocklistMutationSnapshot{OwnerUserID: m.OwnerUserID, Date: m.Date}
 			return nil
 		}
@@ -128,7 +163,11 @@ func (s *ContactStore) MutateBlocklist(ctx context.Context, m store.BlocklistMut
 			}
 		}
 		if len(add) > 0 {
-			tag, err := tx.Exec(ctx, `INSERT INTO contact_blocks(owner_user_id,blocked_user_id,date) SELECT $1,peer,$3 FROM unnest($2::bigint[]) AS peer ORDER BY peer`, m.OwnerUserID, add, m.Date)
+			until := 0
+			if m.Kind == store.BlocklistBlock {
+				until = m.UntilDate
+			}
+			tag, err := tx.Exec(ctx, `INSERT INTO contact_blocks(owner_user_id,blocked_user_id,date,until_date) SELECT $1,peer,$3,$4 FROM unnest($2::bigint[]) AS peer ORDER BY peer`, m.OwnerUserID, add, m.Date, until)
 			if err != nil {
 				// REPEATABLE READ can retain a snapshot from before the advisory
 				// lock wait. A concurrent insert then conflicts at the unique
@@ -141,6 +180,12 @@ func (s *ContactStore) MutateBlocklist(ctx context.Context, m store.BlocklistMut
 			}
 			if tag.RowsAffected() != int64(len(add)) {
 				return store.ErrBlocklistConflict
+			}
+		}
+		if m.Kind == store.BlocklistReplace {
+			if _, err := tx.Exec(ctx, `UPDATE contact_blocks SET until_date=0
+WHERE owner_user_id=$1 AND until_date<>0`, m.OwnerUserID); err != nil {
+				return err
 			}
 		}
 		_, err = applyDeliveryEffectsTx(ctx, tx, effects)

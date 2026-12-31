@@ -437,7 +437,7 @@ func (r *Router) onContactsBlockFromReplies(ctx context.Context, req *tg.Contact
 	// rejected block request cannot leave the caller with a partial spam mark.
 	if _, err := r.mutateContactBlocklist(ctx, store.BlocklistBlock, []tg.InputPeerClass{
 		&tg.InputPeerUser{UserID: senderID},
-	}); err != nil {
+	}, 0); err != nil {
 		return nil, err
 	}
 	if req.ReportSpam {

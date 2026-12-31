@@ -12,19 +12,21 @@ const (
 )
 
 type BotInlineResult struct {
-	ID          string
-	Type        string
-	Title       string
-	Description string
-	URL         string
-	Thumb       *BotInlineWebDocument
-	Content     *BotInlineWebDocument
-	Message     string
-	Entities    []MessageEntity
-	ReplyMarkup *MessageReplyMarkup
-	NoWebpage   bool
-	MediaAuto   bool
-	Media       *MessageMedia
+	ID                      string
+	Type                    string
+	Title                   string
+	Description             string
+	URL                     string
+	Thumb                   *BotInlineWebDocument
+	Content                 *BotInlineWebDocument
+	Message                 string
+	Entities                []MessageEntity
+	ReplyMarkup             *MessageReplyMarkup
+	NoWebpage               bool
+	MediaAuto               bool
+	Media                   *MessageMedia
+	Transcribed             bool
+	TranscriptionTimestamps []TranscriptionTimestamp
 }
 
 type BotInlineWebDocument struct {

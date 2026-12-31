@@ -6,7 +6,10 @@ import (
 	"hash/fnv"
 	"sort"
 	"sync"
+	"time"
+
 	"telesrv/internal/domain"
+	"telesrv/internal/store"
 )
 
 // ContactStore is the in-memory implementation of store.ContactStore.
@@ -19,6 +22,23 @@ type ContactStore struct {
 	blocklistStories  *StoryStore
 	blocklistUsers    *UserStore
 	blocklistChannels *ChannelStore
+	now               func() time.Time
+}
+
+// SetClock overrides the clock used for temporary-block expiry checks and
+// mutation cleanup. Tests driving blocklist mutations with a simulated router
+// clock should set the same clock here so reads and cleanup stay aligned.
+func (s *ContactStore) SetClock(now func() time.Time) {
+	s.mu.Lock()
+	s.now = now
+	s.mu.Unlock()
+}
+
+func (s *ContactStore) clockNow() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 func (s *ContactStore) AttachUpdateEventStore(events *UpdateEventStore) {
@@ -444,18 +464,52 @@ func (s *ContactStore) Delete(_ context.Context, userID int64, contactUserIDs []
 	return deleted, nil
 }
 
-func (s *ContactStore) IsBlocked(_ context.Context, userID, blockedUserID int64) (bool, error) {
+func (s *ContactStore) IsBlocked(ctx context.Context, userID, blockedUserID int64) (bool, error) {
+	blocked, _, err := s.BlockedUntil(ctx, userID, blockedUserID)
+	return blocked, err
+}
+
+// BlockedUntil reports whether userID blocks blockedUserID and, for temporary
+// blocks, the until_date expiry (0 for permanent blocks).
+func (s *ContactStore) BlockedUntil(_ context.Context, userID, blockedUserID int64) (bool, int, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	_, blocked := s.blocks[userID][blockedUserID]
-	return blocked, nil
+	item, blocked := s.blocks[userID][blockedUserID]
+	if !blocked || !blockActiveAt(item, int(s.clockNow().Unix())) {
+		return false, 0, nil
+	}
+	return true, item.UntilDate, nil
+}
+
+// BlockedUntilBatch resolves many block relationships under one read lock.
+func (s *ContactStore) BlockedUntilBatch(_ context.Context, queries []store.ContactBlockKey) (map[store.ContactBlockKey]store.ContactBlockState, error) {
+	out := make(map[store.ContactBlockKey]store.ContactBlockState, len(queries))
+	if len(queries) == 0 {
+		return out, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	now := int(s.clockNow().Unix())
+	for _, query := range queries {
+		item, blocked := s.blocks[query.OwnerUserID][query.BlockedUserID]
+		if blocked && blockActiveAt(item, now) {
+			out[query] = store.ContactBlockState{Blocked: true, Until: item.UntilDate, CheckedAt: now}
+		} else {
+			out[query] = store.ContactBlockState{}
+		}
+	}
+	return out, nil
 }
 
 func (s *ContactStore) ListBlocked(_ context.Context, userID int64, offset, limit int) (domain.BlockedContactList, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	now := int(s.clockNow().Unix())
 	items := make([]domain.BlockedContact, 0, len(s.blocks[userID]))
 	for _, item := range s.blocks[userID] {
+		if !blockActiveAt(item, now) {
+			continue
+		}
 		items = append(items, item)
 	}
 	sort.Slice(items, func(i, j int) bool {

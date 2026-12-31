@@ -215,6 +215,9 @@ func (s *StarGiftLifecycleStore) ListResaleStarGifts(ctx context.Context, filter
 	if len(giftIDs) > domain.MaxStarGiftResaleGiftIDs {
 		return domain.StarGiftResalePage{}, domain.ErrStarGiftResaleUnavailable
 	}
+	if filter.UnlistedOnly {
+		return s.listUnlistedStarGifts(ctx, filter, giftIDs)
+	}
 	args := []any{}
 	nextArg := func(value any) string {
 		args = append(args, value)
@@ -345,7 +348,19 @@ WHERE `+where+` ORDER BY `+order+` LIMIT `+limitArg, args...)
 	if err != nil {
 		return domain.StarGiftResalePage{}, err
 	}
-	page := domain.StarGiftResalePage{Count: total, Gifts: make([]domain.UniqueStarGift, 0, len(ids))}
+	var unlistedCount int
+	if filter.WithUnlistedCount {
+		unlistedConditions := []string{"NOT u.burned", "u.owner_address=''", "NOT EXISTS (SELECT 1 FROM star_gift_listings l WHERE l.unique_gift_id=u.id AND NOT l.suspended)"}
+		unlistedArgs := []any{}
+		if len(giftIDs) > 0 {
+			unlistedArgs = append(unlistedArgs, giftIDs)
+			unlistedConditions = append(unlistedConditions, "u.gift_id=ANY($"+strconv.Itoa(len(unlistedArgs))+"::bigint[])")
+		}
+		if err := s.db.QueryRow(ctx, `SELECT COUNT(*) FROM unique_star_gifts u WHERE `+strings.Join(unlistedConditions, " AND "), unlistedArgs...).Scan(&unlistedCount); err != nil {
+			return domain.StarGiftResalePage{}, fmt.Errorf("count unlisted star gifts: %w", err)
+		}
+	}
+	page := domain.StarGiftResalePage{Count: total, UnlistedCount: unlistedCount, Gifts: make([]domain.UniqueStarGift, 0, len(ids))}
 	for _, item := range listed {
 		gift, ok := uniqueByID[item.id]
 		if !ok {
@@ -363,6 +378,101 @@ WHERE `+where+` ORDER BY `+order+` LIMIT `+limitArg, args...)
 		default:
 			page.NextOffset = fmt.Sprintf("d:%d:%d", last.updated, last.id)
 		}
+	}
+	return page, nil
+}
+
+// listUnlistedStarGifts serves payments.getUnlistedStarGifts: collectible
+// gifts with no active listing, ordered by unique id descending with a numeric
+// id cursor.
+func (s *StarGiftLifecycleStore) listUnlistedStarGifts(ctx context.Context, filter domain.StarGiftResaleFilter, giftIDs []int64) (domain.StarGiftResalePage, error) {
+	if filter.Limit <= 0 || filter.Limit > domain.MaxSavedStarGiftsLimit || filter.GiftNum < 0 {
+		return domain.StarGiftResalePage{}, domain.ErrStarGiftResaleUnavailable
+	}
+	args := []any{}
+	nextArg := func(value any) string {
+		args = append(args, value)
+		return "$" + strconv.Itoa(len(args))
+	}
+	conditions := []string{"NOT u.burned", "u.owner_address=''",
+		"NOT EXISTS (SELECT 1 FROM star_gift_listings l WHERE l.unique_gift_id=u.id AND NOT l.suspended)"}
+	if len(giftIDs) > 0 {
+		conditions = append(conditions, "u.gift_id=ANY("+nextArg(giftIDs)+"::bigint[])")
+	}
+	if filter.GiftNum > 0 {
+		conditions = append(conditions, "u.num="+nextArg(filter.GiftNum))
+	}
+	if filter.Offerable {
+		conditions = append(conditions, "u.offer_min_stars>0")
+	}
+	if query := strings.TrimSpace(filter.Query); query != "" {
+		pattern := "%" + escapeLike(query) + "%"
+		conditions = append(conditions, "(u.title ILIKE "+nextArg(pattern)+` ESCAPE '\' OR u.slug ILIKE `+nextArg(pattern)+` ESCAPE '\')`)
+	}
+	if len(filter.ModelIDs) > 0 {
+		conditions = append(conditions, "u.model_attribute_id IN (SELECT id FROM star_gift_collectible_models WHERE document_id=ANY("+nextArg(filter.ModelIDs)+"::bigint[]))")
+	}
+	if len(filter.PatternIDs) > 0 {
+		conditions = append(conditions, "u.pattern_attribute_id IN (SELECT id FROM star_gift_collectible_patterns WHERE document_id=ANY("+nextArg(filter.PatternIDs)+"::bigint[]))")
+	}
+	if len(filter.BackdropIDs) > 0 {
+		conditions = append(conditions, "u.backdrop_attribute_id IN (SELECT id FROM star_gift_collectible_backdrops WHERE backdrop_id::bigint=ANY("+nextArg(filter.BackdropIDs)+"::bigint[]))")
+	}
+	where := strings.Join(conditions, " AND ")
+	var total int
+	if err := s.db.QueryRow(ctx, `SELECT COUNT(*) FROM unique_star_gifts u WHERE `+where, args...).Scan(&total); err != nil {
+		return domain.StarGiftResalePage{}, fmt.Errorf("count unlisted star gifts: %w", err)
+	}
+	var cursor int64
+	if filter.Offset != "" {
+		parsed, err := strconv.ParseInt(filter.Offset, 10, 64)
+		if err != nil || parsed <= 0 {
+			return domain.StarGiftResalePage{}, domain.ErrStarGiftResaleUnavailable
+		}
+		cursor = parsed
+	}
+	pageConditions := append([]string(nil), conditions...)
+	pageArgs := append([]any(nil), args...)
+	if cursor > 0 {
+		pageArgs = append(pageArgs, cursor)
+		pageConditions = append(pageConditions, "u.id<$"+strconv.Itoa(len(pageArgs)))
+	}
+	limitArg := "$" + strconv.Itoa(len(pageArgs)+1)
+	pageArgs = append(pageArgs, filter.Limit+1)
+	rows, err := s.db.Query(ctx, `SELECT u.id FROM unique_star_gifts u WHERE `+strings.Join(pageConditions, " AND ")+" ORDER BY u.id DESC LIMIT "+limitArg, pageArgs...)
+	if err != nil {
+		return domain.StarGiftResalePage{}, fmt.Errorf("list unlisted star gifts: %w", err)
+	}
+	defer rows.Close()
+	ids := make([]int64, 0, filter.Limit+1)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return domain.StarGiftResalePage{}, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.StarGiftResalePage{}, err
+	}
+	hasMore := len(ids) > filter.Limit
+	if hasMore {
+		ids = ids[:filter.Limit]
+	}
+	uniqueByID, err := NewStarGiftStore(s.db).UniqueByIDs(ctx, ids)
+	if err != nil {
+		return domain.StarGiftResalePage{}, err
+	}
+	page := domain.StarGiftResalePage{Count: total, Gifts: make([]domain.UniqueStarGift, 0, len(ids))}
+	for _, id := range ids {
+		gift, ok := uniqueByID[id]
+		if !ok {
+			return domain.StarGiftResalePage{}, domain.ErrStarGiftResaleUnavailable
+		}
+		page.Gifts = append(page.Gifts, gift)
+	}
+	if hasMore && len(ids) > 0 {
+		page.NextOffset = strconv.FormatInt(ids[len(ids)-1], 10)
 	}
 	return page, nil
 }

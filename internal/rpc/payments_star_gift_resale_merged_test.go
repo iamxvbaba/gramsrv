@@ -92,6 +92,9 @@ func TestLayer235GetResaleStarGiftsMergedFilterMapping(t *testing.T) {
 	if !got.SortByPrice || !got.SortDesc || !got.StarsOnly {
 		t.Fatalf("filter = %+v, want sort_by_price/sort_desc/stars_only", got)
 	}
+	if !got.WithUnlistedCount {
+		t.Fatalf("filter = %+v, want unlisted_count for a gift-filtered merged page", got)
+	}
 	if got.Query != "Rocket" {
 		t.Fatalf("Query = %q, want trimmed %q", got.Query, "Rocket")
 	}
@@ -116,6 +119,9 @@ func TestLayer235GetResaleStarGiftsMergedAllGiftsHasNoGiftFilter(t *testing.T) {
 	}
 	if len(fake.last.GiftIDs) != 0 || fake.last.GiftID != 0 {
 		t.Fatalf("gift filter = ids %v gift %d, want none", fake.last.GiftIDs, fake.last.GiftID)
+	}
+	if fake.last.WithUnlistedCount {
+		t.Fatal("unfiltered merged page requested the full-table unlisted_count")
 	}
 }
 

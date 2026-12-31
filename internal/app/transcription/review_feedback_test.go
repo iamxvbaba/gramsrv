@@ -34,7 +34,7 @@ func TestRateTranscriptionPersistsFeedback(t *testing.T) {
 	if err != nil || !created || row.DocumentID != 555 {
 		t.Fatalf("create pending row = %+v created=%v err=%v", row, created, err)
 	}
-	if err := fake.MarkTranscriptionDone(ctx, 555, "hello"); err != nil {
+	if err := fake.MarkTranscriptionDone(ctx, 555, "hello", nil); err != nil {
 		t.Fatalf("mark done: %v", err)
 	}
 	store := &feedbackStore{fakeTranscriptionStore: fake}

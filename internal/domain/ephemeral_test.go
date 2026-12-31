@@ -1,7 +1,9 @@
 package domain
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -60,5 +62,24 @@ func TestEphemeralStoredStateRejectsPartialDeviceAndInvalidTombstone(t *testing.
 	message.Version = 2
 	if err := message.ValidateStored(); err != nil {
 		t.Fatalf("valid tombstone err=%v", err)
+	}
+}
+
+// Ephemeral payload hashes are computed over JSON; zero-valued Layer 239
+// transcription fields must be omitted for pre-upgrade hash compatibility.
+func TestEphemeralContentZeroTranscriptionJSONCompatibility(t *testing.T) {
+	legacy := `{"Message":"hi","Entities":null,"Media":null,"ReplyMarkup":null,"RichMessage":null}`
+	raw, err := json.Marshal(EphemeralContent{Message: "hi"})
+	if err != nil || string(raw) != legacy {
+		t.Fatalf("zero transcription JSON = %s err=%v, want legacy %s", raw, err, legacy)
+	}
+	withMeta, err := json.Marshal(EphemeralContent{
+		Message: "hi", Transcribed: true,
+		TranscriptionTimestamps: []TranscriptionTimestamp{{Offset: 1, TimeMs: 2}},
+	})
+	if err != nil || string(withMeta) == legacy ||
+		!strings.Contains(string(withMeta), `"Transcribed":true`) ||
+		!strings.Contains(string(withMeta), `"TranscriptionTimestamps":[{"Offset":1,"TimeMs":2}]`) {
+		t.Fatalf("transcribed JSON = %s err=%v", withMeta, err)
 	}
 }

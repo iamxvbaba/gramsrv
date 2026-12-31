@@ -126,6 +126,8 @@ func cloneBotProfile(profile domain.BotProfile) domain.BotProfile {
 	if len(profile.Commands) > 0 {
 		profile.Commands = append([]domain.BotCommand(nil), profile.Commands...)
 	}
+	profile.DescriptionPhoto = domain.ClonePhotoPtr(profile.DescriptionPhoto)
+	profile.DescriptionDocument = domain.CloneDocument(profile.DescriptionDocument)
 	return profile
 }
 

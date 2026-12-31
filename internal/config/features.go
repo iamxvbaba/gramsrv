@@ -283,6 +283,7 @@ var featureCatalog = []FeatureSpec{
 	{ID: "maps", Category: "Integrations", Owner: "internal/app/files"},
 	{ID: "geoip", Category: "Integrations", Owner: "internal/geoip"},
 	{ID: "ai-translation", Category: "Integrations", Owner: "internal/app/ai", EnabledKey: "TELESRV_AI_ENABLED"},
+	{ID: "agent", Category: "Integrations", Owner: "internal/app/agent", Docs: "docs/layer-238-239.md"},
 	{ID: "translation", Category: "Integrations", Owner: "internal/app/translation", EnabledKey: "TELESRV_TRANSLATION_ENABLED"},
 	{ID: "transcription", Category: "Integrations", Owner: "internal/app/transcription"},
 	{ID: "verification", Category: "Integrations", Owner: "internal/app/verification", EnabledKey: "TELESRV_VERIFICATION_ENABLED"},

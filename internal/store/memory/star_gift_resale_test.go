@@ -170,6 +170,35 @@ func TestStarGiftResaleMergedPagingTerminatesBothDirections(t *testing.T) {
 	}
 }
 
+func TestStarGiftResaleUnlistedCountIsOptIn(t *testing.T) {
+	ctx := context.Background()
+	store := resaleStore()
+	store.SeedUnique(domain.UniqueStarGift{ID: 5, GiftID: 100, Num: 14, Title: "Cake", Slug: "cake-3", CreatedAt: time.Unix(1004, 0)})
+	store.SeedUnique(domain.UniqueStarGift{ID: 6, GiftID: 100, Num: 15, Title: "Cake", Slug: "cake-4", CreatedAt: time.Unix(1005, 0)})
+	store.SeedUnique(domain.UniqueStarGift{ID: 7, GiftID: 200, Num: 16, Title: "Rocket", Slug: "rocket-3", CreatedAt: time.Unix(1006, 0)})
+	plain, err := store.ListResaleStarGifts(ctx, domain.StarGiftResaleFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("list without count: %v", err)
+	}
+	if plain.UnlistedCount != 0 {
+		t.Fatalf("unlisted_count without opt-in = %d, want 0", plain.UnlistedCount)
+	}
+	withCount, err := store.ListResaleStarGifts(ctx, domain.StarGiftResaleFilter{GiftID: 100, Limit: 10, WithUnlistedCount: true})
+	if err != nil {
+		t.Fatalf("list with count: %v", err)
+	}
+	if withCount.UnlistedCount != 2 {
+		t.Fatalf("unlisted_count for gift 100 = %d, want 2", withCount.UnlistedCount)
+	}
+	all, err := store.ListResaleStarGifts(ctx, domain.StarGiftResaleFilter{Limit: 10, WithUnlistedCount: true})
+	if err != nil {
+		t.Fatalf("list all with count: %v", err)
+	}
+	if all.UnlistedCount != 3 {
+		t.Fatalf("unlisted_count for all gifts = %d, want 3", all.UnlistedCount)
+	}
+}
+
 func TestStarGiftResaleMergedStarsOnlyAndBounds(t *testing.T) {
 	ctx := context.Background()
 	store := resaleStore()

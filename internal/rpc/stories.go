@@ -533,7 +533,10 @@ func (r *Router) cachedPinnedStories(ctx context.Context, viewerUserID int64, pe
 		return r.deps.Stories.GetPinnedStories(ctx, viewerUserID, peer, offsetID, limit, int(r.clock.Now().Unix()))
 	}
 	key := storyPinnedStoriesKey(viewerUserID, peer, offsetID, limit)
-	return r.storyPinnedListCache.getOrLoad(ctx, key, func() (domain.StoryList, error) {
+	cacheable := func() bool {
+		return !r.storyViewerTemporarilyBlocked(ctx, viewerUserID, peer)
+	}
+	return r.storyPinnedListCache.getOrLoadIf(ctx, key, cacheable, func() (domain.StoryList, error) {
 		return r.deps.Stories.GetPinnedStories(ctx, viewerUserID, peer, key.offsetID, key.limit, int(r.clock.Now().Unix()))
 	})
 }

@@ -70,6 +70,28 @@ type StakingInfo struct {
 	PendingTon int64
 	// RoundClosesAt is the unix time the current staking round closes.
 	RoundClosesAt int
+	// DailyProfit, MonthlyProfit and EarnedTotal are the Layer 238
+	// walletStakingInfo profit fields in nanoton. They are optional on the wire;
+	// FillProfitEstimates derives the daily/monthly estimates from Apr and
+	// Staked when the backend does not report them.
+	DailyProfit   int64
+	MonthlyProfit int64
+	EarnedTotal   int64
+}
+
+// FillProfitEstimates derives the daily and monthly profit estimates from the
+// current stake and APR when the backend did not provide them. A non-positive
+// stake or APR leaves them untouched (the wire fields stay absent).
+func (i *StakingInfo) FillProfitEstimates() {
+	if i == nil || i.Staked <= 0 || i.Apr <= 0 {
+		return
+	}
+	if i.DailyProfit == 0 {
+		i.DailyProfit = int64(math.Round(float64(i.Staked) * i.Apr / 365))
+	}
+	if i.MonthlyProfit == 0 {
+		i.MonthlyProfit = int64(math.Round(float64(i.Staked) * i.Apr / 12))
+	}
 }
 
 // StakingPrepared is the unsigned pool transaction a wallet signs, mirroring
